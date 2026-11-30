@@ -329,4 +329,5 @@
   <include file="db/changelog/changeset/20261121_support_room_creation_intent_904/changeSet.xml"/>
   <include file="db/changelog/changeset/20261121_group_roster_removal_1740/changeSet.xml"/>
   <include file="db/changelog/changeset/20261126_case_handover_explanation_level_2040/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261130_display_via_sidebar_1134/changeSet.xml"/>
 </databaseChangeLog>

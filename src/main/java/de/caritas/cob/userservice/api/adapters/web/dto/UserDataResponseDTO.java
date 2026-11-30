@@ -144,6 +144,9 @@ public class UserDataResponseDTO {
   /** Consultants only: live-chat availability is controlled from the navigation rail. */
   private Boolean liveChatViaSidebar;
 
+  /** Consultants and askers: the display (Anzeige) item is pinned in the navigation rail. */
+  private Boolean displayViaSidebar;
+
   private Set<EmailToggle> emailToggles;
 
   private LanguageCode preferredLanguage;

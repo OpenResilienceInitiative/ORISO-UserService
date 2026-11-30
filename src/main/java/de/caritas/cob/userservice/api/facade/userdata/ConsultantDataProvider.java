@@ -104,6 +104,7 @@ public class ConsultantDataProvider {
         .grantedAuthorities(authenticatedUser.getGrantedAuthorities())
         .isWalkThroughEnabled(Boolean.TRUE.equals(consultant.getWalkThroughEnabled()))
         .liveChatViaSidebar(Boolean.TRUE.equals(consultant.getLiveChatViaSidebar()))
+        .displayViaSidebar(!Boolean.FALSE.equals(consultant.getDisplayViaSidebar()))
         .emailToggles(emailTogglesOf(consultant))
         .hasAnonymousConversations(hasAtLeastOneTypeWithAllowedAnonymousConversations(agencies))
         .hasArchive(hasArchive(consultant))
