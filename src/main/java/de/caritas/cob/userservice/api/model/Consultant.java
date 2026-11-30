@@ -341,6 +341,14 @@ public class Consultant implements TenantAware, NotificationsAware {
   @Column(name = "ui_preferences", columnDefinition = "json")
   private Map<String, String> uiPreferences;
 
+  /**
+   * Whether the display (Anzeige) item is pinned in the navigation rail (FE#1134). Stored on the
+   * profile so it follows the counsellor across browsers and devices. Defaults to true.
+   */
+  @Column(name = "display_via_sidebar", nullable = false, columnDefinition = "bit default true")
+  @Builder.Default
+  private Boolean displayViaSidebar = true;
+
   @Column(
       name = "magic_link_login_enabled",
       nullable = false,

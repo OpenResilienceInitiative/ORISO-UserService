@@ -104,6 +104,7 @@ public class UserDtoMapper {
         && isNull(patchUserDTO.getAvailable())
         && isNull(patchUserDTO.getLiveChatViaSidebar())
         && isNull(patchUserDTO.getUiPreferences())
+        && isNull(patchUserDTO.getDisplayViaSidebar())
         && isNull(patchUserDTO.getEmailNotifications())
         && isNull(patchUserDTO.getAvatarKind())
         && isNull(patchUserDTO.getAvatarId())) {
@@ -148,6 +149,9 @@ public class UserDtoMapper {
     }
     if (nonNull(patchUserDTO.getUiPreferences())) {
       map.put("uiPreferences", uiPreferencesPatchOf(patchUserDTO.getUiPreferences()));
+    }
+    if (nonNull(patchUserDTO.getDisplayViaSidebar())) {
+      map.put("displayViaSidebar", patchUserDTO.getDisplayViaSidebar());
     }
     if (nonNull(patchUserDTO.getEmailNotifications())) {
       map.put("emailNotifications", patchUserDTO.getEmailNotifications());

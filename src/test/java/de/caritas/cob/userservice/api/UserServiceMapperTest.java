@@ -252,6 +252,33 @@ class UserServiceMapperTest {
   }
 
   @Test
+  void displayViaSidebarDefaultsToTrueForConsultantAndAdviceSeeker() {
+    assertThat(new Consultant().getDisplayViaSidebar()).isTrue();
+    assertThat(new User().getDisplayViaSidebar()).isTrue();
+    assertThat(new User("u-1", null, "name", "a@b.c", false).getDisplayViaSidebar()).isTrue();
+  }
+
+  @Test
+  void saveDisplayViaSidebarForConsultant() {
+    var consultant = new Consultant();
+
+    userServiceMapper.consultantOf(
+        consultant, new HashMap<>(Map.of("id", "1", "displayViaSidebar", false)));
+
+    assertThat(consultant.getDisplayViaSidebar()).isFalse();
+  }
+
+  @Test
+  void saveDisplayViaSidebarForAdviceSeeker() {
+    var adviceSeeker = new User();
+
+    userServiceMapper.adviceSeekerOf(
+        adviceSeeker, new HashMap<>(Map.of("id", "1", "displayViaSidebar", false)));
+
+    assertThat(adviceSeeker.getDisplayViaSidebar()).isFalse();
+  }
+
+  @Test
   void saveNotificationsEnabled() {
     Map<String, Object> requestData = new HashMap<>();
     NotificationsSettingsDTO allActiveSettings =

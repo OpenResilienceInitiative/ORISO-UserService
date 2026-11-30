@@ -56,6 +56,7 @@ public class UserServiceMapper {
     map.put("magicLinkLoginEnabled", user.getMagicLinkLoginEnabled());
     map.put("matrixUserId", user.getMatrixUserId());
     map.put("preferredLanguage", user.getLanguageCode().toString());
+    map.put("displayViaSidebar", user.getDisplayViaSidebar());
 
     return map;
   }
@@ -75,6 +76,7 @@ public class UserServiceMapper {
     map.put("walkThroughEnabled", consultant.getWalkThroughEnabled());
     map.put("liveChatViaSidebar", consultant.getLiveChatViaSidebar());
     map.put("uiPreferences", consultant.getUiPreferences());
+    map.put("displayViaSidebar", consultant.getDisplayViaSidebar());
     map.put("matrixUserId", consultant.getMatrixUserId());
     map.put("preferredLanguage", consultant.getLanguageCode().toString());
     map.put("publicSlug", consultant.getPublicSlug());
@@ -428,6 +430,9 @@ public class UserServiceMapper {
       var patch = (Map<String, String>) patchMap.get("uiPreferences");
       consultant.setUiPreferences(mergeUiPreferences(consultant.getUiPreferences(), patch));
     }
+    if (patchMap.containsKey("displayViaSidebar")) {
+      consultant.setDisplayViaSidebar((Boolean) patchMap.get("displayViaSidebar"));
+    }
     if (patchMap.containsKey("avatarKind") || patchMap.containsKey("avatarId")) {
       patchConsultantAvatar(consultant, patchMap);
     }
@@ -486,6 +491,9 @@ public class UserServiceMapper {
     }
     if (patchMap.containsKey("magicLinkLoginEnabled")) {
       adviceSeeker.setMagicLinkLoginEnabled((Boolean) patchMap.get("magicLinkLoginEnabled"));
+    }
+    if (patchMap.containsKey("displayViaSidebar")) {
+      adviceSeeker.setDisplayViaSidebar((Boolean) patchMap.get("displayViaSidebar"));
     }
     if (patchMap.containsKey("preferredLanguage")) {
       var preferredLanguage = (String) patchMap.get("preferredLanguage");

@@ -1190,6 +1190,17 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
 
   @Test
   @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void getUserDataShouldReturnDisplayViaSidebarTrueByDefaultForConsultant() throws Exception {
+    givenABearerToken();
+    givenAValidConsultant();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(consultant.getUsername());
+
+    expectDisplayViaSidebar(true);
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
   void patchUserDataShouldMergeUiPreferencesOnConsultantProfile() throws Exception {
     // ORISO-Frontend#2558: a value sets, "" clears, an omitted preference stays.
     givenABearerToken();
@@ -1228,6 +1239,21 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     assertThat(storedUiPreferences()).isNull();
     expectUserData("uiPreferences.calendarView", is(nullValue()));
     expectUserData("uiPreferences.listFilter", is(nullValue()));
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void patchUserDataShouldStoreDisplayViaSidebarOnConsultantProfile() throws Exception {
+    givenABearerToken();
+    givenAValidConsultant();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(consultant.getUsername());
+
+    patchDisplayViaSidebar(false);
+    expectDisplayViaSidebar(false);
+
+    patchDisplayViaSidebar(true);
+    expectDisplayViaSidebar(true);
   }
 
   private Map<String, String> storedUiPreferences() {
@@ -1272,6 +1298,43 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
         .andExpect(jsonPath("uiPreferences").doesNotHaveJsonPath());
   }
 
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void getUserDataShouldReturnDisplayViaSidebarTrueByDefaultForAdviceSeeker() throws Exception {
+    givenABearerToken();
+    givenAValidUser();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(user.getUsername());
+
+    expectDisplayViaSidebar(true);
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void patchUserDataShouldStoreDisplayViaSidebarOnAdviceSeekerProfile() throws Exception {
+    givenABearerToken();
+    givenAValidUser();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(user.getUsername());
+
+    patchDisplayViaSidebar(false);
+    expectDisplayViaSidebar(false);
+
+    patchDisplayViaSidebar(true);
+    expectDisplayViaSidebar(true);
+  }
+
+  private void expectDisplayViaSidebar(boolean expected) throws Exception {
+    mockMvc
+        .perform(
+            get("/users/data")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("displayViaSidebar", is(expected)));
+  }
+
   private void expectPatchRejected(String body) throws Exception {
     mockMvc
         .perform(
@@ -1282,6 +1345,18 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
                 .content(body)
                 .accept(MediaType.APPLICATION_JSON))
         .andExpect(status().isBadRequest());
+  }
+
+  private void patchDisplayViaSidebar(boolean value) throws Exception {
+    mockMvc
+        .perform(
+            patch("/users/data")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"displayViaSidebar\": " + value + "}")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isNoContent());
   }
 
   private void expectLiveChatViaSidebar(boolean expected) throws Exception {

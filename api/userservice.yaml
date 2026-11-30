@@ -5567,6 +5567,10 @@ components:
             navigation rail instead of My Profile. Defaults to false; not set for other users."
         uiPreferences:
           $ref: "#/components/schemas/UiPreferencesDTO"
+        displayViaSidebar:
+          type: boolean
+          example: true
+          description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
         emailToggles:
           type: array
           uniqueItems: true
@@ -5633,6 +5637,10 @@ components:
           example: true
         uiPreferences:
           $ref: "#/components/schemas/UiPreferencesDTO"
+        displayViaSidebar:
+          description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
+          type: boolean
+          example: false
         emailNotifications:
           $ref: "#/components/schemas/EmailNotificationsDTO"
         avatarKind:

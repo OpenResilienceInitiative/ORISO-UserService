@@ -152,6 +152,9 @@ public class UserDataResponseDTO {
       com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
   private UiPreferencesDTO uiPreferences;
 
+  /** Consultants and askers: the display (Anzeige) item is pinned in the navigation rail. */
+  private Boolean displayViaSidebar;
+
   private Set<EmailToggle> emailToggles;
 
   private LanguageCode preferredLanguage;
