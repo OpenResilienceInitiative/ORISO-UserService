@@ -1269,7 +1269,7 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
                 .header(CSRF_HEADER, CSRF_VALUE)
                 .accept(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("uiPreferences").doesNotExist());
+        .andExpect(jsonPath("uiPreferences").doesNotHaveJsonPath());
   }
 
   private void expectPatchRejected(String body) throws Exception {
