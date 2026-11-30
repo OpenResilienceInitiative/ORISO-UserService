@@ -64,7 +64,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 @ExtendWith(MockitoExtension.class)
 class UserAdminControllerTest {
@@ -244,9 +247,17 @@ class UserAdminControllerTest {
 
   @Test
   void getRoot_Should_returnRootDto() {
-    var response = controller.getRoot();
-    assertEquals(HttpStatus.OK, response.getStatusCode());
-    assertNotNull(response.getBody());
+    // The HAL links need a request with a servlet context; set our own so a request
+    // left behind by another test in the same JVM cannot break this one.
+    RequestContextHolder.setRequestAttributes(
+        new ServletRequestAttributes(new MockHttpServletRequest()));
+    try {
+      var response = controller.getRoot();
+      assertEquals(HttpStatus.OK, response.getStatusCode());
+      assertNotNull(response.getBody());
+    } finally {
+      RequestContextHolder.resetRequestAttributes();
+    }
   }
 
   @Test
