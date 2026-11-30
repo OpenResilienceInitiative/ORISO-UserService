@@ -102,6 +102,7 @@ public class UserDtoMapper {
         && isNull(patchUserDTO.getTermsAndConditionsConfirmation())
         && isNull(patchUserDTO.getAvailable())
         && isNull(patchUserDTO.getLiveChatViaSidebar())
+        && isNull(patchUserDTO.getDisplayViaSidebar())
         && isNull(patchUserDTO.getEmailNotifications())
         && isNull(patchUserDTO.getAvatarKind())
         && isNull(patchUserDTO.getAvatarId())) {
@@ -143,6 +144,9 @@ public class UserDtoMapper {
     }
     if (nonNull(patchUserDTO.getLiveChatViaSidebar())) {
       map.put("liveChatViaSidebar", patchUserDTO.getLiveChatViaSidebar());
+    }
+    if (nonNull(patchUserDTO.getDisplayViaSidebar())) {
+      map.put("displayViaSidebar", patchUserDTO.getDisplayViaSidebar());
     }
     if (nonNull(patchUserDTO.getEmailNotifications())) {
       map.put("emailNotifications", patchUserDTO.getEmailNotifications());
