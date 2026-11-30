@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <changeSet id="20261130-consultant-ui-preferences-2558" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not><columnExists tableName="consultant" columnName="ui_preferences"/></not>
+    </preConditions>
+    <sqlFile path="migrate.sql" relativeToChangelogFile="true"/>
+    <rollback><dropColumn tableName="consultant" columnName="ui_preferences"/></rollback>
+  </changeSet>
+</databaseChangeLog>
