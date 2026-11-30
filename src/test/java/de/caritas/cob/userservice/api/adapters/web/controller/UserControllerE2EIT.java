@@ -1208,6 +1208,11 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     expectUserData("uiPreferences.listFilter", is("unread"));
 
     patchUserData("{\"uiPreferences\": {\"listFilter\": \"liveChat\", \"circleFormat\": \"\"}}");
+    entityManager.flush();
+    entityManager.clear();
+    assertThat(storedUiPreferences())
+        .containsExactlyInAnyOrderEntriesOf(
+            Map.of("calendarView", "workWeek", "listFilter", "liveChat"));
     expectUserData("uiPreferences.calendarView", is("workWeek"));
     expectUserData("uiPreferences.circleFormat", is(nullValue()));
     expectUserData("uiPreferences.listFilter", is("liveChat"));
@@ -1217,8 +1222,16 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     expectUserData("uiPreferences.listFilter", is("liveChat"));
 
     patchUserData("{\"uiPreferences\": {\"calendarView\": \"\", \"listFilter\": \"\"}}");
+    entityManager.flush();
+    entityManager.clear();
+    // Clearing the last preference stores SQL NULL, not an empty map.
+    assertThat(storedUiPreferences()).isNull();
     expectUserData("uiPreferences.calendarView", is(nullValue()));
     expectUserData("uiPreferences.listFilter", is(nullValue()));
+  }
+
+  private Map<String, String> storedUiPreferences() {
+    return consultantRepository.findById(consultant.getId()).orElseThrow().getUiPreferences();
   }
 
   @Test
@@ -1249,7 +1262,14 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
 
     patchUserData("{\"uiPreferences\": {\"calendarView\": \"week\"}}");
 
-    expectUserData("uiPreferences", is(nullValue()));
+    mockMvc
+        .perform(
+            get("/users/data")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("uiPreferences").doesNotExist());
   }
 
   private void expectPatchRejected(String body) throws Exception {

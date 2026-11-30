@@ -122,6 +122,33 @@ class UserServiceMapperTest {
   }
 
   @Test
+  void saveTheFirstUiPreference() {
+    var consultant = new Consultant();
+    Map<String, Object> requestData = new HashMap<>();
+    requestData.put("id", "1");
+    requestData.put("uiPreferences", Map.of("calendarView", "month"));
+
+    userServiceMapper.consultantOf(consultant, requestData);
+
+    assertThat(consultant.getUiPreferences())
+        .containsExactlyInAnyOrderEntriesOf(Map.of("calendarView", "month"));
+  }
+
+  @Test
+  void anEmptyUiPreferencesObjectKeepsTheStoredOnes() {
+    var consultant = new Consultant();
+    consultant.setUiPreferences(Map.of("calendarView", "week", "listFilter", "unread"));
+    Map<String, Object> requestData = new HashMap<>();
+    requestData.put("id", "1");
+    requestData.put("uiPreferences", Map.of());
+
+    userServiceMapper.consultantOf(consultant, requestData);
+
+    assertThat(consultant.getUiPreferences())
+        .containsExactlyInAnyOrderEntriesOf(Map.of("calendarView", "week", "listFilter", "unread"));
+  }
+
+  @Test
   void clearingTheLastUiPreferenceStoresNull() {
     var consultant = new Consultant();
     consultant.setUiPreferences(Map.of("calendarView", "week"));
