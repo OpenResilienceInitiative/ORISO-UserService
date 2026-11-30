@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -60,5 +61,19 @@ class DeletedUnitInviteRetrySchedulerTest {
     when(revocation.retryUnfinished()).thenThrow(new IllegalStateException("db down"));
 
     assertThatCode(scheduler::retryUnfinishedRevocations).doesNotThrowAnyException();
+  }
+
+  @Test
+  void aFailedRun_Should_NameTheDatabaseErrorWithoutItsMessage() {
+    var refused =
+        new org.springframework.orm.jpa.JpaSystemException(
+            new RuntimeException(
+                new java.sql.SQLException(
+                    "Illegal mix of collations for value secret-id", "HY000", 1267)));
+
+    assertThat(DeletedUnitInviteRetryScheduler.databaseCode(refused))
+        .isEqualTo(", SQL state HY000, code 1267");
+    assertThat(DeletedUnitInviteRetryScheduler.databaseCode(new IllegalStateException("db down")))
+        .isEmpty();
   }
 }
