@@ -390,6 +390,10 @@ public class CaseHandoverService {
   private final @NonNull de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup
       matrixRoomMembershipLookup;
 
+  /** FE#2494 *4: after a team takeover the new owner writes and the previous one reads. */
+  private final @NonNull de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
+      teamSessionReadOnlyService;
+
   /**
    * When topics are off, a department degenerates to the agency. When they are on, an empty topic
    * set must not widen the search to every case in the agency (#202).
@@ -1159,15 +1163,21 @@ public class CaseHandoverService {
     if (guarded) {
       verifyOwnershipRevision(session, expectedOwnershipRevision);
     }
+    boolean teamTakeover = CaseHandoverReasonCodes.isTeamTakeover(reasonCode);
+    if (teamTakeover) {
+      verifyTeamTakeover(session, requester, locked);
+    }
 
     if (isActiveOwner(session, requester)) {
       return terminalAction(getStatus(sessionId));
     }
 
+    // A team takeover needs no case handover policy: the team case itself allows it, checked above
+    // and again under the lock. Every other reason still needs the centre's case handover choice.
     return preparedAction(
         session,
         null,
-        true,
+        !teamTakeover,
         current -> {
           CaseHandoverReason reason = findReason(current, session, reasonCode, false);
           String normalizedExplanation = explanationFor(reason, explanation);
@@ -1260,6 +1270,7 @@ public class CaseHandoverService {
             if (request.getAccessType() == AccessType.TAKEOVER) {
               sessionOwnershipService.updateOwner(session, requester, session.getStatus(), now);
               attachStandingSupervisorAfterCommit(session.getId(), requester);
+              reenforceTeamReadOnlyAfterCommit(session);
             }
             saved = caseHandoverRequestRepository.save(request);
             notifyGranted(saved, reason);
@@ -1686,7 +1697,9 @@ public class CaseHandoverService {
     return preparedAction(
         session,
         request,
-        approved && !optOutDecision,
+        approved
+            && !optOutDecision
+            && !CaseHandoverReasonCodes.isTeamTakeover(request.getReasonCode()),
         current -> {
           CaseHandoverReason reason =
               approved && !optOutDecision
@@ -1736,6 +1749,7 @@ public class CaseHandoverService {
                   session, request.getRequesterConsultant(), session.getStatus(), now);
               attachStandingSupervisorAfterCommit(
                   session.getId(), request.getRequesterConsultant());
+              reenforceTeamReadOnlyAfterCommit(session);
             }
             CaseHandoverRequest saved = caseHandoverRequestRepository.save(request);
             notifyGranted(saved, reason);
@@ -2377,6 +2391,9 @@ public class CaseHandoverService {
       String reasonCode,
       boolean includeDisabled) {
     String normalized = CaseHandoverReasonCodes.canonical(reasonCode);
+    if (CaseHandoverReasonCodes.isTeamTakeover(normalized)) {
+      return teamTakeoverReason(session);
+    }
     current.requireEnabled();
     String language = resolveSessionLanguage(session);
     return current.policies().getReasons().values().stream()
@@ -2400,6 +2417,48 @@ public class CaseHandoverService {
       throw new ServiceUnavailableException("No tenant is available for Case Handover policy");
     }
     return tenantId;
+  }
+
+  /**
+   * FE#2494 *4 (Frank, 30 Nov): in a Teamberatung case a colleague who reads it may take it over,
+   * always with the advice seeker's consent. Only in a team 1:1 Mailberatung case, and only by a
+   * colleague who reads it (a room member of the department). The room read is a Matrix call, so it
+   * runs only in the unlocked first pass; the locked pass re-checks the case itself.
+   */
+  private void verifyTeamTakeover(Session session, Consultant requester, boolean locked) {
+    if (!session.isTeamCounsellingCase()
+        || AskerNotificationChannelPolicy.conversationType(session)
+            != ConversationType.AGENCY_COUNSELLING) {
+      throw new ForbiddenException("Team takeover is only available in Teamberatung cases");
+    }
+    if (!locked
+        && !isActiveOwner(session, requester)
+        && !isTeamReader(session, joinedRooms(requester))) {
+      throw new ForbiddenException("Only a colleague who reads this team case can take it over");
+    }
+  }
+
+  private CaseHandoverReason teamTakeoverReason(Session session) {
+    if (!session.isTeamCounsellingCase()) {
+      throw new BadRequestException("Unknown handover reason");
+    }
+    return CaseHandoverReason.builder()
+        .code(CaseHandoverReasonCodes.TEAM_TAKEOVER)
+        .label("Teamberatung: Fallübernahme")
+        .explanationLevel(EXPLANATION_OFF)
+        .clientConsent(CaseHandoverConsentMode.OPT_IN)
+        .clientConsentRequired(true)
+        .accessAllowed(true)
+        .enabled(true)
+        .policyAuthority(POLICY_AUTHORITY)
+        .build();
+  }
+
+  /** The new owner writes, the previous owner becomes a reader (TeamSessionReadOnlyService). */
+  private void reenforceTeamReadOnlyAfterCommit(Session session) {
+    if (session.isTeamCounsellingCase()) {
+      teamSessionReadOnlyService.reenforceAfterCommitIfMarked(session.getId());
+    }
   }
 
   /** No provider call or suspended cache transaction may run while a session/grant is locked. */
@@ -3269,6 +3328,22 @@ public class CaseHandoverService {
     return CLIENT_SAFE_HANDOVER_COPY.getOrDefault(language, CLIENT_SAFE_HANDOVER_COPY.get("de"));
   }
 
+  /** FE#2494 *4: a team takeover asks to take the case over, not for access to it. */
+  private ClientHandoverCopy teamTakeoverCopy(Session session, ClientHandoverCopy copy) {
+    boolean english = "en".equals(resolveSessionLanguage(session));
+    return new ClientHandoverCopy(
+        copy.grantedTitle(),
+        copy.grantedDescription(),
+        english
+            ? "A new counsellor would like to take over your case"
+            : "Neue:r Berater:in möchte Ihren Fall übernehmen",
+        english
+            ? "{{newAdvisor}} would like to take over your case and continue your counselling. Your consent is required."
+            : "{{newAdvisor}} möchte Ihren Fall übernehmen und Ihre Beratung weiterführen. Ihre Zustimmung ist erforderlich.",
+        copy.optOutTitle(),
+        copy.optOutDescription());
+  }
+
   private String renderClientCopy(String template, String requesterName) {
     return template.replace("{{newAdvisor}}", requesterName);
   }
@@ -3539,6 +3614,10 @@ public class CaseHandoverService {
     }
     String requesterName = resolveConsultantName(request.getRequesterConsultant());
     ClientHandoverCopy clientCopy = resolveClientHandoverCopy(session);
+    boolean teamTakeover = CaseHandoverReasonCodes.isTeamTakeover(request.getReasonCode());
+    if (teamTakeover) {
+      clientCopy = teamTakeoverCopy(session, clientCopy);
+    }
     boolean optOut = request.getClientConsent() == CaseHandoverConsentMode.OPT_OUT;
     // The request id remains so the advice seeker can answer the consent prompt. The configured
     // reason and counsellor-written explanation stay staff-only and are never copied into the
@@ -3551,13 +3630,19 @@ public class CaseHandoverService {
         renderClientCopy(
             optOut ? clientCopy.optOutDescription() : clientCopy.pendingDescription(),
             requesterName),
-        eventNotificationService.buildCaseHandoverParams(
-            session,
-            requesterName,
-            null,
-            null,
-            request.getId(),
-            request.getClientConsent() == null ? null : request.getClientConsent().name()),
+        teamTakeover
+            ? eventNotificationService.buildCaseHandoverTakeoverParams(
+                session,
+                requesterName,
+                request.getId(),
+                request.getClientConsent() == null ? null : request.getClientConsent().name())
+            : eventNotificationService.buildCaseHandoverParams(
+                session,
+                requesterName,
+                null,
+                null,
+                request.getId(),
+                request.getClientConsent() == null ? null : request.getClientConsent().name()),
         buildAskerSessionActionPath(session) + "?caseHandoverRequestId=" + request.getId(),
         session.getId(),
         session.getTenantId());

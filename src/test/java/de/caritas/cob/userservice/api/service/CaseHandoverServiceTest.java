@@ -118,6 +118,10 @@ class CaseHandoverServiceTest {
   @InjectMocks private CaseHandoverService caseHandoverService;
 
   @Mock
+  private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
+      teamSessionReadOnlyService;
+
+  @Mock
   private de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyChatAccess;
 
   @Mock private CaseHandoverRequestRepository caseHandoverRequestRepository;
@@ -4004,7 +4008,130 @@ class CaseHandoverServiceTest {
         () -> caseHandoverService.getStatus(123L));
   }
 
+  // FE#2494 *4 (Frank, 30 Nov): a team reader takes the case over himself, with consent.
+
+  @Test
+  void requestAccess_teamTakeoverAsksTheAdviceSeekerAndKeepsTheOwner() {
+    givenTeamRoomMember();
+
+    CaseHandoverStatus status = caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null);
+
+    assertEquals("PENDING_CLIENT_CONSENT", status.getStatus());
+    assertEquals(previous, session.getConsultant());
+    ArgumentCaptor<CaseHandoverRequest> saved = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+    verify(caseHandoverRequestRepository).save(saved.capture());
+    assertEquals("TEAM_TAKEOVER", saved.getValue().getReasonCode());
+    assertEquals(CaseHandoverConsentMode.OPT_IN, saved.getValue().getClientConsent());
+    assertEquals(
+        de.caritas.cob.userservice.api.model.CaseHandoverRequest.AccessType.TAKEOVER,
+        saved.getValue().getAccessType());
+    // no case handover policy and no centre read: the team case itself allows it
+    verify(caseSharingGate, never()).requireCaseHandover(any(), any(), any(), any());
+    verify(caseHandoverPolicyCacheService, never()).getCurrent(any());
+    // the asker's card learns it is a takeover, never the reason
+    verify(eventNotificationService)
+        .buildCaseHandoverTakeoverParams(eq(session), any(), any(), eq("OPT_IN"));
+    verify(eventNotificationService)
+        .createEvent(
+            any(),
+            eq("case.handover.consent.requested"),
+            any(),
+            eq("Neue:r Berater:in möchte Ihren Fall übernehmen"),
+            org.mockito.ArgumentMatchers.contains("möchte Ihren Fall übernehmen"),
+            any(),
+            any(),
+            any(),
+            any());
+  }
+
+  @Test
+  void resolveClientConsent_teamTakeoverMakesTheColleagueTheWritingOwner() {
+    givenTeamRoomMember();
+    givenMatrixTokensForTheTeamRoom();
+    caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null);
+    ArgumentCaptor<CaseHandoverRequest> saved = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+    verify(caseHandoverRequestRepository).save(saved.capture());
+    CaseHandoverRequest pending = saved.getValue();
+    pending.setId(77L);
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(77L, 123L))
+        .thenReturn(Optional.of(pending));
+    when(caseHandoverRequestRepository.findByIdAndSessionId(77L, 123L))
+        .thenReturn(Optional.of(pending));
+
+    var approved = caseHandoverService.resolveClientConsent(123L, 77L, true);
+
+    assertEquals("GRANTED", approved.getStatus());
+    assertEquals(requester, session.getConsultant());
+    verify(teamSessionReadOnlyService).reenforceAfterCommitIfMarked(123L);
+    verify(caseSharingGate, never()).requireCaseHandover(any(), any(), any(), any());
+  }
+
+  @Test
+  void resolveClientConsent_declinedTeamTakeoverKeepsTheOwner() {
+    givenTeamRoomMember();
+    caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null);
+    ArgumentCaptor<CaseHandoverRequest> saved = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+    verify(caseHandoverRequestRepository).save(saved.capture());
+    CaseHandoverRequest pending = saved.getValue();
+    pending.setId(78L);
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(78L, 123L))
+        .thenReturn(Optional.of(pending));
+    when(caseHandoverRequestRepository.findByIdAndSessionId(78L, 123L))
+        .thenReturn(Optional.of(pending));
+
+    var declined = caseHandoverService.resolveClientConsent(123L, 78L, false);
+
+    assertEquals("CLIENT_CONSENT_DECLINED", declined.getStatus());
+    assertEquals(previous, session.getConsultant());
+    verify(teamSessionReadOnlyService, never()).reenforceAfterCommitIfMarked(any());
+  }
+
+  @Test
+  void requestAccess_teamTakeoverIsRefusedOutsideATeamCase() {
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+
+    assertThrows(
+        ForbiddenException.class,
+        () -> caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null));
+    verify(caseHandoverRequestRepository, never()).save(any());
+  }
+
+  @Test
+  void requestAccess_teamTakeoverIsRefusedToAColleagueOutsideTheCaseRoom() {
+    givenTeamRoomMember();
+    when(matrixRoomMembershipLookup.findJoinedRoomsForMatrixUser(any()))
+        .thenReturn(Optional.of(List.of("!other:example.org")));
+
+    assertThrows(
+        ForbiddenException.class,
+        () -> caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null));
+    verify(caseHandoverRequestRepository, never()).save(any());
+  }
+
+  @Test
+  void requestAccess_aPolicyReasonInATeamCaseStillAsksTheCaseSharingGate() {
+    // Handover to someone else stays closed in Teamberatung (decision c): only TEAM_TAKEOVER skips.
+    givenTeamRoomMember();
+    givenMatrixTokensForTheTeamRoom();
+
+    caseHandoverService.requestAccess(123L, "COUNSELLOR_IS_ILL", "cover");
+
+    verify(caseSharingGate).requireCaseHandover(any(), any(), any(), any());
+  }
+
   private static final String TEAM_ROOM = "!team-case:example.org";
+
+  private void givenMatrixTokensForTheTeamRoom() {
+    org.mockito.Mockito.lenient()
+        .when(matrixSynapseService.loginAsUserAccessToken("@previous:matrix"))
+        .thenReturn("previous-token");
+    org.mockito.Mockito.lenient()
+        .when(matrixSynapseService.loginAsUserAccessToken("@requester:matrix"))
+        .thenReturn("requester-token");
+    org.mockito.Mockito.lenient()
+        .when(matrixSynapseService.joinRoom(TEAM_ROOM, "requester-token"))
+        .thenReturn(true);
+  }
 
   private void givenTeamRoomMember() {
     session.setTeamSession(true);

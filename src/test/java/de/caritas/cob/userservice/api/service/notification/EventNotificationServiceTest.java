@@ -252,6 +252,20 @@ class EventNotificationServiceTest {
   }
 
   @Test
+  void buildCaseHandoverTakeoverParams_saysTakeoverButNeverTheReason() throws Exception {
+    // FE#2494 *4: the advice seeker's card reads "möchte Ihren Fall übernehmen".
+    JsonNode parsed =
+        objectMapper.readTree(
+            eventNotificationService.buildCaseHandoverTakeoverParams(
+                sessionMock(), "Jacqueline B.", 91L, "OPT_IN"));
+    assertThat(parsed.get("accessType").asText()).isEqualTo("TAKEOVER");
+    assertThat(parsed.get("caseHandoverRequestId").asLong()).isEqualTo(91L);
+    assertThat(parsed.get("clientConsent").asText()).isEqualTo("OPT_IN");
+    assertThat(parsed.has("reasonCode")).isFalse();
+    assertThat(parsed.has("reasonLabel")).isFalse();
+  }
+
+  @Test
   void buildCaseHandoverParams_marksTheExistingConsentCardAsOptOutVariant() throws Exception {
     JsonNode parsed =
         objectMapper.readTree(
