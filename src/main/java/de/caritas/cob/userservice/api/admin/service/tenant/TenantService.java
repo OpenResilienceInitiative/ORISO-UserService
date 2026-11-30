@@ -71,16 +71,29 @@ public class TenantService {
   @Cacheable(cacheNames = CacheManagerConfig.TENANT_CACHE, key = "'platform-branding'")
   public RestrictedTenantDTO getPlatformTenantData() {
     log.info("Calling tenant service to get platform branding data");
-    return tenantServiceApiControllerFactory
-        .createControllerApi()
-        .getRestrictedTenantDataByTenantId(TenantContext.TECHNICAL_TENANT_ID);
+    return loadPlatformBranding();
   }
 
   /** Uncached platform branding lookup for short-lived email branding caches. */
   public RestrictedTenantDTO getPlatformTenantDataFresh() {
-    return tenantServiceApiControllerFactory
-        .createControllerApi()
-        .getRestrictedTenantDataByTenantId(TenantContext.TECHNICAL_TENANT_ID);
+    return loadPlatformBranding();
+  }
+
+  /**
+   * Platform branding as TenantService resolves it: tenant 0 with logo and colour gaps filled from
+   * the main Träger on single-domain installations, where tenant 0 often has no row at all (#1809).
+   * A TenantService without that endpoint (older deployment) answers through tenant 0 as before.
+   */
+  private RestrictedTenantDTO loadPlatformBranding() {
+    var api = tenantServiceApiControllerFactory.createControllerApi();
+    try {
+      return api.getPublicPlatformBranding();
+    } catch (RuntimeException platformRouteUnavailable) {
+      log.debug(
+          "Platform branding route unavailable ({}) — asking tenant 0 directly",
+          platformRouteUnavailable.getClass().getSimpleName());
+      return api.getRestrictedTenantDataByTenantId(TenantContext.TECHNICAL_TENANT_ID);
+    }
   }
 
   public List<RestrictedTenantDTO> getRestrictedTenantData(Set<Long> tenantIds) {
