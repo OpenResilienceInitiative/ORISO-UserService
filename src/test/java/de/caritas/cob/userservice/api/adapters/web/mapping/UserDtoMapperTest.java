@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.EmailType;
 import de.caritas.cob.userservice.api.adapters.web.dto.LanguageCode;
 import de.caritas.cob.userservice.api.adapters.web.dto.OtpType;
 import de.caritas.cob.userservice.api.adapters.web.dto.PatchUserDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.UiPreferencesDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDataResponseDTO;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -246,6 +247,23 @@ class UserDtoMapperTest {
 
     assertThat(result).isPresent();
     assertThat(result.get()).containsEntry("walkThroughEnabled", true);
+  }
+
+  @Test
+  void mapOf_Should_passOnlyTheSentUiPreferences_includingAnEmptyStringToClear() {
+    // ORISO-Frontend#2558: an omitted preference stays unchanged, "" clears it.
+    when(authenticatedUser.getUserId()).thenReturn("u-1");
+    var uiPreferences = new UiPreferencesDTO();
+    uiPreferences.setCalendarView(UiPreferencesDTO.CalendarViewEnum.WORK_WEEK);
+    uiPreferences.setCircleFormat(UiPreferencesDTO.CircleFormatEnum.EMPTY);
+    var dto = new PatchUserDTO();
+    dto.setUiPreferences(uiPreferences);
+
+    var result = mapper.mapOf(dto, authenticatedUser);
+
+    assertThat(result).isPresent();
+    assertThat(result.get())
+        .containsEntry("uiPreferences", Map.of("calendarView", "workWeek", "circleFormat", ""));
   }
 
   @Test

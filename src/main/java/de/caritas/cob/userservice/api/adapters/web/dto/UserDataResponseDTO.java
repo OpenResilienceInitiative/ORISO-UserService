@@ -144,6 +144,9 @@ public class UserDataResponseDTO {
   /** Consultants only: live-chat availability is controlled from the navigation rail. */
   private Boolean liveChatViaSidebar;
 
+  /** Consultants only: the counsellor's favourite defaults (ORISO-Frontend#2558). */
+  private UiPreferencesDTO uiPreferences;
+
   private Set<EmailToggle> emailToggles;
 
   private LanguageCode preferredLanguage;

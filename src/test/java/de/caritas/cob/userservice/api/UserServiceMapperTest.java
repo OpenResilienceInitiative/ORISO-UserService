@@ -106,6 +106,49 @@ class UserServiceMapperTest {
   }
 
   @Test
+  void saveUiPreferencesMergesIntoTheStoredOnes() {
+    // ORISO-Frontend#2558: a value sets, "" clears, an omitted preference stays.
+    var consultant = new Consultant();
+    consultant.setUiPreferences(Map.of("calendarView", "week", "listFilter", "unread"));
+    Map<String, Object> requestData = new HashMap<>();
+    requestData.put("id", "1");
+    requestData.put("uiPreferences", Map.of("circleFormat", "VIDEO", "listFilter", ""));
+
+    userServiceMapper.consultantOf(consultant, requestData);
+
+    assertThat(consultant.getUiPreferences())
+        .containsExactlyInAnyOrderEntriesOf(
+            Map.of("calendarView", "week", "circleFormat", "VIDEO"));
+  }
+
+  @Test
+  void clearingTheLastUiPreferenceStoresNull() {
+    var consultant = new Consultant();
+    consultant.setUiPreferences(Map.of("calendarView", "week"));
+    Map<String, Object> requestData = new HashMap<>();
+    requestData.put("id", "1");
+    requestData.put("uiPreferences", Map.of("calendarView", ""));
+
+    userServiceMapper.consultantOf(consultant, requestData);
+
+    assertThat(consultant.getUiPreferences()).isNull();
+  }
+
+  @Test
+  void uiPreferencesStayUntouchedWhenNotPatched() {
+    var consultant = new Consultant();
+    consultant.setUiPreferences(Map.of("calendarView", "week"));
+    Map<String, Object> requestData = new HashMap<>();
+    requestData.put("id", "1");
+    requestData.put("liveChatViaSidebar", true);
+
+    userServiceMapper.consultantOf(consultant, requestData);
+
+    assertThat(consultant.getUiPreferences())
+        .containsExactlyEntriesOf(Map.of("calendarView", "week"));
+  }
+
+  @Test
   void saveConsultantAvatarMotif() {
     var consultant = new Consultant();
 

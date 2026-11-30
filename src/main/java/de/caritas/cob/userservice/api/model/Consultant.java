@@ -332,6 +332,15 @@ public class Consultant implements TenantAware, NotificationsAware {
   @Builder.Default
   private Boolean liveChatViaSidebar = false;
 
+  /**
+   * The counsellor's favourite defaults (ORISO-Frontend#2558): calendarView, circleFormat and
+   * listFilter, by name. Stored on the profile so they follow the counsellor across browsers and
+   * devices. Null until the first preference is set.
+   */
+  @JdbcTypeCode(SqlTypes.JSON)
+  @Column(name = "ui_preferences", columnDefinition = "json")
+  private Map<String, String> uiPreferences;
+
   @Column(
       name = "magic_link_login_enabled",
       nullable = false,

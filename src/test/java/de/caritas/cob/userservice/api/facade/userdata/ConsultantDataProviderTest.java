@@ -361,4 +361,30 @@ public class ConsultantDataProviderTest {
 
     assertEquals(languages, result.getLanguages());
   }
+
+  @Test
+  void uiPreferencesOf_Should_returnAnEmptyObject_When_nothingIsStored() {
+    var preferences = ConsultantDataProvider.uiPreferencesOf(new Consultant());
+
+    assertNotNull(preferences);
+    assertNull(preferences.getCalendarView());
+    assertNull(preferences.getCircleFormat());
+    assertNull(preferences.getListFilter());
+  }
+
+  @Test
+  void uiPreferencesOf_Should_mapStoredValuesAndDropUnknownOptions() {
+    // ORISO-Frontend#2558: a stale option must not fail GET /users/data.
+    var consultant = new Consultant();
+    consultant.setUiPreferences(
+        java.util.Map.of("calendarView", "year", "circleFormat", "AUDIO", "listFilter", "unread"));
+
+    var preferences = ConsultantDataProvider.uiPreferencesOf(consultant);
+
+    assertNull(preferences.getCalendarView());
+    assertEquals(
+        de.caritas.cob.userservice.api.adapters.web.dto.UiPreferencesDTO.CircleFormatEnum.AUDIO,
+        preferences.getCircleFormat());
+    assertEquals("unread", preferences.getListFilter());
+  }
 }
