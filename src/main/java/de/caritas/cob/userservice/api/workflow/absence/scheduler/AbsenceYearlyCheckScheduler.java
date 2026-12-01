@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.workflow.absence.scheduler;
 
 import de.caritas.cob.userservice.api.service.absence.AbsenceYearlyCheck;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
@@ -34,6 +35,10 @@ public class AbsenceYearlyCheckScheduler {
       return;
     }
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
-    log.info("The yearly absence check sent {} mail(s)", check.run());
+    try {
+      log.info("The yearly absence check sent {} mail(s)", check.run());
+    } finally {
+      TenantContext.clear();
+    }
   }
 }
