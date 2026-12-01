@@ -28,6 +28,7 @@ import de.caritas.cob.userservice.api.service.accountinvite.AccountInviteStatus;
 import de.caritas.cob.userservice.api.service.accountinvite.AccountInviteTargetRole;
 import de.caritas.cob.userservice.api.service.accountinvite.DpaForwardEmailService;
 import de.caritas.cob.userservice.api.service.accountinvite.DpaForwardEmailService.DpaForwardEmailCommand;
+import de.caritas.cob.userservice.api.service.accountinvite.InviteLanguage;
 import de.caritas.cob.userservice.api.service.accountinvite.InviteUnitCreatedEvent;
 import de.caritas.cob.userservice.api.service.accountinvite.InviteUnitType;
 import de.caritas.cob.userservice.api.service.accountinvite.ReservationLedger;
@@ -106,6 +107,7 @@ public class TenantAdminOnboardingService {
   private final DpaForwardEmailService dpaForwardEmailService;
   private final UsernameTranscoder usernameTranscoder;
   private final ApplicationEventPublisher eventPublisher;
+  private final InviteLanguage inviteLanguage;
 
   /**
    * Drives the short database-only transactions of the read paths explicitly: the invite row is
@@ -134,7 +136,8 @@ public class TenantAdminOnboardingService {
       @NonNull DpaForwardEmailService dpaForwardEmailService,
       @NonNull UsernameTranscoder usernameTranscoder,
       @NonNull ApplicationEventPublisher eventPublisher,
-      @NonNull PlatformTransactionManager transactionManager) {
+      @NonNull PlatformTransactionManager transactionManager,
+      @NonNull InviteLanguage inviteLanguage) {
     this.accountInviteRepository = accountInviteRepository;
     this.accountInviteService = accountInviteService;
     this.reservationLedger = reservationLedger;
@@ -150,6 +153,7 @@ public class TenantAdminOnboardingService {
     this.usernameTranscoder = usernameTranscoder;
     this.eventPublisher = eventPublisher;
     this.transactionTemplate = new TransactionTemplate(transactionManager);
+    this.inviteLanguage = inviteLanguage;
   }
 
   /**
@@ -332,6 +336,7 @@ public class TenantAdminOnboardingService {
 
     var admin =
         createAdminService.createNewTenantAdminForReservedTenant(buildAdminDto(invite, command));
+    speakTheInviteLanguage(invite, admin.getId());
     try {
       IdentityOtpCredential otpInfo =
           identitySecondFactor.getOtpCredential(
@@ -416,6 +421,7 @@ public class TenantAdminOnboardingService {
     // The invited person chose this credential. Joining an existing tenant must not turn it into
     // a temporary direct-create password or send an existing-account setup link.
     var admin = createAdminService.createNewTenantAdminFromInvite(buildAdminDto(invite, command));
+    speakTheInviteLanguage(invite, admin.getId());
     try {
       IdentityOtpCredential otpInfo =
           identitySecondFactor.getOtpCredential(
@@ -1100,4 +1106,19 @@ public class TenantAdminOnboardingService {
    *     caller must offer it for manual sharing.
    */
   public record DpaForwardResult(String signUrl, String expiresAt, boolean mailSent) {}
+
+  /**
+   * Keycloak writes the one-time-code e-mails in the account's locale, which account creation sets
+   * to German. The invitee was addressed in the invite's language, so the codes follow it (T-W5).
+   * Best effort: a failure leaves the German default and must not undo the accepted invite.
+   */
+  private void speakTheInviteLanguage(AccountInvite invite, String userId) {
+    try {
+      inviteLanguage
+          .of(invite)
+          .ifPresent(language -> identityClient.changeLanguage(userId, language));
+    } catch (RuntimeException e) {
+      log.warn("Could not set the invite language on the new tenant admin account", e);
+    }
+  }
 }

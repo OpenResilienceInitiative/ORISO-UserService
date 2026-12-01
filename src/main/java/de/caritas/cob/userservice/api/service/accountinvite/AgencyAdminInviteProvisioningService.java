@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.port.out.AccountInviteRepository;
 import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
+import de.caritas.cob.userservice.api.port.out.IdentityClient;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantData;
 import java.time.LocalDateTime;
@@ -37,6 +38,8 @@ public class AgencyAdminInviteProvisioningService {
   private final @NonNull AdminRepository adminRepository;
   private final @NonNull IdentityAccountRemover identityAccountRemover;
   private final @NonNull AcceptTimeAgencyCheck acceptTimeAgencyCheck;
+  private final @NonNull IdentityClient identityClient;
+  private final @NonNull InviteLanguage inviteLanguage;
 
   @Transactional(noRollbackFor = RuntimeException.class)
   public AccountInvite acceptAsAgencyAdmin(String rawToken, String username, String password) {
@@ -86,6 +89,7 @@ public class AgencyAdminInviteProvisioningService {
       var admin =
           createAdminService.createNewAgencyAdminInTenant(toAdmin(invite, username, password));
       adminId = admin.getId();
+      speakTheInviteLanguage(invite, adminId);
       adminAgencyRepository.save(
           AdminAgency.builder()
               .admin(admin)
@@ -163,5 +167,20 @@ public class AgencyAdminInviteProvisioningService {
 
   private static boolean isBlank(String value) {
     return value == null || value.trim().isEmpty();
+  }
+
+  /**
+   * Keycloak writes the one-time-code e-mails in the account's locale, which account creation sets
+   * to German. The invitee was addressed in the invite's language, so the codes follow it (T-W5).
+   * Best effort: a failure leaves the German default and must not fail the accept.
+   */
+  private void speakTheInviteLanguage(AccountInvite invite, String userId) {
+    try {
+      inviteLanguage
+          .of(invite)
+          .ifPresent(language -> identityClient.changeLanguage(userId, language));
+    } catch (RuntimeException e) {
+      log.warn("Could not set the invite language on the new agency admin account", e);
+    }
   }
 }

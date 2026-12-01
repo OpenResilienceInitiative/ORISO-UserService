@@ -98,6 +98,8 @@ class TenantAdminOnboardingServiceTest {
 
   @Mock private org.springframework.context.ApplicationEventPublisher eventPublisher;
 
+  @Mock private de.caritas.cob.userservice.api.service.accountinvite.InviteLanguage inviteLanguage;
+
   private TenantAdminOnboardingService service;
 
   @BeforeEach
@@ -118,7 +120,8 @@ class TenantAdminOnboardingServiceTest {
             dpaForwardEmailService,
             new UsernameTranscoder(),
             eventPublisher,
-            transactionManager);
+            transactionManager,
+            inviteLanguage);
     // the real service resolves a path-only link against the configured App origin; the default
     // here passes an already-absolute link straight through, as production does
     lenient()
@@ -409,8 +412,12 @@ class TenantAdminOnboardingServiceTest {
         .thenReturn(admin);
     lenient().when(createAdminService.createNewTenantAdminFromInvite(any())).thenReturn(admin);
     when(identitySecondFactor.getOtpCredential(anyString())).thenReturn(appSetup);
+    // T-W5: the invitation went out in English, so the one-time-code e-mails must too.
+    when(inviteLanguage.of(invite)).thenReturn(java.util.Optional.of("en"));
 
     var result = service.registerTenantAdmin(RAW_TOKEN, validCommand());
+
+    verify(identityClient).changeLanguage("kc-user-1", "en");
 
     assertEquals(RESERVED_TENANT_ID, result.tenantId());
     assertNull(result.totpSecret());
