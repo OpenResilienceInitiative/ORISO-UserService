@@ -5369,6 +5369,51 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void listEligibleRecipients_carriesUsernameAndAgencySoSameNamedColleaguesDiffer() {
+    givenOwnerAsksForRecipients();
+    Consultant hugo = departmentColleague("hugo-1", "Hugo Simpson", 5L);
+    hugo.setUsername("hugo.simpson");
+    Consultant otherHugo = departmentColleague("hugo-2", "Hugo Simpson", 5L);
+    otherHugo.setUsername("hugo.simpson.trail");
+    givenAgencyRoster(requester, hugo, otherHugo);
+    when(agencyService.getAgencies(List.of(10L)))
+        .thenReturn(List.of(new AgencyDTO().id(10L).name("Beratungsstelle Nord")));
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(2, recipients.size());
+    assertEquals("hugo.simpson", recipients.get(0).getUsername());
+    assertEquals("hugo.simpson.trail", recipients.get(1).getUsername());
+    assertEquals("Beratungsstelle Nord", recipients.get(0).getAgencyName());
+    assertEquals("Beratungsstelle Nord", recipients.get(1).getAgencyName());
+    verify(agencyService, times(1)).getAgencies(List.of(10L));
+  }
+
+  @Test
+  void listEligibleRecipients_stillListsColleaguesWhenTheAgencyLookupFails() {
+    givenOwnerAsksForRecipients();
+    Consultant colleague = departmentColleague("same-topic", "Jonas Lehmann", 5L);
+    colleague.setUsername("jonas.lehmann");
+    givenAgencyRoster(requester, colleague);
+    when(agencyService.getAgencies(List.of(10L))).thenThrow(new IllegalStateException("down"));
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(1, recipients.size());
+    assertEquals("jonas.lehmann", recipients.get(0).getUsername());
+    assertNull(recipients.get(0).getAgencyName());
+  }
+
+  @Test
+  void listEligibleRecipients_skipsTheAgencyLookupWhenNobodyIsEligible() {
+    givenOwnerAsksForRecipients();
+    givenAgencyRoster(requester);
+
+    assertTrue(caseHandoverService.listEligibleRecipients(123L).isEmpty());
+    verify(agencyService, never()).getAgencies(any());
+  }
+
+  @Test
   void listEligibleRecipients_matchesASecondarySessionTopicNotOnlyTheMainOne() {
     givenOwnerAsksForRecipients();
     SessionTopic secondary = new SessionTopic();

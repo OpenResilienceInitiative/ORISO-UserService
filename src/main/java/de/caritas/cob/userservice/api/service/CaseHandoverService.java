@@ -1308,17 +1308,32 @@ public class CaseHandoverService {
         .filter(candidate -> candidate.getId() != null)
         .forEach(candidate -> byId.putIfAbsent(candidate.getId(), candidate));
 
-    return byId.values().stream()
-        .filter(candidate -> !Objects.equals(initiator.getId(), candidate.getId()))
-        .filter(candidate -> Objects.equals(session.getTenantId(), candidate.getTenantId()))
-        .filter(candidate -> !candidate.isAbsent())
-        .filter(candidate -> isInRequesterDepartment(session, candidate))
-        .filter(candidate -> !previousOwnerIds.contains(candidate.getId()))
+    List<Consultant> eligible =
+        byId.values().stream()
+            .filter(candidate -> !Objects.equals(initiator.getId(), candidate.getId()))
+            .filter(candidate -> Objects.equals(session.getTenantId(), candidate.getTenantId()))
+            .filter(candidate -> !candidate.isAbsent())
+            .filter(candidate -> isInRequesterDepartment(session, candidate))
+            .filter(candidate -> !previousOwnerIds.contains(candidate.getId()))
+            .toList();
+    if (eligible.isEmpty()) {
+      return List.of();
+    }
+
+    // Every recipient sits in the session's agency, so one lookup names it for all rows; a
+    // failing lookup leaves the name out instead of failing the picker.
+    String agencyName = candidateAgencyNames(List.of(session)).get(session.getAgencyId());
+    return eligible.stream()
         .map(
             candidate ->
                 CaseHandoverRecipient.builder()
                     .consultantId(candidate.getId())
                     .displayName(colleagueName(candidate))
+                    .username(
+                        isBlank(candidate.getUsername())
+                            ? null
+                            : decodeUsername(candidate.getUsername()))
+                    .agencyName(agencyName)
                     .build())
         .collect(Collectors.toList());
   }
@@ -4154,6 +4169,17 @@ public class CaseHandoverService {
   public static class CaseHandoverRecipient {
     private String consultantId;
     private String displayName;
+
+    /**
+     * The colleague's login name, decoded. Tells two colleagues with the same display name apart in
+     * the handover picker (ORISO-Frontend#2681).
+     */
+    private String username;
+
+    /**
+     * The session's agency, which every eligible recipient belongs to; null if the lookup failed.
+     */
+    private String agencyName;
   }
 
   @Data
