@@ -84,6 +84,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Import({
   AccountInviteService.class,
   AgencyAdminInviteProvisioningService.class,
+  InviteLanguage.class,
   InviteTargetResolver.class,
   ReservationLedger.class,
   UnitQueue.class,
@@ -196,6 +197,7 @@ abstract class RevokeAcceptRaceContract {
   @MockitoBean private ApplicationSettingsService applicationSettingsService;
   @MockitoBean private UsernameTranscoder usernameTranscoder;
   @MockitoBean private AgencyCreationClient agencyCreationClient;
+  @MockitoBean private de.caritas.cob.userservice.api.port.out.IdentityClient identityClient;
 
   @Autowired private InviteRoleChange roleChange;
   @Autowired private AccountInviteTopicPermissionService topicPermissions;
