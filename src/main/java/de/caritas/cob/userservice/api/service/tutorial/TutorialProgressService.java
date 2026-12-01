@@ -47,7 +47,7 @@ public class TutorialProgressService {
           + "consultant-practice-accept,consultant-practice-supervision,"
           + "consultant-case-handover,consultant-calendar,consultant-group-circle,"
           + "consultant-profile,consultant-live-chat,consultant-timeline,"
-          + "consultant-video-call,asker-first-steps,asker-settings}")
+          + "consultant-video-call,consultant-team-discussion,asker-first-steps,asker-settings}")
   private String[] frontendTours = {
     "consultant-walkthrough",
     "consultant-mail-counselling",
@@ -60,6 +60,8 @@ public class TutorialProgressService {
     "consultant-live-chat",
     "consultant-timeline",
     "consultant-video-call",
+    // Teamberatung practice (ORISO-Frontend, feat/practice-team-discussion)
+    "consultant-team-discussion",
     "asker-first-steps",
     "asker-settings"
   };

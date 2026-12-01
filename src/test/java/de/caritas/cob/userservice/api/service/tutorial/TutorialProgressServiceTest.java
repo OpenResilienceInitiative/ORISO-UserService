@@ -132,6 +132,17 @@ class TutorialProgressServiceTest {
         .isInstanceOf(BadRequestException.class);
   }
 
+  @Test
+  void upsertOwnProgress_acceptsTheTeamDiscussionPracticeOnTheFrontendSurface() {
+    when(tutorialProgressStore.upsert(any(), anyInt())).thenAnswer(inv -> inv.getArgument(0));
+    var req = request("completed");
+    req.setSurface("frontend");
+    req.setTourId("consultant-team-discussion");
+
+    assertThat(service.upsertOwnProgress("user-1", 1L, req).getTourId())
+        .isEqualTo("consultant-team-discussion");
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {
