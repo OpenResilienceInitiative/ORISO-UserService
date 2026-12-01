@@ -28,8 +28,10 @@ import org.springframework.transaction.support.TransactionOperations;
  * the sweep cancels each new week as it begins. Only the counsellor's own conversations are
  * touched, and none a colleague covers with co-access; a scheduled appointment is cancelled, a
  * waiting request declined, and the advice seeker is told in the app and, after the commit, by
- * e-mail. Each appointment is cancelled in its own transaction, so one that fails does not hold
- * back the others, and running it again changes nothing.
+ * e-mail. A group date in the absence is cancelled when no other moderator can run it ({@link
+ * AbsenceGroupDateCancellation}). Each appointment and each group date is cancelled in its own
+ * transaction, so one that fails does not hold back the others, and running it again changes
+ * nothing.
  */
 @Service
 @RequiredArgsConstructor
@@ -42,6 +44,7 @@ public class AbsenceAppointmentCancellation {
   private final @NonNull CaseHandoverService caseHandovers;
   private final @NonNull TransactionOperations transactions;
   private final @NonNull ApplicationEventPublisher events;
+  private final @NonNull AbsenceGroupDateCancellation groupDates;
 
   /** When the absence is saved. */
   public int onAbsenceSaved(Consultant consultant) {
@@ -91,16 +94,20 @@ public class AbsenceAppointmentCancellation {
   }
 
   private int run(Consultant consultant) {
-    return window(consultant, Instant.now(clock))
-        .map(window -> cancel(consultant, window))
-        .orElse(0);
+    Instant now = Instant.now(clock);
+    return window(consultant, now).map(window -> cancel(consultant, window, now)).orElse(0);
   }
 
-  private int cancel(Consultant consultant, Window window) {
+  private int cancel(Consultant consultant, Window window, Instant now) {
     int cancelled = 0;
     for (UUID id :
         appointments.findOwnActiveStartingBetween(consultant.getId(), window.from(), window.to())) {
       if (inOwnTransaction(() -> cancelOne(id, consultant, window))) {
+        cancelled++;
+      }
+    }
+    for (var date : groupDates.datesOf(consultant, window)) {
+      if (inOwnTransaction(() -> groupDates.cancelIfNobodyElse(date, consultant, now))) {
         cancelled++;
       }
     }
@@ -111,7 +118,7 @@ public class AbsenceAppointmentCancellation {
             notifications.createAbsenceCancellationRecord(consultant, count);
             return true;
           });
-      log.info("An absence cancelled {} appointment(s)", cancelled);
+      log.info("An absence cancelled {} appointment(s) and group date(s)", cancelled);
     }
     return cancelled;
   }
