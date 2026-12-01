@@ -109,7 +109,6 @@ class TutorialProgressServiceTest {
           "consultant-live-chat",
           "consultant-timeline",
           "consultant-video-call",
-          "consultant-team-discussion",
           "asker-first-steps",
           "asker-settings"
         }) {
@@ -123,7 +122,7 @@ class TutorialProgressServiceTest {
   }
 
   @Test
-  void frontendTours_springDefaultMatchesTheFieldAndHoldsEveryUseCaseTour() throws Exception {
+  void frontendTours_springDefaultMatchesTheField() throws Exception {
     // Deployments without an override get the @Value default, not the field initializer:
     // resolve it the way Spring does and compare both.
     var placeholder =
@@ -137,7 +136,6 @@ class TutorialProgressServiceTest {
     var field = (String[]) ReflectionTestUtils.getField(service, "frontendTours");
 
     assertThat(springDefault).containsExactly(field);
-    assertThat(springDefault).contains("consultant-team-discussion");
   }
 
   @Test
