@@ -21,6 +21,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.convert.support.DefaultConversionService;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class TutorialProgressServiceTest {
@@ -115,6 +119,24 @@ class TutorialProgressServiceTest {
 
       assertThat(item.getTourId()).isEqualTo(tourId);
     }
+  }
+
+  @Test
+  void frontendTours_springDefaultMatchesTheField() throws Exception {
+    // Deployments without an override get the @Value default, not the field initializer:
+    // resolve it the way Spring does and compare both. An empty MockEnvironment, so a JVM
+    // property or environment variable on the runner cannot stand in for the default.
+    var placeholder =
+        TutorialProgressService.class
+            .getDeclaredField("frontendTours")
+            .getAnnotation(Value.class)
+            .value();
+    var resolved = new MockEnvironment().resolvePlaceholders(placeholder);
+    var springDefault =
+        DefaultConversionService.getSharedInstance().convert(resolved, String[].class);
+    var field = (String[]) ReflectionTestUtils.getField(service, "frontendTours");
+
+    assertThat(springDefault).containsExactly(field);
   }
 
   @Test
