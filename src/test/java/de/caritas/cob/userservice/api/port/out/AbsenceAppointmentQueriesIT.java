@@ -55,9 +55,30 @@ class AbsenceAppointmentQueriesIT {
     appointment(colleagues, Status.SCHEDULED, FROM.plusSeconds(3600));
     entityManager.flush();
 
-    assertThat(appointments.lockOwnActiveStartingBetween(absent.getId(), FROM, TO))
-        .extracting(SessionAppointment::getId)
+    assertThat(appointments.findOwnActiveStartingBetween(absent.getId(), FROM, TO))
         .containsExactlyInAnyOrder(scheduled.getId(), requested.getId());
+  }
+
+  @Test
+  void theLock_Should_CheckTheAppointmentAgain() {
+    var absent = consultants.findAll().iterator().next();
+    var user = users.findAll().iterator().next();
+    var own = sessionOf(absent, user);
+    var on = appointment(own, Status.SCHEDULED, FROM.plusSeconds(3600));
+    var off = appointment(own, Status.CANCELLED, FROM.plusSeconds(3600));
+    entityManager.flush();
+
+    assertThat(appointments.lockOwnActiveStartingBetween(on.getId(), absent.getId(), FROM, TO))
+        .map(SessionAppointment::getId)
+        .contains(on.getId());
+    assertThat(appointments.lockOwnActiveStartingBetween(off.getId(), absent.getId(), FROM, TO))
+        .isEmpty();
+    assertThat(appointments.lockOwnActiveStartingBetween(on.getId(), "someone-else", FROM, TO))
+        .isEmpty();
+    assertThat(
+            appointments.lockOwnActiveStartingBetween(
+                on.getId(), absent.getId(), TO, TO.plusSeconds(60)))
+        .isEmpty();
   }
 
   @Test

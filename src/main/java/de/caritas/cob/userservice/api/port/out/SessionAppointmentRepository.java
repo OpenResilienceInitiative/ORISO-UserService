@@ -183,15 +183,31 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
 
   /**
    * FE#2500: the counsellor's own appointments that start in the window and are still on, scheduled
-   * or a request waiting. Locked, so a reschedule or a booking running at the same time cannot undo
-   * what an absence cancels. Co-access conversations belong to another counsellor.
+   * or a request waiting. Each is then cancelled in its own transaction, see {@link
+   * #lockOwnActiveStartingBetween}.
+   */
+  @Query(
+      "SELECT a.id FROM SessionAppointment a WHERE a.session.consultant.id = :consultantId "
+          + "AND a.status IN ('SCHEDULED', 'REQUESTED') "
+          + "AND a.startTime >= :from AND a.startTime < :to")
+  List<UUID> findOwnActiveStartingBetween(
+      @Param("consultantId") String consultantId,
+      @Param("from") Instant from,
+      @Param("to") Instant to);
+
+  /**
+   * FE#2500: one of those appointments, locked and checked again, so a reschedule or a booking
+   * running at the same time cannot undo what an absence cancels. Empty once it is no longer on, no
+   * longer the counsellor's or no longer in the window.
    */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query(
-      "SELECT a FROM SessionAppointment a WHERE a.session.consultant.id = :consultantId "
+      "SELECT a FROM SessionAppointment a WHERE a.id = :id "
+          + "AND a.session.consultant.id = :consultantId "
           + "AND a.status IN ('SCHEDULED', 'REQUESTED') "
           + "AND a.startTime >= :from AND a.startTime < :to")
-  List<SessionAppointment> lockOwnActiveStartingBetween(
+  Optional<SessionAppointment> lockOwnActiveStartingBetween(
+      @Param("id") UUID id,
       @Param("consultantId") String consultantId,
       @Param("from") Instant from,
       @Param("to") Instant to);

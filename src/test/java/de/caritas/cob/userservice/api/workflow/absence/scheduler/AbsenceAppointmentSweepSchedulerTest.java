@@ -1,7 +1,10 @@
 package de.caritas.cob.userservice.api.workflow.absence.scheduler;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -9,6 +12,7 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.sessionappointment.AbsenceAppointmentCancellation;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.util.List;
@@ -43,6 +47,25 @@ class AbsenceAppointmentSweepSchedulerTest {
 
     verify(tenantContextProvider).setTechnicalContextIfMultiTenancyIsEnabled();
     verify(cancellation).sweep(second);
+  }
+
+  @Test
+  void theTechnicalTenantContext_Should_BeClearedAfterTheSweep() {
+    when(taskClaimService.tryClaim(eq(AbsenceAppointmentSweepScheduler.TASK_NAME), any()))
+        .thenReturn(true);
+    doAnswer(
+            call -> {
+              TenantContext.setCurrentTenant(0L);
+              return null;
+            })
+        .when(tenantContextProvider)
+        .setTechnicalContextIfMultiTenancyIsEnabled();
+    when(consultants.findByAbsentIsTrueAndDeleteDateIsNull())
+        .thenThrow(new IllegalStateException("db down"));
+
+    assertThatThrownBy(scheduler::sweep).isInstanceOf(IllegalStateException.class);
+
+    assertThat(TenantContext.getCurrentTenant()).isNull();
   }
 
   @Test

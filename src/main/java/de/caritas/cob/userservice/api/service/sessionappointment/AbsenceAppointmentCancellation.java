@@ -1,30 +1,33 @@
 package de.caritas.cob.userservice.api.service.sessionappointment;
 
 import de.caritas.cob.userservice.api.model.Consultant;
-import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.temporal.TemporalAdjusters;
-import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Supplier;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 /**
  * ORISO-Frontend#2500: a counsellor's absence cancels their one-to-one appointments in it. An
- * absence with dates cancels its whole range when it is saved. An absence without dates runs one
- * week at a time, Monday to Monday in {@link Consultant#ABSENCE_ZONE}: saving it cancels up to the
- * next Monday, and the sweep cancels each new week as it begins. Only the counsellor's own
- * conversations are touched; a scheduled appointment is cancelled, a waiting request declined, and
- * the advice seeker is told in the app. Running it again changes nothing.
+ * absence with dates cancels its whole remaining range. An absence without dates runs one week at a
+ * time, Monday to Monday in {@link Consultant#ABSENCE_ZONE}: it cancels up to the next Monday, and
+ * the sweep cancels each new week as it begins. Only the counsellor's own conversations are
+ * touched, and none a colleague covers with co-access; a scheduled appointment is cancelled, a
+ * waiting request declined, and the advice seeker is told in the app. Each appointment is cancelled
+ * in its own transaction, so one that fails does not hold back the others, and running it again
+ * changes nothing.
  */
 @Service
 @RequiredArgsConstructor
@@ -34,32 +37,27 @@ public class AbsenceAppointmentCancellation {
   private final @NonNull SessionAppointmentRepository appointments;
   private final @NonNull EventNotificationService notifications;
   private final @NonNull Clock clock;
+  private final @NonNull CaseHandoverService caseHandovers;
+  private final @NonNull TransactionOperations transactions;
 
-  /** When the absence is saved: the whole range with dates, or up to the next Monday without. */
-  @Transactional
+  /** When the absence is saved. */
   public int onAbsenceSaved(Consultant consultant) {
-    return window(consultant, Instant.now(clock), true)
-        .map(window -> cancel(consultant, window))
-        .orElse(0);
+    return run(consultant);
   }
 
-  /** The sweep: the part of the absence that falls before the next Monday. */
-  @Transactional
+  /** The hourly sweep: catches what was booked or left over since. */
   public int sweep(Consultant consultant) {
-    return window(consultant, Instant.now(clock), false)
-        .map(window -> cancel(consultant, window))
-        .orElse(0);
+    return run(consultant);
   }
 
   record Window(Instant from, Instant to) {}
 
   /**
    * The span of the absence whose appointments are cancelled now. It never starts before {@code
-   * now}: what is over stays as it was. Without dates it ends at the next Monday 00:00 after its
-   * start; with dates at 00:00 after its last day, or, for the sweep, at the next Monday if that
-   * comes first.
+   * now}: what is over stays as it was. With dates it ends at 00:00 after its last day; without
+   * dates at the next Monday 00:00 after its start.
    */
-  static Optional<Window> window(Consultant consultant, Instant now, boolean wholeDatedRange) {
+  static Optional<Window> window(Consultant consultant, Instant now) {
     if (!consultant.isAbsenceSwitchedOn()) {
       return Optional.empty();
     }
@@ -68,17 +66,10 @@ public class AbsenceAppointmentCancellation {
         consultant.getAbsenceStart() == null
             ? now
             : latest(now, consultant.getAbsenceStart().atStartOfDay(zone).toInstant());
-    Instant end =
+    Instant to =
         consultant.getAbsenceEnd() == null
-            ? null
+            ? nextMonday(from, zone)
             : consultant.getAbsenceEnd().plusDays(1).atStartOfDay(zone).toInstant();
-    Instant to;
-    if (end != null && wholeDatedRange) {
-      to = end;
-    } else {
-      Instant monday = nextMonday(from, zone);
-      to = end == null || monday.isBefore(end) ? monday : end;
-    }
     return from.isBefore(to) ? Optional.of(new Window(from, to)) : Optional.empty();
   }
 
@@ -96,18 +87,57 @@ public class AbsenceAppointmentCancellation {
     return first.isAfter(second) ? first : second;
   }
 
+  private int run(Consultant consultant) {
+    return window(consultant, Instant.now(clock))
+        .map(window -> cancel(consultant, window))
+        .orElse(0);
+  }
+
   private int cancel(Consultant consultant, Window window) {
-    List<SessionAppointment> found =
-        appointments.lockOwnActiveStartingBetween(consultant.getId(), window.from(), window.to());
-    for (SessionAppointment appointment : found) {
-      appointment.setStatus(
-          appointment.getStatus() == Status.REQUESTED ? Status.DECLINED : Status.CANCELLED);
-      notifications.createAppointmentCancelledForAbsenceNotification(appointment);
+    int cancelled = 0;
+    for (UUID id :
+        appointments.findOwnActiveStartingBetween(consultant.getId(), window.from(), window.to())) {
+      if (inOwnTransaction(() -> cancelOne(id, consultant, window))) {
+        cancelled++;
+      }
     }
-    if (!found.isEmpty()) {
-      notifications.createAbsenceCancellationRecord(consultant, found.size());
-      log.info("An absence cancelled {} appointment(s)", found.size());
+    if (cancelled > 0) {
+      int count = cancelled;
+      inOwnTransaction(
+          () -> {
+            notifications.createAbsenceCancellationRecord(consultant, count);
+            return true;
+          });
+      log.info("An absence cancelled {} appointment(s)", cancelled);
     }
-    return found.size();
+    return cancelled;
+  }
+
+  /** Locks the appointment and checks it again; a colleague with co-access keeps it on. */
+  private boolean cancelOne(UUID id, Consultant consultant, Window window) {
+    var appointment =
+        appointments
+            .lockOwnActiveStartingBetween(id, consultant.getId(), window.from(), window.to())
+            .orElse(null);
+    if (appointment == null
+        || caseHandovers.hasAnyActiveCoAccess(appointment.getSession().getId())) {
+      return false;
+    }
+    appointment.setStatus(
+        appointment.getStatus() == Status.REQUESTED ? Status.DECLINED : Status.CANCELLED);
+    notifications.createAppointmentCancelledForAbsenceNotification(appointment);
+    return true;
+  }
+
+  /** One step per transaction: a failure is logged, the others still commit, the sweep retries. */
+  private boolean inOwnTransaction(Supplier<Boolean> step) {
+    try {
+      return Boolean.TRUE.equals(transactions.execute(status -> step.get()));
+    } catch (RuntimeException failure) {
+      log.warn(
+          "An absence cancellation step failed; the next sweep retries ({})",
+          failure.getClass().getSimpleName());
+      return false;
+    }
   }
 }

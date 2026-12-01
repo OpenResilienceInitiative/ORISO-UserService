@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.absence.scheduler;
 
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.sessionappointment.AbsenceAppointmentCancellation;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
@@ -37,18 +38,22 @@ public class AbsenceAppointmentSweepScheduler {
       return;
     }
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
-    int cancelled = 0;
-    for (var consultant : consultants.findByAbsentIsTrueAndDeleteDateIsNull()) {
-      try {
-        cancelled += cancellation.sweep(consultant);
-      } catch (RuntimeException failure) {
-        log.warn(
-            "The absence sweep failed for one counsellor; the next run retries ({})",
-            failure.getClass().getSimpleName());
+    try {
+      int cancelled = 0;
+      for (var consultant : consultants.findByAbsentIsTrueAndDeleteDateIsNull()) {
+        try {
+          cancelled += cancellation.sweep(consultant);
+        } catch (RuntimeException failure) {
+          log.warn(
+              "The absence sweep failed for one counsellor; the next run retries ({})",
+              failure.getClass().getSimpleName());
+        }
       }
-    }
-    if (cancelled > 0) {
-      log.info("The absence sweep cancelled {} appointment(s)", cancelled);
+      if (cancelled > 0) {
+        log.info("The absence sweep cancelled {} appointment(s)", cancelled);
+      }
+    } finally {
+      TenantContext.clear();
     }
   }
 }
