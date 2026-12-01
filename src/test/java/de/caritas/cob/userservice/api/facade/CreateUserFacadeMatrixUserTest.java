@@ -18,7 +18,6 @@ import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateUserResponseDTO;
-import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.NewRegistrationResponseDto;
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.helper.AgencyVerifier;
@@ -34,11 +33,9 @@ import de.caritas.cob.userservice.api.service.ChatRecoveryEnrollmentPolicyServic
 import de.caritas.cob.userservice.api.service.ChatRecoveryEnrollmentPolicyService.RecoveryPolicySnapshot;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.consultingtype.ApplicationSettingsService;
-import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.email.WelcomeEmailService;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningCompensator;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
@@ -48,7 +45,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
@@ -101,8 +97,6 @@ class CreateUserFacadeMatrixUserTest {
             consultingTypeManager,
             agencyVerifier,
             createNewSessionFacade,
-            statisticsService,
-            topicService,
             welcomeEmailService,
             matrixSynapseService,
             sessionService,
@@ -154,8 +148,6 @@ class CreateUserFacadeMatrixUserTest {
   @Mock private AgencyVerifier agencyVerifier;
   @Mock private CreateNewSessionFacade createNewSessionFacade;
   @Mock private CreateSessionFacade createSessionFacade;
-  @Mock private StatisticsService statisticsService;
-  @Mock private TopicService topicService;
   @Mock private MatrixSynapseService matrixSynapseService;
   @Mock private TenantService tenantService;
   @Mock private AgencyService agencyService;
@@ -201,8 +193,6 @@ class CreateUserFacadeMatrixUserTest {
     when(createNewSessionFacade.initializeNewSession(
             any(), any(), any(ExtendedConsultingTypeResponseDTO.class)))
         .thenReturn(new NewRegistrationResponseDto().sessionId(1L).status(HttpStatus.CREATED));
-    when(agencyService.getAgencyWithoutCaching(Mockito.anyLong())).thenReturn(new AgencyDTO());
-
     createUserFacade.createUserAccountWithInitializedConsultingType(USER_DTO_KREUZBUND);
 
     ArgumentCaptor<String> matrixPasswordCaptor = ArgumentCaptor.forClass(String.class);
