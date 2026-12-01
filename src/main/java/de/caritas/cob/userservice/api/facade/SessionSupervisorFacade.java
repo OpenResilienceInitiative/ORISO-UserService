@@ -29,7 +29,10 @@ import de.caritas.cob.userservice.api.supervision.SupervisionConsent;
 import de.caritas.cob.userservice.api.supervision.SupervisionNotes;
 import de.caritas.cob.userservice.api.supervision.SupervisionReason;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import lombok.NonNull;
@@ -644,7 +647,102 @@ public class SessionSupervisorFacade {
     if (isAnonymousForSupervision(session)) {
       return List.of();
     }
+    // Reconcile on open: the owner asks for the supervisors whenever the case opens, so a case
+    // handed over before the owner was synced into its side room repairs itself here.
+    if (session.isAdvisedBy(requestingConsultant)) {
+      ensureOwnerInSupervisionSideRooms(sessionId);
+    }
     return getSupervisors(sessionId);
+  }
+
+  /**
+   * Makes the session's current counsellor a member of every active supervision side room of the
+   * session (ADR-008). A supervision survives a change of owner, but the side room was only ever
+   * joined by whoever owned the case when it was created, so a new owner could neither read the
+   * feedback nor call the supervisor (supervision call buttons stayed disabled, Dev 1 Dec 2026).
+   *
+   * <p>Idempotent: a room the owner is already in is skipped after one membership read. The join
+   * runs through the Matrix admin ({@link MatrixSynapseService#forceJoinUserToRoom}), which gets
+   * itself into the room through a current member, so it does not depend on the new owner's own
+   * permissions. <strong>Never throws</strong>: it runs on owner changes and on a read path, and a
+   * Matrix problem must not fail either; it is logged and retried on the next open.
+   */
+  public void ensureOwnerInSupervisionSideRooms(Long sessionId) {
+    try {
+      Session session = sessionRepository.findById(sessionId).orElse(null);
+      if (session == null || session.getConsultant() == null) {
+        return;
+      }
+      String ownerMatrixUserId = session.getConsultant().getMatrixUserId();
+      if (ownerMatrixUserId == null || ownerMatrixUserId.isBlank()) {
+        return;
+      }
+      String clientRoomId = session.getMatrixRoomId();
+      Map<String, List<String>> knownMembersByRoom = new LinkedHashMap<>();
+      for (SessionSupervisor row :
+          sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(sessionId)) {
+        String roomId = row.getMatrixRoomId();
+        if (roomId == null || roomId.isBlank() || roomId.equals(clientRoomId)) {
+          continue;
+        }
+        List<String> known = knownMembersByRoom.computeIfAbsent(roomId, id -> new ArrayList<>());
+        addMatrixId(known, row.getSupervisorConsultant(), ownerMatrixUserId);
+        addMatrixId(known, row.getAddedByConsultant(), ownerMatrixUserId);
+      }
+      knownMembersByRoom.forEach(
+          (roomId, known) -> joinOwnerIfMissing(sessionId, roomId, ownerMatrixUserId, known));
+    } catch (RuntimeException e) {
+      log.warn(
+          "Could not sync the owner of session {} into its supervision side rooms: {}",
+          sessionId,
+          e.getMessage());
+    }
+  }
+
+  private void joinOwnerIfMissing(
+      Long sessionId, String roomId, String ownerMatrixUserId, List<String> knownMembers) {
+    try {
+      Optional<List<String>> members = matrixSynapseService.getRoomMembers(roomId);
+      if (members.isPresent() && members.get().contains(ownerMatrixUserId)) {
+        return;
+      }
+      List<String> fallback =
+          members
+              .map(list -> list.stream().filter(id -> !ownerMatrixUserId.equals(id)).toList())
+              .orElse(knownMembers);
+      boolean joined =
+          matrixSynapseService.forceJoinUserToRoom(roomId, ownerMatrixUserId, fallback);
+      if (joined) {
+        log.info(
+            "Joined the owner {} of session {} into supervision side room {}",
+            ownerMatrixUserId,
+            sessionId,
+            roomId);
+      } else {
+        log.warn(
+            "Could not join the owner {} of session {} into supervision side room {}",
+            ownerMatrixUserId,
+            sessionId,
+            roomId);
+      }
+    } catch (RuntimeException e) {
+      log.warn(
+          "Could not join the owner {} of session {} into supervision side room {}: {}",
+          ownerMatrixUserId,
+          sessionId,
+          roomId,
+          e.getMessage());
+    }
+  }
+
+  private static void addMatrixId(List<String> ids, Consultant consultant, String except) {
+    if (consultant == null) {
+      return;
+    }
+    String id = consultant.getMatrixUserId();
+    if (id != null && !id.isBlank() && !id.equals(except) && !ids.contains(id)) {
+      ids.add(id);
+    }
   }
 
   /**
@@ -684,6 +782,10 @@ public class SessionSupervisorFacade {
   }
 
   public void attachStandingSupervisorIfAssigned(Long sessionId, Consultant acceptingConsultant) {
+    // Every owner change (accept, reassign, handover) passes here. The new owner joins the case's
+    // existing supervision side rooms first: a supervision outlives a handover, and the standing
+    // attach below invites with the new owner's own token, which only works once they are in.
+    ensureOwnerInSupervisionSideRooms(sessionId);
     String standingSupervisorId = acceptingConsultant.getAssignedSupervisorId();
     if (standingSupervisorId == null || standingSupervisorId.isBlank()) {
       return;
