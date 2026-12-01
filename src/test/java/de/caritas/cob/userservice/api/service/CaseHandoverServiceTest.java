@@ -5390,6 +5390,37 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void listEligibleRecipients_decodesAnEncodedUsernameAndPassesAPlainOneThrough() {
+    givenOwnerAsksForRecipients();
+    Consultant encoded = departmentColleague("encoded", "Hugo Simpson", 5L);
+    encoded.setUsername(new UsernameTranscoder().encodeUsername("hugo.simpson.trail"));
+    Consultant plain = departmentColleague("plain", "Hugo Simpson", 5L);
+    plain.setUsername("hugo.simpson");
+    givenAgencyRoster(requester, encoded, plain);
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals("hugo.simpson.trail", recipients.get(0).getUsername());
+    assertEquals("hugo.simpson", recipients.get(1).getUsername());
+  }
+
+  @Test
+  void listEligibleRecipients_sendsNoUsernameForABlankOne() {
+    // Consultant.username is @NonNull, so blank is the only way a username can be missing.
+    givenOwnerAsksForRecipients();
+    Consultant empty = departmentColleague("empty", "Empty Username", 5L);
+    empty.setUsername("");
+    Consultant whitespace = departmentColleague("whitespace", "Whitespace Username", 5L);
+    whitespace.setUsername("   ");
+    givenAgencyRoster(requester, empty, whitespace);
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(2, recipients.size());
+    recipients.forEach(recipient -> assertNull(recipient.getUsername()));
+  }
+
+  @Test
   void listEligibleRecipients_stillListsColleaguesWhenTheAgencyLookupFails() {
     givenOwnerAsksForRecipients();
     Consultant colleague = departmentColleague("same-topic", "Jonas Lehmann", 5L);
