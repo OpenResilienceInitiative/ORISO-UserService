@@ -108,6 +108,24 @@ class StatisticsRetentionMariaDbIT {
     assertThat(indexes.longValue()).isEqualTo(1);
   }
 
+  /**
+   * UserService#1027: a message count must not point to a counselling session. With the session id
+   * next to the pseudonymised counsellor, a join against {@code session} names both the counsellor
+   * and the client, so the pseudonymisation protected nothing.
+   */
+  @Test
+  void messageCountsShouldNotStoreASessionReference() {
+    Number columns =
+        (Number)
+            entityManager
+                .createNativeQuery(
+                    "SELECT COUNT(*) FROM information_schema.columns "
+                        + "WHERE table_schema = DATABASE() AND table_name = 'consultant_message_stat' "
+                        + "AND column_name = 'source_session_id'")
+                .getSingleResult();
+    assertThat(columns.longValue()).isZero();
+  }
+
   private static ConsultantMessageStat stat(String hmac, LocalDateTime sentDate) {
     return ConsultantMessageStat.builder()
         .consultantHmac(hmac)
