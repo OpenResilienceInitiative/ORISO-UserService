@@ -85,9 +85,22 @@ public class ApiResponseEntityExceptionHandler extends ResponseEntityExceptionHa
   private static final String BAD_REQUEST = "Bad Request: ";
   private static final String USER_SERVICE_API_LOG_PLACEHOLDER = "UserService API: {}: {}";
 
+  /**
+   * A database constraint (duplicate username or email) is a 409. Spring also routes data integrity
+   * failures without one here, e.g. a {@code DuplicateKeyException} from a Hibernate session
+   * conflict: those are server faults and answer 500. The parameter must accept every {@link
+   * DataIntegrityViolationException}; a narrower type made the handler itself fail, and the error
+   * dispatch then reached the client as an unexplained 403.
+   */
   @ExceptionHandler({DataIntegrityViolationException.class})
   public ResponseEntity<Object> handleJPAConstraintViolationException(
-      final org.hibernate.exception.ConstraintViolationException ex, final WebRequest request) {
+      final RuntimeException ex, final WebRequest request) {
+    if (ExceptionUtils.indexOfType(ex, org.hibernate.exception.ConstraintViolationException.class)
+        < 0) {
+      log.error("UserService API: data integrity failure without a constraint violation", ex);
+      return handleExceptionInternal(
+          ex, null, new HttpHeaders(), HttpStatus.INTERNAL_SERVER_ERROR, request);
+    }
     log.error(BAD_REQUEST, ex);
     var reason = conflictReasonOf(ex);
 

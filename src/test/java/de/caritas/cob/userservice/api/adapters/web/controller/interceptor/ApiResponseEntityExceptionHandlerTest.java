@@ -26,8 +26,11 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import org.hibernate.NonUniqueObjectException;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.InvalidDataAccessApiUsageException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
@@ -190,6 +193,32 @@ class ApiResponseEntityExceptionHandlerTest {
 
     assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
     assertNull(response.getBody());
+    assertNull(response.getHeaders().getFirst("X-Reason"));
+  }
+
+  @Test
+  void handleJPAConstraintViolationException_springWrappedConstraint_returnsConflictReason() {
+    var ex =
+        new DataIntegrityViolationException(
+            "could not execute statement",
+            new ConstraintViolationException("duplicate email", null, null));
+    var response = handler.handleJPAConstraintViolationException(ex, request);
+
+    assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
+    assertEquals("EMAIL_NOT_AVAILABLE", response.getHeaders().getFirst("X-Reason"));
+  }
+
+  @Test
+  void handleJPAConstraintViolationException_sessionConflict_returnsServerError() {
+    // A second profile save once failed here with a Hibernate session conflict; the handler threw
+    // and the client saw a 403 instead of a server error.
+    var ex =
+        new DuplicateKeyException(
+            "A different object with the same identifier value was already associated",
+            new NonUniqueObjectException("Language", "de"));
+    var response = handler.handleJPAConstraintViolationException(ex, request);
+
+    assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
     assertNull(response.getHeaders().getFirst("X-Reason"));
   }
 
