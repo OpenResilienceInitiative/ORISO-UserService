@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.admin.service.consultant.update;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.is;
 
 import de.caritas.cob.userservice.api.UserServiceApplication;
@@ -57,6 +58,35 @@ public class ConsultantUpdateServiceIT extends ConsultantUpdateServiceBase {
   @Test
   public void updateConsultant_Should_dropMotifId_When_kindIsNotIcon() {
     super.updateConsultant_Should_dropMotifId_When_kindIsNotIcon();
+  }
+
+  @Test
+  public void updateConsultant_Should_keepLanguages_When_sameLanguagesAreSavedTwice() {
+    // The profile sends the stored languages with every public-link-name save. The slug check
+    // queries the consultant table, which flushes; the second save used to fail there because the
+    // managed Language row had been swapped for a new object with the same id.
+    var update = new UpdateAdminConsultantDTO();
+    update.setAbsent(false);
+    update.setFirstname("first");
+    update.setLastname("last");
+    update.setEmail("languages-twice@address.de");
+    update.formalLanguage(true);
+    update.setLanguages(List.of("de", "en"));
+    update.setPublicSlug("languages-twice-a");
+
+    consultantUpdateService.updateConsultant(VALID_CONSULTANT_ID, update, false);
+    update.setLanguages(List.of("de"));
+    update.setPublicSlug("languages-twice-b");
+    var afterSecond = consultantUpdateService.updateConsultant(VALID_CONSULTANT_ID, update, false);
+    update.setPublicSlug("languages-twice-c");
+    var afterThird = consultantUpdateService.updateConsultant(VALID_CONSULTANT_ID, update, false);
+
+    assertThat(
+        afterSecond.getLanguages().stream().map(l -> l.getLanguageCode().name()).toList(),
+        contains("de"));
+    assertThat(
+        afterThird.getLanguages().stream().map(l -> l.getLanguageCode().name()).toList(),
+        contains("de"));
   }
 
   @Test

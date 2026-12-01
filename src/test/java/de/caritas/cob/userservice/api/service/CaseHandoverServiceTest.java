@@ -81,6 +81,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -3553,6 +3554,18 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void hasAnyActiveCoAccessSeesALiveGrantOfAnyColleagueButNotAnExpiredOne() {
+    CaseHandoverRequest grant = grantedAdviceRequest();
+    grant.setExpiresAt(LocalDateTime.of(2026, 8, 16, 11, 0));
+    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(grant));
+
+    assertTrue(caseHandoverService.hasAnyActiveCoAccess(123L));
+
+    grant.setExpiresAt(LocalDateTime.of(2026, 8, 16, 9, 0));
+    assertFalse(caseHandoverService.hasAnyActiveCoAccess(123L));
+  }
+
+  @Test
   void expireCoAccessDoesNotRemoveMembershipRequiredByANewerActiveGrant() {
     CaseHandoverRequest expired = grantedAdviceRequest();
     expired.setExpiresAt(LocalDateTime.of(2026, 8, 16, 10, 0));
@@ -5328,6 +5341,14 @@ class CaseHandoverServiceTest {
         .thenReturn(rows);
   }
 
+  private static Map<String, String> usernamesByConsultantId(
+      List<CaseHandoverRecipient> recipients) {
+    return recipients.stream()
+        .collect(
+            Collectors.toMap(
+                CaseHandoverRecipient::getConsultantId, CaseHandoverRecipient::getUsername));
+  }
+
   private void givenOwnerAsksForRecipients() {
     ReflectionTestUtils.setField(caseHandoverService, "topicsEnabled", true);
     session.setConsultant(requester);
@@ -5366,6 +5387,83 @@ class CaseHandoverServiceTest {
 
     assertEquals("Patty Bouvier", recipients.get(0).getDisplayName());
     assertEquals("colleague.without.name", recipients.get(1).getDisplayName());
+  }
+
+  @Test
+  void listEligibleRecipients_carriesUsernameAndAgencySoSameNamedColleaguesDiffer() {
+    givenOwnerAsksForRecipients();
+    Consultant hugo = departmentColleague("hugo-1", "Hugo Simpson", 5L);
+    hugo.setUsername("hugo.simpson");
+    Consultant otherHugo = departmentColleague("hugo-2", "Hugo Simpson", 5L);
+    otherHugo.setUsername("hugo.simpson.trail");
+    givenAgencyRoster(requester, hugo, otherHugo);
+    when(agencyService.getAgencies(List.of(10L)))
+        .thenReturn(List.of(new AgencyDTO().id(10L).name("Beratungsstelle Nord")));
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(
+        Map.of("hugo-1", "hugo.simpson", "hugo-2", "hugo.simpson.trail"),
+        usernamesByConsultantId(recipients));
+    assertEquals("Beratungsstelle Nord", recipients.get(0).getAgencyName());
+    assertEquals("Beratungsstelle Nord", recipients.get(1).getAgencyName());
+    verify(agencyService, times(1)).getAgencies(List.of(10L));
+  }
+
+  @Test
+  void listEligibleRecipients_decodesAnEncodedUsernameAndPassesAPlainOneThrough() {
+    givenOwnerAsksForRecipients();
+    Consultant encoded = departmentColleague("encoded", "Hugo Simpson", 5L);
+    encoded.setUsername(new UsernameTranscoder().encodeUsername("hugo.simpson.trail"));
+    Consultant plain = departmentColleague("plain", "Hugo Simpson", 5L);
+    plain.setUsername("hugo.simpson");
+    givenAgencyRoster(requester, encoded, plain);
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(
+        Map.of("encoded", "hugo.simpson.trail", "plain", "hugo.simpson"),
+        usernamesByConsultantId(recipients));
+  }
+
+  @Test
+  void listEligibleRecipients_sendsNoUsernameForABlankOne() {
+    // Consultant.username is @NonNull, so blank is the only way a username can be missing.
+    givenOwnerAsksForRecipients();
+    Consultant empty = departmentColleague("empty", "Empty Username", 5L);
+    empty.setUsername("");
+    Consultant whitespace = departmentColleague("whitespace", "Whitespace Username", 5L);
+    whitespace.setUsername("   ");
+    givenAgencyRoster(requester, empty, whitespace);
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(2, recipients.size());
+    recipients.forEach(recipient -> assertNull(recipient.getUsername()));
+  }
+
+  @Test
+  void listEligibleRecipients_stillListsColleaguesWhenTheAgencyLookupFails() {
+    givenOwnerAsksForRecipients();
+    Consultant colleague = departmentColleague("same-topic", "Jonas Lehmann", 5L);
+    colleague.setUsername("jonas.lehmann");
+    givenAgencyRoster(requester, colleague);
+    when(agencyService.getAgencies(List.of(10L))).thenThrow(new IllegalStateException("down"));
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(1, recipients.size());
+    assertEquals("jonas.lehmann", recipients.get(0).getUsername());
+    assertNull(recipients.get(0).getAgencyName());
+  }
+
+  @Test
+  void listEligibleRecipients_skipsTheAgencyLookupWhenNobodyIsEligible() {
+    givenOwnerAsksForRecipients();
+    givenAgencyRoster(requester);
+
+    assertTrue(caseHandoverService.listEligibleRecipients(123L).isEmpty());
+    verify(agencyService, never()).getAgencies(any());
   }
 
   @Test
