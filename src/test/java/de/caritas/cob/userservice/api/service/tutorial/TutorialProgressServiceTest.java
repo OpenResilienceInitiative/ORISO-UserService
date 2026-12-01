@@ -103,6 +103,7 @@ class TutorialProgressServiceTest {
           "consultant-live-chat",
           "consultant-timeline",
           "consultant-video-call",
+          "consultant-team-discussion",
           "asker-first-steps",
           "asker-settings"
         }) {
