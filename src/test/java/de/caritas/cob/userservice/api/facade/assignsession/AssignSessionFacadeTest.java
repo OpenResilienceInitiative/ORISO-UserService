@@ -13,9 +13,6 @@ import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionAssignmentChatGateway;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.AssignSessionStatisticsEvent;
-import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,8 +37,6 @@ class AssignSessionFacadeTest {
   @Mock AuthenticatedUser authenticatedUser;
   @Mock SessionToConsultantVerifier sessionToConsultantVerifier;
   @Mock UnauthorizedMembersProvider unauthorizedMembersProvider;
-  @Mock StatisticsService statisticsService;
-  @Mock HttpServletRequest httpServletRequest;
   @Mock SessionSupervisorFacade sessionSupervisorFacade;
   @Mock Session session;
   @Mock User user;
@@ -99,19 +94,6 @@ class AssignSessionFacadeTest {
             session, consultantToAssign, "assigning-consultant", "advice-seeker", null);
   }
 
-  @Test
-  void assignSessionFiresTheStatisticsEvent() {
-    assignSessionFacade.assignSession(session, consultantToAssign, authenticatedConsultant);
-
-    verify(statisticsService)
-        .fireEvent(org.mockito.ArgumentMatchers.any(AssignSessionStatisticsEvent.class));
-  }
-
-  /**
-   * ADR-008 "Supervision (auto-assigned)": until now only the enquiry-accept path attached the
-   * standing supervisor, so a case that was reassigned to another counsellor silently lost
-   * oversight. The supervisor that attaches is the NEW owner's, not the previous one's.
-   */
   @Test
   void assignSession_attachesTheNewConsultantsStandingSupervisor() {
     assignSessionFacade.assignSession(session, consultantToAssign, authenticatedConsultant);

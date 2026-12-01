@@ -14,10 +14,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
 import de.caritas.cob.userservice.api.model.NewSessionValidationConstraint;
 import de.caritas.cob.userservice.api.model.User;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.AssignSessionStatisticsEvent;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
-import de.caritas.cob.userservice.statisticsservice.generated.web.model.UserRole;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -34,7 +31,6 @@ public class CreateNewSessionFacade {
   private final @NonNull ConsultingTypeManager consultingTypeManager;
   private final @NonNull CreateUserChatRelationFacade createUserChatRelationFacade;
   private final @NonNull CreateSessionFacade createSessionFacade;
-  private final @NonNull StatisticsService statisticsService;
 
   public NewRegistrationResponseDto initializeNewSession(
       UserRegistrationDTO userRegistrationDTO, User user) {
@@ -97,13 +93,8 @@ public class CreateNewSessionFacade {
     try {
       var consultingType =
           consultingTypeManager.getConsultingTypeSettings(registration.getConsultingType());
-      var response =
-          createSessionFacade.createNewDirectUserSession(
-              registration.getConsultantId(), convertToUserDTO(registration), user, consultingType);
-      statisticsService.fireEvent(
-          new AssignSessionStatisticsEvent(
-              registration.getConsultantId(), UserRole.CONSULTANT, response.getSessionId()));
-      return response;
+      return createSessionFacade.createNewDirectUserSession(
+          registration.getConsultantId(), convertToUserDTO(registration), user, consultingType);
     } catch (MissingConsultingTypeException | IllegalArgumentException e) {
       throw new BadRequestException(e.getMessage(), e);
     }
@@ -116,18 +107,11 @@ public class CreateNewSessionFacade {
       List<NewSessionValidationConstraint> validationConstraints) {
 
     if (isNotBlank(userRegistrationDTO.getConsultantId())) {
-      NewRegistrationResponseDto newRegistrationResponseDto =
-          createSessionFacade.createDirectUserSession(
-              userRegistrationDTO.getConsultantId(),
-              convertToUserDTO(userRegistrationDTO),
-              user,
-              extendedConsultingTypeResponseDTO);
-      statisticsService.fireEvent(
-          new AssignSessionStatisticsEvent(
-              userRegistrationDTO.getConsultantId(),
-              UserRole.CONSULTANT,
-              newRegistrationResponseDto.getSessionId()));
-      return newRegistrationResponseDto;
+      return createSessionFacade.createDirectUserSession(
+          userRegistrationDTO.getConsultantId(),
+          convertToUserDTO(userRegistrationDTO),
+          user,
+          extendedConsultingTypeResponseDTO);
     }
 
     Long sessionId = null;

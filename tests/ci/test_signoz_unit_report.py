@@ -13,8 +13,8 @@ SPEC = importlib.util.spec_from_file_location("write_signoz_unit_report", SCRIPT
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
-CLASS = "de.caritas.cob.userservice.api.service.statistics.event.ArchiveOrDeleteSessionStatisticsEventTest"
-METHOD = "getPayload_Should_ReturnValidJsonPayload"
+CLASS = "de.caritas.cob.userservice.api.service.statistics.LegacyStatisticsEventsRemovedTest"
+METHOD = "theLegacyPublisherAndItsEventsShouldNotExist"
 REPORT_NAME = f"TEST-{CLASS}.xml"
 START = "2026-11-09T09:00:00.000000Z"
 END = "2026-11-09T09:02:00.000000Z"

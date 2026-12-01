@@ -444,9 +444,7 @@ class AgencyPasswordFreeSynapseIT {
             mock(
                 de.caritas.cob.userservice.api.facade.assignsession.SessionToConsultantVerifier
                     .class),
-            mock(de.caritas.cob.userservice.api.service.statistics.StatisticsService.class),
             mock(de.caritas.cob.userservice.api.facade.EmailNotificationFacade.class),
-            mock(jakarta.servlet.http.HttpServletRequest.class),
             consultants,
             mock(UserRepository.class),
             mock(UserHelper.class),
@@ -514,9 +512,7 @@ class AgencyPasswordFreeSynapseIT {
             mock(
                 de.caritas.cob.userservice.api.facade.assignsession.SessionToConsultantVerifier
                     .class),
-            mock(de.caritas.cob.userservice.api.service.statistics.StatisticsService.class),
             mock(de.caritas.cob.userservice.api.facade.EmailNotificationFacade.class),
-            mock(jakarta.servlet.http.HttpServletRequest.class),
             consultants,
             mock(UserRepository.class),
             mock(UserHelper.class),
