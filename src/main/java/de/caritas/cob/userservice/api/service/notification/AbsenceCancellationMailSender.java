@@ -52,6 +52,8 @@ public class AbsenceCancellationMailSender {
   static final TenantSystemEmailDelivery.Purpose PURPOSE =
       TenantSystemEmailDelivery.Purpose.SELF_HELP_APPOINTMENT_CANCELLED;
 
+  private static final long LEGACY_TENANT = 1L;
+
   private static final Pattern UNRESOLVED = Pattern.compile("\\{\\{\\s*[\\w.]+\\s*}}");
 
   private final SessionRepository sessions;
@@ -84,8 +86,10 @@ public class AbsenceCancellationMailSender {
       if (session == null || !wantsAppointmentMail(session.getUser())) {
         return;
       }
-      tenantId = session.getTenantId();
-      if (tenantId == null || tenantId <= 0) {
+      // A conversation from before the tenants is the legacy tenant, as in
+      // SessionAppointmentService.
+      tenantId = session.getTenantId() == null ? LEGACY_TENANT : session.getTenantId();
+      if (tenantId <= 0) {
         throw new IllegalStateException("The conversation has no tenant");
       }
       var route = routes.resolve(tenantId);

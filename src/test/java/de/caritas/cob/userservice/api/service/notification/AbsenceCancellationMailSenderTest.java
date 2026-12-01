@@ -196,6 +196,29 @@ class AbsenceCancellationMailSenderTest {
   }
 
   @Test
+  void send_Should_UseTheLegacyTenant_ForAConversationWithoutTenantId() {
+    var legacy = new Session();
+    legacy.setId(SESSION);
+    legacy.setUser(asker);
+    legacy.setConversationType(ConversationType.AGENCY_COUNSELLING);
+    when(sessions.findById(SESSION)).thenReturn(Optional.of(legacy));
+    var legacyTenant = new RestrictedTenantDTO().id(1L).subdomain("legacy");
+    when(routes.resolve(1L)).thenReturn(Optional.of(route));
+    when(tenants.getRestrictedTenantDataFresh(1L)).thenReturn(legacyTenant);
+    when(tenantUrls.getTenantBaseUrl(legacyTenant)).thenReturn(BASE_URL);
+
+    sender.send(mail);
+
+    verify(delivery)
+        .sendConfirmed(
+            eq(1L),
+            eq(route),
+            eq(AbsenceCancellationMailSender.PURPOSE),
+            eq("asker@example.test"),
+            any());
+  }
+
+  @Test
   void send_Should_LogAFailedDelivery_InsteadOfThrowing() {
     when(delivery.sendConfirmed(anyLong(), any(), any(), any(), any()))
         .thenThrow(new IllegalStateException("smtp down"));
@@ -211,7 +234,7 @@ class AbsenceCancellationMailSenderTest {
             "#123456",
             BASE_URL + "/impressum",
             BASE_URL + "/datenschutz");
-    when(branding.resolveNotification(TENANT, BASE_URL)).thenReturn(tenantBrand);
+    when(branding.resolveNotification(anyLong(), eq(BASE_URL))).thenReturn(tenantBrand);
     Map<String, String> values = new HashMap<>();
     values.put("platformName", "Configured Service");
     values.put("offeringName", "Configured Service");
@@ -224,6 +247,6 @@ class AbsenceCancellationMailSenderTest {
     values.put("contactLine", "");
     values.put("privacyUrl", BASE_URL + "/datenschutz");
     values.put("imprintUrl", BASE_URL + "/impressum");
-    when(brandValues.values(eq(tenantBrand), eq(TENANT))).thenReturn(values);
+    when(brandValues.values(eq(tenantBrand), anyLong())).thenReturn(values);
   }
 }
