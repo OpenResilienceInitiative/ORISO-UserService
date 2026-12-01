@@ -16,12 +16,14 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Lob;
 import jakarta.persistence.OneToMany;
+import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Map;
@@ -233,6 +235,13 @@ public class Consultant implements TenantAware, NotificationsAware {
   /** Last day of a planned absence, inclusive; null = until switched off. */
   @Column(name = "absence_end")
   private LocalDate absenceEnd;
+
+  /**
+   * When the absence was switched on, UTC (ORISO-Frontend#2500): the yearly check names it as
+   * "absent since". Null while it is off, and for an absence switched on before it was recorded.
+   */
+  @Column(name = "absent_since")
+  private LocalDateTime absentSince;
 
   @Column(name = "language_formal", nullable = false, columnDefinition = "tinyint")
   @JdbcTypeCode(SqlTypes.TINYINT)
@@ -674,6 +683,27 @@ public class Consultant implements TenantAware, NotificationsAware {
   /** Whether the absence is switched on at all, planned or current, regardless of the date. */
   public boolean isAbsenceSwitchedOn() {
     return absent;
+  }
+
+  /**
+   * Every write of the switch goes through here (ORISO-Frontend#2500): switching on starts {@link
+   * #absentSince}, keeping it on keeps it, switching off clears it.
+   */
+  public void setAbsent(boolean absent) {
+    if (!absent) {
+      absentSince = null;
+    } else if (!this.absent) {
+      absentSince = LocalDateTime.now(ZoneOffset.UTC);
+    }
+    this.absent = absent;
+  }
+
+  /** A counsellor created already absent (the builder skips the setter) starts it now. */
+  @PrePersist
+  void startAbsentSinceOfANewAbsentCounsellor() {
+    if (absent && absentSince == null) {
+      absentSince = LocalDateTime.now(ZoneOffset.UTC);
+    }
   }
 
   /** Over: switched off, or past its last day. A planned one that has not begun is not over. */
