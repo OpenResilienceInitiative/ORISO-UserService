@@ -180,4 +180,19 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
       "UPDATE SessionAppointment a SET a.noticePending = false "
           + "WHERE a.id = :id AND a.autoDeclined = true AND a.noticePending = true")
   int claimExpiryNotice(@Param("id") UUID id);
+
+  /**
+   * FE#2500: the counsellor's own appointments that start in the window and are still on, scheduled
+   * or a request waiting. Locked, so a reschedule or a booking running at the same time cannot undo
+   * what an absence cancels. Co-access conversations belong to another counsellor.
+   */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      "SELECT a FROM SessionAppointment a WHERE a.session.consultant.id = :consultantId "
+          + "AND a.status IN ('SCHEDULED', 'REQUESTED') "
+          + "AND a.startTime >= :from AND a.startTime < :to")
+  List<SessionAppointment> lockOwnActiveStartingBetween(
+      @Param("consultantId") String consultantId,
+      @Param("from") Instant from,
+      @Param("to") Instant to);
 }

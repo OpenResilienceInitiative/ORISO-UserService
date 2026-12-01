@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.EventNotification;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
@@ -189,6 +190,62 @@ public class EventNotificationService {
         buildSessionActionPath(session, null, true),
         session.getId(),
         session.getTenantId());
+  }
+
+  /** ORISO-Frontend#2500: the advice seeker's appointment was cancelled by the absence. */
+  public static final String APPOINTMENT_CANCELLED_ABSENCE_EVENT = "appointment.cancelled.absence";
+
+  /** ORISO-Frontend#2500: the counsellor's record of what their absence cancelled. */
+  public static final String ABSENCE_APPOINTMENTS_CANCELLED_EVENT =
+      "absence.appointments.cancelled";
+
+  /**
+   * ORISO-Frontend#2500: tells the advice seeker in the app that an appointment does not take place
+   * because their counsellor is away. Only its time and the reason travel.
+   */
+  @Transactional
+  public void createAppointmentCancelledForAbsenceNotification(SessionAppointment appointment) {
+    Session session = appointment == null ? null : appointment.getSession();
+    if (session == null || session.getUser() == null) {
+      return;
+    }
+    Map<String, Object> params = baseParams(session);
+    if (appointment.getId() != null) {
+      params.put("appointmentId", appointment.getId().toString());
+    }
+    params.put("startTime", appointment.getStartTime().toString());
+    params.put("endTime", appointment.getEndTime().toString());
+    params.put("reason", "COUNSELLOR_ABSENT");
+    createEvent(
+        session.getUser().getUserId(),
+        APPOINTMENT_CANCELLED_ABSENCE_EVENT,
+        CATEGORY_SYSTEM,
+        "Appointment cancelled",
+        "Your appointment does not take place because your counsellor is away.",
+        serializeParams(params),
+        buildSessionActionPath(session),
+        session.getId(),
+        session.getTenantId());
+  }
+
+  /** ORISO-Frontend#2500: one entry for the counsellor per run that cancelled something. */
+  @Transactional
+  public void createAbsenceCancellationRecord(Consultant consultant, int cancelled) {
+    if (consultant == null || cancelled <= 0) {
+      return;
+    }
+    Map<String, Object> params = new LinkedHashMap<>();
+    params.put("cancelled", cancelled);
+    createEvent(
+        consultant.getId(),
+        ABSENCE_APPOINTMENTS_CANCELLED_EVENT,
+        CATEGORY_SYSTEM,
+        "Appointments cancelled",
+        String.format("Your absence cancelled %d appointment(s).", cancelled),
+        serializeParams(params),
+        null,
+        null,
+        consultant.getTenantId());
   }
 
   @Transactional

@@ -47,6 +47,10 @@ public class ConsultantDataFacadeTest {
   @Mock
   private de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyChatAccess;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.sessionappointment.AbsenceAppointmentCancellation
+      absenceAppointmentCancellation;
+
   @org.junit.jupiter.api.BeforeEach
   void readsRunDirectly() {
     org.mockito.Mockito.lenient()
@@ -116,6 +120,38 @@ public class ConsultantDataFacadeTest {
     verify(consultantService).saveConsultant(captor.capture());
     assertNull(captor.getValue().getAbsenceStart());
     assertNull(captor.getValue().getAbsenceEnd());
+  }
+
+  /** ORISO-Frontend#2500: switching the absence on cancels the appointments in it. */
+  @Test
+  public void updateConsultantAbsent_Should_CancelTheAppointmentsInTheAbsence_WhenSwitchedOn() {
+    var saved = new Consultant();
+    when(consultantService.saveConsultant(Mockito.any(Consultant.class))).thenReturn(saved);
+    var absence = new de.caritas.cob.userservice.api.adapters.web.dto.AbsenceDTO().absent(true);
+
+    consultantDataFacade.updateConsultantAbsent(new Consultant(), absence);
+
+    Mockito.verify(absenceAppointmentCancellation).onAbsenceSaved(saved);
+  }
+
+  @Test
+  public void updateConsultantAbsent_Should_CancelNothing_WhenSwitchedOff() {
+    var absence = new de.caritas.cob.userservice.api.adapters.web.dto.AbsenceDTO().absent(false);
+
+    consultantDataFacade.updateConsultantAbsent(new Consultant(), absence);
+
+    Mockito.verifyNoInteractions(absenceAppointmentCancellation);
+  }
+
+  @Test
+  public void updateConsultantAbsent_Should_KeepTheAbsence_WhenCancellingFails() {
+    var saved = new Consultant();
+    when(consultantService.saveConsultant(Mockito.any(Consultant.class))).thenReturn(saved);
+    when(absenceAppointmentCancellation.onAbsenceSaved(saved))
+        .thenThrow(new IllegalStateException("db down"));
+    var absence = new de.caritas.cob.userservice.api.adapters.web.dto.AbsenceDTO().absent(true);
+
+    assertEquals(saved, consultantDataFacade.updateConsultantAbsent(new Consultant(), absence));
   }
 
   @Test
