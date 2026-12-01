@@ -15,6 +15,8 @@ import de.caritas.cob.userservice.api.service.tutorial.TutorialProgressService.U
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -147,6 +149,43 @@ class TutorialProgressServiceTest {
 
     assertThat(service.upsertOwnProgress("user-1", 1L, req).getTourId())
         .isEqualTo("admin-introduction");
+
+    req.setSurface("frontend");
+    assertThatThrownBy(() -> service.upsertOwnProgress("user-1", 1L, req))
+        .isInstanceOf(BadRequestException.class);
+  }
+
+  @Test
+  void upsertOwnProgress_acceptsTheTeamDiscussionPracticeOnTheFrontendSurface() {
+    when(tutorialProgressStore.upsert(any(), anyInt())).thenAnswer(inv -> inv.getArgument(0));
+    var req = request("completed");
+    req.setSurface("frontend");
+    req.setTourId("consultant-team-discussion");
+
+    assertThat(service.upsertOwnProgress("user-1", 1L, req).getTourId())
+        .isEqualTo("consultant-team-discussion");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "tenant-admins-add",
+        "counsellor-accounts",
+        "accounts-edit-delete",
+        "tenant-legal-texts",
+        "agency-legal-texts",
+        "tenant-appearance",
+        "feature-access",
+        "agency-go-live"
+      })
+  void upsertOwnProgress_acceptsTheTenantAdminWalkthroughsOnlyOnTheAdminSurface(String tourId) {
+    when(tutorialProgressStore.upsert(any(), anyInt())).thenAnswer(inv -> inv.getArgument(0));
+    var req = request("skipped");
+    req.setSurface("admin");
+    req.setTourId(tourId);
+    req.setCurrentStepId("open-imprint");
+
+    assertThat(service.upsertOwnProgress("user-1", 1L, req).getTourId()).isEqualTo(tourId);
 
     req.setSurface("frontend");
     assertThatThrownBy(() -> service.upsertOwnProgress("user-1", 1L, req))

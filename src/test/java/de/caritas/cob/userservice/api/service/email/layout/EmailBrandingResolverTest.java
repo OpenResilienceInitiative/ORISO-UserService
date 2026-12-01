@@ -672,6 +672,35 @@ class EmailBrandingResolverTest {
     assertThat(branding.accentColor()).isEqualTo(PLATFORM_COLOUR);
   }
 
+  /**
+   * #1809, measured on Dev 2026-11-30: tenant 0 has no row, so the platform branding comes from the
+   * TenantService platform route (main Träger's logo and colour, tagged id 0). The invite for a
+   * Träger that does not exist yet must show that logo and colour, not a missing logo in black.
+   */
+  @Test
+  void
+      resolvePendingTenant_Should_showThePlatformLogoAndColour_When_ThePlatformComesFromTheMainTraeger() {
+    givenNoTemplateAttributes();
+    Theming platformTheming = new Theming();
+    platformTheming.setLogo("data:image/png;base64,iVBORw0KGgo=");
+    platformTheming.setPrimaryColor("#a5000a");
+    RestrictedTenantDTO platform = new RestrictedTenantDTO();
+    platform.setId(0L);
+    platform.setTheming(platformTheming);
+    when(tenantService.getPlatformTenantDataFresh()).thenReturn(platform);
+    when(tenantService.getRestrictedTenantDataFresh(anyLong()))
+        .thenThrow(
+            HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.NOT_FOUND, "nf", null, null, null));
+
+    EmailBranding branding = resolver("").resolvePendingTenant(4711L);
+
+    assertThat(branding.logoUrl())
+        .isEqualTo("https://app.example.org/service/tenant/public/branding/0/logo");
+    assertThat(branding.accentColor()).isEqualTo("#a5000a");
+    assertThat(branding.brandName()).isEqualTo("ORISO");
+  }
+
   @Test
   void pendingTenantFallbackDoesNotMaskUnknownTenantInNormalResolution() {
     givenNoTemplateAttributes();
