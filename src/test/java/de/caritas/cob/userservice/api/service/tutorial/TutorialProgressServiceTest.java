@@ -19,6 +19,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.convert.support.DefaultConversionService;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class TutorialProgressServiceTest {
@@ -114,6 +118,24 @@ class TutorialProgressServiceTest {
 
       assertThat(item.getTourId()).isEqualTo(tourId);
     }
+  }
+
+  @Test
+  void frontendTours_springDefaultMatchesTheFieldAndHoldsEveryUseCaseTour() throws Exception {
+    // Deployments without an override get the @Value default, not the field initializer:
+    // resolve it the way Spring does and compare both.
+    var placeholder =
+        TutorialProgressService.class
+            .getDeclaredField("frontendTours")
+            .getAnnotation(Value.class)
+            .value();
+    var resolved = new StandardEnvironment().resolvePlaceholders(placeholder);
+    var springDefault =
+        DefaultConversionService.getSharedInstance().convert(resolved, String[].class);
+    var field = (String[]) ReflectionTestUtils.getField(service, "frontendTours");
+
+    assertThat(springDefault).containsExactly(field);
+    assertThat(springDefault).contains("consultant-team-discussion");
   }
 
   @Test
