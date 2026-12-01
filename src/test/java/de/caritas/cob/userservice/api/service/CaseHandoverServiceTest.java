@@ -81,6 +81,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -5328,6 +5329,14 @@ class CaseHandoverServiceTest {
         .thenReturn(rows);
   }
 
+  private static Map<String, String> usernamesByConsultantId(
+      List<CaseHandoverRecipient> recipients) {
+    return recipients.stream()
+        .collect(
+            Collectors.toMap(
+                CaseHandoverRecipient::getConsultantId, CaseHandoverRecipient::getUsername));
+  }
+
   private void givenOwnerAsksForRecipients() {
     ReflectionTestUtils.setField(caseHandoverService, "topicsEnabled", true);
     session.setConsultant(requester);
@@ -5381,9 +5390,9 @@ class CaseHandoverServiceTest {
 
     List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
 
-    assertEquals(2, recipients.size());
-    assertEquals("hugo.simpson", recipients.get(0).getUsername());
-    assertEquals("hugo.simpson.trail", recipients.get(1).getUsername());
+    assertEquals(
+        Map.of("hugo-1", "hugo.simpson", "hugo-2", "hugo.simpson.trail"),
+        usernamesByConsultantId(recipients));
     assertEquals("Beratungsstelle Nord", recipients.get(0).getAgencyName());
     assertEquals("Beratungsstelle Nord", recipients.get(1).getAgencyName());
     verify(agencyService, times(1)).getAgencies(List.of(10L));
@@ -5400,8 +5409,9 @@ class CaseHandoverServiceTest {
 
     List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
 
-    assertEquals("hugo.simpson.trail", recipients.get(0).getUsername());
-    assertEquals("hugo.simpson", recipients.get(1).getUsername());
+    assertEquals(
+        Map.of("encoded", "hugo.simpson.trail", "plain", "hugo.simpson"),
+        usernamesByConsultantId(recipients));
   }
 
   @Test
