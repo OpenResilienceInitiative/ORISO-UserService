@@ -3553,6 +3553,18 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void hasAnyActiveCoAccessSeesALiveGrantOfAnyColleagueButNotAnExpiredOne() {
+    CaseHandoverRequest grant = grantedAdviceRequest();
+    grant.setExpiresAt(LocalDateTime.of(2026, 8, 16, 11, 0));
+    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(grant));
+
+    assertTrue(caseHandoverService.hasAnyActiveCoAccess(123L));
+
+    grant.setExpiresAt(LocalDateTime.of(2026, 8, 16, 9, 0));
+    assertFalse(caseHandoverService.hasAnyActiveCoAccess(123L));
+  }
+
+  @Test
   void expireCoAccessDoesNotRemoveMembershipRequiredByANewerActiveGrant() {
     CaseHandoverRequest expired = grantedAdviceRequest();
     expired.setExpiresAt(LocalDateTime.of(2026, 8, 16, 10, 0));

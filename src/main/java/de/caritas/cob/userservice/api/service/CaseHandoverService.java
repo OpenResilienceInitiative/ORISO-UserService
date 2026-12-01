@@ -2801,6 +2801,12 @@ public class CaseHandoverService {
         .anyMatch(this::isActiveCoAccess);
   }
 
+  /** Whether any counsellor holds a live co-access grant on this session right now (FE#2500). */
+  public boolean hasAnyActiveCoAccess(Long sessionId) {
+    return caseHandoverRequestRepository.findBySessionId(sessionId).stream()
+        .anyMatch(this::isActiveCoAccess);
+  }
+
   /** The sessions on which this counsellor holds a live co-access grant right now. */
   public Set<Long> sessionIdsWithActiveCoAccess(String consultantId) {
     return caseHandoverRequestRepository

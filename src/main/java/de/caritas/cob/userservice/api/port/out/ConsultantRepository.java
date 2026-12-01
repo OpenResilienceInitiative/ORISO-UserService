@@ -173,6 +173,9 @@ public interface ConsultantRepository
 
   List<Consultant> findByDeleteDateIsNull();
 
+  /** FE#2500: counsellors whose absence is switched on, planned or current. */
+  List<Consultant> findByAbsentIsTrueAndDeleteDateIsNull();
+
   @EntityGraph(attributePaths = "consultantAgencies")
   List<Consultant> findByDeleteDateIsNullAndManagedPausedFalseAndMatrixUserIdIsNotNull();
 
