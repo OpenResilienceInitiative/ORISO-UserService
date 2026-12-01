@@ -2,10 +2,12 @@ package de.caritas.cob.userservice.api.service.session;
 
 import de.caritas.cob.userservice.api.model.DeletedAskerSession;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.DeletedAskerSessionRepository;
 import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.service.temporaryaccount.TemporaryAccountService;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -213,14 +215,15 @@ public class DeletedAskerSessionService {
 
   /**
    * A chat whose advice seeker is marked for deletion still exists until the deletion job runs; the
-   * list already shows it as deleted. Archiving it leaves a placeholder now, so the later hard
-   * deletion keeps it archived. Only the counsellor the chat is assigned to.
+   * list already shows it as deleted. The same holds for a deleted direct-link guest, whose chat
+   * stays. Archiving it leaves a placeholder now, so the later hard deletion keeps it archived.
+   * Only the counsellor the chat is assigned to.
    */
   private Optional<DeletedAskerSession> pendingDeletionPlaceholder(
       String consultantId, Long sessionId) {
     return sessionRepository
         .findById(sessionId)
-        .filter(session -> session.getUser() != null && session.getUser().getDeleteDate() != null)
+        .filter(session -> isShownAsDeleted(session.getUser()))
         .flatMap(Placeholder::of)
         .filter(owner -> consultantId.equals(owner.consultantId()))
         .map(
@@ -232,6 +235,22 @@ public class DeletedAskerSessionService {
                     .tenantId(owner.tenantId())
                     .deletedAt(LocalDateTime.now(ZoneOffset.UTC))
                     .build());
+  }
+
+  /**
+   * The same rule the conversation list uses to show a chat as deleted ({@code SessionMapper}): the
+   * advice seeker is marked for deletion, or a direct-link guest whose temporary account was
+   * deleted (no delete date is set for those).
+   */
+  private static boolean isShownAsDeleted(User user) {
+    if (user == null) {
+      return false;
+    }
+    if (user.getDeleteDate() != null) {
+      return true;
+    }
+    var temporaryAccount = TemporaryAccountService.toDtoOrNull(user);
+    return temporaryAccount != null && Boolean.TRUE.equals(temporaryAccount.getDeleted());
   }
 
   /**

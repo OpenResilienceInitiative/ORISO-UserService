@@ -47,7 +47,7 @@ public class TutorialProgressService {
           + "consultant-practice-accept,consultant-practice-supervision,"
           + "consultant-case-handover,consultant-calendar,consultant-group-circle,"
           + "consultant-profile,consultant-live-chat,consultant-timeline,"
-          + "consultant-video-call,asker-first-steps,asker-settings}")
+          + "consultant-video-call,consultant-team-discussion,asker-first-steps,asker-settings}")
   private String[] frontendTours = {
     "consultant-walkthrough",
     "consultant-mail-counselling",
@@ -60,12 +60,28 @@ public class TutorialProgressService {
     "consultant-live-chat",
     "consultant-timeline",
     "consultant-video-call",
+    // Teamberatung practice (ORISO-Frontend, feat/practice-team-discussion)
+    "consultant-team-discussion",
     "asker-first-steps",
     "asker-settings"
   };
 
-  @Value("${tutorial.tours.admin:admin-introduction}")
-  private String[] adminTours = {"admin-introduction"};
+  @Value(
+      "${tutorial.tours.admin:admin-introduction,tenant-admins-add,counsellor-accounts,"
+          + "accounts-edit-delete,tenant-legal-texts,agency-legal-texts,tenant-appearance,"
+          + "feature-access,agency-go-live}")
+  private String[] adminTours = {
+    "admin-introduction",
+    // Träger-admin walkthroughs (ORISO-Admin tenantAdminTours.ts)
+    "tenant-admins-add",
+    "counsellor-accounts",
+    "accounts-edit-delete",
+    "tenant-legal-texts",
+    "agency-legal-texts",
+    "tenant-appearance",
+    "feature-access",
+    "agency-go-live"
+  };
 
   /**
    * Upper bound of progress rows a single account may own. Rows are only ever created by their own

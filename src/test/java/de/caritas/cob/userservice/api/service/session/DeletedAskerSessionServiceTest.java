@@ -15,10 +15,12 @@ import static org.springframework.test.util.ReflectionTestUtils.setField;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.DeletedAskerSession;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.TemporaryAccountSnapshot;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.DeletedAskerSessionRepository;
 import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkChatType;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -150,6 +152,49 @@ class DeletedAskerSessionServiceTest {
     verify(repository).save(captor.capture());
     assertThat(captor.getValue().getArchivedAt()).isNotNull();
     assertThat(captor.getValue().getAgencyId()).isEqualTo(5L);
+  }
+
+  /**
+   * A deleted direct-link guest keeps no delete date; only its temporary account is marked deleted.
+   * The list shows the chat as deleted, so the counsellor must be able to archive it (Frank,
+   * 2026-12-01).
+   */
+  @Test
+  void archive_leavesAnArchivedPlaceholder_When_theDirectLinkGuestWasDeleted() {
+    var session = assignedSession();
+    var guest = new User();
+    guest.setTemporaryAccount(true);
+    guest.setTemporaryAccountSnapshot(
+        TemporaryAccountSnapshot.builder()
+            .medium(InviteLinkChatType.CHAT)
+            .deletedAt(LocalDateTime.now())
+            .build());
+    session.setUser(guest);
+    when(repository.findByConsultantIdAndFormerSessionId("consultant-1", 77L))
+        .thenReturn(Optional.empty());
+    when(sessionRepository.findById(77L)).thenReturn(Optional.of(session));
+    var captor = ArgumentCaptor.forClass(DeletedAskerSession.class);
+
+    assertThat(underTest.archive("consultant-1", 77L)).isTrue();
+
+    verify(repository).save(captor.capture());
+    assertThat(captor.getValue().getArchivedAt()).isNotNull();
+  }
+
+  @Test
+  void archive_refuses_When_theDirectLinkGuestIsStillActive() {
+    var session = assignedSession();
+    var guest = new User();
+    guest.setTemporaryAccount(true);
+    guest.setTemporaryAccountSnapshot(
+        TemporaryAccountSnapshot.builder().medium(InviteLinkChatType.CHAT).build());
+    session.setUser(guest);
+    when(repository.findByConsultantIdAndFormerSessionId("consultant-1", 77L))
+        .thenReturn(Optional.empty());
+    when(sessionRepository.findById(77L)).thenReturn(Optional.of(session));
+
+    assertThat(underTest.archive("consultant-1", 77L)).isFalse();
+    verify(repository, never()).save(any());
   }
 
   @Test

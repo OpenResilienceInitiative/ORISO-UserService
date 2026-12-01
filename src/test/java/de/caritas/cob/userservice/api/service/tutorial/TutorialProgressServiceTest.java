@@ -15,10 +15,16 @@ import de.caritas.cob.userservice.api.service.tutorial.TutorialProgressService.U
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.convert.support.DefaultConversionService;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class TutorialProgressServiceTest {
@@ -116,6 +122,24 @@ class TutorialProgressServiceTest {
   }
 
   @Test
+  void frontendTours_springDefaultMatchesTheField() throws Exception {
+    // Deployments without an override get the @Value default, not the field initializer:
+    // resolve it the way Spring does and compare both. An empty MockEnvironment, so a JVM
+    // property or environment variable on the runner cannot stand in for the default.
+    var placeholder =
+        TutorialProgressService.class
+            .getDeclaredField("frontendTours")
+            .getAnnotation(Value.class)
+            .value();
+    var resolved = new MockEnvironment().resolvePlaceholders(placeholder);
+    var springDefault =
+        DefaultConversionService.getSharedInstance().convert(resolved, String[].class);
+    var field = (String[]) ReflectionTestUtils.getField(service, "frontendTours");
+
+    assertThat(springDefault).containsExactly(field);
+  }
+
+  @Test
   void upsertOwnProgress_acceptsTheAdminIntroductionOnlyOnTheAdminSurface() {
     when(tutorialProgressStore.upsert(any(), anyInt())).thenAnswer(inv -> inv.getArgument(0));
     var req = request("completed");
@@ -124,6 +148,43 @@ class TutorialProgressServiceTest {
 
     assertThat(service.upsertOwnProgress("user-1", 1L, req).getTourId())
         .isEqualTo("admin-introduction");
+
+    req.setSurface("frontend");
+    assertThatThrownBy(() -> service.upsertOwnProgress("user-1", 1L, req))
+        .isInstanceOf(BadRequestException.class);
+  }
+
+  @Test
+  void upsertOwnProgress_acceptsTheTeamDiscussionPracticeOnTheFrontendSurface() {
+    when(tutorialProgressStore.upsert(any(), anyInt())).thenAnswer(inv -> inv.getArgument(0));
+    var req = request("completed");
+    req.setSurface("frontend");
+    req.setTourId("consultant-team-discussion");
+
+    assertThat(service.upsertOwnProgress("user-1", 1L, req).getTourId())
+        .isEqualTo("consultant-team-discussion");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "tenant-admins-add",
+        "counsellor-accounts",
+        "accounts-edit-delete",
+        "tenant-legal-texts",
+        "agency-legal-texts",
+        "tenant-appearance",
+        "feature-access",
+        "agency-go-live"
+      })
+  void upsertOwnProgress_acceptsTheTenantAdminWalkthroughsOnlyOnTheAdminSurface(String tourId) {
+    when(tutorialProgressStore.upsert(any(), anyInt())).thenAnswer(inv -> inv.getArgument(0));
+    var req = request("skipped");
+    req.setSurface("admin");
+    req.setTourId(tourId);
+    req.setCurrentStepId("open-imprint");
+
+    assertThat(service.upsertOwnProgress("user-1", 1L, req).getTourId()).isEqualTo(tourId);
 
     req.setSurface("frontend");
     assertThatThrownBy(() -> service.upsertOwnProgress("user-1", 1L, req))
