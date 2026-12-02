@@ -19,8 +19,26 @@ class CalendarGroupReader {
   private final CalendarGroupRepository groups;
 
   List<CalendarEntry> entries(String viewer, Instant from, Instant to, boolean owner) {
-    return project(
-        owner ? groups.owned(viewer, from, to) : groups.invited(viewer, from, to), viewer, owner);
+    Long tenant = de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant();
+    if (tenant == null) return List.of();
+    var rows =
+        owner ? groups.owned(viewer, from, to, tenant) : groups.invited(viewer, from, to, tenant);
+    // The technical context serves busy time and slot searches across tenants.
+    if (tenant == 0L)
+      return rows.stream()
+          .map(
+              g ->
+                  new CalendarEntry(
+                      g.getId().toString(),
+                      CalendarEntryType.APPOINTMENT,
+                      g.getStart(),
+                      g.getEnd(),
+                      g.getKind(),
+                      null,
+                      null,
+                      null))
+          .toList();
+    return project(rows, viewer, owner);
   }
 
   List<CalendarEntry> project(List<CalendarGroupAppointment> rows, String viewer, boolean owner) {
@@ -45,6 +63,10 @@ class CalendarGroupReader {
                                         .status(g.getSeats().get(id).getAnswer().name());
                                 var label = labels.get(id);
                                 return label == null
+                                        || !g.getSeats()
+                                            .get(id)
+                                            .getAskerId()
+                                            .equals(label.getAsker())
                                     ? dto
                                     : dto.displayName(
                                             new UsernameTranscoder()

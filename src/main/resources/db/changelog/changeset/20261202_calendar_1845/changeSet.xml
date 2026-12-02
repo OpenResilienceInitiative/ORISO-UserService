@@ -5,7 +5,7 @@
   <changeSet id="20261202-calendar-private-group-1845" author="oriso">
     <createTable tableName="calendar_group_appointment">
       <column name="id" type="CHAR(36)"><constraints nullable="false" primaryKey="true"/></column>
-      <column name="owner_id" type="VARCHAR(36)"><constraints nullable="false"/></column>
+      <column name="owner_id" type="varchar(36) CHARACTER SET utf8 COLLATE utf8_unicode_ci"><constraints nullable="false"/></column>
       <column name="tenant_id" type="BIGINT"><constraints nullable="false"/></column>
       <column name="start_time" type="DATETIME(6)"><constraints nullable="false"/></column>
       <column name="end_time" type="DATETIME(6)"><constraints nullable="false"/></column>
@@ -22,7 +22,7 @@
        constraintName="fk_group_owner" onDelete="CASCADE"/>
     <createTable tableName="calendar_group_seat">
       <column name="appointment_id" type="CHAR(36)"><constraints nullable="false" primaryKey="true"/></column>
-      <column name="session_id" type="BIGINT"><constraints nullable="false" primaryKey="true"/></column>
+      <column name="session_id" type="BIGINT UNSIGNED"><constraints nullable="false" primaryKey="true"/></column>
       <column name="asker_id" type="VARCHAR(36)"><constraints nullable="false"/></column>
       <column name="answer" type="VARCHAR(16)"><constraints nullable="false"/></column>
     </createTable>

@@ -233,7 +233,7 @@ class CalendarGroupAppointmentControllerIT {
     var created =
         new de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateRoomResponseDTO();
     created.setRoomId("!appointment:synthetic.oriso.test");
-    when(matrixSynapseService.createMembersOnlyRoomAsMatrixUser(any(), any(), any()))
+    when(matrixSynapseService.createPrivateAppointmentRoom(any()))
         .thenReturn(org.springframework.http.ResponseEntity.ok(created));
     when(matrixSynapseService.getRoomMembers(any())).thenReturn(java.util.Optional.of(List.of()));
     when(matrixSynapseService.loginAsUserAccessToken(any())).thenReturn("synthetic");
@@ -255,8 +255,7 @@ class CalendarGroupAppointmentControllerIT {
       assertThat(
               chatService.getChatSessionsForConsultantByRoomIds(Set.of(created.getRoomId()), third))
           .isEmpty();
-      org.mockito.Mockito.verify(matrixSynapseService)
-          .createMembersOnlyRoomAsMatrixUser(any(), any(), any());
+      org.mockito.Mockito.verify(matrixSynapseService).createPrivateAppointmentRoom(any());
     } finally {
       row = groups.findById(id).orElseThrow();
       row.setEnd(java.time.Instant.now().minusSeconds(1));

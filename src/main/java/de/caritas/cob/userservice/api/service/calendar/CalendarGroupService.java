@@ -113,6 +113,11 @@ public class CalendarGroupService {
     for (var session : sessions.findAllById(ids)) {
       if (session.getConsultant() == null
           || session.getUser() == null
+          || session.getDeleteDate() != null
+          || session.getUser().getDeleteDate() != null
+          || session.getConsultant().getDeleteDate() != null
+          || !g.getTenantId().equals(session.getUser().getTenantId())
+          || !g.getTenantId().equals(session.getConsultant().getTenantId())
           || session.getStatus() != Session.SessionStatus.IN_PROGRESS
           || !g.getOwnerId().equals(session.getConsultant().getId())
           || !g.getTenantId().equals(session.getTenantId())) throw missing();
@@ -149,6 +154,7 @@ public class CalendarGroupService {
     var seat = g.invitation(caller.getUserId()).orElseThrow(this::missing);
     if (seat.getAnswer() != Answer.PENDING || !g.getEnd().isAfter(clock.instant()))
       throw new ConflictException("Invitation is no longer pending.");
+    resolve(g, g.getSeats().keySet());
     seat.setAnswer(answer);
     return g;
   }

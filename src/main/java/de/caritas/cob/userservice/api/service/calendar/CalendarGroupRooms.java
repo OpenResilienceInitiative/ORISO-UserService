@@ -28,8 +28,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
@@ -45,6 +43,7 @@ public class CalendarGroupRooms {
   private final MatrixCallBindingRepository calls;
   private final CallParticipantEviction eviction;
   private final PlatformTransactionManager transactions;
+  private final de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService cleanup;
   private final Clock clock;
 
   @Value("${calendar.groups.matrix-identity-tenants:}")
@@ -68,6 +67,16 @@ public class CalendarGroupRooms {
         matrix
             .getRoomMembers(room)
             .orElseThrow(() -> new ConflictException("Room membership unavailable."));
+    var permitted = new java.util.HashSet<String>();
+    permitted.add("@" + config.getAdminUsername() + ":" + config.getServerName());
+    permitted.add(session.getConsultant().getMatrixUserId());
+    for (var seat : users.findByChat(chat)) {
+      if (g.invitation(seat.getUser().getUserId())
+          .filter(s -> s.getAnswer() == CalendarGroupAppointment.Answer.CONFIRMED)
+          .isPresent()) permitted.add(seat.getUser().getMatrixUserId());
+    }
+    permitted.add(member);
+    if (!permitted.containsAll(joined)) throw new ConflictException("Unexpected room membership.");
     if (!joined.contains(member)) {
       try {
         matrix.inviteUserToRoom(room, member, matrix.getAdminToken());
@@ -84,26 +93,7 @@ public class CalendarGroupRooms {
   }
 
   private Chat create(CalendarGroupAppointment g, Session session) {
-    String room;
-    var admin = "@" + config.getAdminUsername() + ":" + config.getServerName();
-    try {
-      room =
-          matrix
-              .createMembersOnlyRoomAsMatrixUser("Gruppentermin", null, admin)
-              .getBody()
-              .getRoomId();
-      if (room == null || room.isBlank()) throw new IllegalStateException();
-    } catch (Exception failure) {
-      throw new ConflictException("Cannot create a private room.");
-    }
-    TransactionSynchronizationManager.registerSynchronization(
-        new TransactionSynchronization() {
-          @Override
-          public void afterCompletion(int status) {
-            if (status == STATUS_ROLLED_BACK && !matrix.purgeRoom(room))
-              log.error("Failed to purge rolled-back calendar room {}", g.getId());
-          }
-        });
+    cleanup.lockOwner(session.getConsultant());
     var chat = new Chat();
     chat.setTopic("Gruppentermin");
     chat.setChatOwner(session.getConsultant());
@@ -121,8 +111,22 @@ public class CalendarGroupRooms {
     chat.setStartDate(LocalDateTime.ofInstant(g.getStart(), ZoneOffset.UTC));
     chat.setInitialStartDate(chat.getStartDate());
     chat.setDuration(Math.max(1, (int) Duration.between(g.getStart(), g.getEnd()).toMinutes()));
-    chat.setMatrixRoomId(room);
     chat = chats.save(chat);
+    var owner =
+        new de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService.GroupOwner(
+            chat.getId(), g.getOwnerId(), g.getTenantId());
+    var alias = "appointment-" + java.util.UUID.randomUUID();
+    var intent = cleanup.recordAlias(owner, "#" + alias + ":" + config.getServerName());
+    String room;
+    try {
+      room = matrix.createPrivateAppointmentRoom(alias).getBody().getRoomId();
+      if (room == null || room.isBlank()) throw new IllegalStateException();
+    } catch (Exception failure) {
+      throw new ConflictException("Cannot create a private room.");
+    }
+    var marker = cleanup.bindRoom(intent, owner, room);
+    chat.setMatrixRoomId(room);
+    cleanup.clear(marker);
     g.setChatId(chat.getId());
     g.setMatrixRoomId(room);
     staff.save(

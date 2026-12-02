@@ -17,15 +17,17 @@ public interface CalendarGroupRepository extends JpaRepository<CalendarGroupAppo
   Optional<CalendarGroupAppointment> lock(UUID id);
 
   @Query(
-      "select distinct g from CalendarGroupAppointment g left join fetch g.seats where g.start<:to and g.end>:from and g.ownerId=:viewer")
-  List<CalendarGroupAppointment> owned(String viewer, Instant from, Instant to);
+      "select distinct g from CalendarGroupAppointment g left join fetch g.seats where g.start<:to and g.end>:from and g.ownerId=:viewer and (g.tenantId=:tenant or :tenant=0L)")
+  List<CalendarGroupAppointment> owned(String viewer, Instant from, Instant to, Long tenant);
 
   @Query(
-      "select distinct g from CalendarGroupAppointment g join fetch g.seats where g.start<:to and g.end>:from and exists (select b.id from CalendarGroupAppointment b join b.seats s where b.id=g.id and s.askerId=:viewer and s.answer<>DECLINED)")
-  List<CalendarGroupAppointment> invited(String viewer, Instant from, Instant to);
+      "select distinct g from CalendarGroupAppointment g join fetch g.seats where g.start<:to and g.end>:from and g.tenantId=:tenant and exists (select b.id from CalendarGroupAppointment b join b.seats s where b.id=g.id and s.askerId=:viewer and s.answer<>DECLINED)")
+  List<CalendarGroupAppointment> invited(String viewer, Instant from, Instant to, Long tenant);
 
   interface Label {
     Long getId();
+
+    String getAsker();
 
     String getUsername();
 
@@ -33,7 +35,7 @@ public interface CalendarGroupRepository extends JpaRepository<CalendarGroupAppo
   }
 
   @Query(
-      "select s.id as id,u.username as username,u.avatarId as avatarId from Session s join s.user u where s.id in :ids and s.consultant.id=:owner")
+      "select s.id as id,u.userId as asker,u.username as username,u.avatarId as avatarId from Session s join s.user u where s.id in :ids and s.consultant.id=:owner and s.deleteDate is null and u.deleteDate is null")
   List<Label> labels(Set<Long> ids, String owner);
 
   @Query(
