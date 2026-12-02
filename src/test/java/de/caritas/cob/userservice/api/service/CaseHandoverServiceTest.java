@@ -3678,6 +3678,45 @@ class CaseHandoverServiceTest {
     verify(matrixSynapseService, never()).removeUserFromRoom(any(), any(), any());
   }
 
+  /**
+   * In a read-only team case the takeover lowered the returning owner to reader level. The cover
+   * counsellor is the only one who can raise them again, so reclaim hands the room to the read-only
+   * re-enforcement instead of lowering the cover to member level first.
+   */
+  @Test
+  void reclaim_inAReadOnlyTeamCase_reappliesReadOnlyInsteadOfDemotingTheCover() {
+    var takeover = givenGrantedTakeoverInMatrixRoom();
+    takeover.setReasonCode("TEAM_TAKEOVER");
+    session.setTeamSession(true);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTeamReadOnlySince(LocalDateTime.of(2026, 8, 1, 9, 0));
+
+    caseHandoverService.reclaim(123L);
+
+    assertEquals(previous, session.getConsultant());
+    assertEquals(CaseHandoverRequest.Status.RECLAIMED, takeover.getStatus());
+    verify(teamSessionReadOnlyService).reenforceAfterCommitIfMarked(123L);
+    verify(matrixSynapseService, never()).setUserPowerLevel(any(), any(), anyInt(), any());
+  }
+
+  @Test
+  void reclaim_inATeamCaseThatIsNotReadOnly_demotesTheCoverAsBefore() {
+    givenGrantedTakeoverInMatrixRoom();
+    session.setTeamSession(true);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    when(matrixSynapseService.loginAsUserAccessToken("@requester:matrix.test"))
+        .thenReturn("cover-token");
+    when(matrixSynapseService.setUserPowerLevel(
+            "!case:matrix.test", "@requester:matrix.test", 0, "cover-token"))
+        .thenReturn(true);
+
+    caseHandoverService.reclaim(123L);
+
+    verify(matrixSynapseService)
+        .setUserPowerLevel("!case:matrix.test", "@requester:matrix.test", 0, "cover-token");
+    verify(teamSessionReadOnlyService, never()).reenforceAfterCommitIfMarked(any());
+  }
+
   @Test
   void reclaim_stillCompletesWhenTheCoverCounsellorCannotBeDemoted() {
     var takeover = givenGrantedTakeoverInMatrixRoom();

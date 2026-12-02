@@ -1806,9 +1806,21 @@ public class CaseHandoverService {
     takeover.setAuditOutcome(OUTCOME_RECLAIMED);
     takeover.setResolvedAt(now);
     caseHandoverRequestRepository.save(takeover);
-    demoteCoverCounsellor(session, takeover.getRequesterConsultant());
+    if (isReadOnlyTeamCase(session)) {
+      // The takeover left the returning owner at reader level. Only the cover counsellor still
+      // holds a level that may raise them, so the cover is not lowered to member level here: the
+      // re-enforcement restores the owner with the cover's token and then makes the cover a reader.
+      reenforceTeamReadOnlyAfterCommit(session);
+    } else {
+      demoteCoverCounsellor(session, takeover.getRequesterConsultant());
+    }
     attachStandingSupervisorAfterCommit(sessionId, original);
     return getStatus(sessionId);
+  }
+
+  /** A Teamberatung case in which colleagues are held at reader level. */
+  private static boolean isReadOnlyTeamCase(Session session) {
+    return session.isTeamCounsellingCase() && session.getTeamReadOnlySince() != null;
   }
 
   /**
