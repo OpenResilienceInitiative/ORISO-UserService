@@ -93,6 +93,33 @@ class AgencyDepartmentMembershipBackfillTest {
     return consultant;
   }
 
+  /**
+   * FE#2710 (Codex P2 on #1843): a direct case handed over while its backfill waits. The queued
+   * inviter (the former owner) is a reader now and may no longer invite, so every attempt invites
+   * with the token of the owner the locked session names.
+   */
+  @Test
+  @DisplayName("FE#2710: an owned direct room's backfill invites with its current owner's token")
+  void ownedDirectRoomInvitesWithTheCurrentOwner() {
+    var currentOwner = new Consultant();
+    currentOwner.setId("new-owner");
+    currentOwner.setMatrixUserId("@new-owner:example.org");
+    openEnquiry.setIsConsultantDirectlySet(true);
+    openEnquiry.setStatus(SessionStatus.IN_PROGRESS);
+    openEnquiry.setConsultant(currentOwner);
+    var colleague = consultant("colleague");
+    when(sessionRoomGateway.loginAsUser("@new-owner:example.org")).thenReturn("new-owner-token");
+    when(membership.tryJoinConsultantIntoRoom(colleague, ROOM_ID, "new-owner-token"))
+        .thenReturn(new JoinAttempt(true, 0));
+
+    assertEquals(
+        1,
+        underTest.backfill(
+            AGENCY_ID, SESSION_ID, ROOM_ID, "@former-owner:example.org", List.of(colleague)));
+
+    verify(sessionRoomGateway, never()).loginAsUser("@former-owner:example.org");
+  }
+
   @Test
   @DisplayName("schedule hands the work to the executor and returns without touching Matrix")
   void schedule_runsOnExecutor() {
@@ -156,8 +183,9 @@ class AgencyDepartmentMembershipBackfillTest {
     direct.setMatrixRoomId(ROOM_ID);
     when(sessionRepository.findByIdForUpdate(SESSION_ID)).thenReturn(Optional.of(direct));
     var colleague = consultant("colleague");
-    when(sessionRoomGateway.loginAsUser(AGENCY_MATRIX_ID)).thenReturn(AGENCY_TOKEN);
-    when(membership.tryJoinConsultantIntoRoom(colleague, ROOM_ID, AGENCY_TOKEN))
+    // An owned direct room is administered by its owner, who invites (FE#2710).
+    when(sessionRoomGateway.loginAsUser("@owner:example.org")).thenReturn("owner-token");
+    when(membership.tryJoinConsultantIntoRoom(colleague, ROOM_ID, "owner-token"))
         .thenReturn(JoinAttempt.JOINED);
 
     assertEquals(
@@ -173,7 +201,6 @@ class AgencyDepartmentMembershipBackfillTest {
     openEnquiry.setConsultant(accepted);
     openEnquiry.setStatus(SessionStatus.IN_PROGRESS);
     var colleague = consultant("colleague");
-    when(sessionRoomGateway.loginAsUser(AGENCY_MATRIX_ID)).thenReturn(AGENCY_TOKEN);
 
     underTest.backfill(AGENCY_ID, SESSION_ID, ROOM_ID, AGENCY_MATRIX_ID, List.of(colleague));
 
@@ -253,7 +280,6 @@ class AgencyDepartmentMembershipBackfillTest {
   @Test
   @DisplayName("a counsellor detached from the agency while queued is never joined")
   void backfill_skipsConsultantNoLongerInAgency() {
-    when(sessionRoomGateway.loginAsUser(AGENCY_MATRIX_ID)).thenReturn(AGENCY_TOKEN);
     var detached = consultant("detached");
     when(consultantAgencyRepository.existsByConsultantIdAndAgencyIdAndDeleteDateIsNull(
             "detached", AGENCY_ID))
@@ -267,7 +293,6 @@ class AgencyDepartmentMembershipBackfillTest {
   @Test
   @DisplayName("a deleted counsellor is never joined")
   void backfill_skipsDeletedConsultant() {
-    when(sessionRoomGateway.loginAsUser(AGENCY_MATRIX_ID)).thenReturn(AGENCY_TOKEN);
     var deleted = new Consultant();
     deleted.setId("deleted");
     when(consultantRepository.findActiveByIdForUpdate("deleted")).thenReturn(Optional.empty());
@@ -280,7 +305,6 @@ class AgencyDepartmentMembershipBackfillTest {
   @Test
   @DisplayName("once the enquiry is accepted, the department backfill stops")
   void backfill_stopsWhenEnquiryWasAccepted() {
-    when(sessionRoomGateway.loginAsUser(AGENCY_MATRIX_ID)).thenReturn(AGENCY_TOKEN);
     var queued = consultant("a");
     openEnquiry.setStatus(SessionStatus.IN_PROGRESS);
     openEnquiry.setConsultant(new Consultant());

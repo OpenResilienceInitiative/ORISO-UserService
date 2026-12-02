@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.session;
 
+import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 import de.caritas.cob.userservice.api.model.Session;
@@ -11,6 +12,7 @@ import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipServ
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -40,6 +42,21 @@ public class AgencyOpenEnquiryMembership {
   @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
   public Optional<JoinAttempt> joinIfCurrent(
       String consultantId, Long agencyId, Long sessionId, String roomId, String agencyToken) {
+    return joinIfCurrent(consultantId, agencyId, sessionId, roomId, session -> agencyToken);
+  }
+
+  /**
+   * As {@link #joinIfCurrent(String, Long, Long, String, String)}, with the inviter's token chosen
+   * from the locked, entitled session (FE#2710: the current owner of a direct room). A blank token
+   * is a failed attempt, retried like any other.
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
+  public Optional<JoinAttempt> joinIfCurrent(
+      String consultantId,
+      Long agencyId,
+      Long sessionId,
+      String roomId,
+      Function<Session, String> inviterToken) {
     // This is the same counsellor row locked by roster changes and durable revocation. Keep the
     // locks through one non-waiting Matrix attempt, and release them before any rate-limit sleep.
     var consultant = consultants.findActiveByIdForUpdate(consultantId);
@@ -57,8 +74,12 @@ public class AgencyOpenEnquiryMembership {
                     || isDepartmentRoomOfDirectCase(session, agencyId))
         .filter(session -> roomId.equals(session.getMatrixRoomId()))
         .map(
-            session ->
-                matrixMembership.tryJoinConsultantIntoRoom(consultant.get(), roomId, agencyToken));
+            session -> {
+              String token = inviterToken.apply(session);
+              return isBlank(token)
+                  ? JoinAttempt.FAILED
+                  : matrixMembership.tryJoinConsultantIntoRoom(consultant.get(), roomId, token);
+            });
   }
 
   /**

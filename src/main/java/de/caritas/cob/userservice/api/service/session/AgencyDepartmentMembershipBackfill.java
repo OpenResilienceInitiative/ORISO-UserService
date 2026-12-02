@@ -4,6 +4,7 @@ import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import de.caritas.cob.userservice.api.config.AgencyMembershipBackfillExecutorConfig;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService.JoinAttempt;
 import java.util.ArrayList;
@@ -231,6 +232,28 @@ public class AgencyDepartmentMembershipBackfill {
     return Outcome.GAVE_UP;
   }
 
+  /**
+   * FE#2710: the room of an owned direct case is administered by its owner, and a handover while
+   * this backfill waits makes the queued inviter a reader that may no longer invite. So the owner
+   * the locked session names now invites; an unowned holding room keeps the agency service account.
+   */
+  private String inviterToken(
+      Session session, Long agencyId, String roomId, String queuedInviterMatrixId) {
+    String inviter = queuedInviterMatrixId;
+    if (AgencyOpenEnquiryMembership.isDepartmentRoomOfDirectCase(session, agencyId)
+        && !isBlank(session.getConsultant().getMatrixUserId())) {
+      inviter = session.getConsultant().getMatrixUserId();
+    }
+    var token = sessionRoomGateway.loginAsUser(inviter);
+    if (isBlank(token)) {
+      log.warn(
+          "Could not mint Matrix token for inviter {}; background membership of room {} cannot proceed",
+          inviter,
+          roomId);
+    }
+    return token;
+  }
+
   private Optional<JoinAttempt> tryJoin(
       String consultantId,
       Long agencyId,
@@ -238,16 +261,12 @@ public class AgencyDepartmentMembershipBackfill {
       String roomId,
       String agencyMatrixUserId) {
     try {
-      var agencyToken = sessionRoomGateway.loginAsUser(agencyMatrixUserId);
-      if (isBlank(agencyToken)) {
-        log.warn(
-            "Could not mint Matrix token for agency service account {}; background membership of room {} cannot proceed",
-            agencyMatrixUserId,
-            roomId);
-        return Optional.of(JoinAttempt.FAILED);
-      }
       return openEnquiryMembership.joinIfCurrent(
-          consultantId, agencyId, sessionId, roomId, agencyToken);
+          consultantId,
+          agencyId,
+          sessionId,
+          roomId,
+          session -> inviterToken(session, agencyId, roomId, agencyMatrixUserId));
     } catch (RuntimeException ex) {
       log.warn(
           "Background membership of consultant {} in room {} failed: {}",
