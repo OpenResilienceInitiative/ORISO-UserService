@@ -3747,6 +3747,52 @@ class CaseHandoverServiceTest {
                         == TransactionDefinition.PROPAGATION_REQUIRES_NEW));
   }
 
+  /**
+   * FE#2710 (Codex P1 on #1843): A granted B co-access, then C took the case over. In a case that
+   * is read-only for colleagues the takeover made A a reader, so A can no longer change power
+   * levels or remove anyone. The sweep must use the current owner C, or B keeps reading and the
+   * grant never expires.
+   */
+  @Test
+  void expireCoAccess_afterATakeoverUsesTheCurrentOwnerAsMatrixOperator() {
+    CaseHandoverRequest request = grantedAdviceRequest();
+    request.setExpiresAt(LocalDateTime.of(2026, 8, 16, 10, 0));
+    request.setMatrixMembershipAdded(true);
+    Consultant taker = consultant("taker", "Taker");
+    taker.setMatrixUserId("@taker:matrix");
+    session.setConsultant(taker);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTeamReadOnlySince(LocalDateTime.of(2026, 8, 1, 9, 0));
+    session.setMatrixRoomId("!room:matrix");
+    requester.setMatrixUserId("@requester:matrix");
+    previous.setMatrixUserId("@previous:matrix");
+    when(matrixSynapseService.loginAsUserAccessToken("@previous:matrix"))
+        .thenReturn("previous-token");
+    when(matrixSynapseService.loginAsUserAccessToken("@taker:matrix")).thenReturn("taker-token");
+    // A sits at -1 since the takeover: Synapse refuses every power-level change with A's token.
+    when(matrixSynapseService.setUserPowerLevel(
+            anyString(), anyString(), anyInt(), eq("previous-token")))
+        .thenReturn(false);
+    when(matrixSynapseService.getRoomMembers("!room:matrix"))
+        .thenReturn(Optional.of(List.of("@requester:matrix", "@taker:matrix")));
+    when(matrixSynapseService.removeUserFromRoom(
+            "!room:matrix", "@requester:matrix", "taker-token"))
+        .thenReturn(true);
+    when(caseHandoverRequestRepository.findByStatusAndAccessTypeAndExpiresAtLessThanEqual(
+            CaseHandoverRequest.Status.GRANTED,
+            CaseHandoverRequest.AccessType.CO_ACCESS,
+            LocalDateTime.of(2026, 8, 16, 10, 0)))
+        .thenReturn(List.of(request));
+    when(caseHandoverRequestRepository.findByIdForUpdate(request.getId()))
+        .thenReturn(Optional.of(request));
+
+    assertEquals(1, caseHandoverService.expireCoAccess());
+
+    assertEquals(CaseHandoverRequest.Status.EXPIRED, request.getStatus());
+    verify(matrixSynapseService)
+        .removeUserFromRoom("!room:matrix", "@requester:matrix", "taker-token");
+  }
+
   @Test
   void hasAnyActiveCoAccessSeesALiveGrantOfAnyColleagueButNotAnExpiredOne() {
     CaseHandoverRequest grant = grantedAdviceRequest();

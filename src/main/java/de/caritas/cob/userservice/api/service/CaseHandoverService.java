@@ -3584,10 +3584,7 @@ public class CaseHandoverService {
       if (anotherGrantStillNeedsAccess) {
         return true;
       }
-      Consultant operator =
-          request.getPreviousConsultant() != null
-              ? request.getPreviousConsultant()
-              : accessSession.getConsultant();
+      Consultant operator = coAccessOperator(request, accessSession, requester);
       if (operator == null || isBlank(operator.getMatrixUserId())) {
         return false;
       }
@@ -3633,6 +3630,24 @@ public class CaseHandoverService {
           exception.getClass().getSimpleName());
       return false;
     }
+  }
+
+  /**
+   * The account that undoes a co-access in Matrix: the case's current owner, who holds the room's
+   * owner level. FE#2710: after a later takeover the granting counsellor is a reader in a case that
+   * is read-only for colleagues, and their token can no longer change levels or remove anyone. The
+   * granting counsellor stays the operator only when the case has no other owner (or the requester
+   * owns it now), as before.
+   */
+  private static Consultant coAccessOperator(
+      CaseHandoverRequest request, Session accessSession, Consultant requester) {
+    Consultant owner = accessSession.getConsultant();
+    if (owner != null
+        && !isBlank(owner.getMatrixUserId())
+        && !owner.getMatrixUserId().equals(requester.getMatrixUserId())) {
+      return owner;
+    }
+    return request.getPreviousConsultant() != null ? request.getPreviousConsultant() : owner;
   }
 
   private Optional<CaseHandoverRequest> findAnotherActiveGrant(CaseHandoverRequest request) {
