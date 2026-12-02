@@ -4083,6 +4083,56 @@ class CaseHandoverServiceTest {
             any());
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "en, 'A new counsellor would like to take over your case', 'Requesting Counsellor would like to take over your case and continue your counselling. Your consent is required.'",
+    "fr, 'Un nouveau conseiller ou une nouvelle conseillère souhaite reprendre votre dossier', 'Requesting Counsellor souhaite reprendre votre dossier et poursuivre votre accompagnement. Votre consentement est requis.'",
+    "ru, 'Новый консультант хочет принять ваше дело', 'Requesting Counsellor хочет принять ваше дело и продолжить консультирование. Требуется ваше согласие.'",
+    "tr, 'Yeni bir danışman vakanızı devralmak istiyor', 'Requesting Counsellor vakanızı devralmak ve danışmanlığınıza devam etmek istiyor. Onayınız gerekiyor.'",
+    "uk, 'Новий консультант хоче перейняти вашу справу', 'Requesting Counsellor хоче перейняти вашу справу й продовжити консультування. Потрібна ваша згода.'",
+    "ti, 'ሓድሽ ኣማኻሪ ጉዳይካ ክርከብ ይደሊ', 'Requesting Counsellor ጉዳይካ ተረኪቡ ምኽሪ ክቕጽል ይደሊ። ፍቓድካ የድሊ።'"
+  })
+  void requestAccess_teamTakeoverAsksInTheAdviceSeekersLanguage(
+      String language, String expectedTitle, String expectedDescription) {
+    // CodeRabbit on #1808: the takeover copy fell back to German for every language but en.
+    session.setLanguageCode(LanguageCode.getByCode(language));
+    givenTeamRoomMember();
+
+    caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null);
+
+    verify(eventNotificationService)
+        .createEvent(
+            any(),
+            eq("case.handover.consent.requested"),
+            any(),
+            eq(expectedTitle),
+            eq(expectedDescription),
+            any(),
+            any(),
+            any(),
+            any());
+  }
+
+  @Test
+  void createOffer_refusesATeamTakeover_whichIsOnlyASelfTakeover() {
+    // CodeRabbit on #1808: TEAM_TAKEOVER skips the room-reader check, so an owner must not be
+    // able to push it to a colleague who does not read the case.
+    givenTeamRoomMember();
+    session.setConsultant(requester);
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    org.mockito.Mockito.lenient()
+        .when(consultantService.getConsultant("recipient"))
+        .thenReturn(Optional.of(recipient));
+
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            caseHandoverService.createOffer(
+                123L, "recipient", "TEAM_TAKEOVER", null, 0L, UUID.randomUUID()));
+
+    verify(caseHandoverRequestRepository, never()).save(any());
+  }
+
   @Test
   void resolveClientConsent_teamTakeoverMakesTheColleagueTheWritingOwner() {
     givenTeamRoomMember();

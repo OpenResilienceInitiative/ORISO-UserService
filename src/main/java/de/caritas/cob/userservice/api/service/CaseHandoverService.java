@@ -1440,6 +1440,11 @@ public class CaseHandoverService {
       return terminalAction(toStatus(replay.get()));
     }
 
+    // FE#2494 *4: a team takeover is only ever taken by the colleague who reads the case
+    // (requestAccess checks that); it can never be offered to someone else.
+    if (CaseHandoverReasonCodes.isTeamTakeover(reasonCode)) {
+      throw new ForbiddenException("Team takeover is only available as a self-takeover");
+    }
     if (!isActiveOwner(session, initiator)) {
       throw new ForbiddenException("Only the current owner may offer a case handover");
     }
@@ -3342,19 +3347,55 @@ public class CaseHandoverService {
 
   /** FE#2494 *4: a team takeover asks to take the case over, not for access to it. */
   private ClientHandoverCopy teamTakeoverCopy(Session session, ClientHandoverCopy copy) {
-    boolean english = "en".equals(resolveSessionLanguage(session));
+    String[] pending =
+        TEAM_TAKEOVER_PENDING_COPY.getOrDefault(
+            resolveSessionLanguage(session), TEAM_TAKEOVER_PENDING_COPY.get("de"));
     return new ClientHandoverCopy(
         copy.grantedTitle(),
         copy.grantedDescription(),
-        english
-            ? "A new counsellor would like to take over your case"
-            : "Neue:r Berater:in möchte Ihren Fall übernehmen",
-        english
-            ? "{{newAdvisor}} would like to take over your case and continue your counselling. Your consent is required."
-            : "{{newAdvisor}} möchte Ihren Fall übernehmen und Ihre Beratung weiterführen. Ihre Zustimmung ist erforderlich.",
+        pending[0],
+        pending[1],
         copy.optOutTitle(),
         copy.optOutDescription());
   }
+
+  /** Pending-consent title and description of a team takeover, per supported language. */
+  private static final Map<String, String[]> TEAM_TAKEOVER_PENDING_COPY =
+      Map.of(
+          "de",
+          new String[] {
+            "Neue:r Berater:in möchte Ihren Fall übernehmen",
+            "{{newAdvisor}} möchte Ihren Fall übernehmen und Ihre Beratung weiterführen. Ihre Zustimmung ist erforderlich."
+          },
+          "en",
+          new String[] {
+            "A new counsellor would like to take over your case",
+            "{{newAdvisor}} would like to take over your case and continue your counselling. Your consent is required."
+          },
+          "fr",
+          new String[] {
+            "Un nouveau conseiller ou une nouvelle conseillère souhaite reprendre votre dossier",
+            "{{newAdvisor}} souhaite reprendre votre dossier et poursuivre votre accompagnement. Votre consentement est requis."
+          },
+          "ru",
+          new String[] {
+            "Новый консультант хочет принять ваше дело",
+            "{{newAdvisor}} хочет принять ваше дело и продолжить консультирование. Требуется ваше согласие."
+          },
+          "tr",
+          new String[] {
+            "Yeni bir danışman vakanızı devralmak istiyor",
+            "{{newAdvisor}} vakanızı devralmak ve danışmanlığınıza devam etmek istiyor. Onayınız gerekiyor."
+          },
+          "uk",
+          new String[] {
+            "Новий консультант хоче перейняти вашу справу",
+            "{{newAdvisor}} хоче перейняти вашу справу й продовжити консультування. Потрібна ваша згода."
+          },
+          "ti",
+          new String[] {
+            "ሓድሽ ኣማኻሪ ጉዳይካ ክርከብ ይደሊ", "{{newAdvisor}} ጉዳይካ ተረኪቡ ምኽሪ ክቕጽል ይደሊ። ፍቓድካ የድሊ።"
+          });
 
   private String renderClientCopy(String template, String requesterName) {
     return template.replace("{{newAdvisor}}", requesterName);
