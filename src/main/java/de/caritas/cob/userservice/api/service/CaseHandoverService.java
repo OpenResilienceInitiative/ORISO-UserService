@@ -3205,6 +3205,7 @@ public class CaseHandoverService {
 
   private void notifyGranted(CaseHandoverRequest request, CaseHandoverReason reason) {
     caseHandoverEmailNotification.ownershipGranted(request);
+    caseHandoverEmailNotification.clientInformed(request);
     Session session = request.getSession();
     Consultant requester = request.getRequesterConsultant();
     String requesterName = resolveConsultantName(requester);
@@ -3239,7 +3240,7 @@ public class CaseHandoverService {
     if (session.getUser() != null && session.getUser().getUserId() != null) {
       String clientParams =
           eventNotificationService.buildCaseHandoverParams(
-              session, requesterName, null, null, null);
+              session, requesterName, null, null, null, null, effectiveAccessType(request).name());
       eventNotificationService.createEvent(
           session.getUser().getUserId(),
           "case.handover.granted",
@@ -3604,7 +3605,8 @@ public class CaseHandoverService {
             null,
             null,
             request.getId(),
-            request.getClientConsent() == null ? null : request.getClientConsent().name()),
+            request.getClientConsent() == null ? null : request.getClientConsent().name(),
+            effectiveAccessType(request).name()),
         buildAskerSessionActionPath(session) + "?caseHandoverRequestId=" + request.getId(),
         session.getId(),
         session.getTenantId());

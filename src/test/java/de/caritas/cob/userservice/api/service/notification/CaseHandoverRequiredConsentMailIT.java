@@ -210,7 +210,8 @@ class CaseHandoverRequiredConsentMailIT {
   @EnumSource(
       value = CaseHandoverConsentValue.class,
       names = {"OPT_OUT", "NONE"})
-  void alreadyPermittedTakeoverSendsOnlyTheOptionalIncomingConsultantMail(
+  // ORISO-Frontend#2714: a takeover that did not wait for the advice seeker still informs them.
+  void alreadyPermittedTakeoverMailsTheIncomingConsultantAndInformsTheAdviceSeeker(
       CaseHandoverConsentValue mode) {
     when(policies.getEffective(7L)).thenReturn(policy(mode));
     incoming.setNotificationsEnabled(true);
@@ -224,9 +225,19 @@ class CaseHandoverRequiredConsentMailIT {
         .isEqualTo(
             mode == CaseHandoverConsentValue.NONE ? "GRANTED" : "GRANTED_PENDING_CLIENT_OPTOUT");
     var sent = ArgumentCaptor.forClass(CaseHandoverEmailNotification.Mail.class);
-    verify(queuedMail).send(sent.capture());
-    assertThat(sent.getValue().outcome()).isEqualTo(CaseHandoverEmailNotification.Outcome.GRANTED);
-    assertThat(sent.getValue().recipient()).isEqualTo(incoming.getEmail());
+    verify(queuedMail, org.mockito.Mockito.times(2)).send(sent.capture());
+    assertThat(sent.getAllValues())
+        .extracting(
+            CaseHandoverEmailNotification.Mail::outcome,
+            CaseHandoverEmailNotification.Mail::recipient)
+        .containsExactlyInAnyOrder(
+            org.assertj.core.groups.Tuple.tuple(
+                CaseHandoverEmailNotification.Outcome.GRANTED, incoming.getEmail()),
+            org.assertj.core.groups.Tuple.tuple(
+                CaseHandoverEmailNotification.Outcome.CLIENT_INFORMED, "seeker@example.test"));
+    assertThat(sent.getAllValues())
+        .noneMatch(
+            mail -> mail.outcome() == CaseHandoverEmailNotification.Outcome.CONSENT_REQUESTED);
   }
 
   @ParameterizedTest

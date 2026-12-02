@@ -735,6 +735,28 @@ public class EventNotificationService {
       String reasonLabel,
       Long caseHandoverRequestId,
       String clientConsent) {
+    return buildCaseHandoverParams(
+        session,
+        requesterName,
+        reasonCode,
+        reasonLabel,
+        caseHandoverRequestId,
+        clientConsent,
+        null);
+  }
+
+  /**
+   * As above, plus the request's frozen {@code accessType} ({@code TAKEOVER} or {@code CO_ACCESS})
+   * so the advice seeker's card can tell a takeover from temporary access (ORISO-Frontend#2714).
+   */
+  public String buildCaseHandoverParams(
+      Session session,
+      String requesterName,
+      String reasonCode,
+      String reasonLabel,
+      Long caseHandoverRequestId,
+      String clientConsent,
+      String accessType) {
     Map<String, Object> params = baseParams(session);
     putIfPresent(params, "requesterName", requesterName);
     putIfPresent(params, "reasonCode", reasonCode);
@@ -743,6 +765,7 @@ public class EventNotificationService {
       params.put("caseHandoverRequestId", caseHandoverRequestId);
     }
     putIfPresent(params, "clientConsent", clientConsent);
+    putIfPresent(params, "accessType", accessType);
     return serializeParams(params);
   }
 

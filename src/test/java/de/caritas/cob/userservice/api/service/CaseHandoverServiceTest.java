@@ -236,6 +236,8 @@ class CaseHandoverServiceTest {
     verify(client).getTenantPermissionPolicies(7L);
     verify(sessionOwnershipService).updateOwner(eq(session), eq(requester), any(), any());
     verify(caseHandoverEmailNotification).ownershipGranted(any());
+    // ORISO-Frontend#2714: a grant without asking still informs the advice seeker by mail.
+    verify(caseHandoverEmailNotification).clientInformed(any());
   }
 
   @Test
@@ -3148,7 +3150,7 @@ class CaseHandoverServiceTest {
   @Test
   void requestAccess_usesOnlyGenericLocalizedTextForAskerNotification() {
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3189,7 +3191,7 @@ class CaseHandoverServiceTest {
               return saved;
             });
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN")))
+            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN"), eq("TAKEOVER")))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3207,7 +3209,7 @@ class CaseHandoverServiceTest {
             eq(7L));
     verify(eventNotificationService)
         .buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN"));
+            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN"), eq("TAKEOVER"));
   }
 
   @ParameterizedTest
@@ -3225,7 +3227,7 @@ class CaseHandoverServiceTest {
     session.setLanguageCode(LanguageCode.getByCode(language));
     ArgumentCaptor<String> description = ArgumentCaptor.forClass(String.class);
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3250,7 +3252,8 @@ class CaseHandoverServiceTest {
             eq(123L),
             eq(7L));
     verify(eventNotificationService)
-        .buildCaseHandoverParams(eq(session), anyString(), isNull(), isNull(), isNull());
+        .buildCaseHandoverParams(
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString());
   }
 
   @Test
@@ -3276,7 +3279,7 @@ class CaseHandoverServiceTest {
   void requestAccess_fallsBackToGermanClientCopyWhenLanguageIsMissing() {
     session.setLanguageCode(null);
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3510,6 +3513,37 @@ class CaseHandoverServiceTest {
     }
   }
 
+  // ORISO-Frontend#2714: the advice seeker's card can only say "took over" or "may read for a
+  // while" when the server sends the request's frozen access type.
+  @Test
+  void requestAccess_tellsTheAdviceSeekerThatTheirCaseWasTakenOver() {
+    requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
+
+    verify(eventNotificationService)
+        .buildCaseHandoverParams(
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), eq("TAKEOVER"));
+  }
+
+  @Test
+  void requestAccess_tellsTheAdviceSeekerThatAccessIsTemporaryAndCanBeObjectedTo() {
+    givenAdviceIsGrantedWithoutWaitingForTheClient();
+
+    caseHandoverService.requestAccess(123L, "COUNSELLOR_ASKED_FOR_ADVICE", "Zweitmeinung");
+
+    verify(eventNotificationService)
+        .buildCaseHandoverParams(
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), eq("CO_ACCESS"));
+    verify(eventNotificationService)
+        .buildCaseHandoverParams(
+            eq(session),
+            anyString(),
+            isNull(),
+            isNull(),
+            org.mockito.ArgumentMatchers.any(),
+            eq("OPT_OUT"),
+            eq("CO_ACCESS"));
+  }
+
   @Test
   void requestAccess_rendersTheTenantConfiguredClientTemplateInTheGrantNotification() {
     when(caseHandoverPolicyCacheService.getEffective(7L))
@@ -3521,7 +3555,7 @@ class CaseHandoverServiceTest {
                     .CaseHandoverConsentValue.OPT_OUT,
                 Set.of()));
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     caseHandoverService.requestAccess(123L, "COUNSELLOR_ASKED_FOR_ADVICE", "Zweitmeinung");

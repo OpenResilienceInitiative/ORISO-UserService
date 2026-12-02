@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.notification;
 import static de.caritas.cob.userservice.api.helper.EmailNotificationUtils.deserializeNotificationSettingsDTOOrDefaultIfNull;
 
 import com.neovisionaries.i18n.LanguageCode;
+import de.caritas.cob.userservice.api.model.CaseHandoverConsentMode;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest.AccessType;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Status;
@@ -28,7 +29,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class CaseHandoverEmailNotification {
   public enum Outcome {
     CONSENT_REQUESTED,
-    GRANTED
+    GRANTED,
+    /** The advice seeker was not asked (OPT_OUT or NONE) and learns about the grant. */
+    CLIENT_INFORMED
   }
 
   public record Mail(
@@ -151,6 +154,29 @@ public class CaseHandoverEmailNotification {
             recipient.getDialect()));
   }
 
+  /**
+   * ORISO-Frontend#2714: the advice seeker is always informed. OPT_IN already asked them, so only a
+   * grant that did not wait for them (OPT_OUT, NONE) mails them, for a takeover and for temporary
+   * access alike. Tenant switch and the seeker's own preference are checked when sending.
+   */
+  public void clientInformed(CaseHandoverRequest request) {
+    if (request == null
+        || (request.getStatus() != Status.GRANTED
+            && request.getStatus() != Status.GRANTED_PENDING_CLIENT_OPTOUT)
+        || (request.getClientConsent() != CaseHandoverConsentMode.OPT_OUT
+            && request.getClientConsent() != CaseHandoverConsentMode.NONE)
+        || request.getSession() == null) return;
+    User recipient = request.getSession().getUser();
+    if (!hasUsableEmail(recipient)) return;
+    schedule(
+        snapshot(
+            request,
+            Outcome.CLIENT_INFORMED,
+            recipient.getEmail(),
+            recipient.getLanguageCode(),
+            recipient.getDialect()));
+  }
+
   private boolean isTakeover(CaseHandoverRequest request) {
     return request != null && request.getAccessType() == AccessType.TAKEOVER;
   }
@@ -199,7 +225,7 @@ public class CaseHandoverEmailNotification {
         email,
         language,
         dialect,
-        outcome == Outcome.CONSENT_REQUESTED ? request.getSession().getUser().getUserId() : null,
+        outcome == Outcome.GRANTED ? null : request.getSession().getUser().getUserId(),
         request.getAccessType());
   }
 
