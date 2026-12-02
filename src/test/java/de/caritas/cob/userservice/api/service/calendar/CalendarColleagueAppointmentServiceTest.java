@@ -400,6 +400,7 @@ class CalendarColleagueAppointmentServiceTest {
     assertThat(edited.getInvitees())
         .extracting(i -> i.getId())
         .containsExactlyInAnyOrder(COLLEAGUE, "fourth");
+    verify(cleanup).recordRemoval(any(), eq("third"), eq("!team:test"));
     verify(roles).removeParticipant(12L, ME, "third");
     verify(cleanup).recordJoin(any(), eq("fourth"), eq("!team:test"), eq("@fourth:test"));
     verify(invitations).inviteForAppointment(me, 12L, "fourth");

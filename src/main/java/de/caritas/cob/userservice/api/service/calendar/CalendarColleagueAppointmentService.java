@@ -162,15 +162,19 @@ public class CalendarColleagueAppointmentService {
     boolean team = withChat && ids.size() > 1;
     if (chatId != null && previous.size() > 1) {
       cleanup.lockOwner(creator);
+      var owner =
+          new de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService.GroupOwner(
+              chatId, creator.getId(), creator.getTenantId());
       for (var id : previous) {
-        if (!team || !ids.contains(id)) roles.removeParticipant(chatId, creator.getId(), id);
+        if (!team || !ids.contains(id)) {
+          var marker = cleanup.recordRemoval(owner, id, appointment.getMatrixRoomId());
+          roles.removeParticipant(chatId, creator.getId(), id);
+          cleanup.clear(marker);
+        }
       }
       if (team) {
         for (var id : ids)
           if (!previous.contains(id)) {
-            var owner =
-                new de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService
-                    .GroupOwner(chatId, creator.getId(), creator.getTenantId());
             var marker =
                 cleanup.recordJoin(
                     owner, id, appointment.getMatrixRoomId(), people.get(id).getMatrixUserId());

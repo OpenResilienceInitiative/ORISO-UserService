@@ -74,6 +74,43 @@ class GroupChatMatrixCleanupServiceTest {
   }
 
   @Test
+  void rolledBackRemovalRestoresMembershipAndCurrentModeratorPowerOnlyWhileAuthorized() {
+    var id = "@colleague:matrix";
+    owner.setMatrixUserId("@owner:matrix");
+    var colleague = new Consultant();
+    colleague.setId("colleague");
+    colleague.setMatrixUserId(id);
+    when(consultants.findByIdAndDeleteDateIsNull("colleague")).thenReturn(Optional.of(colleague));
+    var chat = new Chat();
+    chat.setChatOwner(owner);
+    chat.setId(7L);
+    chat.setActive(true);
+    chat.setAppointmentRoom(true);
+    chat.setMatrixRoomId(task.getRoomId());
+    when(chats.findByIdForUpdate(7L)).thenReturn(Optional.of(chat));
+    var participant =
+        GroupChatParticipant.builder()
+            .role(GroupChatParticipant.ParticipantRole.CO_MODERATOR)
+            .build();
+    when(participants.findBySeriesIdAndConsultantIdForUpdate(7L, "colleague"))
+        .thenReturn(Optional.of(participant));
+    task.setAction(Action.RESTORE_MEMBER);
+    task.setMemberId(id);
+    task.setConsultantId("colleague");
+    when(membership.addMemberToRoom(chat, id)).thenReturn(true);
+    when(matrix.syncModeratorPower(task.getRoomId(), Map.of(id, true), owner.getMatrixUserId()))
+        .thenReturn(false, true);
+    service.retry(1L);
+    verify(tasks, never()).delete(task);
+    service.retry(1L);
+    verify(tasks).delete(task);
+    when(participants.findBySeriesIdAndConsultantIdForUpdate(7L, "colleague"))
+        .thenReturn(Optional.empty());
+    service.retry(1L);
+    verify(membership, times(2)).addMemberToRoom(chat, id);
+  }
+
+  @Test
   void ownerLockUsesTechnicalTenantOnlyForLookupAndRestoresCaller() {
     TenantContext.setCurrentTenant(7L);
     TenantContext.setCurrentSubdomain("caller");
