@@ -233,7 +233,8 @@ public class Chat {
    * without a date, and a series needs an anchor and an interval.
    */
   public boolean hasDates() {
-    return conversationType != ConversationType.INTERNAL_GROUP
+    return !appointmentRoom
+        && conversationType != ConversationType.INTERNAL_GROUP
         && initialStartDate != null
         && (repeatCount <= 1 || chatInterval != null);
   }

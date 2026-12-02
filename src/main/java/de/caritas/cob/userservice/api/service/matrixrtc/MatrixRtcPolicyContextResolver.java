@@ -44,6 +44,16 @@ class MatrixRtcPolicyContextResolver {
 
     var chat = chatRepository.findByMatrixRoomId(sourceRoomId);
     if (chat.isPresent()) {
+      var meeting = chat.get();
+      if (meeting.isAppointmentRoom()
+          && meeting.getConversationType() == ConversationType.SELF_HELP) {
+        var now = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC);
+        if (!meeting.isActive()
+            || meeting.getStartDate() == null
+            || now.isBefore(meeting.getStartDate())
+            || !now.isBefore(meeting.getStartDate().plusMinutes(meeting.getDuration())))
+          return Optional.empty();
+      }
       return Optional.of(contextForChat(chat.get()));
     }
 

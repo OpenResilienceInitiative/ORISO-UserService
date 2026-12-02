@@ -286,7 +286,12 @@ public class ChatService {
             .toList();
     List<Chat> assignedChats =
         chatRepository.findAssignedByUserId(userId).stream()
-            .filter(chat -> !membersOnlyChatAccess.concerns(chat))
+            .filter(
+                chat ->
+                    !membersOnlyChatAccess.concerns(chat)
+                        || (chat.isAppointmentRoom()
+                            && chat.getConversationType()
+                                == de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP))
             .toList();
     var allChats = new ArrayList<>(chats);
     assignedChats.stream()

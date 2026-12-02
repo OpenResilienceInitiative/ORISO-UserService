@@ -116,7 +116,8 @@ public class GroupInviteRegistration {
                         GROUP_INVITE_INVALID, HttpStatus.BAD_REQUEST));
     // The group number is guessable; only the holder of the link may join (#1237), the same
     // check the join by invite link makes.
-    if (!GroupChatInviteTokens.matches(group.getInviteToken(), inviteToken)) {
+    if (group.isAppointmentRoom()
+        || !GroupChatInviteTokens.matches(group.getInviteToken(), inviteToken)) {
       throw new CustomValidationHttpStatusException(GROUP_INVITE_INVALID, HttpStatus.FORBIDDEN);
     }
     return group;
