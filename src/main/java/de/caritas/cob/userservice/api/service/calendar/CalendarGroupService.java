@@ -111,24 +111,44 @@ public class CalendarGroupService {
     var members = new ArrayList<Session>();
     var askers = new HashSet<String>();
     for (var session : sessions.findAllById(ids)) {
-      if (session.getConsultant() == null
-          || session.getUser() == null
-          || session.getDeleteDate() != null
-          || session.getUser().getDeleteDate() != null
-          || session.getConsultant().getDeleteDate() != null
-          || !g.getTenantId().equals(session.getUser().getTenantId())
-          || !g.getTenantId().equals(session.getConsultant().getTenantId())
-          || session.getStatus() != Session.SessionStatus.IN_PROGRESS
-          || !g.getOwnerId().equals(session.getConsultant().getId())
-          || !g.getTenantId().equals(session.getTenantId())) throw missing();
-      var asker = session.getUser().getUserId();
-      if (!askers.add(asker)) throw new BadRequestException("Choose distinct advice seekers.");
-      var previous = g.getSeats().get(session.getId());
-      if (previous != null && !asker.equals(previous.getAskerId())) throw missing();
+      if (!eligible(g, session)) throw missing();
+      if (!askers.add(session.getUser().getUserId()))
+        throw new BadRequestException("Choose distinct advice seekers.");
       members.add(session);
     }
     if (members.size() != ids.size() || members.size() < 2) throw missing();
     return members;
+  }
+
+  private static boolean eligible(CalendarGroupAppointment g, Session session) {
+    var asker = session.getUser();
+    var owner = session.getConsultant();
+    var previous = g.getSeats().get(session.getId());
+    return asker != null
+        && owner != null
+        && session.getDeleteDate() == null
+        && asker.getDeleteDate() == null
+        && owner.getDeleteDate() == null
+        && g.getTenantId().equals(session.getTenantId())
+        && g.getTenantId().equals(asker.getTenantId())
+        && g.getTenantId().equals(owner.getTenantId())
+        && session.getStatus() == Session.SessionStatus.IN_PROGRESS
+        && g.getOwnerId().equals(owner.getId())
+        && (previous == null || previous.getAskerId().equals(asker.getUserId()));
+  }
+
+  /** One person's closed or reassigned conversation never invalidates another person's seat. */
+  private Session eligibleSession(CalendarGroupAppointment g, boolean owner) {
+    var ids =
+        g.getSeats().entrySet().stream()
+            .filter(e -> e.getValue().getAnswer() != Answer.DECLINED)
+            .filter(e -> owner || caller.getUserId().equals(e.getValue().getAskerId()))
+            .map(java.util.Map.Entry::getKey)
+            .toList();
+    for (var session : sessions.findAllById(ids)) {
+      if (eligible(g, session)) return session;
+    }
+    throw missing();
   }
 
   @Transactional
@@ -154,7 +174,7 @@ public class CalendarGroupService {
     var seat = g.invitation(caller.getUserId()).orElseThrow(this::missing);
     if (seat.getAnswer() != Answer.PENDING || !g.getEnd().isAfter(clock.instant()))
       throw new ConflictException("Invitation is no longer pending.");
-    resolve(g, g.getSeats().keySet());
+    eligibleSession(g, false);
     seat.setAnswer(answer);
     return g;
   }
@@ -173,14 +193,7 @@ public class CalendarGroupService {
           "Sharing a Matrix identity requires tenant approval and consent.");
     if (clock.instant().isBefore(g.getStart()) || !clock.instant().isBefore(g.getEnd()))
       throw new ConflictException("Outside appointment time.");
-    var members = resolve(g, g.getSeats().keySet());
-    var session =
-        owner
-            ? members.getFirst()
-            : members.stream()
-                .filter(s -> s.getUser().getUserId().equals(caller.getUserId()))
-                .findFirst()
-                .orElseThrow(this::missing);
+    var session = eligibleSession(g, owner);
     return rooms.join(g, session, owner);
   }
 

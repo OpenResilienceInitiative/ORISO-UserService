@@ -82,6 +82,7 @@ class CalendarGroupAppointmentControllerIT {
   private static final ObjectMapper JSON = new ObjectMapper();
 
   @Autowired private de.caritas.cob.userservice.api.port.out.CalendarGroupRepository groups;
+  @Autowired private de.caritas.cob.userservice.api.port.out.SessionRepository sessions;
   @Autowired private TenantFixtures fixtures;
   @Autowired private de.caritas.cob.userservice.api.port.out.UserRepository users;
 
@@ -192,6 +193,9 @@ class CalendarGroupAppointmentControllerIT {
     assertThat(invitation.toString()).doesNotContain(bob.getUserId(), bob.getUsername());
     mockMvc.perform(csrf(post(path + "/" + id + "/decline"))).andExpect(status().isNoContent());
     assertThat(list(entries())).isEmpty();
+    var closed = Tenants.in(TENANT, () -> sessions.findById(a.getId()).orElseThrow());
+    closed.setStatus(de.caritas.cob.userservice.api.model.Session.SessionStatus.DONE);
+    Tenants.in(TENANT, () -> sessions.save(closed));
     Tenants.actAs(caller, bob.getUserId(), TENANT, UserRole.USER);
     mockMvc.perform(csrf(post(path + "/" + id + "/accept"))).andExpect(status().isOk());
     assertThat(list(entries()).getFirst().get("colleagueStatus")).isEqualTo("CONFIRMED");

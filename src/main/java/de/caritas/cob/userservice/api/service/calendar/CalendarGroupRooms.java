@@ -62,6 +62,8 @@ public class CalendarGroupRooms {
       throw new ConflictException("The counsellor must open the room first.");
     var chat =
         g.getChatId() == null ? create(g, session) : chats.findById(g.getChatId()).orElseThrow();
+    if (!java.util.Objects.equals(chat.getConsultingTypeId(), session.getConsultingTypeId()))
+      throw new ConflictException("The consulting type of this session changed.");
     var room = g.getMatrixRoomId();
     var joined =
         matrix
