@@ -140,6 +140,23 @@ public class ServiceNoticeAudience {
             admin.get().getEmail(), admin.get().getTenantId(), tone(userId, counsellorAccount)));
   }
 
+  /**
+   * ORISO-Frontend#2500: where a counselling-centre admin's operational mail goes — a real address,
+   * a sender tenant and their language — without the planned-notice switch, which is about
+   * maintenance notices only. Empty when the admin's counsellor account is deleted or no mail can
+   * reach them.
+   */
+  @Transactional(readOnly = true)
+  public Optional<MailTarget> agencyAdminTarget(Admin admin) {
+    var counsellorAccount = consultants.findById(admin.getId()).orElse(null);
+    if (deleted(counsellorAccount) || deliverability(admin) != MailDecision.MAIL) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new MailTarget(
+            admin.getEmail(), admin.getTenantId(), tone(admin.getId(), counsellorAccount)));
+  }
+
   private OrisoEmailRenderer.Tone tone(String userId, Consultant counsellorAccount) {
     if (counsellorAccount != null && counsellorAccount.getLanguageCode() != null) {
       var tone = toneOrGerman(counsellorAccount.getLanguageCode());
@@ -167,6 +184,11 @@ public class ServiceNoticeAudience {
     if (counsellorAccount != null && !serviceNoticeMailWanted(counsellorAccount)) {
       return MailDecision.FEED_ONLY_PREFERENCE_OFF;
     }
+    return deliverability(admin);
+  }
+
+  /** A real address and a sender tenant, whatever the person's switches say. */
+  private MailDecision deliverability(Admin admin) {
     if (isBlank(admin.getEmail())
         || (!isBlank(emailDummySuffix) && admin.getEmail().endsWith(emailDummySuffix))) {
       return MailDecision.FEED_ONLY_NO_ADDRESS;

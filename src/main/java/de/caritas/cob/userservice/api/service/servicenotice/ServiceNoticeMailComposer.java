@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailRout
 import de.caritas.cob.userservice.api.service.servicenotice.ServiceNoticeAudience.MailTarget;
 import java.net.URI;
 import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -49,6 +50,23 @@ public class ServiceNoticeMailComposer {
    * tenant switched system mail off; a broken tenant setup throws and is retried later.
    */
   public Optional<Composed> compose(ServiceNoticeCampaign campaign, MailTarget target) {
+    return compose(
+        ServiceNoticeContent.TEMPLATE,
+        target,
+        ServiceNoticeContent.maintenanceValues(campaign),
+        Map.of());
+  }
+
+  /**
+   * Any mail to a counselling-centre admin, from their own tenant's origin and branding: the
+   * planned notice and the yearly absence check (ORISO-Frontend#2500). {@code fragments} are
+   * finished markup inserted verbatim; their caller escapes what goes into them.
+   */
+  public Optional<Composed> compose(
+      String templateId,
+      MailTarget target,
+      Map<String, String> occasionValues,
+      Map<String, String> fragments) {
     long tenantId = target.tenantId();
     var route = routes.resolve(tenantId);
     if (route.isEmpty()) {
@@ -61,8 +79,8 @@ public class ServiceNoticeMailComposer {
     values.put("appUrl", baseUrl);
     values.put("settingsUrl", baseUrl + "/profile/einstellungen");
     values.put("unsubscribeUrl", baseUrl + "/profile/einstellungen/email");
-    values.putAll(ServiceNoticeContent.maintenanceValues(campaign));
-    var email = renderer.render(ServiceNoticeContent.TEMPLATE, target.tone(), values);
+    values.putAll(occasionValues);
+    var email = renderer.render(templateId, target.tone(), values, fragments);
     if (UNRESOLVED.matcher(email.subject()).find()
         || UNRESOLVED.matcher(email.html()).find()
         || UNRESOLVED.matcher(email.text()).find()) {

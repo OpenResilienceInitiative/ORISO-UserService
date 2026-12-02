@@ -11,6 +11,7 @@ if (!frontend || !output) {
 const kit = path.join(frontend, 'src/emails/kit');
 const molecules = await import(pathToFileURL(path.join(kit, 'emailMolecules.ts')).href);
 const tokens = await import(pathToFileURL(path.join(kit, 'emailTokens.ts')).href);
+const atoms = await import(pathToFileURL(path.join(kit, 'emailAtoms.ts')).href);
 const fragments = {
 	'cta.html': molecules.emailCallToAction(
 		{ href: '{{actionUrl}}', label: '{{actionLabel}}', fallbackHint: '{{fallbackHint}}' },
@@ -18,7 +19,13 @@ const fragments = {
 	),
 	'cta.txt': '{{actionLabel}}:\n{{actionUrl}}',
 	'assurance.html': molecules.emailAssurance('{{assurance}}'),
-	'assurance.txt': '-'.repeat(64) + '\n{{assurance}}'
+	'assurance.txt': '-'.repeat(64) + '\n{{assurance}}',
+	// FE#2500: one counsellor per row of the yearly absence check; UserService fills and
+	// escapes the values.
+	'absence-row.html': atoms.emailListRowMarkup(['{{counsellorName}}', '{{absentSince}}'], {
+		href: '{{counsellorUrl}}'
+	}),
+	'absence-row.txt': '- {{counsellorName}}, {{absentSince}}: {{counsellorUrl}}'
 };
 
 await mkdir(output, { recursive: true });
