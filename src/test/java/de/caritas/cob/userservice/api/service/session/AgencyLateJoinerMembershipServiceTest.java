@@ -330,8 +330,8 @@ class AgencyLateJoinerMembershipServiceTest {
   }
 
   @Test
-  @DisplayName("a directly addressed enquiry is never fanned out to a late joiner")
-  void joinConsultantIntoOpenEnquiryRooms_skipsDirectlyAssignedEnquiries() {
+  @DisplayName("FE#2710: an open directly addressed enquiry is joined like any other enquiry")
+  void joinConsultantIntoOpenEnquiryRooms_joinsDirectlyAddressedOpenEnquiries() {
     var consultant = lateJoiner();
     var directEnquiry = openEnquiry(1L, "!direct:example.org");
     directEnquiry.setIsConsultantDirectlySet(true);
@@ -340,13 +340,13 @@ class AgencyLateJoinerMembershipServiceTest {
     entitled(consultant, directEnquiry, department);
     agencyServiceAccountAvailable();
     when(agencySilentMembershipService.tryJoinConsultantIntoRoom(
-            consultant, "!department:example.org", AGENCY_TOKEN))
+            eq(consultant), anyString(), eq(AGENCY_TOKEN)))
         .thenReturn(JoinAttempt.JOINED);
 
-    assertEquals(1, underTest.joinConsultantIntoOpenEnquiryRooms(consultant, AGENCY_ID));
+    assertEquals(2, underTest.joinConsultantIntoOpenEnquiryRooms(consultant, AGENCY_ID));
 
-    verify(agencySilentMembershipService, never())
-        .tryJoinConsultantIntoRoom(any(), eq("!direct:example.org"), anyString());
+    verify(agencySilentMembershipService)
+        .tryJoinConsultantIntoRoom(consultant, "!direct:example.org", AGENCY_TOKEN);
   }
 
   @Test

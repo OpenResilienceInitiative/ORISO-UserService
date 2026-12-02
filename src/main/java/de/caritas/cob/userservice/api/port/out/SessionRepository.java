@@ -519,7 +519,6 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       where enquiry.agencyId = :agencyId
         and enquiry.status in :statuses
         and enquiry.consultant is null
-        and (enquiry.isConsultantDirectlySet is null or enquiry.isConsultantDirectlySet = false)
         and enquiry.matrixRoomId is not null and trim(enquiry.matrixRoomId) <> ''
       """)
   List<OpenEnquiryRoomBinding> lockOpenEnquiryBindings(
@@ -927,7 +926,6 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
         AND s.id > :afterId AND s.id <= :upperId
         AND s.status IN :openStatuses
         AND s.consultant IS NULL
-        AND (s.isConsultantDirectlySet IS NULL OR s.isConsultantDirectlySet = false)
         AND s.matrixRoomId IS NOT NULL AND TRIM(s.matrixRoomId) <> ''
       ORDER BY s.id
       """)

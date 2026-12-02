@@ -8,6 +8,7 @@ import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.facade.EmailNotificationFacade;
 import de.caritas.cob.userservice.api.facade.SessionSupervisorFacade;
 import de.caritas.cob.userservice.api.facade.TeamDiscussionFacade;
@@ -43,6 +44,9 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 @Slf4j
 public class AssignEnquiryFacade {
+
+  /** users_default of an enquiry room: the level every silent department member holds. */
+  private static final int OPEN_ENQUIRY_MEMBER_POWER_LEVEL = 0;
 
   private final @NonNull SessionService sessionService;
   private final @NonNull de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy
@@ -283,6 +287,9 @@ public class AssignEnquiryFacade {
       roomRetirements.startExternalWork(session, assignment);
     }
 
+    // Set once the counsellor was promoted to owner in the kept room, so a failed accept can
+    // withdraw that promotion again (FE#2710 review).
+    String promotedWithToken = null;
     // Create Matrix room and invite user
     Runnable createReplacement =
         () -> createNewMatrixRoomOrFail(session, consultant, assignment, replacesHoldingRoom);
@@ -341,10 +348,7 @@ public class AssignEnquiryFacade {
                 sessionRoomGateway.loginAsUser(agencyCredentials.getMatrixUserId());
 
             if (isBlank(agencyToken)) {
-              log.error(
-                  "Failed to login agency service account for room reuse, falling back to create new room");
-              createReplacement.run();
-              return;
+              throw roomReuseFailed(session, existingRoomId, "agency service account login");
             }
 
             // Use agency token to invite consultant to existing room. A counsellor of the
@@ -371,6 +375,7 @@ public class AssignEnquiryFacade {
             }
 
             // Use agency token to set consultant as admin (power level 100)
+            promotedWithToken = agencyToken;
             boolean powerLevelSet =
                 sessionRoomGateway.setUserPowerLevel(
                     existingRoomId, consultant.getMatrixUserId(), 100, agencyToken);
@@ -390,23 +395,13 @@ public class AssignEnquiryFacade {
             String consultantToken = sessionRoomGateway.loginAsUser(consultant.getMatrixUserId());
 
             if (isBlank(consultantToken)) {
-              log.warn(
-                  "Failed to mint consultant Matrix token for room reuse on session {}, creating new room",
-                  session.getId());
-              createReplacement.run();
-              return;
+              throw roomReuseFailed(session, existingRoomId, "consultant token mint");
             }
 
             // Auto-join consultant to room
             boolean consultantJoined = sessionRoomGateway.joinRoom(existingRoomId, consultantToken);
             if (!consultantJoined) {
-              log.warn(
-                  "Consultant {} failed to join existing room {} for session {}, creating new room",
-                  consultant.getUsername(),
-                  existingRoomId,
-                  session.getId());
-              createReplacement.run();
-              return;
+              throw roomReuseFailed(session, existingRoomId, "consultant join");
             }
 
             log.info(
@@ -435,18 +430,16 @@ public class AssignEnquiryFacade {
                   agencyCredentials.getMatrixUserId(),
                   existingRoomId);
             }
+          } catch (InternalServerErrorException | ServiceUnavailableException e) {
+            throw e;
           } catch (Exception e) {
-            if (e instanceof InternalServerErrorException) {
-              throw (InternalServerErrorException) e;
-            }
             log.error(
-                "Failed to reuse existing room {} for session {}, falling back to create new room: {}",
+                "Failed to reuse existing room {} for session {}: {}",
                 existingRoomId,
                 session.getId(),
                 e.getMessage(),
                 e);
-            // Fall back to creating new room.
-            createReplacement.run();
+            throw roomReuseFailed(session, existingRoomId, "unexpected error");
           }
           if (replacesHoldingRoom && existingRoomId.equals(session.getMatrixRoomId())) {
             roomRetirements.reuseRoom(session, assignment);
@@ -464,6 +457,8 @@ public class AssignEnquiryFacade {
                 session.getId(), user.getMatrixUserId(), consultant.getMatrixUserId()));
       }
     } catch (Exception e) {
+      // Never throws, so it runs even if the database compensation below fails.
+      withdrawOwnerLevel(session, consultant, promotedWithToken);
       rollbackSessionUpdate(
           session, assignment, previousConsultant, previousStatus, departmentBound);
       log.error(
@@ -473,12 +468,65 @@ public class AssignEnquiryFacade {
       if (e instanceof InternalServerErrorException) {
         throw (InternalServerErrorException) e;
       }
+      if (e instanceof ServiceUnavailableException) {
+        throw (ServiceUnavailableException) e;
+      }
       throw new InternalServerErrorException(
           String.format("Matrix room creation failed for session %s", session.getId()), e);
     }
 
     emailNotificationFacade.sendInquiryAcceptedNotification(
         session.getUser(), consultant, TenantContext.getCurrentTenantData(), session);
+  }
+
+  /**
+   * FE#2710: the existing enquiry room holds the conversation history and, per ADR-002, the
+   * department's silent members. When a step of reusing it fails transiently (Matrix login, token
+   * mint, join, unexpected error) the accept is rolled back and reported as retryable (503) instead
+   * of moving the case into a fresh room without history or team. A replacement room is only
+   * created when the agency has no usable Matrix service account at all.
+   */
+  private ServiceUnavailableException roomReuseFailed(
+      Session session, String existingRoomId, String step) {
+    log.warn(
+        "Reusing room {} for session {} failed at step '{}'; accept is rolled back and may be"
+            + " retried",
+        existingRoomId,
+        session.getId(),
+        step);
+    return new ServiceUnavailableException(
+        String.format(
+            "Accepting session %s failed temporarily (%s); please retry", session.getId(), step));
+  }
+
+  /**
+   * FE#2710 review: a failed accept reopens the enquiry, so the counsellor goes back to the level
+   * every department member holds in an open enquiry room. Left at owner level, they would keep
+   * admin rights in a case a colleague may accept, and the agency account (also level 100) could no
+   * longer kick them when they leave the agency. Best effort: never masks the original failure.
+   */
+  private void withdrawOwnerLevel(Session session, Consultant consultant, String agencyToken) {
+    if (agencyToken == null || isBlank(session.getMatrixRoomId())) {
+      return;
+    }
+    try {
+      if (!sessionRoomGateway.setUserPowerLevel(
+          session.getMatrixRoomId(),
+          consultant.getMatrixUserId(),
+          OPEN_ENQUIRY_MEMBER_POWER_LEVEL,
+          agencyToken)) {
+        log.warn(
+            "Could not withdraw the owner level of consultant {} in room {} after a failed accept",
+            consultant.getId(),
+            session.getMatrixRoomId());
+      }
+    } catch (RuntimeException e) {
+      log.warn(
+          "Could not withdraw the owner level of consultant {} in room {} after a failed accept: {}",
+          consultant.getId(),
+          session.getMatrixRoomId(),
+          e.getClass().getSimpleName());
+    }
   }
 
   private void rollbackSessionUpdate(
