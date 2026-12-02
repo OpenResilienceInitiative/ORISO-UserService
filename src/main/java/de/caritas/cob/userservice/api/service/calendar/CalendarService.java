@@ -60,6 +60,7 @@ public class CalendarService {
   private final CalendarColleagueScope colleagues;
   private final CalendarChatReach chatReach;
   private final AgencyService agencyService;
+  private final CalendarParticipantPreviews previews;
   private final Clock clock;
 
   /** The caller's own calendar: a counsellor's with blockers and busy times, an asker's without. */
@@ -70,7 +71,9 @@ public class CalendarService {
       var entries = new ArrayList<CalendarEntry>();
       entries.addAll(reader.appointmentsOfAsker(me, window.from(), window.to()));
       entries.addAll(reader.groupOccurrencesOfAsker(me, window.from(), window.to()));
-      return entries.stream().sorted(BY_START).map(entry -> own(entry, me, false)).toList();
+      var result = entries.stream().sorted(BY_START).map(entry -> own(entry, me, false)).toList();
+      previews.enrich(result, false);
+      return result;
     }
     var now = Instant.now(clock);
     var entries = new ArrayList<>(entriesOfConsultant(me, window));
@@ -81,7 +84,9 @@ public class CalendarService {
         .filter(request -> request.start().isAfter(now))
         .forEach(entries::add);
     entries.sort(BY_START);
-    return entries.stream().map(entry -> own(entry, me, isMovable(entry, now))).toList();
+    var result = entries.stream().map(entry -> own(entry, me, isMovable(entry, now))).toList();
+    previews.enrich(result, true);
+    return result;
   }
 
   /** The colleagues in the caller's scope, with the setting that selected them. */
@@ -180,7 +185,10 @@ public class CalendarService {
     var dto = ownWithoutMeeting(entry, ownerId, movable);
     var meeting = entry.meeting();
     if (meeting != null) {
-      if (meeting.group()) dto.groupAppointment(true).sessionIds(meeting.sessionIds());
+      if (meeting.group())
+        dto.participantCount(meeting.count())
+            .groupAppointment(true)
+            .sessionIds(meeting.sessionIds());
       dto.colleagueId(meeting.colleagueId())
           .colleagueName(meeting.colleagueName())
           .colleagueStatus(
@@ -198,6 +206,7 @@ public class CalendarService {
   private static CalendarEntryDTO ownWithoutMeeting(
       CalendarEntry entry, String ownerId, boolean movable) {
     return new CalendarEntryDTO()
+        .participants(null)
         .invitees(null)
         .sessionIds(null)
         .id(entry.id())
@@ -219,6 +228,7 @@ public class CalendarService {
       CalendarEntry entry, String ownerId, boolean showAskerUsernames) {
     var appointment = entry.type() == CalendarEntryType.APPOINTMENT;
     return new CalendarEntryDTO()
+        .participants(null)
         .invitees(null)
         .sessionIds(null)
         .id(entry.id())

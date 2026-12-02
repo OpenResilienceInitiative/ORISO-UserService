@@ -1147,6 +1147,15 @@ components:
           description: Own view, appointments with a colleague only (ORISO-Frontend#2305) - the
             other counsellor
           type: string
+        participantCount:
+          description: Number attending, including the organizer and members whose names are hidden.
+          type: integer
+        participants:
+          description: Up to three visible participants. Absent for individual appointments.
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/CalendarInviteeDTO'
         groupAppointment:
           type: boolean
         sessionIds:

@@ -195,6 +195,8 @@ class CalendarGroupAppointmentControllerIT {
         .andExpect(status().isNotFound());
     Tenants.actAs(caller, alice.getUserId(), TENANT, UserRole.USER);
     var invitation = list(entries()).getFirst();
+    assertThat(invitation.get("participantCount")).isEqualTo(3);
+    assertThat(invitation.get("participants")).isNull();
     assertThat(invitation.get("id")).isEqualTo(id);
     assertThat(invitation).doesNotContainKeys("sessionIds", "invitees");
     assertThat(invitation.toString()).doesNotContain(bob.getUserId(), bob.getUsername());

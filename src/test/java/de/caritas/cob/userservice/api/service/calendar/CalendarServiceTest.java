@@ -57,6 +57,8 @@ class CalendarServiceTest {
   @Mock CalendarColleagueScope colleagues;
   @Mock AgencyService agencyService;
   @Mock CalendarColleagueAppointmentReader meetings;
+  @Mock de.caritas.cob.userservice.api.port.out.CalendarRosterRepository rosters;
+  @Mock de.caritas.cob.userservice.api.port.out.ConsultantRepository people;
   @Mock CalendarChatReach chatReach;
 
   private final AuthenticatedUser caller = new AuthenticatedUser();
@@ -75,6 +77,7 @@ class CalendarServiceTest {
             colleagues,
             chatReach,
             agencyService,
+            new CalendarParticipantPreviews(rosters, people),
             Clock.fixed(NOW, ZoneOffset.UTC));
   }
 
@@ -420,6 +423,49 @@ class CalendarServiceTest {
     assertThat(entry.getMatrixRoomId()).isEqualTo("!room:oriso");
     assertThat(entry.getChatId()).isEqualTo(77L);
     assertThat(entry.getMovable()).as("moved by cancelling and making a new one").isFalse();
+  }
+
+  @Test
+  void fiftyOccurrencesShareOneRosterReadAndUseOnlyPseudonyms() {
+    when(reader.groupOccurrencesOfConsultant(eq(ME), any(), any()))
+        .thenReturn(java.util.Collections.nCopies(50, group()));
+    var member =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.port.out.CalendarRosterRepository.Member.class);
+    when(member.getId()).thenReturn("opaque");
+    when(member.getSeries()).thenReturn(7L);
+    when(member.getUsername()).thenReturn("bluebird");
+    when(member.getAvatarId()).thenReturn("bird");
+    when(rosters.members(Set.of(7L))).thenReturn(List.of(member));
+    var result = service.ownEntries(FROM, TO);
+    assertThat(result).hasSize(50);
+    assertThat(result.getFirst().getParticipants().getFirst().getDisplayName())
+        .isEqualTo("bluebird");
+    assertThat(result.getFirst().getParticipants().getFirst().getAvatarId()).isEqualTo("bird");
+    org.mockito.Mockito.verify(rosters).members(Set.of(7L));
+    org.mockito.Mockito.verify(rosters).owners(Set.of(7L));
+    org.mockito.Mockito.verify(rosters).staff(Set.of(7L));
+  }
+
+  @Test
+  void teamEntryCountsTheOwnerAndLimitsItsPreviewToThree() {
+    var team = new de.caritas.cob.userservice.api.model.CalendarColleagueAppointment();
+    team.setId(java.util.UUID.randomUUID());
+    team.setOrganizerId(ME);
+    team.setInviteeId("a");
+    team.setKind(SessionAppointment.Kind.ONSITE);
+    team.setStartTime(FROM.toInstant());
+    team.setEndTime(TO.toInstant());
+    for (var id : List.of("a", "b", "c", "d"))
+      team.getAttendees()
+          .put(
+              id, de.caritas.cob.userservice.api.model.CalendarColleagueAppointment.Status.PENDING);
+    team.summarize();
+    when(meetings.entriesOf(eq(ME), any(), any(), eq(false)))
+        .thenReturn(List.of(CalendarColleagueAppointmentReader.entryOf(team, ME, Map.of())));
+    var entry = service.ownEntries(FROM, TO).getFirst();
+    assertThat(entry.getParticipantCount()).isEqualTo(5);
+    assertThat(entry.getParticipants()).hasSize(3);
   }
 
   @Test
