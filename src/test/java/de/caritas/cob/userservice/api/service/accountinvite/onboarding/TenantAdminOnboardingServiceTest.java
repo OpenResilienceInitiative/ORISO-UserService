@@ -98,6 +98,8 @@ class TenantAdminOnboardingServiceTest {
 
   @Mock private org.springframework.context.ApplicationEventPublisher eventPublisher;
 
+  @Mock private de.caritas.cob.userservice.api.service.accountinvite.InviteLanguage inviteLanguage;
+
   private TenantAdminOnboardingService service;
 
   @BeforeEach
@@ -118,7 +120,8 @@ class TenantAdminOnboardingServiceTest {
             dpaForwardEmailService,
             new UsernameTranscoder(),
             eventPublisher,
-            transactionManager);
+            transactionManager,
+            inviteLanguage);
     // the real service resolves a path-only link against the configured App origin; the default
     // here passes an already-absolute link straight through, as production does
     lenient()
@@ -409,8 +412,12 @@ class TenantAdminOnboardingServiceTest {
         .thenReturn(admin);
     lenient().when(createAdminService.createNewTenantAdminFromInvite(any())).thenReturn(admin);
     when(identitySecondFactor.getOtpCredential(anyString())).thenReturn(appSetup);
+    // T-W5: the invitation went out in English, so the one-time-code e-mails must too.
+    when(inviteLanguage.of(invite)).thenReturn(java.util.Optional.of("en"));
 
     var result = service.registerTenantAdmin(RAW_TOKEN, validCommand());
+
+    verify(identityClient).changeLanguage("kc-user-1", "en");
 
     assertEquals(RESERVED_TENANT_ID, result.tenantId());
     assertNull(result.totpSecret());
@@ -433,6 +440,64 @@ class TenantAdminOnboardingServiceTest {
     verify(identitySecondFactor)
         .initiateEmailVerification("encoded.admin", "tenant.admin@example.org");
     verify(accountInviteService, never()).markTwoFactorActive(anyString());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "false, LOOKUP",
+    "false, WRITE",
+    "true, LOOKUP",
+    "true, WRITE"
+  })
+  void registerTenantAdmin_languageFailure_stillAcceptsTheInvite(
+      boolean existingTenant, String failingStep) {
+    AccountInvite invite = tenantAdminInvite(AccountInviteStatus.EMAIL_SENT);
+    if (existingTenant) {
+      invite.setTenantIdAllocationMode(
+          de.caritas.cob.userservice.api.service.accountinvite.allocation.IdAllocationMode
+              .EXISTING);
+    } else {
+      givenPublishedOperatorDpa();
+      when(tenantCreationClient.createTenant(any()))
+          .thenReturn(new MultilingualTenantDTO().id(RESERVED_TENANT_ID));
+    }
+    when(accountInviteRepository.findByTokenHash(TOKEN_HASH)).thenReturn(Optional.of(invite));
+    when(accountInviteRepository.findById(7L)).thenReturn(Optional.of(invite));
+    when(accountInviteRepository.claimForAcceptance(eq(7L), isNull(), any()))
+        .thenAnswer(
+            invocation -> {
+              invite.setStatus(AccountInviteStatus.ACCEPTED);
+              return 1;
+            });
+    Admin admin =
+        Admin.builder()
+            .id("kc-user-1")
+            .username("tenant.admin@example.org")
+            .email("tenant.admin@example.org")
+            .firstName("Erika")
+            .lastName("Beispiel")
+            .build();
+    lenient()
+        .when(createAdminService.createNewTenantAdminForReservedTenant(any()))
+        .thenReturn(admin);
+    lenient().when(createAdminService.createNewTenantAdminFromInvite(any())).thenReturn(admin);
+    when(identitySecondFactor.getOtpCredential(anyString())).thenReturn(null);
+    if ("LOOKUP".equals(failingStep)) {
+      when(inviteLanguage.of(invite)).thenThrow(new IllegalStateException("database down"));
+    } else {
+      when(inviteLanguage.of(invite)).thenReturn(java.util.Optional.of("en"));
+      org.mockito.Mockito.doThrow(new IllegalStateException("keycloak down"))
+          .when(identityClient)
+          .changeLanguage("kc-user-1", "en");
+    }
+
+    var result = service.registerTenantAdmin(RAW_TOKEN, validCommand());
+
+    // The code-mail language is best effort: the accepted invite and the new account stay.
+    assertEquals(RESERVED_TENANT_ID, result.tenantId());
+    assertEquals(AccountInviteStatus.ACCEPTED, invite.getStatus());
+    assertEquals("kc-user-1", invite.getAcceptedByUserId());
+    verify(identityAccountRemover, never()).rollbackUser(anyString());
   }
 
   private static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments>
