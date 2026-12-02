@@ -164,9 +164,8 @@ class RocketChatAdapterRemovedContractTest {
     assertThat(Files.readString(Path.of("api/userstatisticsservice.yaml")))
         .doesNotContain("rcGroupId")
         .contains("matrixRoomId");
-    assertThat(Files.readString(Path.of("services/statisticsservice.yaml")))
-        .doesNotContain("rcGroupId", "Rocket.Chat")
-        .contains("matrixRoomId");
+    // The legacy statistics-service client contract is gone with its events (UserService#1028).
+    assertThat(Path.of("services/statisticsservice.yaml")).doesNotExist();
     assertThat(Files.readString(MASTER_CHANGELOG))
         .contains(
             "db/changelog/changeset/0074_remove_rocket_chat_room_ids/0074_changeSet.xml",

@@ -81,6 +81,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -239,6 +240,8 @@ class CaseHandoverServiceTest {
     verify(client).getTenantPermissionPolicies(7L);
     verify(sessionOwnershipService).updateOwner(eq(session), eq(requester), any(), any());
     verify(caseHandoverEmailNotification).ownershipGranted(any());
+    // ORISO-Frontend#2714: a grant without asking still informs the advice seeker by mail.
+    verify(caseHandoverEmailNotification).clientInformed(any());
   }
 
   @Test
@@ -2188,7 +2191,9 @@ class CaseHandoverServiceTest {
   }
 
   @Test
-  void withdrawOffer_aRequestForAccessIsNotAnOffer() {
+  void withdrawOffer_aPullRequestCannotBeWithdrawnByItsInitiatorWhenSomeoneElseIsTheRequester() {
+    // The person asking for access is the requester consultant; a mismatched initiator gains
+    // nothing from that field on a PULL request.
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
     CaseHandoverRequest request =
         pushRequest(recipient, UUID.fromString("ca40d769-e617-43a8-8c89-5da47316672d"));
@@ -2228,6 +2233,158 @@ class CaseHandoverServiceTest {
     assertThrows(
         de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException.class,
         () -> caseHandoverService.withdrawOffer(123L, 999L));
+  }
+
+  // ---- Withdraw a pending access request (PULL): the requester takes their own request back ----
+
+  private CaseHandoverRequest pullWithdrawSetup(CaseHandoverRequest.Status status) {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(status);
+    when(caseHandoverRequestRepository.findByIdAndSessionIdForUpdate(88L, 123L))
+        .thenReturn(Optional.of(request));
+    return request;
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = CaseHandoverRequest.Status.class,
+      names = {"PENDING", "PENDING_CLIENT_CONSENT"})
+  void withdrawOffer_theRequesterWithdrawsTheirOwnPendingAccessRequest(
+      CaseHandoverRequest.Status pending) {
+    CaseHandoverRequest request = pullWithdrawSetup(pending);
+
+    CaseHandoverStatus result = caseHandoverService.withdrawOffer(123L, 88L);
+
+    assertEquals("WITHDRAWN", result.getStatus());
+    assertEquals(88L, result.getRequestId());
+    assertEquals("PULL", result.getDirection());
+    assertFalse(result.isCanViewContent());
+    assertEquals(CaseHandoverRequest.Status.WITHDRAWN, request.getStatus());
+    assertEquals("ACCESS_REQUEST_WITHDRAWN", request.getAuditOutcome());
+    assertNotNull(request.getResolvedAt());
+    assertEquals(previous, session.getConsultant());
+    verify(caseHandoverRequestRepository, times(1)).save(request);
+    verify(sessionOwnershipService, never()).updateOwner(any(), any(), any(), any());
+    verify(caseHandoverEmailNotification, never()).ownershipGranted(any(CaseHandoverRequest.class));
+    verifyNoInteractions(matrixSynapseService);
+    verifyNoInteractions(matrixSessionSystemMessageService);
+    // The offer vocabulary stays for offers; an access request is not announced as one.
+    verify(eventNotificationService, never())
+        .createEventOnce(
+            any(),
+            any(),
+            eq("case.handover.offer.withdrawn"),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
+  }
+
+  @Test
+  void withdrawOffer_aWithdrawnAccessRequestIsIdempotent() {
+    pullWithdrawSetup(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT);
+
+    CaseHandoverStatus first = caseHandoverService.withdrawOffer(123L, 88L);
+    CaseHandoverStatus replay = caseHandoverService.withdrawOffer(123L, 88L);
+
+    assertEquals("WITHDRAWN", first.getStatus());
+    assertEquals("WITHDRAWN", replay.getStatus());
+    assertEquals("ACCESS_REQUEST_WITHDRAWN", replay.getAuditOutcome());
+    verify(caseHandoverRequestRepository, times(1)).save(any(CaseHandoverRequest.class));
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = CaseHandoverRequest.Status.class,
+      names = {
+        "GRANTED",
+        "GRANTED_PENDING_CLIENT_OPTOUT",
+        "CLIENT_CONSENT_DECLINED",
+        "DENIED",
+        "EXPIRED",
+        "RECLAIMED"
+      })
+  void withdrawOffer_anAccessRequestAlreadyDecidedIsAConflictAndChangesNothing(
+      CaseHandoverRequest.Status decided) {
+    CaseHandoverRequest request = pullWithdrawSetup(decided);
+
+    assertThrows(ConflictException.class, () -> caseHandoverService.withdrawOffer(123L, 88L));
+
+    assertEquals(decided, request.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+    verifyNoInteractions(eventNotificationService);
+  }
+
+  @Test
+  void withdrawOffer_theCaseOwnerMayNotWithdrawSomeoneElsesAccessRequest() {
+    CaseHandoverRequest request =
+        pullWithdrawSetup(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT);
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(previous);
+    when(consultantService.getConsultant("previous")).thenReturn(Optional.of(previous));
+    when(authenticatedUser.getUserId()).thenReturn(previous.getId());
+
+    assertThrows(ForbiddenException.class, () -> caseHandoverService.withdrawOffer(123L, 88L));
+
+    assertEquals(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT, request.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+  }
+
+  @Test
+  void withdrawOffer_anUnrelatedCounsellorMayNotWithdrawAnAccessRequest() {
+    Consultant stranger = eligibleConsultant("stranger", "Stranger");
+    CaseHandoverRequest request =
+        pullWithdrawSetup(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT);
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(stranger);
+    when(authenticatedUser.getUserId()).thenReturn(stranger.getId());
+
+    assertThrows(ForbiddenException.class, () -> caseHandoverService.withdrawOffer(123L, 88L));
+
+    assertEquals(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT, request.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+  }
+
+  /**
+   * The advice seeker was already asked for consent when the access request was created, so their
+   * consent card must be able to settle on WITHDRAWN instead of a 404 (same rule as #1705).
+   */
+  @Test
+  void getRequestStatus_adviceSeekerReadsAnAccessRequestWithdrawnWhileTheirConsentWasPending() {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
+    request.setAuditOutcome("ACCESS_REQUEST_WITHDRAWN");
+    request.setResolvedAt(LocalDateTime.now());
+    when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+
+    CaseHandoverStatus status = caseHandoverService.getRequestStatus(123L, 88L);
+
+    assertEquals("WITHDRAWN", status.getStatus());
+    assertNull(status.getInitiatorConsultantId());
+    assertNull(status.getRecipientConsultantId());
+    assertNull(status.getReasonCode());
+    assertNull(status.getReasonLabel());
+  }
+
+  @Test
+  void resolveClientConsent_onAWithdrawnAccessRequestChangesNothing() {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
+    request.setAuditOutcome("ACCESS_REQUEST_WITHDRAWN");
+    when(caseHandoverRequestRepository.findByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+
+    CaseHandoverStatus result = caseHandoverService.resolveClientConsent(123L, 88L, true);
+
+    assertEquals("WITHDRAWN", result.getStatus());
+    assertEquals(previous, session.getConsultant());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+    verify(sessionOwnershipService, never()).updateOwner(any(), any(), any(), any());
   }
 
   @Test
@@ -2585,6 +2742,7 @@ class CaseHandoverServiceTest {
   @Test
   void getRequestStatus_adviceSeekerReadsAnOfferWithdrawnAfterTheyWereAskedForConsent() {
     CaseHandoverRequest request = pendingConsentRequest();
+    request.setDirection(CaseHandoverRequest.Direction.PUSH);
     request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
     request.setRecipientDecisionAt(LocalDateTime.now());
     request.setResolvedAt(LocalDateTime.now());
@@ -2601,6 +2759,7 @@ class CaseHandoverServiceTest {
   @Test
   void getRequestStatus_adviceSeekerNeverSeesAnOfferWithdrawnBeforeTheColleagueAnswered() {
     CaseHandoverRequest request = pendingConsentRequest();
+    request.setDirection(CaseHandoverRequest.Direction.PUSH);
     request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
     request.setRecipientDecisionAt(null);
     when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
@@ -2995,7 +3154,7 @@ class CaseHandoverServiceTest {
   @Test
   void requestAccess_usesOnlyGenericLocalizedTextForAskerNotification() {
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3036,7 +3195,7 @@ class CaseHandoverServiceTest {
               return saved;
             });
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN")))
+            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN"), eq("TAKEOVER")))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3054,7 +3213,7 @@ class CaseHandoverServiceTest {
             eq(7L));
     verify(eventNotificationService)
         .buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN"));
+            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN"), eq("TAKEOVER"));
   }
 
   @ParameterizedTest
@@ -3072,7 +3231,7 @@ class CaseHandoverServiceTest {
     session.setLanguageCode(LanguageCode.getByCode(language));
     ArgumentCaptor<String> description = ArgumentCaptor.forClass(String.class);
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3097,7 +3256,8 @@ class CaseHandoverServiceTest {
             eq(123L),
             eq(7L));
     verify(eventNotificationService)
-        .buildCaseHandoverParams(eq(session), anyString(), isNull(), isNull(), isNull());
+        .buildCaseHandoverParams(
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString());
   }
 
   @Test
@@ -3123,7 +3283,7 @@ class CaseHandoverServiceTest {
   void requestAccess_fallsBackToGermanClientCopyWhenLanguageIsMissing() {
     session.setLanguageCode(null);
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3357,6 +3517,37 @@ class CaseHandoverServiceTest {
     }
   }
 
+  // ORISO-Frontend#2714: the advice seeker's card can only say "took over" or "may read for a
+  // while" when the server sends the request's frozen access type.
+  @Test
+  void requestAccess_tellsTheAdviceSeekerThatTheirCaseWasTakenOver() {
+    requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
+
+    verify(eventNotificationService)
+        .buildCaseHandoverParams(
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), eq("TAKEOVER"));
+  }
+
+  @Test
+  void requestAccess_tellsTheAdviceSeekerThatAccessIsTemporaryAndCanBeObjectedTo() {
+    givenAdviceIsGrantedWithoutWaitingForTheClient();
+
+    caseHandoverService.requestAccess(123L, "COUNSELLOR_ASKED_FOR_ADVICE", "Zweitmeinung");
+
+    verify(eventNotificationService)
+        .buildCaseHandoverParams(
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), eq("CO_ACCESS"));
+    verify(eventNotificationService)
+        .buildCaseHandoverParams(
+            eq(session),
+            anyString(),
+            isNull(),
+            isNull(),
+            org.mockito.ArgumentMatchers.any(),
+            eq("OPT_OUT"),
+            eq("CO_ACCESS"));
+  }
+
   @Test
   void requestAccess_rendersTheTenantConfiguredClientTemplateInTheGrantNotification() {
     when(caseHandoverPolicyCacheService.getEffective(7L))
@@ -3368,7 +3559,7 @@ class CaseHandoverServiceTest {
                     .CaseHandoverConsentValue.OPT_OUT,
                 Set.of()));
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     caseHandoverService.requestAccess(123L, "COUNSELLOR_ASKED_FOR_ADVICE", "Zweitmeinung");
@@ -3554,6 +3745,18 @@ class CaseHandoverServiceTest {
                 definition ->
                     definition.getPropagationBehavior()
                         == TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+  }
+
+  @Test
+  void hasAnyActiveCoAccessSeesALiveGrantOfAnyColleagueButNotAnExpiredOne() {
+    CaseHandoverRequest grant = grantedAdviceRequest();
+    grant.setExpiresAt(LocalDateTime.of(2026, 8, 16, 11, 0));
+    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(grant));
+
+    assertTrue(caseHandoverService.hasAnyActiveCoAccess(123L));
+
+    grant.setExpiresAt(LocalDateTime.of(2026, 8, 16, 9, 0));
+    assertFalse(caseHandoverService.hasAnyActiveCoAccess(123L));
   }
 
   @Test
@@ -5544,6 +5747,14 @@ class CaseHandoverServiceTest {
         .thenReturn(rows);
   }
 
+  private static Map<String, String> usernamesByConsultantId(
+      List<CaseHandoverRecipient> recipients) {
+    return recipients.stream()
+        .collect(
+            Collectors.toMap(
+                CaseHandoverRecipient::getConsultantId, CaseHandoverRecipient::getUsername));
+  }
+
   private void givenOwnerAsksForRecipients() {
     ReflectionTestUtils.setField(caseHandoverService, "topicsEnabled", true);
     session.setConsultant(requester);
@@ -5582,6 +5793,83 @@ class CaseHandoverServiceTest {
 
     assertEquals("Patty Bouvier", recipients.get(0).getDisplayName());
     assertEquals("colleague.without.name", recipients.get(1).getDisplayName());
+  }
+
+  @Test
+  void listEligibleRecipients_carriesUsernameAndAgencySoSameNamedColleaguesDiffer() {
+    givenOwnerAsksForRecipients();
+    Consultant hugo = departmentColleague("hugo-1", "Hugo Simpson", 5L);
+    hugo.setUsername("hugo.simpson");
+    Consultant otherHugo = departmentColleague("hugo-2", "Hugo Simpson", 5L);
+    otherHugo.setUsername("hugo.simpson.trail");
+    givenAgencyRoster(requester, hugo, otherHugo);
+    when(agencyService.getAgencies(List.of(10L)))
+        .thenReturn(List.of(new AgencyDTO().id(10L).name("Beratungsstelle Nord")));
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(
+        Map.of("hugo-1", "hugo.simpson", "hugo-2", "hugo.simpson.trail"),
+        usernamesByConsultantId(recipients));
+    assertEquals("Beratungsstelle Nord", recipients.get(0).getAgencyName());
+    assertEquals("Beratungsstelle Nord", recipients.get(1).getAgencyName());
+    verify(agencyService, times(1)).getAgencies(List.of(10L));
+  }
+
+  @Test
+  void listEligibleRecipients_decodesAnEncodedUsernameAndPassesAPlainOneThrough() {
+    givenOwnerAsksForRecipients();
+    Consultant encoded = departmentColleague("encoded", "Hugo Simpson", 5L);
+    encoded.setUsername(new UsernameTranscoder().encodeUsername("hugo.simpson.trail"));
+    Consultant plain = departmentColleague("plain", "Hugo Simpson", 5L);
+    plain.setUsername("hugo.simpson");
+    givenAgencyRoster(requester, encoded, plain);
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(
+        Map.of("encoded", "hugo.simpson.trail", "plain", "hugo.simpson"),
+        usernamesByConsultantId(recipients));
+  }
+
+  @Test
+  void listEligibleRecipients_sendsNoUsernameForABlankOne() {
+    // Consultant.username is @NonNull, so blank is the only way a username can be missing.
+    givenOwnerAsksForRecipients();
+    Consultant empty = departmentColleague("empty", "Empty Username", 5L);
+    empty.setUsername("");
+    Consultant whitespace = departmentColleague("whitespace", "Whitespace Username", 5L);
+    whitespace.setUsername("   ");
+    givenAgencyRoster(requester, empty, whitespace);
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(2, recipients.size());
+    recipients.forEach(recipient -> assertNull(recipient.getUsername()));
+  }
+
+  @Test
+  void listEligibleRecipients_stillListsColleaguesWhenTheAgencyLookupFails() {
+    givenOwnerAsksForRecipients();
+    Consultant colleague = departmentColleague("same-topic", "Jonas Lehmann", 5L);
+    colleague.setUsername("jonas.lehmann");
+    givenAgencyRoster(requester, colleague);
+    when(agencyService.getAgencies(List.of(10L))).thenThrow(new IllegalStateException("down"));
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(1, recipients.size());
+    assertEquals("jonas.lehmann", recipients.get(0).getUsername());
+    assertNull(recipients.get(0).getAgencyName());
+  }
+
+  @Test
+  void listEligibleRecipients_skipsTheAgencyLookupWhenNobodyIsEligible() {
+    givenOwnerAsksForRecipients();
+    givenAgencyRoster(requester);
+
+    assertTrue(caseHandoverService.listEligibleRecipients(123L).isEmpty());
+    verify(agencyService, never()).getAgencies(any());
   }
 
   @Test

@@ -11,7 +11,6 @@ import static de.caritas.cob.userservice.api.testHelper.TestConstants.USER_DTO_S
 import static de.caritas.cob.userservice.api.testHelper.TestConstants.USER_ID;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -59,12 +58,9 @@ import de.caritas.cob.userservice.api.service.ChatRecoveryEnrollmentPolicyServic
 import de.caritas.cob.userservice.api.service.ChatRecoveryEnrollmentPolicyService.RecoveryPolicySnapshot;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.consultingtype.ApplicationSettingsService;
-import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.email.WelcomeEmailService;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningCompensator;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.RegistrationStatisticsEvent;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
@@ -78,9 +74,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
@@ -138,8 +132,6 @@ public class CreateUserFacadeTest {
             consultingTypeManager,
             agencyVerifier,
             createNewSessionFacade,
-            statisticsService,
-            topicService,
             welcomeEmailService,
             matrixSynapseService,
             sessionService,
@@ -197,8 +189,6 @@ public class CreateUserFacadeTest {
   @Mock private AgencyVerifier agencyVerifier;
   @Mock private CreateNewSessionFacade createNewSessionFacade;
   @Mock private UserVerifier userVerifier;
-  @Mock private StatisticsService statisticsService;
-  @Mock private TopicService topicService;
 
   @Mock private TenantService tenantService;
 
@@ -832,9 +822,6 @@ public class CreateUserFacadeTest {
     when(createNewSessionFacade.initializeNewSession(
             any(), any(), any(ExtendedConsultingTypeResponseDTO.class)))
         .thenReturn(mock(NewRegistrationResponseDto.class));
-    when(tenantService.getRestrictedTenantData(Mockito.anyLong()))
-        .thenReturn(new RestrictedTenantDTO());
-    when(agencyService.getAgencyWithoutCaching(Mockito.anyLong())).thenReturn(new AgencyDTO());
     givenAFullyPersistedUser();
     givenMatrixProvisioningSucceeds();
 
@@ -845,7 +832,6 @@ public class CreateUserFacadeTest {
     verify(identityPasswordUpdater, times(1)).updatePassword(anyString(), anyString());
     verify(createNewSessionFacade, times(1))
         .initializeNewSession(any(), any(), any(ExtendedConsultingTypeResponseDTO.class));
-    verify(statisticsService, times(1)).fireEvent(any());
     verify(matrixSynapseService, never()).deactivateUser(anyString());
     verify(sessionService, never()).deleteSession(any(Session.class));
     verify(userService, never()).deleteUser(any(User.class));
@@ -997,9 +983,8 @@ public class CreateUserFacadeTest {
   }
 
   @Test
-  void
-      createUserAccountWithInitializedConsultingType_Should_JoinTheGroupWithoutARegistrationEvent_When_InvitedToAGroup()
-          throws Exception {
+  void createUserAccountWithInitializedConsultingType_Should_JoinTheGroup_When_InvitedToAGroup()
+      throws Exception {
     when(consultingTypeManager.getConsultingTypeSettings(any()))
         .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
     when(identityClient.createUser(any())).thenReturn(CREATED_IDENTITY_WITH_USER_ID);
@@ -1018,15 +1003,12 @@ public class CreateUserFacadeTest {
             Optional.of(
                 new GroupInviteRegistration.Invitation(
                     group, de.caritas.cob.userservice.api.model.GuestAccountMode.GUEST_CHOOSES)));
-    // Without it the event would fail to build and be swallowed, hiding a regression.
 
     Long sessionId =
         createUserFacade.createUserAccountWithInitializedConsultingType(USER_DTO_SUCHT);
 
     assertThat(sessionId, nullValue());
     verify(groupInviteRegistration).join(group, user);
-    // The registration event contract requires a session id, which a group join does not have.
-    verify(statisticsService, never()).fireEvent(any());
     verify(groupInviteRegistration, never()).leave(any(), any());
   }
 
@@ -1516,52 +1498,6 @@ public class CreateUserFacadeTest {
 
   @Test
   void
-      createUserAccountWithInitializedConsultingType_Should_UseDefaultTenantName_When_NoCurrentTenantIsSet()
-          throws Exception {
-    TenantContext.clear();
-    givenBasicRegistrationStubs();
-    givenAFullyPersistedUser();
-    ArgumentCaptor<RegistrationStatisticsEvent> eventCaptor =
-        ArgumentCaptor.forClass(RegistrationStatisticsEvent.class);
-
-    var withoutCollectedEmail = new UserDTO();
-    org.springframework.beans.BeanUtils.copyProperties(USER_DTO_SUCHT, withoutCollectedEmail);
-    withoutCollectedEmail.setEmail(null);
-    createUserFacade.createUserAccountWithInitializedConsultingType(withoutCollectedEmail);
-
-    verify(tenantService, never()).getRestrictedTenantData(any(Long.class));
-    verify(statisticsService).fireEvent(eventCaptor.capture());
-    assertThat(
-        eventCaptor.getValue().getPayload().orElse(""),
-        containsString("\"tenantName\":\"Default Tenant\""));
-  }
-
-  @Test
-  void
-      createUserAccountWithInitializedConsultingType_Should_UseDefaultTenantName_When_TenantServiceReturnsNull()
-          throws Exception {
-    TenantContext.setCurrentTenant(1L);
-    try {
-      givenBasicRegistrationStubs();
-      givenAFullyPersistedUser();
-      when(tenantService.getRestrictedTenantData((Long) 1L)).thenReturn(null);
-      ArgumentCaptor<RegistrationStatisticsEvent> eventCaptor =
-          ArgumentCaptor.forClass(RegistrationStatisticsEvent.class);
-
-      createUserFacade.createUserAccountWithInitializedConsultingType(USER_DTO_SUCHT);
-
-      verify(tenantService, times(1)).getRestrictedTenantData((Long) 1L);
-      verify(statisticsService).fireEvent(eventCaptor.capture());
-      assertThat(
-          eventCaptor.getValue().getPayload().orElse(""),
-          containsString("\"tenantName\":\"Default Tenant\""));
-    } finally {
-      TenantContext.clear();
-    }
-  }
-
-  @Test
-  void
       updateIdentityAndCreateAccount_Should_ClearPrivacyConfirmations_When_RegistrationIsAnonymous() {
     when(consultingTypeManager.getConsultingTypeSettings(any()))
         .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
@@ -1803,11 +1739,10 @@ public class CreateUserFacadeTest {
                 .LIVE_CHAT_GUEST);
     assertThat(user.getTermsAndConditionsConfirmation(), nullValue());
     assertThat(user.getDataPrivacyConfirmation(), nullValue());
-    // Nothing of a registered counselling request: no agency, enquiry, statistic or welcome mail.
+    // Nothing of a registered counselling request: no agency, enquiry or welcome mail.
     verify(agencyVerifier, never()).checkIfConsultingTypeMatchesToAgency(any());
     verify(createNewSessionFacade, never())
         .initializeNewSession(any(), any(), any(ExtendedConsultingTypeResponseDTO.class));
-    verify(statisticsService, never()).fireEvent(any());
     verify(welcomeEmailService, never()).sendWelcomeEmail(any(), any());
     verify(identityAccountRemover, never()).rollbackUser(anyString());
     verify(matrixSynapseService, never()).deactivateUser(anyString());

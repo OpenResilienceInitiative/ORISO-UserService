@@ -30,8 +30,6 @@ import de.caritas.cob.userservice.api.port.out.IdentityDeactivator;
 import de.caritas.cob.userservice.api.port.out.IdentityEmailAddressUpdater;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.notification.SupervisorAddedEmailNotificationService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.DeleteAccountStatisticsEvent;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import java.util.Optional;
@@ -76,8 +74,6 @@ public class UserAccountServiceTest {
   @Mock private IdentityDeactivator identityDeactivator;
   @Mock private UserHelper userHelper;
   @Mock private IdentityClientConfig identityClientConfig;
-
-  @Mock private StatisticsService statisticsService;
 
   @Mock private SupervisorAddedEmailNotificationService supervisorAddedEmailNotificationService;
 
@@ -660,21 +656,6 @@ public class UserAccountServiceTest {
   }
 
   @Test
-  public void
-      deactivateAndFlagUserAccountForDeletion_Should_ContinueWithoutEvent_When_StatisticsServiceThrows() {
-    when(authenticatedUser.getUserId()).thenReturn(USER_ID);
-    when(userService.getUser(USER_ID)).thenReturn(Optional.of(USER));
-    Mockito.doThrow(new RuntimeException("stats service down"))
-        .when(statisticsService)
-        .fireEvent(any());
-
-    accountProvider.deactivateAndFlagUserAccountForDeletion();
-
-    verify(userService).saveUser(USER);
-    verify(askerEnquiryCloser).closeOpenEnquiries(USER);
-  }
-
-  @Test
   public void selfDeletionDoesNotDisableIdentityWhenConversionIsPending() {
     when(authenticatedUser.getUserId()).thenReturn(USER_ID);
     when(userService.getUser(USER_ID)).thenReturn(Optional.of(USER));
@@ -701,7 +682,6 @@ public class UserAccountServiceTest {
     verify(identityDeactivator, times(1)).deactivateUser(USER.getUserId());
     verify(deletionLifecycleService, times(1)).beginUserDeletion(USER, USER.getUserId());
     verify(userService, times(1)).saveUser(USER);
-    verify(statisticsService).fireEvent(any(DeleteAccountStatisticsEvent.class));
   }
 
   @Test

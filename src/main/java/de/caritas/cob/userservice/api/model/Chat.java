@@ -225,6 +225,16 @@ public class Chat {
 
   /** Returns a virtual occurrence calculated from the immutable series anchor. */
   @JsonIgnore
+  /**
+   * Whether the chat has dates to project: an internal group chat of colleagues is a standing room
+   * without a date, and a series needs an anchor and an interval.
+   */
+  public boolean hasDates() {
+    return conversationType != ConversationType.INTERNAL_GROUP
+        && initialStartDate != null
+        && (repeatCount <= 1 || chatInterval != null);
+  }
+
   public LocalDateTime occurrenceStart(int occurrenceIndex) {
     if (occurrenceIndex < 0) {
       throw new IllegalArgumentException("Occurrence index must not be negative");

@@ -18,12 +18,9 @@ import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer;
 import de.caritas.cob.userservice.api.service.notification.AskerNotificationChannelPolicy;
 import de.caritas.cob.userservice.api.service.notification.SupervisorAddedEmailNotificationService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.DeleteAccountStatisticsEvent;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
-import java.time.LocalDateTime;
 import java.util.Optional;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -50,7 +47,6 @@ public class UserAccountService {
 
   private final @NonNull IdentityClientConfig identityClientConfig;
 
-  private final @NonNull StatisticsService statisticsService;
   private final @NonNull SupervisorAddedEmailNotificationService
       supervisorAddedEmailNotificationService;
   private final @NonNull DeletionLifecycleService deletionLifecycleService;
@@ -240,18 +236,6 @@ public class UserAccountService {
     deletionLifecycleService.beginUserDeletion(user, user.getUserId());
     userService.saveUser(user);
     askerEnquiryCloser.closeOpenEnquiries(user);
-    fireAccountDeletionStatisticsEvent(user);
-  }
-
-  private void fireAccountDeletionStatisticsEvent(User user) {
-    try {
-      DeleteAccountStatisticsEvent deleteAccountStatisticsEvent =
-          new DeleteAccountStatisticsEvent(user, LocalDateTime.now());
-      log.debug("Firing account deletion statistics event: {}", deleteAccountStatisticsEvent);
-      statisticsService.fireEvent(deleteAccountStatisticsEvent);
-    } catch (Exception e) {
-      log.error("Could not create account deletion statistics event", e);
-    }
   }
 
   /**

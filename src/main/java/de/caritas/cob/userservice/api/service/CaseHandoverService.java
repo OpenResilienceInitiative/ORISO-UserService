@@ -115,6 +115,7 @@ public class CaseHandoverService {
   private static final String OUTCOME_PENDING_RECIPIENT_ACCEPTANCE = "PENDING_RECIPIENT_ACCEPTANCE";
   private static final String OUTCOME_RECIPIENT_DECLINED = "RECIPIENT_DECLINED";
   private static final String OUTCOME_OFFER_WITHDRAWN = "OFFER_WITHDRAWN";
+  private static final String OUTCOME_ACCESS_REQUEST_WITHDRAWN = "ACCESS_REQUEST_WITHDRAWN";
   private static final String OUTCOME_ACCESS_GRANTED_PENDING_CLIENT_OPTOUT =
       "ACCESS_GRANTED_PENDING_CLIENT_OPTOUT";
   private static final String OUTCOME_CLIENT_OPTOUT_CONFIRMED = "CLIENT_OPTOUT_CONFIRMED";
@@ -843,7 +844,9 @@ public class CaseHandoverService {
    *
    * <ul>
    *   <li>colleague offers (PENDING_RECIPIENT_ACCEPTANCE, RECIPIENT_DECLINED) are never shown;
-   *   <li>WITHDRAWN is shown only once the colleague had accepted, i.e. after the consent prompt;
+   *   <li>a withdrawn offer (PUSH) is shown only once the colleague had accepted, i.e. after the
+   *       consent prompt; a withdrawn access request (PULL) always, because it could only be
+   *       withdrawn while the advice seeker's consent prompt was open;
    *   <li>DENIED is never shown: it arises either before the advice seeker is asked or from their
    *       own just-returned decision, which the decision response already carries;
    *   <li>GRANTED, CLIENT_CONSENT_DECLINED and EXPIRED are reached only through the consent prompt
@@ -858,9 +861,10 @@ public class CaseHandoverService {
       return true;
     }
     if (status == Status.WITHDRAWN) {
-      // Withdrawn after the colleague accepted: the advice seeker was already asked and must be
-      // able to settle that prompt. Withdrawn before that, the offer stays staff-only.
-      return request.getRecipientDecisionAt() != null;
+      // A PULL request is withdrawable only while the advice seeker's consent is pending, so they
+      // were asked and must be able to settle that prompt. An offer withdrawn after the colleague
+      // accepted likewise; withdrawn before that, the offer stays staff-only.
+      return request.getDirection() == Direction.PULL || request.getRecipientDecisionAt() != null;
     }
     if (status != Status.GRANTED
         && status != Status.CLIENT_CONSENT_DECLINED
@@ -1319,17 +1323,32 @@ public class CaseHandoverService {
         .filter(candidate -> candidate.getId() != null)
         .forEach(candidate -> byId.putIfAbsent(candidate.getId(), candidate));
 
-    return byId.values().stream()
-        .filter(candidate -> !Objects.equals(initiator.getId(), candidate.getId()))
-        .filter(candidate -> Objects.equals(session.getTenantId(), candidate.getTenantId()))
-        .filter(candidate -> !candidate.isAbsent())
-        .filter(candidate -> isInRequesterDepartment(session, candidate))
-        .filter(candidate -> !previousOwnerIds.contains(candidate.getId()))
+    List<Consultant> eligible =
+        byId.values().stream()
+            .filter(candidate -> !Objects.equals(initiator.getId(), candidate.getId()))
+            .filter(candidate -> Objects.equals(session.getTenantId(), candidate.getTenantId()))
+            .filter(candidate -> !candidate.isAbsent())
+            .filter(candidate -> isInRequesterDepartment(session, candidate))
+            .filter(candidate -> !previousOwnerIds.contains(candidate.getId()))
+            .toList();
+    if (eligible.isEmpty()) {
+      return List.of();
+    }
+
+    // Every recipient sits in the session's agency, so one lookup names it for all rows; a
+    // failing lookup leaves the name out instead of failing the picker.
+    String agencyName = candidateAgencyNames(List.of(session)).get(session.getAgencyId());
+    return eligible.stream()
         .map(
             candidate ->
                 CaseHandoverRecipient.builder()
                     .consultantId(candidate.getId())
                     .displayName(colleagueName(candidate))
+                    .username(
+                        isBlank(candidate.getUsername())
+                            ? null
+                            : decodeUsername(candidate.getUsername()))
+                    .agencyName(agencyName)
                     .build())
         .collect(Collectors.toList());
   }
@@ -1620,11 +1639,16 @@ public class CaseHandoverService {
   }
 
   /**
-   * The offering counsellor takes a colleague offer back while it is still open. Idempotent: a
-   * repeated call answers with the withdrawn offer and notifies nobody again. An offer the
-   * recipient (or the advice seeker) already settled can no longer be withdrawn and answers 409.
-   * The room is deliberately left alone: a colleague offer is staff-only and never shown to the
-   * advice seeker, so both sides are told through their activity timeline instead.
+   * The counsellor who started a still-open handover takes it back: the offering counsellor an
+   * offer (PUSH), or the requesting counsellor their own access request (PULL). Idempotent: a
+   * repeated call answers with the withdrawn request and notifies nobody again. A request that was
+   * already settled can no longer be withdrawn and answers 409; anybody else gets 403.
+   *
+   * <p>The room is deliberately left alone. A colleague offer is staff-only and never shown to the
+   * advice seeker, so both counsellors are told through their activity timeline instead. An access
+   * request is withdrawn without any timeline entry (the requester did it themselves; the owner was
+   * never told about the open request); the advice seeker's open consent prompt settles on
+   * WITHDRAWN when it reads the request (see {@link #isReadableBySessionAsker}).
    */
   @Transactional
   public CaseHandoverStatus withdrawOffer(Long sessionId, Long requestId) {
@@ -1636,24 +1660,41 @@ public class CaseHandoverService {
             .findByIdAndSessionIdForUpdate(requestId, sessionId)
             .orElseThrow(() -> new NotFoundException("Case handover request not found"));
     verifyRequestTenant(request, session);
-    if (request.getDirection() != Direction.PUSH
-        || request.getInitiatorConsultant() == null
-        || !Objects.equals(request.getInitiatorConsultant().getId(), caller.getId())) {
+    boolean accessRequest = request.getDirection() == Direction.PULL;
+    if (accessRequest) {
+      if (!isSameConsultant(request.getRequesterConsultant(), caller)) {
+        throw new ForbiddenException("Only the requesting counsellor may withdraw this request");
+      }
+    } else if (request.getDirection() != Direction.PUSH
+        || !isSameConsultant(request.getInitiatorConsultant(), caller)) {
       throw new ForbiddenException("Only the offering counsellor may withdraw this offer");
     }
     if (request.getStatus() == Status.WITHDRAWN) {
       return toStatus(request);
     }
-    if (request.getStatus() != Status.PENDING_RECIPIENT_ACCEPTANCE
-        && request.getStatus() != Status.PENDING_CLIENT_CONSENT) {
-      throw new ConflictException("This case handover offer was already decided");
+    if (accessRequest
+        ? request.getStatus() != Status.PENDING
+            && request.getStatus() != Status.PENDING_CLIENT_CONSENT
+        : request.getStatus() != Status.PENDING_RECIPIENT_ACCEPTANCE
+            && request.getStatus() != Status.PENDING_CLIENT_CONSENT) {
+      throw new ConflictException(
+          accessRequest
+              ? "This case handover request was already decided"
+              : "This case handover offer was already decided");
     }
     request.setStatus(Status.WITHDRAWN);
-    request.setAuditOutcome(OUTCOME_OFFER_WITHDRAWN);
+    request.setAuditOutcome(
+        accessRequest ? OUTCOME_ACCESS_REQUEST_WITHDRAWN : OUTCOME_OFFER_WITHDRAWN);
     request.setResolvedAt(LocalDateTime.now(clock));
     CaseHandoverRequest saved = caseHandoverRequestRepository.save(request);
-    notifyOfferWithdrawn(saved);
+    if (!accessRequest) {
+      notifyOfferWithdrawn(saved);
+    }
     return toStatus(saved);
+  }
+
+  private static boolean isSameConsultant(Consultant consultant, Consultant caller) {
+    return consultant != null && Objects.equals(consultant.getId(), caller.getId());
   }
 
   @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -2877,6 +2918,12 @@ public class CaseHandoverService {
         .anyMatch(this::isActiveCoAccess);
   }
 
+  /** Whether any counsellor holds a live co-access grant on this session right now (FE#2500). */
+  public boolean hasAnyActiveCoAccess(Long sessionId) {
+    return caseHandoverRequestRepository.findBySessionId(sessionId).stream()
+        .anyMatch(this::isActiveCoAccess);
+  }
+
   /** The sessions on which this counsellor holds a live co-access grant right now. */
   public Set<Long> sessionIdsWithActiveCoAccess(String consultantId) {
     return caseHandoverRequestRepository
@@ -3234,6 +3281,7 @@ public class CaseHandoverService {
 
   private void notifyGranted(CaseHandoverRequest request, CaseHandoverReason reason) {
     caseHandoverEmailNotification.ownershipGranted(request);
+    caseHandoverEmailNotification.clientInformed(request);
     Session session = request.getSession();
     Consultant requester = request.getRequesterConsultant();
     String requesterName = resolveConsultantName(requester);
@@ -3268,7 +3316,7 @@ public class CaseHandoverService {
     if (session.getUser() != null && session.getUser().getUserId() != null) {
       String clientParams =
           eventNotificationService.buildCaseHandoverParams(
-              session, requesterName, null, null, null);
+              session, requesterName, null, null, null, null, effectiveAccessType(request).name());
       eventNotificationService.createEvent(
           session.getUser().getUserId(),
           "case.handover.granted",
@@ -3695,7 +3743,8 @@ public class CaseHandoverService {
                 null,
                 null,
                 request.getId(),
-                request.getClientConsent() == null ? null : request.getClientConsent().name()),
+                request.getClientConsent() == null ? null : request.getClientConsent().name(),
+                effectiveAccessType(request).name()),
         buildAskerSessionActionPath(session) + "?caseHandoverRequestId=" + request.getId(),
         session.getId(),
         session.getTenantId());
@@ -4292,6 +4341,17 @@ public class CaseHandoverService {
   public static class CaseHandoverRecipient {
     private String consultantId;
     private String displayName;
+
+    /**
+     * The colleague's login name, decoded. Tells two colleagues with the same display name apart in
+     * the handover picker (ORISO-Frontend#2681).
+     */
+    private String username;
+
+    /**
+     * The session's agency, which every eligible recipient belongs to; null if the lookup failed.
+     */
+    private String agencyName;
   }
 
   @Data

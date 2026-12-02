@@ -554,6 +554,58 @@
       "status": "safe"
     },
     {
+      "id": "absence-yearly-check-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/absence/scheduler/AbsenceYearlyCheckScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "sendYearlyCheck"
+      ],
+      "decision": "One replica sends the yearly mails through ScheduledTaskClaimService; the 12-hour claim outlives the run, so a second replica firing the same morning sends nothing.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "taskClaimService.tryClaim(TASK_NAME, Duration.ofHours(12))"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "absence-appointment-sweep-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/absence/scheduler/AbsenceAppointmentSweepScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "sweep"
+      ],
+      "decision": "One replica runs each sweep through ScheduledTaskClaimService; the appointments are locked and only SCHEDULED or REQUESTED ones change, so a repeated run finds nothing and sends no second notice.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "taskClaimService.tryClaim(TASK_NAME, Duration.ofMinutes(30))"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "inactive-account-notification-scheduler",
       "source": "src/main/java/de/caritas/cob/userservice/api/workflow/inactiveaccountnotification/scheduler/InactiveAccountNotificationScheduler.java",
       "kind": "scheduler",

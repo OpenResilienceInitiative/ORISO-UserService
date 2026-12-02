@@ -13,14 +13,20 @@ public interface DeletionAuditLogRepository extends JpaRepository<DeletionAuditL
   /**
    * Träger the deletion log reports as deleted that still hold an open invite or an active invite
    * link: a revocation at report time that failed (ORISO-Admin#1522, review of #1675).
+   *
+   * <p>Both sides of the id comparison are cast: a cast takes the connection's collation, the
+   * {@code target_id} column the database's. On MariaDB they differ ({@code utf8mb4_general_ci}
+   * against {@code utf8mb4_unicode_ci}) and the comparison is refused (#1803).
    */
   @org.springframework.data.jpa.repository.Query(
       "SELECT DISTINCT l.targetId FROM DeletionAuditLog l"
           + " WHERE l.targetType = :type AND l.outcome IN :deleted"
           + " AND (EXISTS (SELECT 1 FROM AccountInvite i"
-          + "      WHERE CAST(i.tenantId AS String) = l.targetId AND i.status IN :open)"
+          + "      WHERE CAST(i.tenantId AS String) = CAST(l.targetId AS String)"
+          + "      AND i.status IN :open)"
           + "  OR EXISTS (SELECT 1 FROM AgencyInviteLink k"
-          + "      WHERE CAST(k.tenantId AS String) = l.targetId AND k.status = :active))")
+          + "      WHERE CAST(k.tenantId AS String) = CAST(l.targetId AS String)"
+          + "      AND k.status = :active))")
   java.util.List<String> findDeletedTenantsStillInviting(
       @org.springframework.data.repository.query.Param("type") DeletionAuditTargetType type,
       @org.springframework.data.repository.query.Param("deleted")
@@ -36,9 +42,11 @@ public interface DeletionAuditLogRepository extends JpaRepository<DeletionAuditL
       "SELECT DISTINCT l.targetId FROM DeletionAuditLog l"
           + " WHERE l.targetType = :type AND l.outcome IN :deleted"
           + " AND (EXISTS (SELECT 1 FROM AccountInvite i"
-          + "      WHERE CAST(i.agencyId AS String) = l.targetId AND i.status IN :open)"
+          + "      WHERE CAST(i.agencyId AS String) = CAST(l.targetId AS String)"
+          + "      AND i.status IN :open)"
           + "  OR EXISTS (SELECT 1 FROM AgencyInviteLink k"
-          + "      WHERE CAST(k.agencyId AS String) = l.targetId AND k.status = :active))")
+          + "      WHERE CAST(k.agencyId AS String) = CAST(l.targetId AS String)"
+          + "      AND k.status = :active))")
   java.util.List<String> findDeletedAgenciesStillInviting(
       @org.springframework.data.repository.query.Param("type") DeletionAuditTargetType type,
       @org.springframework.data.repository.query.Param("deleted")

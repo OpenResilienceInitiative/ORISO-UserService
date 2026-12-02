@@ -149,13 +149,17 @@ class CaseHandoverControllerTest {
                 CaseHandoverRecipient.builder()
                     .consultantId("c-1")
                     .displayName("Jonas Lehmann")
+                    .username("jonas.lehmann")
+                    .agencyName("Beratungsstelle Nord")
                     .build()));
 
     mockMvc
         .perform(get("/users/sessions/123/case-handover/recipients"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$[0].consultantId").value("c-1"))
-        .andExpect(jsonPath("$[0].displayName").value("Jonas Lehmann"));
+        .andExpect(jsonPath("$[0].displayName").value("Jonas Lehmann"))
+        .andExpect(jsonPath("$[0].username").value("jonas.lehmann"))
+        .andExpect(jsonPath("$[0].agencyName").value("Beratungsstelle Nord"));
 
     verify(caseHandoverService).listEligibleRecipients(123L);
   }

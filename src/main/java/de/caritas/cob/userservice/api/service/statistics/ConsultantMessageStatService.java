@@ -59,7 +59,6 @@ public class ConsultantMessageStatService {
               .consultantHmac(consultantIdentityHasher.hash(consultantId))
               .tenantId(tenantId)
               .agencyId(agencyId)
-              .sourceSessionId(sessionId)
               .sentDate(LocalDateTime.now())
               .build();
       consultantMessageStatRepository.save(stat);

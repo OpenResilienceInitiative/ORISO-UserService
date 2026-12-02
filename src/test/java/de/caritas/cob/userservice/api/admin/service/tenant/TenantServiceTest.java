@@ -47,6 +47,38 @@ class TenantServiceTest {
   }
 
   @Test
+  void platformBrandingComesFromThePlatformRouteBecauseTenantZeroMayHaveNoRow() {
+    var factory = org.mockito.Mockito.mock(TenantServiceApiControllerFactory.class);
+    var remote = org.mockito.Mockito.mock(TenantControllerApi.class);
+    var platform = new RestrictedTenantDTO().id(0L);
+    org.mockito.Mockito.when(factory.createControllerApi()).thenReturn(remote);
+    org.mockito.Mockito.when(remote.getPublicPlatformBranding()).thenReturn(platform);
+    var service =
+        new TenantService(
+            factory, new org.springframework.cache.concurrent.ConcurrentMapCacheManager());
+
+    assertThat(service.getPlatformTenantDataFresh()).isSameAs(platform);
+    org.mockito.Mockito.verify(remote, org.mockito.Mockito.never())
+        .getRestrictedTenantDataByTenantId(org.mockito.ArgumentMatchers.anyLong());
+  }
+
+  @Test
+  void platformBrandingFallsBackToTenantZeroWhenTheTenantServiceHasNoPlatformRouteYet() {
+    var factory = org.mockito.Mockito.mock(TenantServiceApiControllerFactory.class);
+    var remote = org.mockito.Mockito.mock(TenantControllerApi.class);
+    var tenantZero = new RestrictedTenantDTO().id(0L);
+    org.mockito.Mockito.when(factory.createControllerApi()).thenReturn(remote);
+    org.mockito.Mockito.when(remote.getPublicPlatformBranding())
+        .thenThrow(new RestClientException("404 Not Found"));
+    org.mockito.Mockito.when(remote.getRestrictedTenantDataByTenantId(0L)).thenReturn(tenantZero);
+    var service =
+        new TenantService(
+            factory, new org.springframework.cache.concurrent.ConcurrentMapCacheManager());
+
+    assertThat(service.getPlatformTenantDataFresh()).isSameAs(tenantZero);
+  }
+
+  @Test
   void operationalAdmissionPreservesThePrivateCauseButUsesAFixedPublicReason() {
     var factory = org.mockito.Mockito.mock(TenantServiceApiControllerFactory.class);
     var remote = org.mockito.Mockito.mock(TenantControllerApi.class);

@@ -1051,6 +1051,9 @@ paths:
             agency of session is not assigned to consultant
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
+        503:
+          description: SERVICE UNAVAILABLE - the enquiry room could not be taken over
+            temporarily; the acceptance was rolled back and may be retried
       security:
         - Bearer: [ ]
   /users/sessions/askers:
@@ -3050,7 +3053,8 @@ paths:
         canViewContent, clientConsent, clientConsentRequired, ownershipRevision, auditOutcome,
         createdAt, resolvedAt, accessType, expiresAt), never counsellor identity, reason or
         explanation. The advice seeker gets the real status of a request they were asked about,
-        including a final one (GRANTED, CLIENT_CONSENT_DECLINED, EXPIRED), so a consent prompt that
+        including a final one (GRANTED, CLIENT_CONSENT_DECLINED, EXPIRED, and WITHDRAWN for an access
+        request its counsellor withdrew while the consent prompt was open), so a consent prompt that
         is no longer open can be settled instead of showing an error. Everything else answers 404:
         a request of another session or advice seeker or tenant, a colleague-to-colleague offer
         (PENDING_RECIPIENT_ACCEPTANCE, RECIPIENT_DECLINED, and WITHDRAWN before the colleague accepted), a DENIED request (denied before the
@@ -3127,15 +3131,23 @@ paths:
   /users/sessions/{sessionId}/case-handover/{requestId}/withdraw:
     post:
       tags: [case-handover-controller]
-      summary: The offering counsellor withdraws a colleague handover offer that is still open
+      summary: >-
+        The counsellor who started a still-open case handover withdraws it (an offer, or their
+        own access request)
       description: >-
-        Also available with /service prefix. Only the counsellor who made the offer
-        (initiator of a PUSH request) may withdraw it, and only while it is
-        PENDING_RECIPIENT_ACCEPTANCE or PENDING_CLIENT_CONSENT. The request ends as WITHDRAWN
-        (audit outcome OFFER_WITHDRAWN); ownership does not change. Idempotent: withdrawing a
-        withdrawn offer answers 200 with the same status and notifies nobody again. Both
-        counsellors get a case.handover.offer.withdrawn activity-timeline entry. Nothing is posted
-        into the chat room, because a colleague offer is never shown to the advice seeker.
+        Also available with /service prefix. Two kinds of request can be withdrawn here.
+        An offer (PUSH): only the counsellor who made it (initiator) may withdraw it, and only while
+        it is PENDING_RECIPIENT_ACCEPTANCE or PENDING_CLIENT_CONSENT; audit outcome OFFER_WITHDRAWN;
+        both counsellors get a case.handover.offer.withdrawn activity-timeline entry.
+        An access request (PULL): only the requesting counsellor (recipientConsultantId of the
+        status) may withdraw it, and only while it is PENDING or PENDING_CLIENT_CONSENT; audit
+        outcome ACCESS_REQUEST_WITHDRAWN; no timeline entry is created. The advice seeker's open
+        consent prompt settles on WITHDRAWN when it reads GET
+        /users/sessions/{sessionId}/case-handover/{requestId}, which now answers WITHDRAWN to the
+        advice seeker for a withdrawn access request.
+        In both cases the request ends as WITHDRAWN and ownership does not change. Idempotent:
+        withdrawing a withdrawn request answers 200 with the same status and notifies nobody
+        again. Nothing is posted into the chat room.
       operationId: withdrawCaseHandoverOffer
       # Dedicated handwritten controller owns both prefixes; prevent a duplicate UsersApi mapping.
       x-internal: true
@@ -3150,7 +3162,7 @@ paths:
           schema: {type: integer, format: int64}
       responses:
         '200':
-          description: The offer is withdrawn; body is the case-handover status of the request
+          description: The offer or access request is withdrawn; body is the case-handover status of the request
           content:
             application/json:
               schema:
@@ -3158,11 +3170,11 @@ paths:
         '401':
           description: Authentication required
         '403':
-          description: The caller is not the counsellor who made this offer, or the request is not an offer
+          description: The caller is not the counsellor who made this offer or access request
         '404':
           description: Session or request does not exist
         '409':
-          description: The offer was already settled (accepted, declined, granted), so it cannot be withdrawn
+          description: The offer or access request was already settled (accepted, declined, granted, denied, expired), so it cannot be withdrawn
       security:
         - Bearer: []
   /users/sessions/{sessionId}/case-handover/{requestId}/client-consent:
@@ -5565,6 +5577,8 @@ components:
           example: false
           description: "Consultants only: live-chat availability is controlled from the
             navigation rail instead of My Profile. Defaults to false; not set for other users."
+        uiPreferences:
+          $ref: "#/components/schemas/UiPreferencesDTO"
         displayViaSidebar:
           type: boolean
           example: true
@@ -5633,6 +5647,8 @@ components:
             of My Profile; stored on the profile, no effect on others
           type: boolean
           example: true
+        uiPreferences:
+          $ref: "#/components/schemas/UiPreferencesDTO"
         displayViaSidebar:
           description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
           type: boolean
@@ -5653,6 +5669,37 @@ components:
             The chosen avatar (#1240): the counsellor motif id for consultants, the animal id for
             advice seekers, both the lower-case file stem such as "magpie". An empty string clears
             the choice; omitted leaves it unchanged.
+
+    UiPreferencesDTO:
+      type: object
+      description: >-
+        Consultants only (ORISO-Frontend#2558): the counsellor's favourite defaults, stored on
+        the profile so they follow them across browsers and devices. No effect on others; not
+        set for other users. In GET /users/data a consultant always gets the object, with unset
+        preferences null. In PATCH /users/data the object is merged: an omitted
+        uiPreferences leaves all preferences unchanged; inside it, an omitted field leaves that
+        preference unchanged, a value sets it and an empty string ("") clears it.
+      properties:
+        calendarView:
+          type: string
+          enum: [day, threeDays, workWeek, week, month, list, split, ""]
+          example: workWeek
+          description: >-
+            Default calendar view. An empty string clears it (PATCH only; never returned).
+        circleFormat:
+          type: string
+          enum: [TEXT, AUDIO, VIDEO, ""]
+          example: VIDEO
+          description: >-
+            Default format for a new Gesprächskreis. An empty string clears it (PATCH only;
+            never returned).
+        listFilter:
+          type: string
+          maxLength: 64
+          example: unread
+          description: >-
+            Id of the default display-filter chip of the conversation list, such as "unread" or
+            "liveChat". An empty string clears it.
 
     UpdateConsultantDTO:
       type: object

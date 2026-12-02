@@ -37,13 +37,20 @@ public class CaseHandoverMailComposer {
     values.put("requestUrl", actionUrl(mail, baseUrl));
     values.put("settingsUrl", baseUrl + "/profile/einstellungen");
     values.put("unsubscribeUrl", baseUrl + "/profile/einstellungen/email");
+    if (mail.outcome() == CaseHandoverEmailNotification.Outcome.CLIENT_INFORMED) {
+      // Neutral catalogue copy only: no counsellor, reason or access type leaves the platform.
+      values.put("messageUrl", values.get("requestUrl"));
+    }
     String template =
-        mail.outcome() == CaseHandoverEmailNotification.Outcome.CONSENT_REQUESTED
-            ? (mail.accessType()
-                    == de.caritas.cob.userservice.api.model.CaseHandoverRequest.AccessType.CO_ACCESS
-                ? "einsicht-angefragt"
-                : "uebergabe-angefragt")
-            : "uebergabe-bestaetigt";
+        mail.outcome() == CaseHandoverEmailNotification.Outcome.CLIENT_INFORMED
+            ? "neue-nachricht"
+            : mail.outcome() == CaseHandoverEmailNotification.Outcome.CONSENT_REQUESTED
+                ? (mail.accessType()
+                        == de.caritas.cob.userservice.api.model.CaseHandoverRequest.AccessType
+                            .CO_ACCESS
+                    ? "einsicht-angefragt"
+                    : "uebergabe-angefragt")
+                : "uebergabe-bestaetigt";
     var rendered = renderer.render(template, tone(mail), values);
     if (PLACEHOLDER.matcher(rendered.subject()).find()
         || PLACEHOLDER.matcher(rendered.html()).find()
@@ -56,6 +63,9 @@ public class CaseHandoverMailComposer {
   private String actionUrl(CaseHandoverEmailNotification.Mail mail, String baseUrl) {
     if (mail.sessionId() == null || mail.sessionId() <= 0) {
       throw new IllegalArgumentException("Takeover email requires a session id");
+    }
+    if (mail.outcome() == CaseHandoverEmailNotification.Outcome.CLIENT_INFORMED) {
+      return baseUrl + "/sessions/user/view/session/" + mail.sessionId();
     }
     if (mail.outcome() == CaseHandoverEmailNotification.Outcome.CONSENT_REQUESTED) {
       if (mail.requestId() == null || mail.requestId() <= 0) {

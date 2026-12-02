@@ -73,6 +73,31 @@ class CaseHandoverMailComposerTest {
     }
   }
 
+  // ORISO-Frontend#2714: the advice seeker who was not asked gets the neutral "new message" mail
+  // that leads into their own conversation, where the handover notice is waiting.
+  @Test
+  void informedAdviceSeekerGetsTheNeutralNewMessageMailInAllSevenTones() {
+    prepareBrand();
+    for (var tone : OrisoEmailRenderer.Tone.values()) {
+      var language =
+          tone == OrisoEmailRenderer.Tone.DE_FORMAL || tone == OrisoEmailRenderer.Tone.DE_INFORMAL
+              ? LanguageCode.de
+              : LanguageCode.valueOf(tone.name().toLowerCase());
+      var dialect = tone == OrisoEmailRenderer.Tone.DE_INFORMAL ? Dialect.INFORMAL : Dialect.FORMAL;
+      var rendered =
+          composer.compose(
+              mail(CaseHandoverEmailNotification.Outcome.CLIENT_INFORMED, language, dialect),
+              "https://tenant.example.test");
+      assertThat(rendered.text())
+          .contains("https://tenant.example.test/sessions/user/view/session/77")
+          .contains("/profile/einstellungen")
+          .doesNotContain("caseHandoverRequestId", "/sessions/consultant/", "{{", "#123");
+      assertThat(rendered.html()).doesNotContain("{{");
+      if (language == LanguageCode.en)
+        assertThat(rendered.subject()).isEqualTo("You have a new message");
+    }
+  }
+
   @Test
   void requiredConsentHasNoOptionalSettingsOrUnsubscribeAction() {
     prepareBrand();

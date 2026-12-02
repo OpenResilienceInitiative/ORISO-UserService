@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.in.AccountManaging;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
+import de.caritas.cob.userservice.api.service.sessionappointment.AbsenceAppointmentCancellation;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,6 +33,7 @@ public class ConsultantDataFacade {
   private final @NonNull AccountManaging accountManager;
   private final @NonNull UserDtoMapper userDtoMapper;
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
+  private final @NonNull AbsenceAppointmentCancellation absenceAppointmentCancellation;
 
   /**
    * Updates a {@link Consultant} with the absence data from a (@Link AbsenceDTO).
@@ -55,7 +57,25 @@ public class ConsultantDataFacade {
     } else {
       consultant.setAbsenceMessage(null);
     }
-    return this.consultantService.saveConsultant(consultant);
+    var saved = this.consultantService.saveConsultant(consultant);
+    if (switchedOn) {
+      cancelAppointmentsInAbsence(saved);
+    }
+    return saved;
+  }
+
+  /**
+   * ORISO-Frontend#2500: the absence is stored even if a cancellation fails; the hourly sweep
+   * cancels what is left of the current week.
+   */
+  private void cancelAppointmentsInAbsence(Consultant consultant) {
+    try {
+      absenceAppointmentCancellation.onAbsenceSaved(consultant);
+    } catch (RuntimeException failure) {
+      log.warn(
+          "Cancelling the appointments of an absence failed; the sweep retries ({})",
+          failure.getClass().getSimpleName());
+    }
   }
 
   public void addConsultantDisplayNameToSessionList(GroupSessionListResponseDTO groupSessionList) {

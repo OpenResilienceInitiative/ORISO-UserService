@@ -28,6 +28,7 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateRoomException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException;
 import de.caritas.cob.userservice.api.facade.EmailNotificationFacade;
@@ -49,9 +50,7 @@ import de.caritas.cob.userservice.api.service.notification.EventNotificationServ
 import de.caritas.cob.userservice.api.service.session.AgencyEnquiryRoomRetirements;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService.OwnershipChange;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
-import jakarta.servlet.http.HttpServletRequest;
 import java.util.Optional;
 import org.jeasy.random.EasyRandom;
 import org.junit.jupiter.api.BeforeEach;
@@ -73,8 +72,6 @@ class AssignEnquiryFacadeTest {
   KeycloakService keycloakService;
 
   @Mock SessionToConsultantVerifier sessionToConsultantVerifier;
-  @Mock StatisticsService statisticsService;
-  @Mock HttpServletRequest httpServletRequest;
   @Mock EmailNotificationFacade emailNotificationFacade;
   @Mock SessionRoomGateway sessionRoomGateway;
   @Mock ConsultantRepository consultantRepository;
@@ -122,9 +119,7 @@ class AssignEnquiryFacadeTest {
             de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.policy(),
             sessionRoomGateway,
             sessionToConsultantVerifier,
-            statisticsService,
             emailNotificationFacade,
-            httpServletRequest,
             consultantRepository,
             userRepository,
             userHelper,
@@ -782,8 +777,12 @@ class AssignEnquiryFacadeTest {
     verify(sessionRoomGateway).createRoomAsUser(any(), any(), any());
   }
 
+  // FE#2710: the existing enquiry room holds the conversation history and the department's
+  // silent members (ADR-002). A transient Matrix failure while reusing it must fail the accept
+  // retryably and roll back — never silently move the case into a fresh, history-less room.
+
   @Test
-  void assignEnquiry_Should_FallBackToNewRoom_When_AgencyTokenLoginFails() throws Exception {
+  void assignEnquiry_Should_FailRetryablyAndKeepRoom_When_AgencyTokenLoginFails() throws Exception {
     Session session = sessionWithUser(USER_MATRIX_ID, "!existing-room:matrix.example.com");
     Consultant consultant = consultantWithMatrixId(CONSULTANT_MATRIX_ID);
 
@@ -791,13 +790,25 @@ class AssignEnquiryFacadeTest {
     when(agencyMatrixCredentialClient.fetchMatrixCredentials(any())).thenReturn(Optional.of(creds));
     when(sessionRoomGateway.loginAsUser("@agency:matrix.example.com")).thenReturn("");
 
-    assignEnquiryFacade.assignRegisteredEnquiry(session, consultant);
-
-    verify(sessionRoomGateway).createRoomAsUser(any(), any(), any());
+    assertAcceptFailsRetryablyAndKeepsTheRoom(session, consultant);
   }
 
   @Test
-  void assignEnquiry_Should_FallBackToNewRoom_When_ConsultantJoinExistingRoomFails()
+  void assignEnquiry_Should_FailRetryablyAndKeepRoom_When_ConsultantTokenMintFails()
+      throws Exception {
+    Session session = sessionWithUser(USER_MATRIX_ID, "!existing-room:matrix.example.com");
+    Consultant consultant = consultantWithMatrixId(CONSULTANT_MATRIX_ID);
+
+    AgencyMatrixCredentialsDTO creds = agencyCredentials("@agency:matrix.example.com");
+    when(agencyMatrixCredentialClient.fetchMatrixCredentials(any())).thenReturn(Optional.of(creds));
+    when(sessionRoomGateway.loginAsUser("@agency:matrix.example.com")).thenReturn("agency-token");
+    when(sessionRoomGateway.loginAsUser(CONSULTANT_MATRIX_ID)).thenReturn(null);
+
+    assertAcceptFailsRetryablyAndKeepsTheRoom(session, consultant);
+  }
+
+  @Test
+  void assignEnquiry_Should_FailRetryablyAndKeepRoom_When_ConsultantJoinExistingRoomFails()
       throws Exception {
     Session session = sessionWithUser(USER_MATRIX_ID, "!existing-room:matrix.example.com");
     Consultant consultant = consultantWithMatrixId(CONSULTANT_MATRIX_ID);
@@ -809,9 +820,107 @@ class AssignEnquiryFacadeTest {
     when(sessionRoomGateway.joinRoom(eq("!existing-room:matrix.example.com"), any()))
         .thenReturn(false);
 
-    assignEnquiryFacade.assignRegisteredEnquiry(session, consultant);
+    assertAcceptFailsRetryablyAndKeepsTheRoom(session, consultant);
+  }
 
-    verify(sessionRoomGateway).createRoomAsUser(any(), any(), any());
+  @Test
+  void assignEnquiry_Should_FailRetryablyAndKeepRoom_When_ReuseThrowsUnexpectedly()
+      throws Exception {
+    Session session = sessionWithUser(USER_MATRIX_ID, "!existing-room:matrix.example.com");
+    Consultant consultant = consultantWithMatrixId(CONSULTANT_MATRIX_ID);
+
+    AgencyMatrixCredentialsDTO creds = agencyCredentials("@agency:matrix.example.com");
+    when(agencyMatrixCredentialClient.fetchMatrixCredentials(any())).thenReturn(Optional.of(creds));
+    when(sessionRoomGateway.loginAsUser("@agency:matrix.example.com")).thenReturn("agency-token");
+    when(sessionRoomGateway.setUserPowerLevel(anyString(), anyString(), anyInt(), anyString()))
+        .thenThrow(new IllegalStateException("synapse 502"));
+
+    assertAcceptFailsRetryablyAndKeepsTheRoom(session, consultant);
+  }
+
+  // FE#2710 review: the accept is rolled back, so the owner level (100) granted to the counsellor
+  // in the kept room must be withdrawn again. Otherwise they keep admin rights in an enquiry that
+  // is open again and may be accepted by a colleague.
+
+  @Test
+  void assignEnquiry_Should_WithdrawOwnerPowerLevel_When_JoinFailsAfterPromotion()
+      throws Exception {
+    Session session = sessionWithUser(USER_MATRIX_ID, "!existing-room:matrix.example.com");
+    Consultant consultant = consultantWithMatrixId(CONSULTANT_MATRIX_ID);
+
+    AgencyMatrixCredentialsDTO creds = agencyCredentials("@agency:matrix.example.com");
+    when(agencyMatrixCredentialClient.fetchMatrixCredentials(any())).thenReturn(Optional.of(creds));
+    when(sessionRoomGateway.loginAsUser("@agency:matrix.example.com")).thenReturn("agency-token");
+    when(sessionRoomGateway.setUserPowerLevel(
+            "!existing-room:matrix.example.com", CONSULTANT_MATRIX_ID, 100, "agency-token"))
+        .thenReturn(true);
+    when(sessionRoomGateway.loginAsUser(CONSULTANT_MATRIX_ID)).thenReturn(MATRIX_TOKEN);
+    when(sessionRoomGateway.joinRoom(eq("!existing-room:matrix.example.com"), any()))
+        .thenReturn(false);
+
+    assertAcceptFailsRetryablyAndKeepsTheRoom(session, consultant);
+
+    verify(sessionRoomGateway)
+        .setUserPowerLevel(
+            "!existing-room:matrix.example.com", CONSULTANT_MATRIX_ID, 0, "agency-token");
+  }
+
+  @Test
+  void assignEnquiry_Should_FailRetryably_When_WithdrawingOwnerPowerLevelAlsoFails()
+      throws Exception {
+    Session session = sessionWithUser(USER_MATRIX_ID, "!existing-room:matrix.example.com");
+    Consultant consultant = consultantWithMatrixId(CONSULTANT_MATRIX_ID);
+
+    AgencyMatrixCredentialsDTO creds = agencyCredentials("@agency:matrix.example.com");
+    when(agencyMatrixCredentialClient.fetchMatrixCredentials(any())).thenReturn(Optional.of(creds));
+    when(sessionRoomGateway.loginAsUser("@agency:matrix.example.com")).thenReturn("agency-token");
+    when(sessionRoomGateway.setUserPowerLevel(
+            "!existing-room:matrix.example.com", CONSULTANT_MATRIX_ID, 100, "agency-token"))
+        .thenReturn(true);
+    when(sessionRoomGateway.setUserPowerLevel(
+            "!existing-room:matrix.example.com", CONSULTANT_MATRIX_ID, 0, "agency-token"))
+        .thenThrow(new IllegalStateException("synapse 502"));
+    when(sessionRoomGateway.loginAsUser(CONSULTANT_MATRIX_ID)).thenReturn(null);
+
+    assertAcceptFailsRetryablyAndKeepsTheRoom(session, consultant);
+  }
+
+  @Test
+  void assignEnquiry_Should_NotTouchPowerLevels_When_AgencyLoginFailsBeforePromotion()
+      throws Exception {
+    Session session = sessionWithUser(USER_MATRIX_ID, "!existing-room:matrix.example.com");
+    Consultant consultant = consultantWithMatrixId(CONSULTANT_MATRIX_ID);
+
+    AgencyMatrixCredentialsDTO creds = agencyCredentials("@agency:matrix.example.com");
+    when(agencyMatrixCredentialClient.fetchMatrixCredentials(any())).thenReturn(Optional.of(creds));
+    when(sessionRoomGateway.loginAsUser("@agency:matrix.example.com")).thenReturn(null);
+
+    assertAcceptFailsRetryablyAndKeepsTheRoom(session, consultant);
+
+    verify(sessionRoomGateway, never()).setUserPowerLevel(any(), any(), anyInt(), any());
+  }
+
+  private void assertAcceptFailsRetryablyAndKeepsTheRoom(Session session, Consultant consultant)
+      throws Exception {
+    assertThrows(
+        ServiceUnavailableException.class,
+        () -> assignEnquiryFacade.assignRegisteredEnquiry(session, consultant));
+
+    verify(sessionRoomGateway, never()).createRoomAsUser(any(), any(), any());
+    verify(roomRetirements, never()).replaceRoom(any(), any(), any());
+    verify(roomRetirements, never()).reuseRoom(any(), any());
+    assertEquals("!existing-room:matrix.example.com", session.getMatrixRoomId());
+    verify(sessionService)
+        .compensateConsultantAssignment(
+            eq(session.getId()), any(OwnershipChange.class), isNull(), eq(NEW), eq(false));
+    verifyNoInteractions(
+        emailNotificationFacade,
+        acceptanceNotices,
+        eventNotificationService,
+        sessionSupervisorFacade,
+        teamDiscussionFacade,
+        teamSessionReadOnly,
+        topicDuplicateService);
   }
 
   // ---------------------------------------------------------------------------

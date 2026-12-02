@@ -406,6 +406,14 @@ public class OrisoEmailRenderer {
     return catalogue.path("mails").path(templateId).path("unsubscribable").asBoolean(true);
   }
 
+  /**
+   * An exported fragment ({@code emails/fragments/<file>}) as installed, unfilled. A caller that
+   * fills it for {@link #render(String, Tone, Map, Map)} escapes what it puts in.
+   */
+  public String fragment(String file) {
+    return templateCache.computeIfAbsent(BASE + "/fragments/" + file, this::readResource);
+  }
+
   private String read(String templateId, Tone tone, String extension) {
     String path = BASE + "/" + tone.directory() + "/" + templateId + "." + extension;
     return templateCache.computeIfAbsent(path, this::readResource);

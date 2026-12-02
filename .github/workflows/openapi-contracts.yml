@@ -60,10 +60,10 @@ jobs:
       uses: actions/checkout@v6
       with:
         repository: OpenResilienceInitiative/ORISO-TenantService
-        # TenantService #405 head (featureTeamDiscussionAfterAcceptEnabled, ORISO-Frontend#2491) includes
-        # the landed dev revision (proof-bound release and assignment confirmation). Merge the provider
-        # first so post-merge validation against dev also includes it.
-        ref: ${{ github.event_name != 'push' && '26decb01acb8c15d26b76b0adf77997898203078' || 'dev' }}
+        # TenantService dev at the #416 merge: adds GET /tenant/public/platform (platform branding for
+        # invitation mails) on top of #405 (featureTeamDiscussionAfterAcceptEnabled, ORISO-Frontend#2491).
+        # Merge the provider first so post-merge validation against dev also includes it.
+        ref: ${{ github.event_name != 'push' && '1d85abe7684c1b98c59634be3e2529fae6ef0055' || 'dev' }}
         path: .providers/tenant
         persist-credentials: false
 

@@ -280,6 +280,18 @@ class EventNotificationServiceTest {
     assertThat(parsed.get("clientConsent").asText()).isEqualTo("OPT_OUT");
   }
 
+  @Test
+  void buildCaseHandoverParams_carriesTheFrozenAccessTypeForTheAdviceSeekersWording()
+      throws Exception {
+    JsonNode parsed =
+        objectMapper.readTree(
+            eventNotificationService.buildCaseHandoverParams(
+                sessionMock(), "Dr. Muster", null, null, 88L, "NONE", "CO_ACCESS"));
+
+    assertThat(parsed.get("accessType").asText()).isEqualTo("CO_ACCESS");
+    assertThat(parsed.get("clientConsent").asText()).isEqualTo("NONE");
+  }
+
   /**
    * The params object is the replacement for the stored English sentence, so it must stay a set of
    * known keys. Nothing here may become a channel for the free text task 1a removed.
