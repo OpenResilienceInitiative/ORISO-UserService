@@ -12,6 +12,8 @@ import java.util.Set;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * The language an invitee was addressed in: the language of the template that the newest delivered
@@ -31,6 +33,12 @@ public class InviteLanguage {
   private final @NonNull InviteEmailDeliveryRepository deliveryRepository;
   private final @NonNull InviteEmailTemplateRepository templateRepository;
 
+  /**
+   * Reads in its own transaction: the caller runs inside the registration transaction and treats
+   * this as best effort, so a failed read must not mark that transaction rollback-only (which would
+   * fail its commit after the new identity account already exists).
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
   public Optional<String> of(AccountInvite invite) {
     if (invite == null || invite.getId() == null) {
       return Optional.empty();
