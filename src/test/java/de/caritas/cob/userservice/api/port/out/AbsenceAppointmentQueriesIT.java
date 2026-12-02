@@ -82,6 +82,22 @@ class AbsenceAppointmentQueriesIT {
   }
 
   @Test
+  void theAppointmentsInEveryAgencyOfTheCounsellor_Should_BeFound() {
+    var absent = consultants.findAll().iterator().next();
+    var user = users.findAll().iterator().next();
+    var first = sessionOf(absent, user);
+    first.setAgencyId(1L);
+    var second = sessionOf(absent, user);
+    second.setAgencyId(2L);
+    var inFirst = appointment(first, Status.SCHEDULED, FROM.plusSeconds(3600));
+    var inSecond = appointment(second, Status.REQUESTED, FROM.plusSeconds(7200));
+    entityManager.flush();
+
+    assertThat(appointments.findOwnActiveStartingBetween(absent.getId(), FROM, TO))
+        .containsExactlyInAnyOrder(inFirst.getId(), inSecond.getId());
+  }
+
+  @Test
   void theCounsellorsWithTheAbsenceSwitchedOn_Should_BeFound() {
     var consultant = consultants.findAll().iterator().next();
     consultant.setAbsent(true);

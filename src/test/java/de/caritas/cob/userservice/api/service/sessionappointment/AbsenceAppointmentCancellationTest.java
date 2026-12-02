@@ -45,6 +45,7 @@ class AbsenceAppointmentCancellationTest {
   @Mock private EventNotificationService notifications;
   @Mock private CaseHandoverService caseHandovers;
   @Mock private ApplicationEventPublisher events;
+  @Mock private AbsenceGroupDateCancellation groupDates;
 
   /** Berlin wall-clock time as an instant. */
   private static Instant berlin(int year, int month, int day, int hour) {
@@ -71,7 +72,8 @@ class AbsenceAppointmentCancellationTest {
         Clock.fixed(NOW, Consultant.ABSENCE_ZONE),
         caseHandovers,
         TransactionOperations.withoutTransaction(),
-        events);
+        events,
+        groupDates);
   }
 
   @Test
@@ -180,6 +182,23 @@ class AbsenceAppointmentCancellationTest {
 
     assertThat(fine.getStatus()).isEqualTo(Status.CANCELLED);
     verify(notifications).createAbsenceCancellationRecord(consultant, 1);
+  }
+
+  @Test
+  void cancelledGroupDates_Should_CountInTheCounsellorsRecord() {
+    var consultant = absent(null, null);
+    var window = new Window(NOW, NEXT_MONDAY);
+    var date =
+        new AbsenceGroupDateCancellation.GroupDate(
+            42L, LocalDateTime.of(2026, 12, 3, 17, 0), berlin(2026, 12, 3, 18));
+    when(appointments.findOwnActiveStartingBetween(eq("counsellor-1"), any(), any()))
+        .thenReturn(List.of());
+    when(groupDates.datesOf(consultant, window)).thenReturn(List.of(date, date, date));
+    when(groupDates.cancelIfNobodyElse(date, consultant, NOW)).thenReturn(true);
+
+    assertThat(cancellation().onAbsenceSaved(consultant)).isEqualTo(3);
+
+    verify(notifications).createAbsenceCancellationRecord(consultant, 3);
   }
 
   @Test

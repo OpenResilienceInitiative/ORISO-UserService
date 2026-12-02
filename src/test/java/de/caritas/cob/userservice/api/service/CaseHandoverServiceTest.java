@@ -119,6 +119,10 @@ class CaseHandoverServiceTest {
   @InjectMocks private CaseHandoverService caseHandoverService;
 
   @Mock
+  private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
+      teamSessionReadOnlyService;
+
+  @Mock
   private de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyChatAccess;
 
   @Mock private CaseHandoverRequestRepository caseHandoverRequestRepository;
@@ -236,6 +240,8 @@ class CaseHandoverServiceTest {
     verify(client).getTenantPermissionPolicies(7L);
     verify(sessionOwnershipService).updateOwner(eq(session), eq(requester), any(), any());
     verify(caseHandoverEmailNotification).ownershipGranted(any());
+    // ORISO-Frontend#2714: a grant without asking still informs the advice seeker by mail.
+    verify(caseHandoverEmailNotification).clientInformed(any());
   }
 
   @Test
@@ -3148,7 +3154,7 @@ class CaseHandoverServiceTest {
   @Test
   void requestAccess_usesOnlyGenericLocalizedTextForAskerNotification() {
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3189,7 +3195,7 @@ class CaseHandoverServiceTest {
               return saved;
             });
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN")))
+            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN"), eq("TAKEOVER")))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3207,7 +3213,7 @@ class CaseHandoverServiceTest {
             eq(7L));
     verify(eventNotificationService)
         .buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN"));
+            eq(session), anyString(), isNull(), isNull(), eq(88L), eq("OPT_IN"), eq("TAKEOVER"));
   }
 
   @ParameterizedTest
@@ -3225,7 +3231,7 @@ class CaseHandoverServiceTest {
     session.setLanguageCode(LanguageCode.getByCode(language));
     ArgumentCaptor<String> description = ArgumentCaptor.forClass(String.class);
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3250,7 +3256,8 @@ class CaseHandoverServiceTest {
             eq(123L),
             eq(7L));
     verify(eventNotificationService)
-        .buildCaseHandoverParams(eq(session), anyString(), isNull(), isNull(), isNull());
+        .buildCaseHandoverParams(
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString());
   }
 
   @Test
@@ -3276,7 +3283,7 @@ class CaseHandoverServiceTest {
   void requestAccess_fallsBackToGermanClientCopyWhenLanguageIsMissing() {
     session.setLanguageCode(null);
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
@@ -3510,6 +3517,37 @@ class CaseHandoverServiceTest {
     }
   }
 
+  // ORISO-Frontend#2714: the advice seeker's card can only say "took over" or "may read for a
+  // while" when the server sends the request's frozen access type.
+  @Test
+  void requestAccess_tellsTheAdviceSeekerThatTheirCaseWasTakenOver() {
+    requestAccess(123L, "COUNSELLOR_IS_ILL", "Client disclosed sensitive information.");
+
+    verify(eventNotificationService)
+        .buildCaseHandoverParams(
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), eq("TAKEOVER"));
+  }
+
+  @Test
+  void requestAccess_tellsTheAdviceSeekerThatAccessIsTemporaryAndCanBeObjectedTo() {
+    givenAdviceIsGrantedWithoutWaitingForTheClient();
+
+    caseHandoverService.requestAccess(123L, "COUNSELLOR_ASKED_FOR_ADVICE", "Zweitmeinung");
+
+    verify(eventNotificationService)
+        .buildCaseHandoverParams(
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), eq("CO_ACCESS"));
+    verify(eventNotificationService)
+        .buildCaseHandoverParams(
+            eq(session),
+            anyString(),
+            isNull(),
+            isNull(),
+            org.mockito.ArgumentMatchers.any(),
+            eq("OPT_OUT"),
+            eq("CO_ACCESS"));
+  }
+
   @Test
   void requestAccess_rendersTheTenantConfiguredClientTemplateInTheGrantNotification() {
     when(caseHandoverPolicyCacheService.getEffective(7L))
@@ -3521,7 +3559,7 @@ class CaseHandoverServiceTest {
                     .CaseHandoverConsentValue.OPT_OUT,
                 Set.of()));
     when(eventNotificationService.buildCaseHandoverParams(
-            eq(session), anyString(), isNull(), isNull(), isNull()))
+            eq(session), anyString(), isNull(), isNull(), isNull(), isNull(), anyString()))
         .thenReturn("{\"audience\":\"asker\"}");
 
     caseHandoverService.requestAccess(123L, "COUNSELLOR_ASKED_FOR_ADVICE", "Zweitmeinung");
@@ -3866,6 +3904,45 @@ class CaseHandoverServiceTest {
         .setUserPowerLevel("!case:matrix.test", "@requester:matrix.test", 0, "cover-token");
   }
 
+  /**
+   * In a read-only team case the takeover lowered the returning owner to reader level. The cover
+   * counsellor is the only one who can raise them again, so reclaim hands the room to the read-only
+   * re-enforcement instead of lowering the cover to member level first.
+   */
+  @Test
+  void reclaim_inAReadOnlyTeamCase_reappliesReadOnlyInsteadOfDemotingTheCover() {
+    var takeover = givenGrantedTakeoverInMatrixRoom();
+    takeover.setReasonCode("TEAM_TAKEOVER");
+    session.setTeamSession(true);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTeamReadOnlySince(LocalDateTime.of(2026, 8, 1, 9, 0));
+
+    caseHandoverService.reclaim(123L);
+
+    assertEquals(previous, session.getConsultant());
+    assertEquals(CaseHandoverRequest.Status.RECLAIMED, takeover.getStatus());
+    verify(teamSessionReadOnlyService).reenforceAfterCommitIfMarked(123L);
+    verify(matrixSynapseService, never()).setUserPowerLevel(any(), any(), anyInt(), any());
+  }
+
+  @Test
+  void reclaim_inATeamCaseThatIsNotReadOnly_demotesTheCoverAsBefore() {
+    givenGrantedTakeoverInMatrixRoom();
+    session.setTeamSession(true);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    when(matrixSynapseService.loginAsUserAccessToken("@requester:matrix.test"))
+        .thenReturn("cover-token");
+    when(matrixSynapseService.setUserPowerLevel(
+            "!case:matrix.test", "@requester:matrix.test", 0, "cover-token"))
+        .thenReturn(true);
+
+    caseHandoverService.reclaim(123L);
+
+    verify(matrixSynapseService)
+        .setUserPowerLevel("!case:matrix.test", "@requester:matrix.test", 0, "cover-token");
+    verify(teamSessionReadOnlyService, never()).reenforceAfterCommitIfMarked(any());
+  }
+
   @Test
   void reclaim_stillCompletesWhenTheCoverCounsellorCannotBeDemoted() {
     var takeover = givenGrantedTakeoverInMatrixRoom();
@@ -4196,7 +4273,180 @@ class CaseHandoverServiceTest {
         () -> caseHandoverService.getStatus(123L));
   }
 
+  // FE#2494 *4 (Frank, 30 Nov): a team reader takes the case over himself, with consent.
+
+  @Test
+  void requestAccess_teamTakeoverAsksTheAdviceSeekerAndKeepsTheOwner() {
+    givenTeamRoomMember();
+
+    CaseHandoverStatus status = caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null);
+
+    assertEquals("PENDING_CLIENT_CONSENT", status.getStatus());
+    assertEquals(previous, session.getConsultant());
+    ArgumentCaptor<CaseHandoverRequest> saved = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+    verify(caseHandoverRequestRepository).save(saved.capture());
+    assertEquals("TEAM_TAKEOVER", saved.getValue().getReasonCode());
+    assertEquals(CaseHandoverConsentMode.OPT_IN, saved.getValue().getClientConsent());
+    assertEquals(
+        de.caritas.cob.userservice.api.model.CaseHandoverRequest.AccessType.TAKEOVER,
+        saved.getValue().getAccessType());
+    // no case handover policy and no centre read: the team case itself allows it
+    verify(caseSharingGate, never()).requireCaseHandover(any(), any(), any(), any());
+    verify(caseHandoverPolicyCacheService, never()).getCurrent(any());
+    // the asker's card learns it is a takeover, never the reason
+    verify(eventNotificationService)
+        .buildCaseHandoverTakeoverParams(eq(session), any(), any(), eq("OPT_IN"));
+    verify(eventNotificationService)
+        .createEvent(
+            any(),
+            eq("case.handover.consent.requested"),
+            any(),
+            eq("Neue:r Berater:in möchte Ihren Fall übernehmen"),
+            org.mockito.ArgumentMatchers.contains("möchte Ihren Fall übernehmen"),
+            any(),
+            any(),
+            any(),
+            any());
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "en, 'A new counsellor would like to take over your case', 'Requesting Counsellor would like to take over your case and continue your counselling. Your consent is required.'",
+    "fr, 'Un nouveau conseiller ou une nouvelle conseillère souhaite reprendre votre dossier', 'Requesting Counsellor souhaite reprendre votre dossier et poursuivre votre accompagnement. Votre consentement est requis.'",
+    "ru, 'Новый консультант хочет принять ваше дело', 'Requesting Counsellor хочет принять ваше дело и продолжить консультирование. Требуется ваше согласие.'",
+    "tr, 'Yeni bir danışman vakanızı devralmak istiyor', 'Requesting Counsellor vakanızı devralmak ve danışmanlığınıza devam etmek istiyor. Onayınız gerekiyor.'",
+    "uk, 'Новий консультант хоче перейняти вашу справу', 'Requesting Counsellor хоче перейняти вашу справу й продовжити консультування. Потрібна ваша згода.'",
+    "ti, 'ሓድሽ ኣማኻሪ ጉዳይካ ክርከብ ይደሊ', 'Requesting Counsellor ጉዳይካ ተረኪቡ ምኽሪ ክቕጽል ይደሊ። ፍቓድካ የድሊ።'"
+  })
+  void requestAccess_teamTakeoverAsksInTheAdviceSeekersLanguage(
+      String language, String expectedTitle, String expectedDescription) {
+    // CodeRabbit on #1808: the takeover copy fell back to German for every language but en.
+    session.setLanguageCode(LanguageCode.getByCode(language));
+    givenTeamRoomMember();
+
+    caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null);
+
+    verify(eventNotificationService)
+        .createEvent(
+            any(),
+            eq("case.handover.consent.requested"),
+            any(),
+            eq(expectedTitle),
+            eq(expectedDescription),
+            any(),
+            any(),
+            any(),
+            any());
+  }
+
+  @Test
+  void createOffer_refusesATeamTakeover_whichIsOnlyASelfTakeover() {
+    // CodeRabbit on #1808: TEAM_TAKEOVER skips the room-reader check, so an owner must not be
+    // able to push it to a colleague who does not read the case.
+    givenTeamRoomMember();
+    session.setConsultant(requester);
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    org.mockito.Mockito.lenient()
+        .when(consultantService.getConsultant("recipient"))
+        .thenReturn(Optional.of(recipient));
+
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            caseHandoverService.createOffer(
+                123L, "recipient", "TEAM_TAKEOVER", null, 0L, UUID.randomUUID()));
+
+    verify(caseHandoverRequestRepository, never()).save(any());
+  }
+
+  @Test
+  void resolveClientConsent_teamTakeoverMakesTheColleagueTheWritingOwner() {
+    givenTeamRoomMember();
+    givenMatrixTokensForTheTeamRoom();
+    caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null);
+    ArgumentCaptor<CaseHandoverRequest> saved = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+    verify(caseHandoverRequestRepository).save(saved.capture());
+    CaseHandoverRequest pending = saved.getValue();
+    pending.setId(77L);
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(77L, 123L))
+        .thenReturn(Optional.of(pending));
+    when(caseHandoverRequestRepository.findByIdAndSessionId(77L, 123L))
+        .thenReturn(Optional.of(pending));
+
+    var approved = caseHandoverService.resolveClientConsent(123L, 77L, true);
+
+    assertEquals("GRANTED", approved.getStatus());
+    assertEquals(requester, session.getConsultant());
+    verify(teamSessionReadOnlyService).reenforceAfterCommitIfMarked(123L);
+    verify(caseSharingGate, never()).requireCaseHandover(any(), any(), any(), any());
+  }
+
+  @Test
+  void resolveClientConsent_declinedTeamTakeoverKeepsTheOwner() {
+    givenTeamRoomMember();
+    caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null);
+    ArgumentCaptor<CaseHandoverRequest> saved = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+    verify(caseHandoverRequestRepository).save(saved.capture());
+    CaseHandoverRequest pending = saved.getValue();
+    pending.setId(78L);
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(78L, 123L))
+        .thenReturn(Optional.of(pending));
+    when(caseHandoverRequestRepository.findByIdAndSessionId(78L, 123L))
+        .thenReturn(Optional.of(pending));
+
+    var declined = caseHandoverService.resolveClientConsent(123L, 78L, false);
+
+    assertEquals("CLIENT_CONSENT_DECLINED", declined.getStatus());
+    assertEquals(previous, session.getConsultant());
+    verify(teamSessionReadOnlyService, never()).reenforceAfterCommitIfMarked(any());
+  }
+
+  @Test
+  void requestAccess_teamTakeoverIsRefusedOutsideATeamCase() {
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+
+    assertThrows(
+        ForbiddenException.class,
+        () -> caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null));
+    verify(caseHandoverRequestRepository, never()).save(any());
+  }
+
+  @Test
+  void requestAccess_teamTakeoverIsRefusedToAColleagueOutsideTheCaseRoom() {
+    givenTeamRoomMember();
+    when(matrixRoomMembershipLookup.findJoinedRoomsForMatrixUser(any()))
+        .thenReturn(Optional.of(List.of("!other:example.org")));
+
+    assertThrows(
+        ForbiddenException.class,
+        () -> caseHandoverService.requestAccess(123L, "TEAM_TAKEOVER", null));
+    verify(caseHandoverRequestRepository, never()).save(any());
+  }
+
+  @Test
+  void requestAccess_aPolicyReasonInATeamCaseStillAsksTheCaseSharingGate() {
+    // Handover to someone else stays closed in Teamberatung (decision c): only TEAM_TAKEOVER skips.
+    givenTeamRoomMember();
+    givenMatrixTokensForTheTeamRoom();
+
+    caseHandoverService.requestAccess(123L, "COUNSELLOR_IS_ILL", "cover");
+
+    verify(caseSharingGate).requireCaseHandover(any(), any(), any(), any());
+  }
+
   private static final String TEAM_ROOM = "!team-case:example.org";
+
+  private void givenMatrixTokensForTheTeamRoom() {
+    org.mockito.Mockito.lenient()
+        .when(matrixSynapseService.loginAsUserAccessToken("@previous:matrix"))
+        .thenReturn("previous-token");
+    org.mockito.Mockito.lenient()
+        .when(matrixSynapseService.loginAsUserAccessToken("@requester:matrix"))
+        .thenReturn("requester-token");
+    org.mockito.Mockito.lenient()
+        .when(matrixSynapseService.joinRoom(TEAM_ROOM, "requester-token"))
+        .thenReturn(true);
+  }
 
   private void givenTeamRoomMember() {
     session.setTeamSession(true);

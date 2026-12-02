@@ -52,9 +52,13 @@ public class CaseHandoverMailSender {
       }
       // Required TAKEOVER consent uses its current-state eligibility above; the optional
       // conversation/account preferences below remain specific to Dev's CO_ACCESS channel.
-      if (mail.outcome() == CaseHandoverEmailNotification.Outcome.CONSENT_REQUESTED
-          && mail.accessType()
-              == de.caritas.cob.userservice.api.model.CaseHandoverRequest.AccessType.CO_ACCESS) {
+      // An advice seeker who was not asked (ORISO-Frontend#2714) is mailed under the same optional
+      // gates: tenant conversation e-mail switch, unchanged recipient, own reassignment preference.
+      if (mail.outcome() == CaseHandoverEmailNotification.Outcome.CLIENT_INFORMED
+          || (mail.outcome() == CaseHandoverEmailNotification.Outcome.CONSENT_REQUESTED
+              && mail.accessType()
+                  == de.caritas.cob.userservice.api.model.CaseHandoverRequest.AccessType
+                      .CO_ACCESS)) {
         if (session.getStatus()
                 == de.caritas.cob.userservice.api.model.Session.SessionStatus.REJECTED
             || !Objects.equals(session.getTenantId(), mail.tenantId())

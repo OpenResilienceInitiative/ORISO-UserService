@@ -104,6 +104,18 @@ class ServiceNoticeAudienceIT {
   }
 
   @Test
+  void theYearlyAbsenceCheckReachesAnAdminWhoSwitchedOffPlannedNoticesButNotAPlaceholder() {
+    agencyAdmin("counselling-admin", 7L, "lead@centre-a.org", 101L);
+    counsellor("counselling-admin", true, "{\"serviceNoticeNotificationEnabled\":false}", null);
+    agencyAdmin("dummy-admin", 7L, "abc@dummy.oriso.invalid", 101L);
+
+    assertThat(audience.agencyAdminTarget(admins.findById("counselling-admin").orElseThrow()))
+        .map(ServiceNoticeAudience.MailTarget::email)
+        .contains("lead@centre-a.org");
+    assertThat(audience.agencyAdminTarget(admins.findById("dummy-admin").orElseThrow())).isEmpty();
+  }
+
+  @Test
   void aDeletedCounsellingAccountIsNotNotifiedAtAll() {
     agencyAdmin("deleted-admin", 7L, "gone@centre-a.org", 101L);
     counsellor(
