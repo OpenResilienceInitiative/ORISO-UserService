@@ -1890,10 +1890,17 @@ public class CaseHandoverService {
           && original != null
           && !isBlank(original.getMatrixUserId())
           && !matrixSynapseService.setUserPowerLevel(
-              roomId, original.getMatrixUserId(), OWNER_POWER_LEVEL, coverToken)) {
+              roomId, original.getMatrixUserId(), OWNER_POWER_LEVEL, coverToken)
+          && session.getTeamReadOnlySince() != null) {
+        // In a read-only case the original counsellor may sit at reader level. The cover keeps the
+        // owner level then: at member level nobody in the room could raise the original counsellor
+        // any more. The read-only re-enforcement after the reclaim (and the repair job) restores
+        // the owner with the cover's token and then lowers the cover.
         log.warn(
-            "Could not give the owner level back to the original counsellor of session {}",
+            "Could not give the owner level back to the original counsellor of session {}; the"
+                + " cover counsellor keeps theirs",
             session.getId());
+        return;
       }
       if (isBlank(coverToken)
           || !matrixSynapseService.setUserPowerLevel(

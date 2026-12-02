@@ -3905,6 +3905,31 @@ class CaseHandoverServiceTest {
   }
 
   /**
+   * FE#2710 (Codex P2 on #1843): if the returning owner cannot be given the owner level back, the
+   * cover counsellor keeps theirs. At member level nobody in the room could raise the owner any
+   * more; at owner level the read-only re-enforcement and the repair job still can.
+   */
+  @Test
+  void reclaim_keepsTheCoverAtOwnerLevelWhenTheOwnerLevelCannotBeGivenBack() {
+    var takeover = givenGrantedTakeoverInMatrixRoom();
+    session.setTeamSession(false);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTeamReadOnlySince(LocalDateTime.of(2026, 12, 2, 9, 0));
+    when(matrixSynapseService.loginAsUserAccessToken("@requester:matrix.test"))
+        .thenReturn("cover-token");
+    when(matrixSynapseService.setUserPowerLevel(
+            "!case:matrix.test", "@previous:matrix.test", 100, "cover-token"))
+        .thenReturn(false);
+
+    caseHandoverService.reclaim(123L);
+
+    assertEquals(previous, session.getConsultant());
+    assertEquals(CaseHandoverRequest.Status.RECLAIMED, takeover.getStatus());
+    verify(matrixSynapseService, never())
+        .setUserPowerLevel("!case:matrix.test", "@requester:matrix.test", 0, "cover-token");
+  }
+
+  /**
    * In a read-only team case the takeover lowered the returning owner to reader level. The cover
    * counsellor is the only one who can raise them again, so reclaim hands the room to the read-only
    * re-enforcement instead of lowering the cover to member level first.
