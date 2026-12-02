@@ -1,0 +1,264 @@
+package de.caritas.cob.userservice.api.service.sessionappointment;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.verify;
+
+import com.neovisionaries.i18n.LanguageCode;
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConversationType;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
+import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
+import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.SessionInteraction;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * ORISO-UserService#1837 on MariaDB and the Liquibase schema: which ended appointments are
+ * announced, and that two replicas announcing at the same moment announce each one once.
+ */
+@DataJpaTest
+@ActiveProfiles("testing")
+@AutoConfigureTestDatabase(replace = Replace.NONE)
+@EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
+@Import(AppointmentInteractionAnnouncement.class)
+@Transactional(propagation = Propagation.NOT_SUPPORTED)
+class AppointmentInteractionAnnouncementMariaDbIT {
+
+  private static final long TENANT = 7L;
+
+  @DynamicPropertySource
+  static void databaseProperties(DynamicPropertyRegistry registry) {
+    registry.add("spring.datasource.url", () -> System.getenv("LIQUIBASE_IT_DB_URL"));
+    registry.add(
+        "spring.datasource.username",
+        () -> System.getenv().getOrDefault("LIQUIBASE_IT_DB_USERNAME", "root"));
+    registry.add(
+        "spring.datasource.password",
+        () -> System.getenv().getOrDefault("LIQUIBASE_IT_DB_PASSWORD", "root"));
+    registry.add("spring.datasource.driver-class-name", () -> "org.mariadb.jdbc.Driver");
+    registry.add(
+        "spring.jpa.properties.hibernate.dialect", () -> "org.hibernate.dialect.MariaDBDialect");
+    registry.add("spring.liquibase.enabled", () -> "true");
+    registry.add(
+        "spring.liquibase.change-log", () -> "classpath:db/changelog/userservice-master.xml");
+    registry.add("spring.liquibase.contexts", () -> "dev,seed");
+    registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
+    registry.add("spring.jpa.defer-datasource-initialization", () -> "false");
+    registry.add("spring.sql.init.mode", () -> "never");
+    registry.add(
+        "spring.datasource.hikari.transaction-isolation", () -> "TRANSACTION_REPEATABLE_READ");
+  }
+
+  @Autowired private AppointmentInteractionAnnouncement announcement;
+  @Autowired private SessionAppointmentRepository appointments;
+  @Autowired private SessionRepository sessions;
+  @Autowired private UserRepository users;
+  @Autowired private ConsultantRepository consultants;
+  @Autowired private PlatformTransactionManager transactionManager;
+  @Autowired private javax.sql.DataSource dataSource;
+
+  @MockitoBean private LifecycleEventPublisher publisher;
+
+  private final Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+  private final List<Session> created = new ArrayList<>();
+  private TransactionTemplate transaction;
+  private Consultant counsellor;
+
+  @BeforeEach
+  void setUp() {
+    transaction = new TransactionTemplate(transactionManager);
+    counsellor = transaction.execute(status -> consultants.save(consultant()));
+  }
+
+  @AfterEach
+  void tearDown() {
+    var jdbc = new JdbcTemplate(dataSource);
+    for (var session : created) {
+      jdbc.update("DELETE FROM session_appointment WHERE session_id = ?", session.getId());
+      jdbc.update("DELETE FROM session WHERE id = ?", session.getId());
+      jdbc.update("DELETE FROM user WHERE user_id = ?", session.getUser().getUserId());
+    }
+    jdbc.update("DELETE FROM consultant WHERE consultant_id = ?", counsellor.getId());
+  }
+
+  @Test
+  void onlyScheduledOneToOneAppointmentsThatEndedInTheLookback_Should_BeAnnouncedOnce() {
+    var own = session(counsellor, ConversationType.AGENCY_COUNSELLING);
+    var group = session(counsellor, ConversationType.INTERNAL_GROUP);
+    var unassigned = session(null, ConversationType.AGENCY_COUNSELLING);
+    var ended = appointment(own, Status.SCHEDULED, now.minus(Duration.ofMinutes(5)));
+    appointment(own, Status.CANCELLED, now.minus(Duration.ofMinutes(5)));
+    appointment(own, Status.DECLINED, now.minus(Duration.ofMinutes(5)));
+    appointment(own, Status.REQUESTED, now.minus(Duration.ofMinutes(5)));
+    appointment(own, Status.SCHEDULED, now.plus(Duration.ofMinutes(5)));
+    appointment(own, Status.SCHEDULED, now.minus(Duration.ofHours(25)));
+    appointment(group, Status.SCHEDULED, now.minus(Duration.ofMinutes(5)));
+    appointment(unassigned, Status.SCHEDULED, now.minus(Duration.ofMinutes(5)));
+
+    announcement.announceEnded(now);
+    announcement.announceEnded(now.plusSeconds(1));
+
+    assertThat(announcedOf(List.of(own, group, unassigned)))
+        .containsExactly(
+            new SessionInteraction(
+                TENANT, own.getId(), 99L, counsellor.getId(), "appointment", ended.getStartTime()));
+    assertThat(appointments.findById(ended.getId()))
+        .map(SessionAppointment::getInteractionAnnouncedAt)
+        .contains(now);
+  }
+
+  @Test
+  void twoReplicasAnnouncingAtOnce_Should_AnnounceEachAppointmentOnce() throws Exception {
+    var own = session(counsellor, ConversationType.AGENCY_COUNSELLING);
+    for (int minutes = 5; minutes < 25; minutes++) {
+      appointment(own, Status.SCHEDULED, now.minus(Duration.ofMinutes(minutes)));
+    }
+
+    var pool = Executors.newFixedThreadPool(2);
+    var start = new CountDownLatch(1);
+    try {
+      var first = CompletableFuture.supplyAsync(() -> announceAfter(start), pool);
+      var second = CompletableFuture.supplyAsync(() -> announceAfter(start), pool);
+      start.countDown();
+      first.get(30, TimeUnit.SECONDS);
+      second.get(30, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+
+    var announced = announcedOf(List.of(own));
+    assertThat(announced).hasSize(20);
+    assertThat(announced).doesNotHaveDuplicates();
+  }
+
+  private int announceAfter(CountDownLatch start) {
+    try {
+      start.await(5, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
+    return announcement.announceEnded(now);
+  }
+
+  private List<SessionInteraction> announcedOf(List<Session> ofSessions) {
+    var captor = ArgumentCaptor.forClass(SessionInteraction.class);
+    verify(publisher, atLeast(0)).sessionInteraction(captor.capture());
+    var ids = ofSessions.stream().map(Session::getId).toList();
+    return captor.getAllValues().stream()
+        .filter(interaction -> ids.contains(interaction.sessionId()))
+        .toList();
+  }
+
+  private Session session(Consultant consultant, ConversationType type) {
+    var session =
+        transaction.execute(
+            status -> {
+              var asker = users.save(user());
+              var row =
+                  new Session(asker, 1, "12345", 1L, Session.SessionStatus.IN_PROGRESS, false);
+              row.setTenantId(TENANT);
+              row.setAgencyId(99L);
+              row.setLanguageCode(LanguageCode.de);
+              row.setIsConsultantDirectlySet(false);
+              row.setConsultant(consultant);
+              row.setConversationType(type);
+              row.setCreateDate(LocalDateTime.now());
+              row.setUpdateDate(LocalDateTime.now());
+              row.setSupervisionOptedOut(false);
+              return sessions.save(row);
+            });
+    created.add(session);
+    return session;
+  }
+
+  private SessionAppointment appointment(Session session, Status status, Instant end) {
+    return transaction.execute(
+        state -> {
+          var appointment = new SessionAppointment();
+          appointment.setSession(sessions.findById(session.getId()).orElseThrow());
+          appointment.setStatus(status);
+          appointment.setStartTime(end.minus(Duration.ofHours(1)));
+          appointment.setEndTime(end);
+          appointment.setKind(SessionAppointment.Kind.VIDEO);
+          return appointments.save(appointment);
+        });
+  }
+
+  private static User user() {
+    var id = "appointment-asker-" + UUID.randomUUID().toString().substring(0, 8);
+    return User.builder()
+        .userId(id)
+        .username(id)
+        .email(id + "@synthetic.oriso.test")
+        .matrixUserId("@" + id + ":example")
+        .tenantId(TENANT)
+        .encourage2fa(true)
+        .magicLinkLoginEnabled(false)
+        .languageCode(LanguageCode.de)
+        .createDate(LocalDateTime.now())
+        .updateDate(LocalDateTime.now())
+        .build();
+  }
+
+  private static Consultant consultant() {
+    var id = UUID.randomUUID().toString();
+    var consultant = new Consultant();
+    consultant.setId(id);
+    consultant.setTenantId(TENANT);
+    consultant.setCreateDate(LocalDateTime.now());
+    consultant.setUpdateDate(LocalDateTime.now());
+    consultant.setUsername("synthetic-" + id.substring(0, 8));
+    consultant.setFirstName("Synthetic");
+    consultant.setLastName("C" + id.substring(0, 8));
+    consultant.setEmail(id.substring(0, 8) + "@synthetic.oriso.test");
+    consultant.setConsultantAgencies(new HashSet<>());
+    consultant.setConsultantMobileTokens(new HashSet<>());
+    consultant.setEncourage2fa(true);
+    consultant.setNotifyEnquiriesRepeating(true);
+    consultant.setNotifyNewChatMessageFromAdviceSeeker(true);
+    consultant.setWalkThroughEnabled(true);
+    consultant.setTeamConsultant(false);
+    consultant.setMagicLinkLoginEnabled(false);
+    consultant.setLanguageCode(LanguageCode.de);
+    consultant.setMatrixUserId("@synthetic-" + id.substring(0, 8) + ":synthetic.oriso.test");
+    return consultant;
+  }
+}

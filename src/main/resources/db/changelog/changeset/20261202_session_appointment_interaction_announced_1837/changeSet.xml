@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- ORISO-UserService#1837: when an ended appointment was announced as a session.interaction
+       lifecycle event. Set in the transaction that claims it, so it is announced once. -->
+  <changeSet id="20261202-session-appointment-interaction-announced-1837" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not>
+        <columnExists tableName="session_appointment" columnName="interaction_announced_at"/>
+      </not>
+    </preConditions>
+    <addColumn tableName="session_appointment">
+      <column name="interaction_announced_at" type="DATETIME(6)"/>
+    </addColumn>
+    <rollback>
+      <dropColumn tableName="session_appointment" columnName="interaction_announced_at"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>
