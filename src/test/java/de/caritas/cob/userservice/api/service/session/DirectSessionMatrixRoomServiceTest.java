@@ -45,6 +45,7 @@ class DirectSessionMatrixRoomServiceTest {
   @Mock private AgencySilentMembershipService agencySilentMembershipService;
   @Mock private AgencyDepartmentMembershipBackfill departmentMembershipBackfill;
   @Mock private MatrixRateLimitPause rateLimitPause;
+  @Mock private AgencyEnquiryRevocations revocations;
 
   @org.mockito.Spy
   private de.caritas.cob.userservice.api.helper.UsernameTranscoder usernameTranscoder =
@@ -393,6 +394,47 @@ class DirectSessionMatrixRoomServiceTest {
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
     verify(departmentMembershipBackfill)
         .schedule(AGENCY_ID, 1L, ROOM_ID, CONSULTANT_MXID, java.util.List.of(deferred));
+  }
+
+  /**
+   * FE#2710 (Codex P1 on #1843): a counsellor removed from the agency while the fan-out joined them
+   * must not stay in the room. The contacts the request tried to join are reconciled against the
+   * roster, as the holding room's publication does.
+   */
+  @Test
+  void theContactsOfTheFanOutAreReconciledAgainstRosterDepartures() throws Exception {
+    var contacts =
+        java.util.List.of(
+            new AgencySilentMembershipService.InitialRoomContact("con-2", "@con-2:oriso"));
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(
+            new AgencySilentMembershipService.DepartmentFanOut(
+                1, java.util.List.of(), 0, contacts));
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(revocations).stageAfterDirectRoomFanOut(session, contacts);
+  }
+
+  @Test
+  void aFailingRosterReconciliationNeverCostsTheAdviceSeekerTheirRoom() throws Exception {
+    var contacts =
+        java.util.List.of(
+            new AgencySilentMembershipService.InitialRoomContact("con-2", "@con-2:oriso"));
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(
+            new AgencySilentMembershipService.DepartmentFanOut(
+                1, java.util.List.of(), 0, contacts));
+    org.mockito.Mockito.doThrow(new IllegalStateException("lock timeout"))
+        .when(revocations)
+        .stageAfterDirectRoomFanOut(any(), any());
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+    verify(sessionRoomGateway).joinRoom(ROOM_ID, "user-tok");
   }
 
   @Test

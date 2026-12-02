@@ -13,6 +13,8 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Provisions a Matrix room for a session that was created via the direct-consultant registration
@@ -50,6 +52,7 @@ public class DirectSessionMatrixRoomService {
   private final @NonNull AgencySilentMembershipService agencySilentMembershipService;
   private final @NonNull AgencyDepartmentMembershipBackfill departmentMembershipBackfill;
   private final @NonNull MatrixRateLimitPause rateLimitPause;
+  private final @NonNull AgencyEnquiryRevocations revocations;
 
   /**
    * Creates a Matrix room between {@code consultant} and the session's user, invites both parties,
@@ -114,6 +117,7 @@ public class DirectSessionMatrixRoomService {
       // Department first, as in the holding room (ADR-002 §1): the advice seeker's client must
       // never see a membership list without the department before its first message.
       var departmentFanOut = joinDepartment(session, roomId, consultant, consultantToken);
+      reconcileRosterDepartures(session, departmentFanOut);
 
       try {
         sessionRoomGateway.inviteUser(roomId, user.getMatrixUserId(), consultantToken);
@@ -221,6 +225,41 @@ public class DirectSessionMatrixRoomService {
           ex.getClass().getSimpleName());
       return DepartmentFanOut.NONE;
     }
+  }
+
+  /**
+   * The holding room reconciles its fan-out in its publication transaction; a direct room has none.
+   * A counsellor removed from the agency while this request joined them would otherwise keep
+   * reading the case, so the contacts are checked against the roster once the room id is committed.
+   * Best effort: a failure never costs the advice seeker their room.
+   */
+  private void reconcileRosterDepartures(Session session, DepartmentFanOut fanOut) {
+    if (fanOut.contacts().isEmpty()) {
+      return;
+    }
+    Runnable reconcile =
+        () -> {
+          try {
+            revocations.stageAfterDirectRoomFanOut(session, fanOut.contacts());
+          } catch (RuntimeException ex) {
+            log.error(
+                "Could not reconcile roster departures for direct-session room {} of session {}: {}",
+                session.getMatrixRoomId(),
+                session.getId(),
+                ex.getClass().getSimpleName());
+          }
+        };
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      reconcile.run();
+      return;
+    }
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            reconcile.run();
+          }
+        });
   }
 
   private void ensureConsultantMatrixAccount(Consultant consultant) {

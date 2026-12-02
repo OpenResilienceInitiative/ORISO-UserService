@@ -145,6 +145,25 @@ public class AgencyEnquiryRevocations {
     }
   }
 
+  /**
+   * FE#2710: a direct room has no publication transaction, so its fan-out is reconciled here, once
+   * the room id is committed. Taking the roster locks of the contacts orders this after any
+   * concurrent departure: a counsellor removed while the fan-out joined them gets a revocation
+   * task, and a departure that commits later finds the committed room itself ({@link #stage}).
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public void stageAfterDirectRoomFanOut(Session session, List<InitialRoomContact> contacts) {
+    if (contacts.isEmpty()) {
+      return;
+    }
+    contacts.stream()
+        .map(InitialRoomContact::consultantId)
+        .distinct()
+        .sorted()
+        .forEach(consultants::lockConsultant);
+    stageDuringPublication(session, contacts);
+  }
+
   private record RoomBinding(Long sessionId, String roomId) {}
 
   private AgencyEnquiryRevocationTask taskFor(
