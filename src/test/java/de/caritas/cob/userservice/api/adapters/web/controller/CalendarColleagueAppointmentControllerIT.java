@@ -233,6 +233,43 @@ class CalendarColleagueAppointmentControllerIT {
         new TypeReference<>() {});
   }
 
+  @Test
+  void teamRosterSurvivesReloadAndOneDecline() throws Exception {
+    when(rooms.openAppointment(any(), any()))
+        .thenReturn(new OpenedRoom("!team:synthetic", 4712L, true));
+    actAs(counsellor);
+    var path = "/users/calendar/colleague-appointments";
+    var body =
+        Map.of(
+            "colleagueIds",
+            List.of(colleague.getId(), third.getId()),
+            "kind",
+            "VIDEO",
+            "start",
+            in(24).toString(),
+            "end",
+            in(25).toString());
+    mockMvc
+        .perform(
+            csrf(post(path))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(JSON.writeValueAsString(body)))
+        .andExpect(status().isCreated());
+    actAs(third);
+    var calendar = list(entries()).getFirst();
+    var id = calendar.get("id");
+    assertThat(calendar.get("matrixRoomId")).isEqualTo("!team:synthetic");
+    mockMvc.perform(csrf(post(path + "/" + id + "/decline"))).andExpect(status().isNoContent());
+    assertThat(list(entries())).isEmpty();
+    actAs(colleague);
+    mockMvc.perform(csrf(post(path + "/" + id + "/accept"))).andExpect(status().isOk());
+    actAs(counsellor);
+    var answers = (List<Map<String, Object>>) list(entries()).getFirst().get("invitees");
+    assertThat(answers)
+        .extracting(row -> row.get("status"))
+        .containsExactlyInAnyOrder("CONFIRMED", "DECLINED");
+  }
+
   private MockHttpServletRequestBuilder entries() {
     return get("/users/calendar/entries")
         .param("from", in(0).toString())

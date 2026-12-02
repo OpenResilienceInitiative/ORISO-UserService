@@ -19,9 +19,12 @@ public interface CalendarColleagueAppointmentRepository
 
   /** Appointments with a colleague that one counsellor is part of, overlapping the window. */
   @Query(
-      "SELECT a FROM CalendarColleagueAppointment a "
-          + "WHERE (a.organizerId = :consultantId OR a.inviteeId = :consultantId) "
-          + "AND a.status IN :statuses AND a.startTime < :to AND a.endTime > :from "
+      "SELECT distinct a FROM CalendarColleagueAppointment a left join fetch a.attendees "
+          + "WHERE ((a.organizerId = :consultantId AND a.status IN :statuses) "
+          + "OR (a.attendees is empty AND a.inviteeId = :consultantId AND a.status IN :statuses) "
+          + "OR (a.status <> CANCELLED AND exists (select b.id from CalendarColleagueAppointment b "
+          + "join b.attendees v where b.id=a.id and key(v)=:consultantId and value(v) in :statuses))) "
+          + "AND a.startTime < :to AND a.endTime > :from "
           + "ORDER BY a.startTime")
   List<CalendarColleagueAppointment> findOverlapping(
       @Param("consultantId") String consultantId,
@@ -38,6 +41,6 @@ public interface CalendarColleagueAppointmentRepository
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Query(
       "DELETE FROM CalendarColleagueAppointment a "
-          + "WHERE a.organizerId = :consultantId OR a.inviteeId = :consultantId")
+          + "WHERE a.organizerId = :consultantId OR a.inviteeId = :consultantId OR :consultantId in indices(a.attendees)")
   int deleteByConsultantId(@Param("consultantId") String consultantId);
 }

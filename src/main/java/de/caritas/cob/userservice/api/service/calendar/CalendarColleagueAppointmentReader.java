@@ -1,8 +1,10 @@
 package de.caritas.cob.userservice.api.service.calendar;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarEntryType;
+import de.caritas.cob.userservice.api.adapters.web.dto.CalendarInviteeDTO;
 import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
 import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment.Status;
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.CalendarColleagueAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -37,19 +39,42 @@ public class CalendarColleagueAppointmentReader {
             () ->
                 appointments.findOverlapping(
                     consultantId, confirmedOnly ? FIXED : SHOWN, from, to));
-    var names = new HashMap<String, String>();
-    return found.stream().map(a -> entryOf(a, consultantId, names)).toList();
+    return project(found, consultantId);
   }
 
-  private CalendarEntry entryOf(
-      CalendarColleagueAppointment appointment, String consultantId, Map<String, String> names) {
-    var other = appointment.otherThan(consultantId);
-    return entryOf(appointment, consultantId, names.computeIfAbsent(other, this::nameOf));
+  List<CalendarEntry> project(List<CalendarColleagueAppointment> found, String consultantId) {
+    if (found.isEmpty()) return List.of();
+    var ids = new java.util.HashSet<String>();
+    for (var a : found) {
+      ids.add(a.getOrganizerId());
+      ids.addAll(a.answers().keySet());
+    }
+    var people = new HashMap<String, Consultant>();
+    TenantContext.supplyAcrossTenants(() -> consultants.findByIdInAndDeleteDateIsNull(ids))
+        .forEach(c -> people.put(c.getId(), c));
+    return found.stream().map(a -> entryOf(a, consultantId, people)).toList();
   }
 
-  /** One appointment as the calendar of {@code consultantId} shows it; the other side named. */
+  static CalendarInviteeDTO person(String id, Consultant c) {
+    var dto = new CalendarInviteeDTO().id(id).displayName("");
+    if (c != null)
+      dto.displayName(CalendarColleagueScope.nameOf(c))
+          .avatarId(c.getAvatarId())
+          .avatarKind(c.getAvatarKind() == null ? null : c.getAvatarKind().name());
+    return dto;
+  }
+
   static CalendarEntry entryOf(
-      CalendarColleagueAppointment appointment, String consultantId, String otherName) {
+      CalendarColleagueAppointment appointment,
+      String consultantId,
+      Map<String, Consultant> people) {
+    var other = appointment.otherThan(consultantId);
+    var otherName = person(other, people.get(other)).getDisplayName();
+    var invitees =
+        appointment.answers().entrySet().stream()
+            .sorted(Map.Entry.comparingByKey())
+            .map(a -> person(a.getKey(), people.get(a.getKey())).status(a.getValue().name()))
+            .toList();
     return new CalendarEntry(
         appointment.getId().toString(),
         CalendarEntryType.APPOINTMENT,
@@ -63,16 +88,10 @@ public class CalendarColleagueAppointmentReader {
         new CalendarEntry.Meeting(
             appointment.otherThan(consultantId),
             otherName,
-            appointment.getStatus() == Status.CONFIRMED,
-            appointment.getInviteeId().equals(consultantId),
+            appointment.statusFor(consultantId) == Status.CONFIRMED,
+            !appointment.getOrganizerId().equals(consultantId),
             appointment.getMatrixRoomId(),
-            appointment.getChatId()));
-  }
-
-  private String nameOf(String consultantId) {
-    return TenantContext.supplyAcrossTenants(
-            () -> consultants.findByIdAndDeleteDateIsNull(consultantId))
-        .map(CalendarColleagueScope::nameOf)
-        .orElse("");
+            appointment.getChatId(),
+            invitees));
   }
 }

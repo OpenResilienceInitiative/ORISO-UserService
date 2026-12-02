@@ -690,6 +690,38 @@ paths:
       security:
         - Bearer: [ ]
   /users/calendar/colleague-appointments/{appointmentId}:
+    put:
+      tags:
+        - calendar-controller
+      summary: 'Replaces the roster and schedule of an upcoming appointment. Organizer only.'
+      parameters:
+        - $ref: '#/components/parameters/ColleagueAppointmentId'
+      operationId: updateCalendarColleagueAppointment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ColleagueAppointmentCreateDTO'
+      responses:
+        200:
+          description: OK - the appointment as the caller's own calendar shows it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarEntryDTO'
+        400:
+          description: BAD REQUEST - end not after start, start in the past, or the colleague is
+            the caller
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - no/invalid role/authorization or CSRF token, or a kind other
+            than ONSITE with a colleague outside the internal-chat reach
+        404:
+          description: NOT FOUND - the colleague is unknown or outside the calendar reach
+      security:
+        - Bearer: [ ]
     delete:
       tags:
         - calendar-controller
@@ -905,6 +937,19 @@ components:
         - VIDEO
         - PHONE
         - CHAT
+    CalendarInviteeDTO:
+      type: object
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        status:
+          type: string
+        avatarKind:
+          type: string
+        avatarId:
+          type: string
     CalendarEntryDTO:
       type: object
       required:
@@ -951,6 +996,10 @@ components:
           description: Own view, appointments with a colleague only (ORISO-Frontend#2305) - the
             other counsellor
           type: string
+        invitees:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalendarInviteeDTO'
         colleagueName:
           description: Own view, appointments with a colleague only - the other counsellor's name
           type: string
@@ -1308,11 +1357,16 @@ components:
     ColleagueAppointmentCreateDTO:
       type: object
       required:
-        - colleagueId
         - start
         - end
         - kind
       properties:
+        colleagueIds:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            maxLength: 36
         colleagueId:
           type: string
           maxLength: 36

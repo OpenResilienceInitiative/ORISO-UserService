@@ -69,7 +69,7 @@ public class CreateChatFacade {
    */
   @org.springframework.transaction.annotation.Transactional
   public CreateChatResponseDTO createChatV1(ChatDTO chatDTO, Consultant consultant) {
-    return createMatrixGroupChat(chatDTO, consultant, null).response();
+    return createMatrixGroupChat(chatDTO, consultant, null, false).response();
   }
 
   /**
@@ -81,7 +81,7 @@ public class CreateChatFacade {
    */
   @org.springframework.transaction.annotation.Transactional
   public CreateChatResponseDTO createChatV2(ChatDTO chatDTO, Consultant consultant) {
-    return createMatrixGroupChat(chatDTO, consultant, null).response();
+    return createMatrixGroupChat(chatDTO, consultant, null, false).response();
   }
 
   /** The chat that was created: its client response and its id. */
@@ -102,7 +102,13 @@ public class CreateChatFacade {
   @org.springframework.transaction.annotation.Transactional
   public CreatedChat createMembersOnlyChat(
       ChatDTO chatDTO, Consultant creator, List<Consultant> colleagues) {
-    return createMatrixGroupChat(chatDTO, creator, List.copyOf(colleagues));
+    return createMatrixGroupChat(chatDTO, creator, List.copyOf(colleagues), false);
+  }
+
+  @org.springframework.transaction.annotation.Transactional
+  public CreatedChat createAppointmentChat(
+      ChatDTO chatDTO, Consultant creator, List<Consultant> colleagues) {
+    return createMatrixGroupChat(chatDTO, creator, List.copyOf(colleagues), true);
   }
 
   private void inviteAfterCommit(Chat chat, List<Consultant> selected, String ownerToken) {
@@ -189,7 +195,10 @@ public class CreateChatFacade {
    * @return {@link CreateChatResponseDTO}
    */
   private CreatedChat createMatrixGroupChat(
-      ChatDTO chatDTO, Consultant consultant, List<Consultant> membersOnlyColleagues) {
+      ChatDTO chatDTO,
+      Consultant consultant,
+      List<Consultant> membersOnlyColleagues,
+      boolean appointment) {
     log.info("Creating group chat with Session + Chat: {}", chatDTO.getTopic());
     final boolean membersOnly = membersOnlyColleagues != null;
 
@@ -241,6 +250,7 @@ public class CreateChatFacade {
     // Get consulting type from agency
     AgencyDTO agency = agencyService.getAgency(agencyId);
     Chat chat = chatConverter.convertToEntity(chatDTO, consultant, agency);
+    chat.setAppointmentRoom(appointment);
     chat.setMembersOnly(membersOnly);
     session.setConsultingTypeId(agency.getConsultingType());
 

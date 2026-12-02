@@ -83,6 +83,10 @@ class CalendarColleagueAppointmentServiceTest {
             colleagues,
             consultants,
             rooms,
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.facade.InternalChatInvitationFacade.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.chat.GroupChatRoleService.class),
             Clock.fixed(NOW, ZoneOffset.UTC));
     lenient()
         .when(appointments.save(any()))
@@ -367,5 +371,26 @@ class CalendarColleagueAppointmentServiceTest {
     consultant.setLastName(parts[1]);
     consultant.setTenantId(1L);
     return consultant;
+  }
+
+  @Test
+  void teammatesAnswerIndependently() {
+    var third = consultant("third", "Sam Smith");
+    when(colleagues.find(ME, "third"))
+        .thenReturn(Optional.of(new Colleague(third, "Sam", Relation.SAME_AGENCY, 5L, false)));
+    var created =
+        service.create(
+            request()
+                .colleagueId(null)
+                .colleagueIds(List.of(COLLEAGUE, "third"))
+                .kind(AppointmentKind.ONSITE));
+    var id = UUID.fromString(created.getId());
+    when(appointments.findByIdForUpdate(id)).thenReturn(Optional.of(saved.getFirst()));
+    caller.setUserId("third");
+    service.decline(id);
+    caller.setUserId(COLLEAGUE);
+    assertThat(service.accept(id).getInvitees())
+        .extracting(i -> i.getStatus())
+        .containsExactlyInAnyOrder("DECLINED", "CONFIRMED");
   }
 }

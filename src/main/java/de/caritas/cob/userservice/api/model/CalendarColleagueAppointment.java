@@ -82,8 +82,31 @@ public class CalendarColleagueAppointment {
   @Column(name = "created_at", nullable = false)
   private Instant createdAt;
 
+  @jakarta.persistence.ElementCollection
+  @jakarta.persistence.CollectionTable(
+      name = "calendar_attendee",
+      joinColumns = @jakarta.persistence.JoinColumn(name = "appointment_id"))
+  @jakarta.persistence.MapKeyColumn(name = "consultant_id", length = 36)
+  @Enumerated(EnumType.STRING)
+  @Column(name = "status", length = 16)
+  private java.util.Map<String, Status> attendees = new java.util.LinkedHashMap<>();
+
+  /** Existing single invitations remain readable without rewriting historical rows. */
+  public java.util.Map<String, Status> answers() {
+    return attendees.isEmpty() ? java.util.Map.of(inviteeId, status) : attendees;
+  }
+
+  public Status statusFor(String viewer) {
+    return answers().getOrDefault(viewer, status);
+  }
+
+  public void summarize() {
+    if (attendees.size() == 1) status = attendees.get(inviteeId);
+    else status = attendees.containsValue(Status.PENDING) ? Status.PENDING : Status.CONFIRMED;
+  }
+
   public boolean involves(String consultantId) {
-    return organizerId.equals(consultantId) || inviteeId.equals(consultantId);
+    return organizerId.equals(consultantId) || answers().containsKey(consultantId);
   }
 
   /** The counsellor on the other side, seen from {@code consultantId}. */
