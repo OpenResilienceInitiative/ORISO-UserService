@@ -610,8 +610,8 @@ public class AgencyInviteLinkService {
    * Validate the token and return a Live Chat session or registration routing metadata. The active
    * link remains reusable until expiry. The frontend initializes its Matrix client.
    *
-   * @param chosenUsername the animal handle a Live Chat guest rolled on the entry page; {@code
-   *     null} lets the server roll one. Ignored for links that register on the client.
+   * @param chosenUsername the handle a Live Chat guest rolled on the entry page. Required for a
+   *     Live Chat link (400 without it, ADR-041); ignored for links that register on the client.
    */
   @Transactional
   public RedeemContext redeemWithContext(String token, String chosenUsername) {
