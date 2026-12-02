@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.model.JourneyRecord;
 import de.caritas.cob.userservice.api.port.out.JourneyRecordRepository;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -212,5 +213,62 @@ class JourneyServiceTest {
     verify(lockRow).ensure();
     verify(repository, org.mockito.Mockito.times(2))
         .lockRow(JourneyRecord.LOCK, 0L, JourneyRecord.LOCK_ID);
+  }
+
+  private void storedPlatform(Map<String, Object> body) throws Exception {
+    var other = new JourneyRecord();
+    other.setScope(JourneyRecord.PLATFORM);
+    other.setScopeId(0L);
+    other.setJourneyId((String) body.get("id"));
+    other.setVersion(0L);
+    other.setBody(MAPPER.writeValueAsString(body));
+    when(repository.findByScopeAndScopeIdOrderByJourneyId(anyString(), any()))
+        .thenReturn(List.of(other));
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> registering(Map<String, Object> journey, List<Object> topics) {
+    ((Map<String, Object>) journey.get("routes")).put("registration", new ArrayList<>(topics));
+    return journey;
+  }
+
+  private static Map<String, Object> topicLater(Map<String, Object> journey) {
+    var age = step(journey.get("id") + ":age", "addon", null);
+    age.put("addon", "age");
+    JourneyFixtures.phase(journey, "departure").add(0, age);
+    return journey;
+  }
+
+  @Test
+  void aJourneyAskingTheTopicLaterMustBeTheOnlyRegistrationJourney() throws Exception {
+    when(repository.findById(any())).thenReturn(Optional.empty());
+    storedPlatform(registering(mail("j1"), List.of(1, 2)));
+    assertThatThrownBy(
+            () ->
+                service.savePlatformJourney(
+                    "j2", 0, registering(topicLater(mail("j2")), List.of(3)), "admin"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("only registration journey");
+  }
+
+  @Test
+  void noOtherJourneyRegistersBesideOneAskingTheTopicLater() throws Exception {
+    when(repository.findById(any())).thenReturn(Optional.empty());
+    storedPlatform(registering(topicLater(mail("j1")), List.of(1, 2)));
+    assertThatThrownBy(
+            () ->
+                service.savePlatformJourney("j2", 0, registering(mail("j2"), List.of(3)), "admin"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("only registration journey");
+  }
+
+  @Test
+  void aLinkJourneyMayAskTheTopicLaterBesideTheRegistrationJourney() throws Exception {
+    when(repository.findById(any())).thenReturn(Optional.empty());
+    storedPlatform(registering(mail("j1"), List.of(1, 2)));
+    var stored =
+        service.savePlatformJourney(
+            "j2", 0, registering(topicLater(mail("j2", link("l", "Flyer"))), List.of()), "admin");
+    assertThat(stored.version()).isEqualTo(1);
   }
 }

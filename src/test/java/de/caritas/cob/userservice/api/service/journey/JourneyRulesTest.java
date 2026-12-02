@@ -37,21 +37,129 @@ class JourneyRulesTest {
   }
 
   @Test
-  void refusesThePostcodeAfterTheCentre() {
+  void acceptsThePostcodeAfterTheCentre() {
     var journey = mail("j1");
     var departure = phase(journey, "departure");
     var postcode = departure.remove(1);
     departure.add(2, postcode);
-    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
-        .hasMessageContaining("postcode");
+    assertThatCode(() -> JourneyRules.checkJourney("j1", journey)).doesNotThrowAnyException();
   }
 
   @Test
-  void refusesAStepBeforeTheTopic() {
+  void acceptsAStepBeforeTheTopicAndSaysTheTopicComesLater() {
     var journey = mail("j1");
-    phase(journey, "departure").add(0, step("age", "addon", null));
+    assertThat(JourneyRules.asksTopicLater(journey)).isFalse();
+    phase(journey, "departure").add(0, addon("age", "age"));
+    assertThatCode(() -> JourneyRules.checkJourney("j1", journey)).doesNotThrowAnyException();
+    assertThat(JourneyRules.asksTopicLater(journey)).isTrue();
+  }
+
+  @Test
+  void aPreselectedStepBeforeTheTopicDoesNotAskTheTopicLater() {
+    var journey = mail("j1");
+    var preselected = addon("age", "age");
+    preselected.put("preselected", true);
+    phase(journey, "departure").add(0, preselected);
+    assertThat(JourneyRules.asksTopicLater(journey)).isFalse();
+  }
+
+  @Test
+  void refusesAConsentBeforeTheCentre() {
+    var journey = mail("j1");
+    var departure = phase(journey, "departure");
+    var consent = departure.remove(3);
+    departure.add(2, consent);
     assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
-        .hasMessageContaining("topic");
+        .hasMessageContaining("before the consent");
+  }
+
+  @Test
+  void refusesACheckInWithoutCentreWhenALinkLacksOne() {
+    var journey = mail("j1", link("l1", "Flyer"));
+    ((Map<String, Object>) journey.get("routes")).put("registration", new java.util.ArrayList<>());
+    phase(journey, "departure").removeIf(step -> "agency".equals(((Map<?, ?>) step).get("core")));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("Beratungsstelle");
+  }
+
+  @Test
+  void acceptsACheckInWithoutCentreWhenEveryLinkFixesIt() {
+    var withCentre = link("l1", "Flyer");
+    withCentre.put("agencyId", 4);
+    var journey = mail("j1", withCentre);
+    ((Map<String, Object>) journey.get("routes")).put("registration", new java.util.ArrayList<>());
+    phase(journey, "departure").removeIf(step -> "agency".equals(((Map<?, ?>) step).get("core")));
+    assertThatCode(() -> JourneyRules.checkJourney("j1", journey)).doesNotThrowAnyException();
+  }
+
+  @Test
+  void refusesTheStatisticsUseOnFreeText() {
+    var journey = mail("j1");
+    var step = step("j1:q", "question", null);
+    step.put(
+        "questions",
+        List.of(
+            Map.of(
+                "id",
+                "q1",
+                "type",
+                "text",
+                "use",
+                Map.of("counsellor", false, "statistics", true))));
+    phase(journey, "departure").add(1, step);
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("free text");
+  }
+
+  @Test
+  void acceptsTheStatisticsUseOnAChoice() {
+    var journey = mail("j1");
+    var step = step("j1:q", "question", null);
+    step.put(
+        "questions",
+        List.of(
+            Map.of(
+                "id",
+                "q1",
+                "type",
+                "single",
+                "use",
+                Map.of("counsellor", true, "statistics", true))));
+    phase(journey, "departure").add(1, step);
+    assertThatCode(() -> JourneyRules.checkJourney("j1", journey)).doesNotThrowAnyException();
+  }
+
+  @Test
+  void changingTheUseRaisesTheQuestionVersion() {
+    var stored = withQuestion(mail("j1"), Map.of("counsellor", true, "statistics", false), 1);
+    var sameVersion = withQuestion(mail("j1"), Map.of("counsellor", true, "statistics", true), 1);
+    assertThatThrownBy(() -> JourneyRules.checkUseChanges(sameVersion, stored))
+        .hasMessageContaining("version");
+    var raised = withQuestion(mail("j1"), Map.of("counsellor", true, "statistics", true), 2);
+    assertThatCode(() -> JourneyRules.checkUseChanges(raised, stored)).doesNotThrowAnyException();
+    var spelledOutDefault = withQuestion(mail("j1"), Map.of("counsellor", true), 1);
+    var withoutUse = withQuestion(mail("j1"), null, 1);
+    assertThatCode(() -> JourneyRules.checkUseChanges(spelledOutDefault, withoutUse))
+        .doesNotThrowAnyException();
+  }
+
+  private static Map<String, Object> withQuestion(
+      Map<String, Object> journey, Map<String, Object> use, int version) {
+    var question = new java.util.LinkedHashMap<String, Object>();
+    question.put("id", "q1");
+    question.put("type", "single");
+    question.put("version", version);
+    if (use != null) question.put("use", use);
+    var step = step("j1:q", "question", null);
+    step.put("questions", List.of(question));
+    phase(journey, "departure").add(1, step);
+    return journey;
+  }
+
+  private static Map<String, Object> addon(String id, String addon) {
+    var step = step(id, "addon", null);
+    step.put("addon", addon);
+    return step;
   }
 
   @Test
