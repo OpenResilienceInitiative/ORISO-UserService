@@ -83,6 +83,17 @@ public class UnauthorizedMembersProvider {
 
   private void addTeamConsultantsIfTeamSession(
       Session session, List<String> authorizedMembers, List<Consultant> consultantsOfAgency) {
+    if (session.isOneToOneCase() && session.getTeamReadOnlySince() != null) {
+      // FE#2710 (ADR-002, ADR-019): a 1:1 case that is read-only for colleagues holds the
+      // department's counsellors as silent members, so their devices keep the keys and a later
+      // handover stays readable. A reassignment keeps everyone still assigned to the agency (the
+      // fan-out's own roster); only counsellors who left it are removed.
+      consultantsOfAgency.stream()
+          .map(Consultant::getMatrixUserId)
+          .filter(UnauthorizedMembersProvider::hasMatrixIdentity)
+          .forEach(authorizedMembers::add);
+      return;
+    }
     if (session.isTeamSession()) {
       consultantsOfAgency.stream()
           .filter(Consultant::isTeamConsultant)
