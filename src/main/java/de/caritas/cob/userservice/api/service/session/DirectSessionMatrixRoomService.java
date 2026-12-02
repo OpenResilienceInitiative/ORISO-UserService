@@ -7,6 +7,8 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import de.caritas.cob.userservice.api.service.consultant.ConsultantChatIdentityService;
+import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService.DepartmentFanOut;
+import java.util.Set;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,6 +19,21 @@ import org.springframework.stereotype.Service;
  * path (the {@code ?cid=<consultantId>} sharing link). Mirrors the room-creation logic that {@code
  * AssignEnquiryFacade} performs when a consultant accepts an enquiry, but runs at registration time
  * so both parties can start chatting immediately — no enquiry queue involved.
+ *
+ * <p>FE#2710 (ADR-002 §1, ADR-019): a direct room carries the agency's other counsellors as silent
+ * members from the start, exactly like the holding room of an enquiry, so that their devices hold
+ * the Megolm keys and a later handover keeps the history readable. The fan-out reuses {@link
+ * AgencySilentMembershipService} and {@link AgencyDepartmentMembershipBackfill}; once the case is
+ * marked, {@link TeamSessionReadOnlyService} makes those members readers.
+ *
+ * <p>Who invites: the existing fan-out invites with the token of the account that created the room
+ * and administers it while it is unowned (the agency service account). A direct room is created by
+ * its counsellor, who owns it from the first second, so the counsellor's token invites here, in the
+ * request and in the background backfill. The agency service account is deliberately not brought
+ * in: an accepted room drops it too ({@code AssignEnquiryFacade}), a leaver leaves an owned room
+ * with their own token ({@code AgencyEnquiryRevocations}), and late joiners are not added to owned
+ * cases, so no step needs an agency operator in this room. This also keeps direct rooms working for
+ * agencies without a Matrix service account.
  */
 @Service
 @RequiredArgsConstructor
@@ -30,6 +47,9 @@ public class DirectSessionMatrixRoomService {
   private final @NonNull ConsultantDisplayNameResolver consultantDisplayNameResolver;
   private final @NonNull de.caritas.cob.userservice.api.helper.UsernameTranscoder
       usernameTranscoder;
+  private final @NonNull AgencySilentMembershipService agencySilentMembershipService;
+  private final @NonNull AgencyDepartmentMembershipBackfill departmentMembershipBackfill;
+  private final @NonNull MatrixRateLimitPause rateLimitPause;
 
   /**
    * Creates a Matrix room between {@code consultant} and the session's user, invites both parties,
@@ -91,6 +111,10 @@ public class DirectSessionMatrixRoomService {
         return;
       }
 
+      // Department first, as in the holding room (ADR-002 §1): the advice seeker's client must
+      // never see a membership list without the department before its first message.
+      var departmentFanOut = joinDepartment(session, roomId, consultant, consultantToken);
+
       try {
         sessionRoomGateway.inviteUser(roomId, user.getMatrixUserId(), consultantToken);
       } catch (Exception ex) {
@@ -136,6 +160,15 @@ public class DirectSessionMatrixRoomService {
         log.warn("Could not add Matrix admin to room {}: {}", roomId, adminJoinError.getMessage());
       }
 
+      if (!departmentFanOut.deferred().isEmpty()) {
+        departmentMembershipBackfill.schedule(
+            session.getAgencyId(),
+            session.getId(),
+            roomId,
+            consultant.getMatrixUserId(),
+            departmentFanOut.deferred());
+      }
+
       log.info(
           "Provisioned direct-session Matrix room {} for session {} (consultant {}, user {})",
           roomId,
@@ -148,6 +181,45 @@ public class DirectSessionMatrixRoomService {
           session.getId(),
           ex.getMessage(),
           ex);
+    }
+  }
+
+  /**
+   * Joins the agency's other counsellors without waiting on Synapse; the rest is returned as
+   * deferred for the background backfill. Best effort: a failure here leaves a 1:1 room, as before
+   * FE#2710, and never costs the advice seeker their conversation.
+   */
+  private DepartmentFanOut joinDepartment(
+      Session session, String roomId, Consultant owner, String ownerToken) {
+    if (session.getAgencyId() == null) {
+      return DepartmentFanOut.NONE;
+    }
+    try {
+      var fanOut =
+          agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+              session.getAgencyId(),
+              roomId,
+              ownerToken,
+              AgencyPreAssignmentRoomService.DEPARTMENT_IN_REQUEST_BUDGET,
+              Set.of(owner.getId()));
+      if (fanOut == null) {
+        return DepartmentFanOut.NONE;
+      }
+      if (fanOut.retryAfterMs() > 0) {
+        rateLimitPause.pause(
+            Math.min(
+                fanOut.retryAfterMs(),
+                AgencyPreAssignmentRoomService.MAX_WAIT_BEFORE_ASKER_INVITE_MS));
+      }
+      return fanOut;
+    } catch (RuntimeException ex) {
+      log.error(
+          "Department membership for direct-session room {} of session {} failed; continuing"
+              + " with a 1:1 room: {}",
+          roomId,
+          session.getId(),
+          ex.getClass().getSimpleName());
+      return DepartmentFanOut.NONE;
     }
   }
 

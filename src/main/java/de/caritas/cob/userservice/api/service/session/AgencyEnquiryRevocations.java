@@ -82,6 +82,18 @@ public class AgencyEnquiryRevocations {
         pending.add(taskFor(removed, binding.getSessionId(), binding.getRoomId(), null));
       }
     }
+    // FE#2710: a direct case is owned from creation but holds the department as silent members.
+    // A departing counsellor leaves those rooms like an open enquiry's; the retry below lets them
+    // leave with their own token, since an owned room has no agency operator.
+    for (var binding :
+        sessions.findDirectCaseRoomBindings(
+            removed.getAgencyId(),
+            consultant.getId(),
+            AgencyOpenEnquiryMembership.DIRECT_CASE_STATUSES)) {
+      if (recorded.add(new RoomBinding(binding.getSessionId(), binding.getRoomId()))) {
+        pending.add(taskFor(removed, binding.getSessionId(), binding.getRoomId(), null));
+      }
+    }
     if (departureOrder != null) {
       for (var decision : roomDecisions.affectedBy(removed, departureOrder)) {
         if (recorded.add(new RoomBinding(decision.getSessionId(), decision.getRoomId()))) {

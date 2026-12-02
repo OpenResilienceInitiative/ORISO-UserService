@@ -24,6 +24,13 @@ public class AgencyOpenEnquiryMembership {
   static final List<SessionStatus> OPEN_STATUSES =
       List.of(SessionStatus.NEW, SessionStatus.INITIAL);
 
+  /**
+   * FE#2710: a direct case (counsellor link, appointment booking, {@code ?cid=}) is owned from
+   * creation, so it is running, not open. Its room still holds the department as silent members.
+   */
+  static final List<SessionStatus> DIRECT_CASE_STATUSES =
+      List.of(SessionStatus.NEW, SessionStatus.INITIAL, SessionStatus.IN_PROGRESS);
+
   private final ConsultantRepository consultants;
   private final ConsultantAgencyRepository assignments;
   private final SessionRepository sessions;
@@ -44,7 +51,10 @@ public class AgencyOpenEnquiryMembership {
 
     return sessions
         .findByIdForUpdate(sessionId)
-        .filter(session -> isOpenToDepartment(session, agencyId))
+        .filter(
+            session ->
+                isOpenToDepartment(session, agencyId)
+                    || isDepartmentRoomOfDirectCase(session, agencyId))
         .filter(session -> roomId.equals(session.getMatrixRoomId()))
         .map(
             session ->
@@ -60,6 +70,21 @@ public class AgencyOpenEnquiryMembership {
     return Objects.equals(agencyId, session.getAgencyId())
         && OPEN_STATUSES.contains(session.getStatus())
         && session.getConsultant() == null
+        && isNotBlank(session.getMatrixRoomId());
+  }
+
+  /**
+   * FE#2710: the room of a direct case, which is owned from creation and gets the department as
+   * silent members when it is created ({@link DirectSessionMatrixRoomService}). Only the
+   * counsellors that the creating request could not join yet are admitted through this, by the
+   * background backfill; late joiners are not added to owned cases ({@link
+   * AgencyLateJoinerMembershipService} only reads unowned enquiries).
+   */
+  static boolean isDepartmentRoomOfDirectCase(Session session, Long agencyId) {
+    return Boolean.TRUE.equals(session.getIsConsultantDirectlySet())
+        && Objects.equals(agencyId, session.getAgencyId())
+        && DIRECT_CASE_STATUSES.contains(session.getStatus())
+        && session.getConsultant() != null
         && isNotBlank(session.getMatrixRoomId());
   }
 }

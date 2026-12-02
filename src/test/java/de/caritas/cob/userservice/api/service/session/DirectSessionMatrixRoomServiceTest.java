@@ -33,6 +33,7 @@ class DirectSessionMatrixRoomServiceTest {
   private static final String ROOM_ID = "!room:oriso";
   private static final String CONSULTANT_MXID = "@con:oriso";
   private static final String USER_MXID = "@user:oriso";
+  private static final Long AGENCY_ID = 7L;
 
   @InjectMocks private DirectSessionMatrixRoomService service;
 
@@ -41,6 +42,9 @@ class DirectSessionMatrixRoomServiceTest {
   @Mock private SessionService sessionService;
   @Mock private UserHelper userHelper;
   @Mock private ConsultantDisplayNameResolver consultantDisplayNameResolver;
+  @Mock private AgencySilentMembershipService agencySilentMembershipService;
+  @Mock private AgencyDepartmentMembershipBackfill departmentMembershipBackfill;
+  @Mock private MatrixRateLimitPause rateLimitPause;
 
   @org.mockito.Spy
   private de.caritas.cob.userservice.api.helper.UsernameTranscoder usernameTranscoder =
@@ -66,6 +70,7 @@ class DirectSessionMatrixRoomServiceTest {
 
     session = new Session();
     session.setId(1L);
+    session.setAgencyId(AGENCY_ID);
     session.setUser(user);
 
     when(sessionRoomGateway.createRoomAsUser(any(), any(), eq(CONSULTANT_MXID)))
@@ -336,5 +341,92 @@ class DirectSessionMatrixRoomServiceTest {
 
     service.provisionRoomForDirectSession(session, consultant);
     // no assertion beyond "did not throw" — the outer catch is the contract under test
+  }
+
+  // ---------------------------------------------------------------------------
+  // FE#2710: the department as silent members of a direct room
+  // ---------------------------------------------------------------------------
+
+  private AgencySilentMembershipService.DepartmentFanOut fanOut(
+      int joined, java.util.List<Consultant> deferred, long retryAfterMs) {
+    return new AgencySilentMembershipService.DepartmentFanOut(
+        joined, deferred, retryAfterMs, java.util.List.of());
+  }
+
+  @Test
+  @org.junit.jupiter.api.DisplayName(
+      "FE#2710: the department joins the direct room before the advice seeker is invited")
+  void departmentJoinsAsSilentMembersBeforeTheAdviceSeeker() throws Exception {
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            eq(AGENCY_ID),
+            eq(ROOM_ID),
+            eq("con-tok"),
+            eq(AgencyPreAssignmentRoomService.DEPARTMENT_IN_REQUEST_BUDGET),
+            eq(java.util.Set.of("con-1"))))
+        .thenReturn(fanOut(3, java.util.List.of(), 0));
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    var order = org.mockito.Mockito.inOrder(agencySilentMembershipService, sessionRoomGateway);
+    order
+        .verify(agencySilentMembershipService)
+        .joinAgencyConsultantsWithoutWaiting(
+            eq(AGENCY_ID), eq(ROOM_ID), eq("con-tok"), any(), eq(java.util.Set.of("con-1")));
+    order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+    verify(departmentMembershipBackfill, never()).schedule(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  @org.junit.jupiter.api.DisplayName(
+      "FE#2710: counsellors Synapse throttled join in the background, invited by the owner")
+  void deferredCounsellorsAreBackfilledWithTheOwnersInvitation() throws Exception {
+    var deferred = new Consultant();
+    deferred.setId("con-2");
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(fanOut(10, java.util.List.of(deferred), 3_000L));
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    var order = org.mockito.Mockito.inOrder(rateLimitPause, sessionRoomGateway, sessionService);
+    order.verify(rateLimitPause).pause(3_000L);
+    order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+    verify(departmentMembershipBackfill)
+        .schedule(AGENCY_ID, 1L, ROOM_ID, CONSULTANT_MXID, java.util.List.of(deferred));
+  }
+
+  @Test
+  void aLongRateLimitDelaysTheAdviceSeekersInviteOnlyBoundedly() throws Exception {
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(fanOut(10, java.util.List.of(new Consultant()), 60_000L));
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(rateLimitPause).pause(AgencyPreAssignmentRoomService.MAX_WAIT_BEFORE_ASKER_INVITE_MS);
+  }
+
+  @Test
+  void aFailingDepartmentFanOutStillGivesTheAdviceSeekerTheirRoom() throws Exception {
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenThrow(new IllegalStateException("roster lookup failed"));
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    assertThat(session.getMatrixRoomId()).isEqualTo(ROOM_ID);
+    verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+    verify(sessionRoomGateway).joinRoom(ROOM_ID, "user-tok");
+  }
+
+  @Test
+  void aDirectSessionWithoutAgencyGetsNoDepartment() throws Exception {
+    session.setAgencyId(null);
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(agencySilentMembershipService, never())
+        .joinAgencyConsultantsWithoutWaiting(any(), any(), any(), any(), any());
+    verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
   }
 }

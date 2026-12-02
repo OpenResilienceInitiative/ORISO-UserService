@@ -524,6 +524,28 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   List<OpenEnquiryRoomBinding> lockOpenEnquiryBindings(
       @Param("agencyId") Long agencyId, @Param("statuses") List<SessionStatus> statuses);
 
+  /**
+   * FE#2710: the rooms of the agency's direct cases (counsellor link, appointment booking, {@code
+   * ?cid=}) that a departing counsellor may sit in as a silent member, i.e. every such case they do
+   * not own. Read like {@link #lockOpenEnquiryBindings}: current, even when a roster transaction
+   * has an earlier snapshot.
+   */
+  @Lock(LockModeType.PESSIMISTIC_READ)
+  @Query(
+      """
+      select direct.id as sessionId, direct.matrixRoomId as roomId
+      from Session direct
+      where direct.agencyId = :agencyId
+        and direct.isConsultantDirectlySet = true
+        and direct.status in :statuses
+        and direct.consultant is not null and direct.consultant.id <> :consultantId
+        and direct.matrixRoomId is not null and trim(direct.matrixRoomId) <> ''
+      """)
+  List<OpenEnquiryRoomBinding> findDirectCaseRoomBindings(
+      @Param("agencyId") Long agencyId,
+      @Param("consultantId") String consultantId,
+      @Param("statuses") List<SessionStatus> statuses);
+
   interface OpenEnquiryRoomBinding {
     Long getSessionId();
 
