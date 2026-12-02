@@ -13,8 +13,6 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.ArchiveOrDeleteSessionStatisticsEvent;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
 import java.util.Optional;
@@ -51,8 +49,6 @@ class SessionDeleteServiceTest {
     verify(delete).executeActions(any(SessionDeletionWorkflowDTO.class));
     verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
   }
-
-  @Mock StatisticsService statisticsService;
 
   @Mock SessionService sessionService;
 
@@ -110,7 +106,6 @@ class SessionDeleteServiceTest {
     verify(sessionService).getSession(sessionId);
     verify(actionContainer).executeActions(any(SessionDeletionWorkflowDTO.class));
     verify(actionsRegistry).buildContainerForType(SessionDeletionWorkflowDTO.class);
-    verify(statisticsService).fireEvent(any(ArchiveOrDeleteSessionStatisticsEvent.class));
     verifyNoMoreInteractions(actionsRegistry);
   }
 
@@ -128,7 +123,6 @@ class SessionDeleteServiceTest {
     verify(actionContainerDeactivate).executeActions(any(User.class));
     verify(actionsRegistry).buildContainerForType(SessionDeletionWorkflowDTO.class);
     verify(actionsRegistry).buildContainerForType(User.class);
-    verify(statisticsService).fireEvent(any(ArchiveOrDeleteSessionStatisticsEvent.class));
   }
 
   @Test
@@ -233,8 +227,6 @@ class SessionDeleteServiceTest {
         .recordDeletionAfterCommit(any());
 
     sessionDeleteService.deleteSession(sessionId);
-
-    verify(statisticsService).fireEvent(any(ArchiveOrDeleteSessionStatisticsEvent.class));
   }
 
   @Test

@@ -23,7 +23,9 @@ import lombok.Setter;
  * only by this service; nobody with direct database access (backup, read replica, another service)
  * can map a row back to a specific consultant without it. {@code agencyId}/{@code tenantId} stay in
  * plain text so agency/tenant-level aggregation remains possible without needing the secret. No
- * message content is stored (KDG compliance).
+ * message content and no session reference is stored (KDG compliance, UserService#1027): a session
+ * id next to the HMAC would name the counsellor and the client through a join against {@code
+ * session}.
  */
 @Entity
 @Builder
@@ -46,9 +48,6 @@ public class ConsultantMessageStat {
 
   @Column(name = "agency_id")
   private Long agencyId;
-
-  @Column(name = "source_session_id")
-  private Long sourceSessionId;
 
   @Column(name = "sent_date", nullable = false)
   private LocalDateTime sentDate;

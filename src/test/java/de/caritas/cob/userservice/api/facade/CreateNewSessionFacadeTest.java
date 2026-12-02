@@ -23,8 +23,6 @@ import de.caritas.cob.userservice.api.model.NewSessionValidationConstraint;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserAgency;
 import de.caritas.cob.userservice.api.service.UserAgencyService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.AssignSessionStatisticsEvent;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import java.util.List;
 import org.jeasy.random.EasyRandom;
@@ -50,7 +48,6 @@ class CreateNewSessionFacadeTest {
   @Mock private ConsultingTypeManager consultingTypeManager;
   @Mock private CreateUserChatRelationFacade createUserChatRelationFacade;
   @Mock private CreateSessionFacade createSessionFacade;
-  @Mock private StatisticsService statisticsService;
   @Mock private User user;
   @InjectMocks private CreateNewSessionFacade createNewSessionFacade;
 
@@ -76,8 +73,7 @@ class CreateNewSessionFacadeTest {
   }
 
   @Test
-  void
-      initializeNewSession_Should_createDirectSessionAndFireStatistics_When_consultantIdIsPresent() {
+  void initializeNewSession_Should_createDirectSession_When_consultantIdIsPresent() {
     var extended = consultingTypeWithoutGroupChat();
     when(consultingTypeManager.getConsultingTypeSettings(anyString())).thenReturn(extended);
     var directResponse = new NewRegistrationResponseDto().sessionId(99L).status(HttpStatus.CREATED);
@@ -88,7 +84,6 @@ class CreateNewSessionFacadeTest {
     var result = createNewSessionFacade.initializeNewSession(userDto(CONSULTANT_ID), user);
 
     assertThat(result.getSessionId()).isEqualTo(99L);
-    verify(statisticsService).fireEvent(any(AssignSessionStatisticsEvent.class));
     verify(createSessionFacade, never()).createUserSession(any(), any(), any(), anyList());
     verifyNoInteractions(createUserChatRelationFacade);
   }
@@ -110,7 +105,6 @@ class CreateNewSessionFacadeTest {
         .initializeUserChatAgencyRelation(any(UserDTO.class), eq(user));
     verify(createSessionFacade)
         .createUserSession(any(UserDTO.class), eq(user), eq(extended), anyList());
-    verify(statisticsService, never()).fireEvent(any());
     verify(createSessionFacade, never()).createDirectUserSession(anyString(), any(), any(), any());
   }
 
@@ -127,7 +121,6 @@ class CreateNewSessionFacadeTest {
     assertThat(result.getSessionId()).isEqualTo(42L);
     assertThat(result.getStatus()).isEqualTo(HttpStatus.CREATED);
     verifyNoInteractions(createUserChatRelationFacade);
-    verify(statisticsService, never()).fireEvent(any());
   }
 
   @Test
@@ -251,7 +244,7 @@ class CreateNewSessionFacadeTest {
         new CreateUserChatRelationFacade(userAgencyService, rollbackFacade, auditingHandler);
     var facade =
         new CreateNewSessionFacade(
-            consultingTypeManager, realChatRelationFacade, createSessionFacade, statisticsService);
+            consultingTypeManager, realChatRelationFacade, createSessionFacade);
     var askerEntity = new User();
     askerEntity.setUserId("asker-1");
     when(userAgencyService.getUserAgenciesByUser(askerEntity))

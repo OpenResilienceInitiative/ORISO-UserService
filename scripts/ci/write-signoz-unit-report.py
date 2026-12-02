@@ -14,8 +14,8 @@ from xml.etree import ElementTree
 
 
 REPOSITORY = "OpenResilienceInitiative/ORISO-UserService"
-CLASS = "de.caritas.cob.userservice.api.service.statistics.event.ArchiveOrDeleteSessionStatisticsEventTest"
-METHOD = "getPayload_Should_ReturnValidJsonPayload"
+CLASS = "de.caritas.cob.userservice.api.service.statistics.LegacyStatisticsEventsRemovedTest"
+METHOD = "theLegacyPublisherAndItsEventsShouldNotExist"
 SOURCE = "src/test/java/" + CLASS.replace(".", "/") + ".java"
 REPORT_NAME = f"TEST-{CLASS}.xml"
 LIMIT = 2 * 1024 * 1024
