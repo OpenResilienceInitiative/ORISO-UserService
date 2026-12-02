@@ -24,6 +24,8 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConsultantAvatarKind;
+import de.caritas.cob.userservice.api.model.ConsultantAvatars;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
@@ -287,6 +289,48 @@ class CalendarServiceTest {
     var result = service.colleagues(null);
 
     assertThat(result.getColleagues().get(0).getSecondaryLabel()).isNull();
+  }
+
+  @Test
+  void colleagues_Should_CarryTheChosenAvatar_ForEveryRelation() {
+    // ORISO-Frontend#2754: the colleague list shows the animal the colleague picked.
+    var owl = consultant(COLLEAGUE, 1L);
+    ConsultantAvatars.apply(owl, ConsultantAvatarKind.ICON, "owl");
+    var initials = consultant("initials", 1L);
+    ConsultantAvatars.apply(initials, ConsultantAvatarKind.INITIALS, null);
+    var fox = consultant("fox", 2L);
+    ConsultantAvatars.apply(fox, ConsultantAvatarKind.ICON, "fox");
+    when(colleagues.list(ME, null, CalendarService.COLLEAGUE_LIMIT))
+        .thenReturn(
+            new Listing(
+                new CalendarPolicy(CalendarVisibilityScope.PLATFORM, false),
+                List.of(
+                    new Colleague(owl, "Owl", Relation.SAME_AGENCY, 10L, false),
+                    new Colleague(initials, "Initials", Relation.SAME_TENANT, 10L, false),
+                    new Colleague(fox, "Fox", Relation.OTHER_TENANT, 10L, false))));
+
+    var result = service.colleagues(null).getColleagues();
+
+    assertThat(result.get(0).getAvatarKind()).isEqualTo("ICON");
+    assertThat(result.get(0).getAvatarId()).isEqualTo("owl");
+    assertThat(result.get(1).getAvatarKind()).isEqualTo("INITIALS");
+    assertThat(result.get(1).getAvatarId()).isNull();
+    assertThat(result.get(2).getAvatarKind()).isEqualTo("ICON");
+    assertThat(result.get(2).getAvatarId()).isEqualTo("fox");
+  }
+
+  @Test
+  void colleagues_Should_LeaveTheAvatarOut_When_NoneWasChosen() {
+    when(colleagues.list(ME, null, CalendarService.COLLEAGUE_LIMIT))
+        .thenReturn(
+            new Listing(
+                new CalendarPolicy(CalendarVisibilityScope.AGENCY, false),
+                List.of(colleague(false))));
+
+    var colleague = service.colleagues(null).getColleagues().get(0);
+
+    assertThat(colleague.getAvatarKind()).isNull();
+    assertThat(colleague.getAvatarId()).isNull();
   }
 
   @Test
