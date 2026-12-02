@@ -645,4 +645,33 @@ class SessionAppointmentControllerIT {
         .pushAppointmentReminder(
             org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
   }
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository appointments;
+
+  @Test
+  void unopenedInvitationHasNoReminderResource() throws Exception {
+    actAsCounsellor(counsellor);
+    var invitation = new de.caritas.cob.userservice.api.model.SessionAppointment();
+    invitation.setStatus(de.caritas.cob.userservice.api.model.SessionAppointment.Status.SCHEDULED);
+    invitation.setStartTime(in(1));
+    invitation.setEndTime(in(2));
+    var id = appointments.save(invitation).getId();
+    try {
+      var url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+      mockMvc.perform(get(url)).andExpect(status().isNotFound());
+      mockMvc
+          .perform(
+              csrf(put(url))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
+          .andExpect(status().isNotFound());
+      mockMvc
+          .perform(
+              csrf(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(url)))
+          .andExpect(status().isNotFound());
+    } finally {
+      appointments.deleteById(id);
+    }
+  }
 }

@@ -25,7 +25,7 @@ public class PersonalReminders {
             SessionAppointment.class,
             id,
             lock ? LockModeType.PESSIMISTIC_WRITE : LockModeType.NONE);
-    if (a == null || !sessionId.equals(a.getSession().getId()))
+    if (a == null || a.getSession() == null || !sessionId.equals(a.getSession().getId()))
       throw new NotFoundException("Appointment not found");
     var s = a.getSession();
     var tenant = s.getTenantId() == null ? 1L : s.getTenantId();
