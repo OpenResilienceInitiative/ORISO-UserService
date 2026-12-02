@@ -29,18 +29,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Appointments between two counsellors (ORISO-Frontend#2305, Frank's decisions of 2026-11-17).
- *
- * <ul>
- *   <li>Every kind is allowed; the appointment belongs to the private internal chat of the two,
- *       which is opened (or reused) through {@link InternalSubsetChatFacade}.
- *   <li>The colleague must be inside the caller's calendar reach ({@link CalendarColleagueScope}).
- *       Where the Träger's internal-chat reach does not include them, only an on-site appointment
- *       is possible, without a chat.
- *   <li>It is fixed at once when the colleague accepts the caller automatically ({@code
- *       calendar_auto_accept}); otherwise it waits for the colleague's answer.
- *   <li>Either of the two may cancel it; only the invited one answers.
- * </ul>
+ * Internal appointments with independent answers. A pair shares its existing room. Larger rosters
+ * have their own room. Responses affect attendance; removal by the organizer revokes chat
+ * membership. Cancelling leaves the conversation history.
  */
 @Service
 @RequiredArgsConstructor
@@ -57,9 +48,10 @@ public class CalendarColleagueAppointmentService {
   private final InternalSubsetChatFacade rooms;
   private final de.caritas.cob.userservice.api.facade.InternalChatInvitationFacade invitations;
   private final de.caritas.cob.userservice.api.service.chat.GroupChatRoleService roles;
+  private final de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService cleanup;
   private final Clock clock;
 
-  /** Makes the appointment and opens the internal chat of the two. */
+  /** Makes one appointment and opens its chat when everyone is reachable. */
   @Transactional
   public CalendarEntryDTO create(ColleagueAppointmentCreateDTO request) {
     requireConsultant();
@@ -144,7 +136,7 @@ public class CalendarColleagueAppointmentService {
                 : Status.PENDING;
       answers.put(id, answer);
     }
-    synchronizeRoom(appointment, creator, previous.keySet(), ids, withChat);
+    synchronizeRoom(appointment, creator, previous.keySet(), people, withChat);
     appointment.setInviteeId(ids.getFirst());
     appointment.setStartTime(start);
     appointment.setEndTime(end);
@@ -163,17 +155,28 @@ public class CalendarColleagueAppointmentService {
       CalendarColleagueAppointment appointment,
       de.caritas.cob.userservice.api.model.Consultant creator,
       java.util.Set<String> previous,
-      java.util.Set<String> ids,
+      java.util.Map<String, de.caritas.cob.userservice.api.model.Consultant> people,
       boolean withChat) {
+    var ids = people.keySet();
     var chatId = appointment.getChatId();
     boolean team = withChat && ids.size() > 1;
     if (chatId != null && previous.size() > 1) {
+      cleanup.lockOwner(creator);
       for (var id : previous) {
         if (!team || !ids.contains(id)) roles.removeParticipant(chatId, creator.getId(), id);
       }
       if (team) {
         for (var id : ids)
-          if (!previous.contains(id)) invitations.inviteForAppointment(creator, chatId, id);
+          if (!previous.contains(id)) {
+            var owner =
+                new de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService
+                    .GroupOwner(chatId, creator.getId(), creator.getTenantId());
+            var marker =
+                cleanup.recordJoin(
+                    owner, id, appointment.getMatrixRoomId(), people.get(id).getMatrixUserId());
+            invitations.inviteForAppointment(creator, chatId, id);
+            cleanup.clear(marker);
+          }
         return;
       }
     }
@@ -204,7 +207,7 @@ public class CalendarColleagueAppointmentService {
         false);
   }
 
-  /** The invited counsellor turns the appointment down; it leaves both calendars. */
+  /** Declining a team appointment does not decline for anyone else. */
   @Transactional
   public void decline(UUID appointmentId) {
     var appointment = invitationOfCaller(appointmentId);
@@ -213,7 +216,7 @@ public class CalendarColleagueAppointmentService {
     appointments.save(appointment);
   }
 
-  /** Either of the two cancels; it leaves both calendars. */
+  /** Only the organizer may cancel for a team. A pair keeps its two-sided cancellation. */
   @Transactional
   public void cancel(UUID appointmentId) {
     requireConsultant();
