@@ -101,7 +101,8 @@ paths:
       tags:
         - session-appointment-controller
       summary: 'Cancels an appointment; cancelling a cancelled one changes nothing. [Authorization:
-        the assigned counsellor or the asker of the session]'
+        the assigned counsellor or the asker of the session, or a colleague of its agency the
+        assigned counsellor lets manage her appointments (ORISO-Frontend#2712)]'
       operationId: cancelSessionAppointment
       parameters:
         - $ref: '#/components/parameters/SessionId'

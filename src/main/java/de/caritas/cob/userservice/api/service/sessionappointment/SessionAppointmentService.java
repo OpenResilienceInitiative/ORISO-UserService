@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
+import de.caritas.cob.userservice.api.service.appointmentdelegation.AppointmentDelegationService;
 import de.caritas.cob.userservice.api.service.calendar.CounsellorFreeTime;
 import de.caritas.cob.userservice.api.service.calendar.FreeSlot.BookingMode;
 import java.time.Duration;
@@ -82,6 +83,7 @@ public class SessionAppointmentService {
   private final CounsellorFreeTime freeTime;
   private final ConsultantRepository consultants;
   private final DirectInvitationMemberRepository invitationMembers;
+  private final AppointmentDelegationService delegation;
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
 
   @Transactional(readOnly = true)
@@ -125,7 +127,7 @@ public class SessionAppointmentService {
 
   @Transactional
   public SessionAppointmentDTO cancel(Long sessionId, UUID appointmentId) {
-    var session = sessionOfParticipant(sessionId);
+    var session = sessionOfCanceller(sessionId);
     var appointment = appointmentOf(session, appointmentId);
     if (appointment.getStatus() != Status.DECLINED) {
       appointment.setStatus(Status.CANCELLED);
@@ -299,6 +301,28 @@ public class SessionAppointmentService {
         .filter(this::isInCallersTenant)
         .filter(found -> isResponsibleCounsellor(found) || isAsker(found))
         .orElseThrow(() -> new NotFoundException(NOT_FOUND));
+  }
+
+  /**
+   * ORISO-Frontend#2712 (ADR-023): cancelling also opens to a colleague the counsellor of the
+   * conversation lets manage her appointments in its agency. Only cancelling: she does not become a
+   * participant of the conversation for anything else.
+   */
+  private Session sessionOfCanceller(Long sessionId) {
+    return sessions
+        .findById(sessionId)
+        .filter(this::isInCallersTenant)
+        .filter(
+            found ->
+                isResponsibleCounsellor(found) || isAsker(found) || isAppointmentDelegate(found))
+        .orElseThrow(() -> new NotFoundException(NOT_FOUND));
+  }
+
+  private boolean isAppointmentDelegate(Session session) {
+    return caller.isConsultant()
+        && session.getConsultant() != null
+        && delegation.mayManageAppointmentsOf(
+            session.getConsultant().getId(), session.getAgencyId(), caller.getUserId());
   }
 
   /**
