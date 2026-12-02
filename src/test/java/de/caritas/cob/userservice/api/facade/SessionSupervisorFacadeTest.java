@@ -1367,8 +1367,54 @@ class SessionSupervisorFacadeTest {
   private static final String NEW_SUPERVISOR_ID = "sup-2";
   private static final String NEW_SUPERVISOR_MXID = "@sup2:oriso";
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "deleted",
+        "done",
+        "archived",
+        "role",
+        "agency",
+        "tenant",
+        "inactive",
+        "permanent"
+      })
+  void staleReturnIsNeitherVisibleNorActionable(String change) {
+    var original = activeSupervisorRow(1L);
+    original.setIsActive(false);
+    var cover = activeSupervisorRow(2L);
+    cover.setSupervisorConsultant(newSupervisorInSameAgency());
+    cover.setReplacesSessionSupervisorId(1L);
+    cover.setTemporary(true);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTenantId(1L);
+    supervisor.setTenantId(1L);
+    when(sessionSupervisorRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(cover));
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(original));
+    when(sessionSupervisorRepository.pendingReturns(SUPERVISOR_ID)).thenReturn(List.of(cover));
+    assertThat(facade.pendingReturns(supervisor)).hasSize(1);
+    switch (change) {
+      case "deleted" -> session.setDeleteDate(java.time.LocalDateTime.now());
+      case "done" -> session.setStatus(Session.SessionStatus.DONE);
+      case "archived" -> session.setStatus(Session.SessionStatus.IN_ARCHIVE);
+      case "role" -> supervisor.setSupervisor(false);
+      case "agency" -> session.setAgencyId(8L);
+      case "tenant" -> session.setTenantId(2L);
+      case "inactive" -> cover.setIsActive(false);
+      case "permanent" -> cover.setTemporary(false);
+    }
+    assertThat(facade.pendingReturns(supervisor)).isEmpty();
+    for (String decision : List.of("take_back", "keep_permanent", "later")) {
+      org.assertj.core.api.Assertions.assertThatThrownBy(
+              () -> facade.answerReturn(SESSION_ID, 2L, supervisor, decision))
+          .isInstanceOf(NotFoundException.class);
+    }
+    verify(matrixSynapseService, never()).loginAsUserAccessToken(any());
+  }
+
   @Test
   void onlyOriginalMayResolvePendingReturnAndLaterLeavesItOpen() {
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
     var original = activeSupervisorRow(1L);
     original.setIsActive(false);
     var cover = activeSupervisorRow(2L);

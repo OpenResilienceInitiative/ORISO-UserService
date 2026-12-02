@@ -466,7 +466,10 @@ public class SessionSupervisorFacade {
 
   @Transactional(readOnly = true)
   public List<PendingReturn> pendingReturns(Consultant actor) {
-    return sessionSupervisorRepository.pendingReturns(actor.getId()).stream()
+    var rows = sessionSupervisorRepository.pendingReturns(actor.getId());
+    if (rows.isEmpty()) return List.of();
+    return rows.stream()
+        .filter(returnEligibility(actor))
         .map(
             row ->
                 new PendingReturn(
@@ -474,6 +477,33 @@ public class SessionSupervisorFacade {
                     row.getSession().getId(),
                     displayNames.resolveInternalDisplayName(row.getSupervisorConsultant())))
         .toList();
+  }
+
+  // Resolve current privileges once per list, and again under the case lock on every answer.
+  private java.util.function.Predicate<SessionSupervisor> returnEligibility(Consultant actor) {
+    var current =
+        consultantRepository
+            .findById(actor.getId())
+            .filter(person -> person.isSupervisor() && person.getDeleteDate() == null);
+    if (current.isEmpty()) return row -> false;
+    var agencyIds =
+        consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(actor.getId()).stream()
+            .map(ConsultantAgency::getAgencyId)
+            .collect(java.util.stream.Collectors.toSet());
+    // Legacy rows with no tenant belong to tenant one (Session's tenant filter).
+    Long tenant = java.util.Objects.requireNonNullElse(current.get().getTenantId(), 1L);
+    return row -> {
+      Session session = row.getSession();
+      return row.isTemporary()
+          && Boolean.TRUE.equals(row.getIsActive())
+          && session.getDeleteDate() == null
+          && (session.getStatus() == Session.SessionStatus.IN_PROGRESS
+              || session.getStatus() == Session.SessionStatus.NEW
+              || session.getStatus() == Session.SessionStatus.INITIAL)
+          && tenant.equals(java.util.Objects.requireNonNullElse(session.getTenantId(), 1L))
+          && session.getAgencyId() != null
+          && agencyIds.contains(session.getAgencyId());
+    };
   }
 
   @Transactional
@@ -499,6 +529,9 @@ public class SessionSupervisorFacade {
                         && Boolean.FALSE.equals(row.getIsActive())
                         && actor.getId().equals(row.getSupervisorConsultant().getId()))
             .orElseThrow(() -> new NotFoundException("No pending return"));
+    if (!returnEligibility(actor).test(cover)) {
+      throw new NotFoundException("No pending return");
+    }
     if ("later".equals(decision)) return Optional.empty();
     if ("keep_permanent".equals(decision)) {
       cover.setTemporary(false);
