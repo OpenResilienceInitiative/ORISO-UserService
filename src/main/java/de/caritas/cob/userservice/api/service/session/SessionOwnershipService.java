@@ -34,6 +34,7 @@ public class SessionOwnershipService {
   private final @NonNull AgencyEnquiryRoomDecisions roomDecisions;
   private final @NonNull de.caritas.cob.userservice.api.service.matrix.InquiryAcceptanceNoticeStore
       acceptanceNotices;
+  private final @NonNull TeamSessionReadOnlyService teamSessionReadOnly;
 
   @Transactional
   public OwnershipChange updateOwnerAndStatus(
@@ -189,17 +190,25 @@ public class SessionOwnershipService {
             && (current.getStatus() == SessionStatus.INITIAL
                 || current.getStatus() == SessionStatus.NEW)
             && newStatus == SessionStatus.IN_PROGRESS;
-    if (!Objects.equals(ownerId(current.getConsultant()), ownerId(newOwner))) {
+    boolean ownerChanged = !Objects.equals(ownerId(current.getConsultant()), ownerId(newOwner));
+    if (ownerChanged) {
       current.setConsultant(newOwner);
       current.setOwnershipRevision(Math.incrementExact(current.getOwnershipRevision()));
     }
-    if (initialAcceptance
-        && current.isTeamCounsellingCase()
-        && current.getTeamReadOnlySince() == null) {
-      // FE#2494 *4: an accepted Teamberatung case is read-only for colleagues. The marker is
-      // written in this locked, versioned save, so neither a later failure nor a stale copy can
-      // leave the accepted case unmarked; the repair job finds it from here on.
+    if (initialAcceptance && current.isOneToOneCase() && current.getTeamReadOnlySince() == null) {
+      // FE#2494 *4, FE#2710 (ADR-019): an accepted 1:1 case is read-only for the colleagues that
+      // sit in its room as silent members. The marker is written in this locked, versioned save,
+      // so neither a later failure nor a stale copy can leave the accepted case unmarked; the
+      // repair job finds it from here on.
       current.setTeamReadOnlySince(LocalDateTime.now(java.time.ZoneOffset.UTC));
+    }
+    if (ownerChanged
+        && newOwner != null
+        && !initialAcceptance
+        && current.getTeamReadOnlySince() != null) {
+      // FE#2710: a handover swaps writer and reader. The accepting and reassigning facades
+      // enforce themselves; this covers takeover, offer, consent and reclaim alike.
+      teamSessionReadOnly.reenforceAfterCommitIfMarked(current.getId());
     }
     current.setStatus(newStatus);
     current.setUpdateDate(updateDate);

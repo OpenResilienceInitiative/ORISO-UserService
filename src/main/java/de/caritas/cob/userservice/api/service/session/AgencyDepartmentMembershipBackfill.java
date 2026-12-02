@@ -49,16 +49,19 @@ public class AgencyDepartmentMembershipBackfill {
   private final SessionRoomGateway sessionRoomGateway;
   private final MatrixRateLimitPause rateLimitPause;
   private final Executor executor;
+  private final TeamSessionReadOnlyService readOnly;
 
   public AgencyDepartmentMembershipBackfill(
       AgencyOpenEnquiryMembership openEnquiryMembership,
       SessionRoomGateway sessionRoomGateway,
       MatrixRateLimitPause rateLimitPause,
-      @Qualifier(AgencyMembershipBackfillExecutorConfig.EXECUTOR_BEAN) Executor executor) {
+      @Qualifier(AgencyMembershipBackfillExecutorConfig.EXECUTOR_BEAN) Executor executor,
+      TeamSessionReadOnlyService readOnly) {
     this.openEnquiryMembership = openEnquiryMembership;
     this.sessionRoomGateway = sessionRoomGateway;
     this.rateLimitPause = rateLimitPause;
     this.executor = executor;
+    this.readOnly = readOnly;
   }
 
   /**
@@ -158,6 +161,12 @@ public class AgencyDepartmentMembershipBackfill {
           skipped,
           agencyId,
           roomId);
+    }
+
+    if (joined > 0) {
+      // FE#2710: in an owned direct room the read-only level was set before these counsellors
+      // joined. Lower them now instead of leaving them able to post until the repair job comes by.
+      readOnly.reenforceAfterCommitIfMarked(sessionId);
     }
 
     if (givenUp.isEmpty()) {

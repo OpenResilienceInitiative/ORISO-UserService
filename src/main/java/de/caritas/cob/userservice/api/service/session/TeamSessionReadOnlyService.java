@@ -28,11 +28,16 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * and active supervisors keep their level. A takeover (absence cover) makes its counsellor the
  * owner, so it keeps writing; a co-access grant is a reader by design.
  *
- * <p>Applies only to 1:1 cases created as Teamberatung ({@link Session#isTeamCounsellingCase()}),
- * never to group chats. The case keeps the model it was created under: a later switch of the centre
- * changes nothing here, and there is no sweep converting existing cases (Frank, 2026-11-25,
- * replacing decision "1 a" of 2026-11-23). Runs after accepting an enquiry and after a
- * reassignment.
+ * <p>FE#2710 (ADR-002, ADR-019): the same holds for every 1:1 counselling case ({@link
+ * Session#isOneToOneCase()}), not only Teamberatung. Every request room carries the centre's
+ * counsellors as silent members so that their devices keep the Megolm keys; once one counsellor
+ * owns the case, the others are hidden in the UI (unless it is Teamberatung) <em>and</em> read-only
+ * here, because the {@code private_chat} preset lets level 0 post. A handover only swaps the
+ * levels: the new owner is restored above the former one, which then lowers itself. Group chats and
+ * live chats are never touched. There is no sweep converting cases accepted before the marker
+ * existed (Frank, 2026-11-25). Runs after accepting an enquiry, after creating a direct case, after
+ * a reassignment and after every owner change of a marked case ({@code SessionOwnershipService}),
+ * and the repair job heals failures.
  *
  * <p>Lowers colleagues; the only raise restores an owner that a run racing a reassignment left
  * below a colleague. Every change re-reads the committed owner first, so a repeated run is safe and
@@ -126,7 +131,7 @@ public class TeamSessionReadOnlyService {
    *     when Matrix could not be read or a colleague could not be lowered
    */
   public boolean enforce(Session session) {
-    if (session == null || !session.isTeamCounsellingCase()) {
+    if (session == null || !session.isOneToOneCase()) {
       return true;
     }
     Consultant owner = session.getConsultant();

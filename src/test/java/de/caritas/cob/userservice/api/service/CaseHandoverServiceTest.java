@@ -3843,6 +3843,29 @@ class CaseHandoverServiceTest {
     verify(matrixSynapseService, never()).removeUserFromRoom(any(), any(), any());
   }
 
+  /**
+   * FE#2710 (ADR-019): while the cover counsellor owned the case, the original counsellor was made
+   * a reader (-1). Once the cover counsellor stepped down to 0, nobody left in the room could raise
+   * the original counsellor again, so the cover counsellor hands the owner level back first.
+   */
+  @Test
+  void reclaim_givesTheOwnerLevelBackBeforeTheCoverCounsellorStepsDown() {
+    givenGrantedTakeoverInMatrixRoom();
+    when(matrixSynapseService.loginAsUserAccessToken("@requester:matrix.test"))
+        .thenReturn("cover-token");
+    when(matrixSynapseService.setUserPowerLevel(any(), any(), anyInt(), any())).thenReturn(true);
+
+    caseHandoverService.reclaim(123L);
+
+    var order = org.mockito.Mockito.inOrder(matrixSynapseService);
+    order
+        .verify(matrixSynapseService)
+        .setUserPowerLevel("!case:matrix.test", "@previous:matrix.test", 100, "cover-token");
+    order
+        .verify(matrixSynapseService)
+        .setUserPowerLevel("!case:matrix.test", "@requester:matrix.test", 0, "cover-token");
+  }
+
   @Test
   void reclaim_stillCompletesWhenTheCoverCounsellorCannotBeDemoted() {
     var takeover = givenGrantedTakeoverInMatrixRoom();

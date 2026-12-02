@@ -1833,7 +1833,7 @@ public class CaseHandoverService {
     takeover.setAuditOutcome(OUTCOME_RECLAIMED);
     takeover.setResolvedAt(now);
     caseHandoverRequestRepository.save(takeover);
-    demoteCoverCounsellor(session, takeover.getRequesterConsultant());
+    demoteCoverCounsellor(session, takeover.getRequesterConsultant(), original);
     attachStandingSupervisorAfterCommit(sessionId, original);
     return getStatus(sessionId);
   }
@@ -1843,14 +1843,27 @@ public class CaseHandoverService {
    * so both sit at the same level now, and Matrix refuses to lower another member whose level is
    * not below your own. Lowering your own entry is always allowed, so the cover counsellor does it.
    * Best effort like the takeover side: the reclaim never fails over room rights.
+   *
+   * <p>FE#2710 (ADR-019): while the cover counsellor owned the case, the original counsellor was a
+   * reader (-1, {@code TeamSessionReadOnlyService}). Once the cover counsellor stood at 0, nobody
+   * in the room could raise them again, so the cover counsellor first hands the owner level back.
    */
-  private void demoteCoverCounsellor(Session session, Consultant cover) {
+  private void demoteCoverCounsellor(Session session, Consultant cover, Consultant original) {
     String roomId = session.getMatrixRoomId();
     if (isBlank(roomId) || cover == null || isBlank(cover.getMatrixUserId())) {
       return;
     }
     try {
       String coverToken = matrixSynapseService.loginAsUserAccessToken(cover.getMatrixUserId());
+      if (!isBlank(coverToken)
+          && original != null
+          && !isBlank(original.getMatrixUserId())
+          && !matrixSynapseService.setUserPowerLevel(
+              roomId, original.getMatrixUserId(), OWNER_POWER_LEVEL, coverToken)) {
+        log.warn(
+            "Could not give the owner level back to the original counsellor of session {}",
+            session.getId());
+      }
       if (isBlank(coverToken)
           || !matrixSynapseService.setUserPowerLevel(
               roomId, cover.getMatrixUserId(), MEMBER_POWER_LEVEL, coverToken)) {

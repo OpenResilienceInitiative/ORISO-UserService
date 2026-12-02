@@ -52,6 +52,7 @@ class AgencyDepartmentMembershipBackfillTest {
   @Mock private ConsultantRepository consultantRepository;
   @Mock private ConsultantAgencyRepository consultantAgencyRepository;
   @Mock private SessionRepository sessionRepository;
+  @Mock private TeamSessionReadOnlyService teamSessionReadOnly;
 
   private AgencyDepartmentMembershipBackfill underTest;
   private Session openEnquiry;
@@ -64,7 +65,8 @@ class AgencyDepartmentMembershipBackfillTest {
                 consultantRepository, consultantAgencyRepository, sessionRepository, membership),
             sessionRoomGateway,
             pause,
-            executor);
+            executor,
+            teamSessionReadOnly);
     openEnquiry = new Session();
     openEnquiry.setId(SESSION_ID);
     openEnquiry.setAgencyId(AGENCY_ID);
@@ -139,6 +141,43 @@ class AgencyDepartmentMembershipBackfillTest {
     order.verify(pause).pause(3_300L);
     order.verify(pause).pause(1_500L);
     verify(membership, times(3)).tryJoinConsultantIntoRoom(consultant, ROOM_ID, AGENCY_TOKEN);
+  }
+
+  @Test
+  @DisplayName(
+      "FE#2710: counsellors joined late into an owned direct room become readers straight away")
+  void backfill_reenforcesTheReaderLevelOnceCounsellorsJoined() {
+    var direct = new Session();
+    direct.setId(SESSION_ID);
+    direct.setAgencyId(AGENCY_ID);
+    direct.setStatus(SessionStatus.IN_PROGRESS);
+    direct.setIsConsultantDirectlySet(true);
+    direct.setConsultant(consultant("owner"));
+    direct.setMatrixRoomId(ROOM_ID);
+    when(sessionRepository.findByIdForUpdate(SESSION_ID)).thenReturn(Optional.of(direct));
+    var colleague = consultant("colleague");
+    when(sessionRoomGateway.loginAsUser(AGENCY_MATRIX_ID)).thenReturn(AGENCY_TOKEN);
+    when(membership.tryJoinConsultantIntoRoom(colleague, ROOM_ID, AGENCY_TOKEN))
+        .thenReturn(JoinAttempt.JOINED);
+
+    assertEquals(
+        1,
+        underTest.backfill(AGENCY_ID, SESSION_ID, ROOM_ID, AGENCY_MATRIX_ID, List.of(colleague)));
+
+    verify(teamSessionReadOnly).reenforceAfterCommitIfMarked(SESSION_ID);
+  }
+
+  @Test
+  void backfill_withoutAnyJoinLeavesPowerLevelsAlone() {
+    var accepted = consultant("owner");
+    openEnquiry.setConsultant(accepted);
+    openEnquiry.setStatus(SessionStatus.IN_PROGRESS);
+    var colleague = consultant("colleague");
+    when(sessionRoomGateway.loginAsUser(AGENCY_MATRIX_ID)).thenReturn(AGENCY_TOKEN);
+
+    underTest.backfill(AGENCY_ID, SESSION_ID, ROOM_ID, AGENCY_MATRIX_ID, List.of(colleague));
+
+    verifyNoInteractions(teamSessionReadOnly);
   }
 
   @Test

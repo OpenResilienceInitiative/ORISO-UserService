@@ -51,6 +51,10 @@ import org.springframework.transaction.annotation.Transactional;
   de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver.class
 })
 class DeleteDatabaseConsultantActionIT {
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
+      teamSessionReadOnly;
+
   @MockitoBean
   private de.caritas.cob.userservice.api.service.session.AgencyEnquiryRoomDecisions roomDecisions;
 

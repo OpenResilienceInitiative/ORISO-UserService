@@ -197,6 +197,10 @@ class ConsultantTenantChangeMariaDbIT {
   @Autowired private ConsultantTenantChangeService tenantChangeService;
   @Autowired private ApplicationEvents events;
 
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
+      teamSessionReadOnly;
+
   @MockitoBean
   private de.caritas.cob.userservice.api.service.session.AgencyEnquiryRoomRetirements retiredRooms;
 

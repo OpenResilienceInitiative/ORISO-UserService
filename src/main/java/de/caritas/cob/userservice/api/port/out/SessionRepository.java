@@ -212,17 +212,16 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       boolean isTeamSession);
 
   /**
-   * Accepted Teamberatung 1:1 cases that were made read-only for colleagues, in id order after
-   * {@code afterId}: the repair of {@code TeamSessionReadOnlyRepairScheduler} (FE#2494 *4). Cases
-   * accepted before read-only existed are not marked and stay as they are.
+   * Accepted 1:1 cases that were made read-only for colleagues, in id order after {@code afterId}:
+   * the repair of {@code TeamSessionReadOnlyRepairScheduler} (FE#2494 *4; since FE#2710 every 1:1
+   * case, not only Teamberatung). Cases accepted before read-only existed are not marked and stay
+   * as they are.
    */
   @Query(
       """
       select s.id from Session s
       where s.status = :status and s.consultant is not null
         and s.teamReadOnlySince is not null
-        and (s.caseSharingModel = de.caritas.cob.userservice.api.model.CaseSharingModel.TEAM_COUNSELLING
-          or (s.caseSharingModel is null and s.teamSession = true))
         and (s.conversationType is null
           or s.conversationType = de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING)
         and s.matrixRoomId is not null and s.id > :afterId
