@@ -1,0 +1,201 @@
+package de.caritas.cob.userservice.api.service.sessionappointment;
+
+import de.caritas.cob.userservice.api.model.*;
+import de.caritas.cob.userservice.api.service.mobilepushmessage.FirebasePushMessageService;
+import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import java.time.Instant;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class ReminderDispatch {
+  private final EntityManager db;
+  private final PlatformTransactionManager transactions;
+  private final FirebasePushMessageService firebase;
+  private final EventNotificationService events;
+  private final ReminderMail mail;
+  private final AccountInactivityService lifecycle;
+
+  @Scheduled(cron = "${personal.reminder.cron:0 * * * * ?}")
+  public void tick() {
+    publish(Instant.now());
+  }
+
+  public void publish(Instant now) {
+    var tx = new TransactionTemplate(transactions);
+    long cursor = 0;
+    while (true) {
+      final long after = cursor;
+      var rows =
+          TenantContext.supplyAcrossTenants(
+              () ->
+                  tx.execute(
+                      status ->
+                          db.createQuery(
+                                  """
+ select r.id,a.id,s.tenantId from PersonalReminder r join r.appointment a join a.session s
+ where r.id > :after and (a.status <> 'SCHEDULED' or a.startTime <= :now or
+ (((r.push = true and (r.pushStart is null or r.pushStart <> a.startTime))
+ or (r.email = true and (r.mailStart is null or r.mailStart <> a.startTime)))
+ and timestampadd(minute,-r.leadMinutes,a.startTime) between :oldest and :now))
+ order by r.id
+ """,
+                                  Object[].class)
+                              .setParameter("after", after)
+                              .setParameter("now", now)
+                              .setParameter("oldest", now.minusSeconds(120))
+                              .setMaxResults(500)
+                              .getResultList()));
+      if (rows.isEmpty()) return;
+      for (var row : rows) {
+        long id = (Long) row[0];
+        cursor = id;
+        UUID appointment = (UUID) row[1];
+        long tenant = row[2] == null ? 1L : (Long) row[2];
+        for (var channel : Channel.values()) {
+          try {
+            TenantContext.runIn(
+                tenant,
+                () -> {
+                  // Policy lookup failures roll back only this channel. Commit the claim
+                  // before handing off. A crash or ambiguous transport result cannot be
+                  // safely retried without provider idempotency.
+                  var claim = tx.execute(status -> claim(id, appointment, now, tenant, channel));
+                  if (claim != null)
+                    tx.executeWithoutResult(status -> deliver(id, appointment, claim, tenant));
+                });
+          } catch (RuntimeException failure) {
+            log.warn(
+                "Personal {} reminder failed ({})", channel, failure.getClass().getSimpleName());
+          }
+        }
+      }
+      if (rows.size() < 500) return;
+    }
+  }
+
+  private enum Channel {
+    PUSH,
+    MAIL
+  }
+
+  private record Claim(Instant start, ReminderMail.Prepared mail) {}
+
+  private PersonalReminder locked(long id, UUID appointment) {
+    if (db.find(SessionAppointment.class, appointment, LockModeType.PESSIMISTIC_WRITE) == null)
+      return null;
+    return db.find(PersonalReminder.class, id, LockModeType.PESSIMISTIC_WRITE);
+  }
+
+  private Claim claim(long id, UUID appointment, Instant now, long tenant, Channel channel) {
+    var r = locked(id, appointment);
+    if (r == null) return null;
+    var a = r.getAppointment();
+    var start = a.getStartTime();
+    if (!PersonalReminders.active(a) || !start.isAfter(now)) {
+      db.remove(r);
+      return null;
+    }
+    var due = start.minusSeconds(60L * r.getLeadMinutes());
+    if (due.isAfter(now) || due.isBefore(now.minusSeconds(120))) return null;
+    if (channel == Channel.PUSH
+        ? (!r.isPush() || start.equals(r.getPushStart()))
+        : (!r.isEmail() || start.equals(r.getMailStart()))) return null;
+    var recipient = recipient(r, tenant);
+    if (recipient == null) return null;
+    if (channel == Channel.MAIL) {
+      var prepared =
+          mail.prepare(r, tenant, recipient.consultant(), recipient.path(), recipient.title());
+      if (prepared == null) return null;
+      r.setMailStart(start);
+      return new Claim(start, prepared);
+    }
+    r.setPushStart(start);
+    return new Claim(start, null);
+  }
+
+  private record Recipient(boolean consultant, String path, String title) {}
+
+  private Recipient recipient(PersonalReminder r, long tenant) {
+    var a = r.getAppointment();
+    var s = a.getSession();
+    if ((s.getTenantId() == null ? 1L : s.getTenantId()) != tenant) return null;
+    var person = r.getPersonId();
+    boolean consultant = PersonalReminders.participant(s, person, true);
+    if (!consultant && !PersonalReminders.participant(s, person, false)) return null;
+    if (lifecycle
+        .snapshot(person)
+        .map(account -> account.status() != AccountInactivityService.Status.ACTIVE)
+        .orElse(false)) return null;
+    var path =
+        (consultant ? "/sessions/consultant/sessionView/session/" : "/sessions/user/view/session/")
+            + s.getId();
+    var language = consultant ? s.getConsultant().getLanguageCode() : s.getUser().getLanguageCode();
+    var title =
+        switch (String.valueOf(language)) {
+          case "en" -> "Appointment reminder";
+          case "fr" -> "Rappel de rendez-vous";
+          case "tr" -> "Randevu hatırlatması";
+          case "ru" -> "Напоминание о встрече";
+          case "ti" -> "መዘኻኸሪ ቆጸራ";
+          default -> "Terminerinnerung";
+        };
+    return new Recipient(consultant, path, title);
+  }
+
+  private void deliver(long id, UUID appointment, Claim claim, long tenant) {
+    var r = locked(id, appointment);
+    if (r == null) return;
+    var start = claim.start();
+    var a = r.getAppointment();
+    if (!PersonalReminders.active(a) || !start.equals(a.getStartTime())) return;
+    var recipient = recipient(r, tenant);
+    if (recipient == null) return;
+    var s = a.getSession();
+    var person = r.getPersonId();
+    boolean consultant = recipient.consultant();
+    var path = recipient.path();
+    var title = recipient.title();
+    if (claim.mail() != null) {
+      var address = consultant ? s.getConsultant().getEmail() : s.getUser().getEmail();
+      if (r.isEmail() && claim.mail().address().equals(address)) claim.mail().handoff().run();
+      return;
+    }
+    if (r.isPush()) {
+      events.createEventOnce(
+          "personal-reminder:" + appointment + ":" + start.toEpochMilli(),
+          person,
+          "appointment.reminder",
+          EventNotificationService.CATEGORY_SYSTEM,
+          title,
+          title,
+          "{}",
+          path,
+          s.getId(),
+          tenant);
+      var tokens = new HashSet<String>();
+      if (consultant) {
+        s.getConsultant()
+            .getConsultantMobileTokens()
+            .forEach(token -> tokens.add(token.getMobileAppToken()));
+      } else {
+        tokens.add(s.getUser().getMobileToken());
+        s.getUser().getUserMobileTokens().forEach(token -> tokens.add(token.getMobileAppToken()));
+      }
+      tokens.stream()
+          .filter(token -> token != null && !token.isBlank())
+          .forEach(token -> firebase.pushAppointmentReminder(token, title));
+    }
+  }
+}

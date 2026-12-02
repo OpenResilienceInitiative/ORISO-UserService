@@ -974,6 +974,8 @@ public class SecurityConfig {
                     "/service/users/sessions/{sessionId:[0-9]+}/appointments",
                     "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}",
                     "/service/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}",
+                    "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/reminder",
+                    "/service/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/reminder",
                     "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/cancel",
                     "/service/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/cancel",
                     "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/confirm",

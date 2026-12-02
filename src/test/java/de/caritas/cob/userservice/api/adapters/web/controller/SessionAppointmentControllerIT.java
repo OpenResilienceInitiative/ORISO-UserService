@@ -507,4 +507,142 @@ class SessionAppointmentControllerIT {
     Tenants.actAs(caller, userId, tenant, role);
     caller.setGrantedAuthorities(Set.of(AuthorityValue.CONSULTANT_DEFAULT));
   }
+
+  @Test
+  void reminderBelongsOnlyToTheParticipantWhoSavedIt() throws Exception {
+    actAsCounsellor(counsellor);
+    String url =
+        "/users/sessions/"
+            + session.getId()
+            + "/appointments/"
+            + createdAppointment()
+            + "/reminder";
+    mockMvc
+        .perform(
+            csrf(put(url))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(get(url))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.leadMinutes").value(15));
+    actAsAsker(asker);
+    mockMvc.perform(get(url)).andExpect(status().isNoContent());
+    actAsAsker(otherAsker);
+    mockMvc.perform(get(url)).andExpect(status().isForbidden());
+  }
+
+  @Autowired private de.caritas.cob.userservice.api.port.out.UserRepository users;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.service.sessionappointment.ReminderDispatch dispatch;
+
+  @MockitoBean
+  private de.caritas.cob.userservice.api.service.mobilepushmessage.FirebasePushMessageService
+      firebase;
+
+  @Test
+  void pushFollowsMovedAppointmentAndIsHandedOffOnlyOnce() throws Exception {
+    asker.setMobileToken("synthetic-device");
+    users.save(asker);
+    actAsCounsellor(counsellor);
+    var original = in(1);
+    var moved = in(3);
+    String id = createdAppointment(original, in(2));
+    String url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+    actAsAsker(asker);
+    mockMvc
+        .perform(
+            csrf(put(url))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
+        .andExpect(status().isOk());
+    actAsCounsellor(counsellor);
+    mockMvc.perform(reschedule(session.getId(), id, moved, in(4))).andExpect(status().isOk());
+    dispatch.publish(original.minusSeconds(900));
+    org.mockito.Mockito.verify(firebase, org.mockito.Mockito.never())
+        .pushAppointmentReminder(
+            org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    dispatch.publish(moved.minusSeconds(899));
+    dispatch.publish(moved.minusSeconds(870));
+    org.mockito.Mockito.verify(firebase)
+        .pushAppointmentReminder(
+            org.mockito.ArgumentMatchers.eq("synthetic-device"),
+            org.mockito.ArgumentMatchers.anyString());
+  }
+
+  @MockitoBean
+  private de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient mail;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void personalMailUsesTenantTransportWithTimeAndConversationLink(boolean transientFailure)
+      throws Exception {
+    asker.setEmail("synthetic@example.test");
+    asker.setNotificationsEnabled(true);
+    asker.setNotificationsSettings("{\"appointmentNotificationEnabled\":true}");
+    users.save(asker);
+    when(tenantService.getRestrictedTenantDataFresh(TENANT))
+        .thenReturn(new RestrictedTenantDTO().id(TENANT).subdomain("synthetic"));
+    var context = when(mail.readMailContext(TENANT));
+    if (transientFailure)
+      context = context.thenThrow(new IllegalStateException("temporarily unavailable"));
+    context.thenReturn(
+        new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient.MailContext(
+            true, "OWN", null, true, true));
+    var start = in(2);
+    actAsCounsellor(counsellor);
+    String id = createdAppointment(start, in(3));
+    actAsAsker(asker);
+    String url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+    mockMvc
+        .perform(
+            csrf(put(url))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":60,\"channels\":[\"email\"]}"))
+        .andExpect(status().isOk());
+    dispatch.publish(start.minusSeconds(3600));
+    dispatch.publish(start.minusSeconds(3590));
+    org.mockito.Mockito.verify(mail)
+        .deliver(
+            org.mockito.ArgumentMatchers.eq(TENANT),
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.eq("synthetic@example.test"),
+            org.mockito.ArgumentMatchers.argThat(
+                message ->
+                    message.text().contains("/sessions/user/view/session/" + session.getId())
+                        && message.text().contains("Europe/Berlin")),
+            org.mockito.ArgumentMatchers.any(UUID.class));
+  }
+
+  @Test
+  void removedOrCancelledRemindersNeverReachTheDevice() throws Exception {
+    asker.setMobileToken("synthetic-device");
+    users.save(asker);
+    var start = in(1);
+    actAsCounsellor(counsellor);
+    var id = createdAppointment(start, in(2));
+    var url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+    actAsAsker(asker);
+    String payload = "{\"leadMinutes\":15,\"channels\":[\"push\"]}";
+    mockMvc
+        .perform(csrf(put(url)).contentType(MediaType.APPLICATION_JSON).content(payload))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            csrf(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(url)))
+        .andExpect(status().isNoContent());
+    dispatch.publish(start.minusSeconds(900));
+    mockMvc.perform(get(url)).andExpect(status().isNoContent());
+    mockMvc
+        .perform(csrf(put(url)).contentType(MediaType.APPLICATION_JSON).content(payload))
+        .andExpect(status().isOk());
+    mockMvc.perform(cancel(session.getId(), id)).andExpect(status().isOk());
+    mockMvc.perform(get(url)).andExpect(status().isNoContent());
+    dispatch.publish(start.minusSeconds(900));
+    org.mockito.Mockito.verify(firebase, org.mockito.Mockito.never())
+        .pushAppointmentReminder(
+            org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+  }
 }
