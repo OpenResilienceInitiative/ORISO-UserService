@@ -1852,11 +1852,13 @@ public class CaseHandoverService {
     takeover.setAuditOutcome(OUTCOME_RECLAIMED);
     takeover.setResolvedAt(now);
     caseHandoverRequestRepository.save(takeover);
-    if (isReadOnlyTeamCase(session)) {
+    if (isReadOnlyCase(session)) {
       // The takeover left the returning owner at reader level. Only the cover counsellor still
       // holds a level that may raise them, so the cover is not lowered to member level here: the
       // re-enforcement restores the owner with the cover's token and then makes the cover a reader.
-      reenforceTeamReadOnlyAfterCommit(session);
+      // FE#2710: every marked 1:1 case, and only after commit, guarded by the committed owner, so a
+      // failed reclaim never leaves the original counsellor with the owner level.
+      teamSessionReadOnlyService.reenforceAfterCommitIfMarked(session.getId());
     } else {
       demoteCoverCounsellor(session, takeover.getRequesterConsultant(), original);
     }
@@ -1864,9 +1866,12 @@ public class CaseHandoverService {
     return getStatus(sessionId);
   }
 
-  /** A Teamberatung case in which colleagues are held at reader level. */
-  private static boolean isReadOnlyTeamCase(Session session) {
-    return session.isTeamCounsellingCase() && session.getTeamReadOnlySince() != null;
+  /**
+   * A 1:1 case in which colleagues are held at reader level: Teamberatung since FE#2494 *4, every
+   * accepted or direct 1:1 case since FE#2710 (ADR-019).
+   */
+  private static boolean isReadOnlyCase(Session session) {
+    return session.isOneToOneCase() && session.getTeamReadOnlySince() != null;
   }
 
   /**
@@ -1875,9 +1880,8 @@ public class CaseHandoverService {
    * not below your own. Lowering your own entry is always allowed, so the cover counsellor does it.
    * Best effort like the takeover side: the reclaim never fails over room rights.
    *
-   * <p>FE#2710 (ADR-019): while the cover counsellor owned the case, the original counsellor was a
-   * reader (-1, {@code TeamSessionReadOnlyService}). Once the cover counsellor stood at 0, nobody
-   * in the room could raise them again, so the cover counsellor first hands the owner level back.
+   * <p>Only for cases that are not read-only for colleagues ({@link #isReadOnlyCase}); there the
+   * original counsellor was never lowered, so handing the owner level back is a no-op safeguard.
    */
   private void demoteCoverCounsellor(Session session, Consultant cover, Consultant original) {
     String roomId = session.getMatrixRoomId();
@@ -1890,17 +1894,10 @@ public class CaseHandoverService {
           && original != null
           && !isBlank(original.getMatrixUserId())
           && !matrixSynapseService.setUserPowerLevel(
-              roomId, original.getMatrixUserId(), OWNER_POWER_LEVEL, coverToken)
-          && session.getTeamReadOnlySince() != null) {
-        // In a read-only case the original counsellor may sit at reader level. The cover keeps the
-        // owner level then: at member level nobody in the room could raise the original counsellor
-        // any more. The read-only re-enforcement after the reclaim (and the repair job) restores
-        // the owner with the cover's token and then lowers the cover.
+              roomId, original.getMatrixUserId(), OWNER_POWER_LEVEL, coverToken)) {
         log.warn(
-            "Could not give the owner level back to the original counsellor of session {}; the"
-                + " cover counsellor keeps theirs",
+            "Could not give the owner level back to the original counsellor of session {}",
             session.getId());
-        return;
       }
       if (isBlank(coverToken)
           || !matrixSynapseService.setUserPowerLevel(
