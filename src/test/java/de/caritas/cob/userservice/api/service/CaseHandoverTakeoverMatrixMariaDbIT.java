@@ -112,6 +112,11 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
   @Autowired private CaseHandoverReasonPolicyRepository caseHandoverReasonPolicyRepository;
   @Autowired private ConsultantAgencyRepository consultantAgencyRepository;
   @Autowired private PlatformTransactionManager transactionManager;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository
+      sessionSupervisorRepository;
+
   @Autowired private EventNotificationService eventNotificationService;
   @MockitoBean private IdentityTombstoneService identityTombstoneService;
 
@@ -317,6 +322,55 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
     assertThat(homeserver.powerOf(room, COLLEAGUE_MXID)).isZero();
   }
 
+  /**
+   * FE#2710 (CodeRabbit on #1843): a reclaim of a marked 1:1 case changes no Matrix level inside
+   * its transaction. When the commit fails, ownership stays with the cover, and so does the owner
+   * level: the original counsellor is not raised.
+   */
+  @Test
+  void rolledBackReclaimOfAReadOnlyCaseRaisesNobody() {
+    var readOnly = realReadOnly();
+    Long sessionId = givenCoveredReadOnlyCase(readOnly);
+    String room = roomOf(sessionId);
+    var previousHandovers =
+        handoverService(PREVIOUS_ID, CaseHandoverReasonPolicy.CodeEnum.COUNSELLOR_IS_ILL, readOnly);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                transactions.executeWithoutResult(
+                    ignored -> {
+                      previousHandovers.reclaim(sessionId);
+                      throw new IllegalStateException("reclaim fails before commit");
+                    }))
+        .hasMessage("reclaim fails before commit");
+
+    assertThat(readSession(sessionId).getConsultant().getId()).isEqualTo(COLLEAGUE_ID);
+    assertThat(homeserver.powerOf(room, PREVIOUS_MXID)).isEqualTo(-1);
+    assertThat(homeserver.powerOf(room, COLLEAGUE_MXID)).isEqualTo(100);
+    assertThat(homeserver.canPost(room, COLLEAGUE_MXID)).isTrue();
+  }
+
+  /**
+   * The committed reclaim of a marked 1:1 case: after commit the cover hands the owner level back
+   * to the committed owner and only then becomes a reader.
+   */
+  @Test
+  void committedReclaimOfAReadOnlyCaseSwapsTheLevelsAfterCommit() {
+    var readOnly = realReadOnly();
+    Long sessionId = givenCoveredReadOnlyCase(readOnly);
+    String room = roomOf(sessionId);
+    var previousHandovers =
+        handoverService(PREVIOUS_ID, CaseHandoverReasonPolicy.CodeEnum.COUNSELLOR_IS_ILL, readOnly);
+
+    transactions.execute(ignored -> previousHandovers.reclaim(sessionId));
+
+    assertThat(readSession(sessionId).getConsultant().getId()).isEqualTo(PREVIOUS_ID);
+    assertThat(homeserver.powerOf(room, PREVIOUS_MXID)).isEqualTo(100);
+    assertThat(homeserver.canPost(room, PREVIOUS_MXID)).isTrue();
+    assertThat(homeserver.powerOf(room, COLLEAGUE_MXID)).isEqualTo(-1);
+    assertThat(homeserver.canPost(room, COLLEAGUE_MXID)).isFalse();
+  }
+
   @Test
   void rolledBackTakeoverWithThePreviousOwnerPresentLeavesNoRoomAdminBehind() {
     Long sessionId = givenAcceptedCase(false);
@@ -429,6 +483,16 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
 
   private CaseHandoverService handoverService(
       String consultantId, CaseHandoverReasonPolicy.CodeEnum reason) {
+    return handoverService(
+        consultantId,
+        reason,
+        mock(de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService.class));
+  }
+
+  private CaseHandoverService handoverService(
+      String consultantId,
+      CaseHandoverReasonPolicy.CodeEnum reason,
+      de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService readOnly) {
     var accounts = mock(UserAccountService.class);
     when(accounts.retrieveValidatedConsultant())
         .thenAnswer(
@@ -478,7 +542,44 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
             de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class),
         org.mockito.Mockito.mock(
             de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup.class),
-        mock(de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService.class));
+        readOnly);
+  }
+
+  /** The production read-only service, talking to the fake homeserver; only Matrix is faked. */
+  private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService realReadOnly() {
+    return new de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService(
+        new de.caritas.cob.userservice.api.adapters.matrix.MatrixTeamSessionRoomAccess(
+            homeserver.gateway()),
+        consultantRepository,
+        sessionSupervisorRepository,
+        sessionRepository);
+  }
+
+  /**
+   * A marked 1:1 case (read-only for colleagues, not Teamberatung) that the colleague covers: the
+   * temporary takeover committed and the after-commit enforcement made the original counsellor a
+   * reader, so the cover holds 100 and the original -1.
+   */
+  private Long givenCoveredReadOnlyCase(
+      de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService readOnly) {
+    Long sessionId = givenAcceptedCase(false);
+    transactions.executeWithoutResult(
+        ignored -> {
+          Session session = sessionRepository.findById(sessionId).orElseThrow();
+          session.setTeamReadOnlySince(LocalDateTime.now());
+          sessionRepository.save(session);
+        });
+    var temporaryCover = CaseHandoverReasonPolicy.CodeEnum.COUNSELLOR_IS_ILL;
+    transactions.execute(
+        ignored ->
+            handoverService(COLLEAGUE_ID, temporaryCover, readOnly)
+                .requestAccess(sessionId, "UNPLANNED_ABSENCE", "Temporary cover."));
+    readOnly.enforceSafely(sessionId);
+    String room = roomOf(sessionId);
+    assertThat(readSession(sessionId).getConsultant().getId()).isEqualTo(COLLEAGUE_ID);
+    assertThat(homeserver.powerOf(room, COLLEAGUE_MXID)).isEqualTo(100);
+    assertThat(homeserver.powerOf(room, PREVIOUS_MXID)).isEqualTo(-1);
+    return sessionId;
   }
 
   private static Consultant consultant(String id, String matrixUserId, LocalDateTime now) {
