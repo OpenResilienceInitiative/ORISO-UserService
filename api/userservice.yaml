@@ -3050,7 +3050,8 @@ paths:
         canViewContent, clientConsent, clientConsentRequired, ownershipRevision, auditOutcome,
         createdAt, resolvedAt, accessType, expiresAt), never counsellor identity, reason or
         explanation. The advice seeker gets the real status of a request they were asked about,
-        including a final one (GRANTED, CLIENT_CONSENT_DECLINED, EXPIRED), so a consent prompt that
+        including a final one (GRANTED, CLIENT_CONSENT_DECLINED, EXPIRED, and WITHDRAWN for an access
+        request its counsellor withdrew while the consent prompt was open), so a consent prompt that
         is no longer open can be settled instead of showing an error. Everything else answers 404:
         a request of another session or advice seeker or tenant, a colleague-to-colleague offer
         (PENDING_RECIPIENT_ACCEPTANCE, RECIPIENT_DECLINED, and WITHDRAWN before the colleague accepted), a DENIED request (denied before the
@@ -3127,15 +3128,23 @@ paths:
   /users/sessions/{sessionId}/case-handover/{requestId}/withdraw:
     post:
       tags: [case-handover-controller]
-      summary: The offering counsellor withdraws a colleague handover offer that is still open
+      summary: >-
+        The counsellor who started a still-open case handover withdraws it (an offer, or their
+        own access request)
       description: >-
-        Also available with /service prefix. Only the counsellor who made the offer
-        (initiator of a PUSH request) may withdraw it, and only while it is
-        PENDING_RECIPIENT_ACCEPTANCE or PENDING_CLIENT_CONSENT. The request ends as WITHDRAWN
-        (audit outcome OFFER_WITHDRAWN); ownership does not change. Idempotent: withdrawing a
-        withdrawn offer answers 200 with the same status and notifies nobody again. Both
-        counsellors get a case.handover.offer.withdrawn activity-timeline entry. Nothing is posted
-        into the chat room, because a colleague offer is never shown to the advice seeker.
+        Also available with /service prefix. Two kinds of request can be withdrawn here.
+        An offer (PUSH): only the counsellor who made it (initiator) may withdraw it, and only while
+        it is PENDING_RECIPIENT_ACCEPTANCE or PENDING_CLIENT_CONSENT; audit outcome OFFER_WITHDRAWN;
+        both counsellors get a case.handover.offer.withdrawn activity-timeline entry.
+        An access request (PULL): only the requesting counsellor (recipientConsultantId of the
+        status) may withdraw it, and only while it is PENDING or PENDING_CLIENT_CONSENT; audit
+        outcome ACCESS_REQUEST_WITHDRAWN; no timeline entry is created. The advice seeker's open
+        consent prompt settles on WITHDRAWN when it reads GET
+        /users/sessions/{sessionId}/case-handover/{requestId}, which now answers WITHDRAWN to the
+        advice seeker for a withdrawn access request.
+        In both cases the request ends as WITHDRAWN and ownership does not change. Idempotent:
+        withdrawing a withdrawn request answers 200 with the same status and notifies nobody
+        again. Nothing is posted into the chat room.
       operationId: withdrawCaseHandoverOffer
       # Dedicated handwritten controller owns both prefixes; prevent a duplicate UsersApi mapping.
       x-internal: true
@@ -3150,7 +3159,7 @@ paths:
           schema: {type: integer, format: int64}
       responses:
         '200':
-          description: The offer is withdrawn; body is the case-handover status of the request
+          description: The offer or access request is withdrawn; body is the case-handover status of the request
           content:
             application/json:
               schema:
@@ -3158,11 +3167,11 @@ paths:
         '401':
           description: Authentication required
         '403':
-          description: The caller is not the counsellor who made this offer, or the request is not an offer
+          description: The caller is not the counsellor who made this offer or access request
         '404':
           description: Session or request does not exist
         '409':
-          description: The offer was already settled (accepted, declined, granted), so it cannot be withdrawn
+          description: The offer or access request was already settled (accepted, declined, granted, denied, expired), so it cannot be withdrawn
       security:
         - Bearer: []
   /users/sessions/{sessionId}/case-handover/{requestId}/client-consent:

@@ -2185,7 +2185,9 @@ class CaseHandoverServiceTest {
   }
 
   @Test
-  void withdrawOffer_aRequestForAccessIsNotAnOffer() {
+  void withdrawOffer_aPullRequestCannotBeWithdrawnByItsInitiatorWhenSomeoneElseIsTheRequester() {
+    // The person asking for access is the requester consultant; a mismatched initiator gains
+    // nothing from that field on a PULL request.
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
     CaseHandoverRequest request =
         pushRequest(recipient, UUID.fromString("ca40d769-e617-43a8-8c89-5da47316672d"));
@@ -2225,6 +2227,158 @@ class CaseHandoverServiceTest {
     assertThrows(
         de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException.class,
         () -> caseHandoverService.withdrawOffer(123L, 999L));
+  }
+
+  // ---- Withdraw a pending access request (PULL): the requester takes their own request back ----
+
+  private CaseHandoverRequest pullWithdrawSetup(CaseHandoverRequest.Status status) {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(status);
+    when(caseHandoverRequestRepository.findByIdAndSessionIdForUpdate(88L, 123L))
+        .thenReturn(Optional.of(request));
+    return request;
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = CaseHandoverRequest.Status.class,
+      names = {"PENDING", "PENDING_CLIENT_CONSENT"})
+  void withdrawOffer_theRequesterWithdrawsTheirOwnPendingAccessRequest(
+      CaseHandoverRequest.Status pending) {
+    CaseHandoverRequest request = pullWithdrawSetup(pending);
+
+    CaseHandoverStatus result = caseHandoverService.withdrawOffer(123L, 88L);
+
+    assertEquals("WITHDRAWN", result.getStatus());
+    assertEquals(88L, result.getRequestId());
+    assertEquals("PULL", result.getDirection());
+    assertFalse(result.isCanViewContent());
+    assertEquals(CaseHandoverRequest.Status.WITHDRAWN, request.getStatus());
+    assertEquals("ACCESS_REQUEST_WITHDRAWN", request.getAuditOutcome());
+    assertNotNull(request.getResolvedAt());
+    assertEquals(previous, session.getConsultant());
+    verify(caseHandoverRequestRepository, times(1)).save(request);
+    verify(sessionOwnershipService, never()).updateOwner(any(), any(), any(), any());
+    verify(caseHandoverEmailNotification, never()).ownershipGranted(any(CaseHandoverRequest.class));
+    verifyNoInteractions(matrixSynapseService);
+    verifyNoInteractions(matrixSessionSystemMessageService);
+    // The offer vocabulary stays for offers; an access request is not announced as one.
+    verify(eventNotificationService, never())
+        .createEventOnce(
+            any(),
+            any(),
+            eq("case.handover.offer.withdrawn"),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
+  }
+
+  @Test
+  void withdrawOffer_aWithdrawnAccessRequestIsIdempotent() {
+    pullWithdrawSetup(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT);
+
+    CaseHandoverStatus first = caseHandoverService.withdrawOffer(123L, 88L);
+    CaseHandoverStatus replay = caseHandoverService.withdrawOffer(123L, 88L);
+
+    assertEquals("WITHDRAWN", first.getStatus());
+    assertEquals("WITHDRAWN", replay.getStatus());
+    assertEquals("ACCESS_REQUEST_WITHDRAWN", replay.getAuditOutcome());
+    verify(caseHandoverRequestRepository, times(1)).save(any(CaseHandoverRequest.class));
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = CaseHandoverRequest.Status.class,
+      names = {
+        "GRANTED",
+        "GRANTED_PENDING_CLIENT_OPTOUT",
+        "CLIENT_CONSENT_DECLINED",
+        "DENIED",
+        "EXPIRED",
+        "RECLAIMED"
+      })
+  void withdrawOffer_anAccessRequestAlreadyDecidedIsAConflictAndChangesNothing(
+      CaseHandoverRequest.Status decided) {
+    CaseHandoverRequest request = pullWithdrawSetup(decided);
+
+    assertThrows(ConflictException.class, () -> caseHandoverService.withdrawOffer(123L, 88L));
+
+    assertEquals(decided, request.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+    verifyNoInteractions(eventNotificationService);
+  }
+
+  @Test
+  void withdrawOffer_theCaseOwnerMayNotWithdrawSomeoneElsesAccessRequest() {
+    CaseHandoverRequest request =
+        pullWithdrawSetup(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT);
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(previous);
+    when(consultantService.getConsultant("previous")).thenReturn(Optional.of(previous));
+    when(authenticatedUser.getUserId()).thenReturn(previous.getId());
+
+    assertThrows(ForbiddenException.class, () -> caseHandoverService.withdrawOffer(123L, 88L));
+
+    assertEquals(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT, request.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+  }
+
+  @Test
+  void withdrawOffer_anUnrelatedCounsellorMayNotWithdrawAnAccessRequest() {
+    Consultant stranger = eligibleConsultant("stranger", "Stranger");
+    CaseHandoverRequest request =
+        pullWithdrawSetup(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT);
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(stranger);
+    when(authenticatedUser.getUserId()).thenReturn(stranger.getId());
+
+    assertThrows(ForbiddenException.class, () -> caseHandoverService.withdrawOffer(123L, 88L));
+
+    assertEquals(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT, request.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+  }
+
+  /**
+   * The advice seeker was already asked for consent when the access request was created, so their
+   * consent card must be able to settle on WITHDRAWN instead of a 404 (same rule as #1705).
+   */
+  @Test
+  void getRequestStatus_adviceSeekerReadsAnAccessRequestWithdrawnWhileTheirConsentWasPending() {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
+    request.setAuditOutcome("ACCESS_REQUEST_WITHDRAWN");
+    request.setResolvedAt(LocalDateTime.now());
+    when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+
+    CaseHandoverStatus status = caseHandoverService.getRequestStatus(123L, 88L);
+
+    assertEquals("WITHDRAWN", status.getStatus());
+    assertNull(status.getInitiatorConsultantId());
+    assertNull(status.getRecipientConsultantId());
+    assertNull(status.getReasonCode());
+    assertNull(status.getReasonLabel());
+  }
+
+  @Test
+  void resolveClientConsent_onAWithdrawnAccessRequestChangesNothing() {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
+    request.setAuditOutcome("ACCESS_REQUEST_WITHDRAWN");
+    when(caseHandoverRequestRepository.findByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+
+    CaseHandoverStatus result = caseHandoverService.resolveClientConsent(123L, 88L, true);
+
+    assertEquals("WITHDRAWN", result.getStatus());
+    assertEquals(previous, session.getConsultant());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+    verify(sessionOwnershipService, never()).updateOwner(any(), any(), any(), any());
   }
 
   @Test
@@ -2582,6 +2736,7 @@ class CaseHandoverServiceTest {
   @Test
   void getRequestStatus_adviceSeekerReadsAnOfferWithdrawnAfterTheyWereAskedForConsent() {
     CaseHandoverRequest request = pendingConsentRequest();
+    request.setDirection(CaseHandoverRequest.Direction.PUSH);
     request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
     request.setRecipientDecisionAt(LocalDateTime.now());
     request.setResolvedAt(LocalDateTime.now());
@@ -2598,6 +2753,7 @@ class CaseHandoverServiceTest {
   @Test
   void getRequestStatus_adviceSeekerNeverSeesAnOfferWithdrawnBeforeTheColleagueAnswered() {
     CaseHandoverRequest request = pendingConsentRequest();
+    request.setDirection(CaseHandoverRequest.Direction.PUSH);
     request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
     request.setRecipientDecisionAt(null);
     when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
