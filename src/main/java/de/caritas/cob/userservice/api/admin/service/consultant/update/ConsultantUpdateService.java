@@ -15,7 +15,6 @@ import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAvatarKind;
 import de.caritas.cob.userservice.api.model.ConsultantAvatars;
-import de.caritas.cob.userservice.api.model.Language;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.TopicPermission;
 import de.caritas.cob.userservice.api.port.out.IdentityClient;
@@ -383,11 +382,8 @@ public class ConsultantUpdateService {
     if (isNull(languages) || languages.isEmpty()) {
       return;
     }
-    consultant.setLanguages(
-        languages.stream()
-            .map(LanguageCode::getByCode)
-            .map(languageCode -> new Language(consultant, languageCode))
-            .collect(Collectors.toSet()));
+    consultant.replaceLanguages(
+        languages.stream().map(LanguageCode::getByCode).collect(Collectors.toSet()));
   }
 
   /**

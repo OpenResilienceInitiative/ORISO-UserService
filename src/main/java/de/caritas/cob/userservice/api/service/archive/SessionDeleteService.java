@@ -14,12 +14,9 @@ import de.caritas.cob.userservice.api.service.conversationfeature.ConversationKi
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.session.DeletedAskerSessionService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.ArchiveOrDeleteSessionStatisticsEvent;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
 import jakarta.validation.constraints.NotNull;
-import java.time.LocalDateTime;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -37,8 +34,6 @@ public class SessionDeleteService {
   private final @NotNull ActionsRegistry actionsRegistry;
 
   private final @NotNull SessionService sessionService;
-
-  private final @NonNull StatisticsService statisticsService;
 
   private final @NonNull MatrixSessionSystemMessageService matrixSessionSystemMessageService;
 
@@ -107,7 +102,6 @@ public class SessionDeleteService {
       log.warn("Could not record deleted-asker placeholder for session {}", sessionId, e);
     }
 
-    fireArchiveOrDeleteSessionEvent(session);
     log.info("Session with id {} deleted", sessionId);
   }
 
@@ -140,17 +134,6 @@ public class SessionDeleteService {
     if (!session.isAdvised(userId)) {
       throw new ForbiddenException(
           "Session (%s) can only be deleted by its own advice seeker.", session.getId());
-    }
-  }
-
-  private void fireArchiveOrDeleteSessionEvent(Session session) {
-    try {
-      ArchiveOrDeleteSessionStatisticsEvent archiveOrDeleteSessionStatisticsEvent =
-          new ArchiveOrDeleteSessionStatisticsEvent(
-              session.getUser(), session.getId(), LocalDateTime.now());
-      statisticsService.fireEvent(archiveOrDeleteSessionStatisticsEvent);
-    } catch (Exception e) {
-      log.error("Could not create session archive statistics event", e);
     }
   }
 }

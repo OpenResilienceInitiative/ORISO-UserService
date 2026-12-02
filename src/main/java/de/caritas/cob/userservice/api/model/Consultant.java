@@ -470,6 +470,23 @@ public class Consultant implements TenantAware, NotificationsAware {
     }
   }
 
+  /**
+   * Sets the spoken languages and keeps the stored row of every language that stays. Replacing a
+   * managed {@link Language} with a new object of the same id (consultant, code) makes Hibernate
+   * fail the save, so a second save of an unchanged list used to be rejected.
+   */
+  public void replaceLanguages(Set<LanguageCode> languageCodes) {
+    if (isNull(this.languages)) {
+      this.languages = new HashSet<>();
+    }
+    this.languages.removeIf(language -> !languageCodes.contains(language.getLanguageCode()));
+    var kept = this.languages.stream().map(Language::getLanguageCode).collect(Collectors.toSet());
+    languageCodes.stream()
+        .filter(languageCode -> !kept.contains(languageCode))
+        .map(languageCode -> new Language(this, languageCode))
+        .forEach(this.languages::add);
+  }
+
   @JsonIgnore
   public Set<Language> getLanguages() {
     if (isNull(languages) || languages.isEmpty()) {

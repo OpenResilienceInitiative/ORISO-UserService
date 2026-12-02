@@ -28,16 +28,11 @@ import de.caritas.cob.userservice.api.service.notification.EventNotificationServ
 import de.caritas.cob.userservice.api.service.session.AgencyEnquiryRoomRetirements;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService.OwnershipChange;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.AssignSessionStatisticsEvent;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
-import de.caritas.cob.userservice.statisticsservice.generated.web.model.UserRole;
-import jakarta.servlet.http.HttpServletRequest;
 import java.util.UUID;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
 
 /**
@@ -54,9 +49,7 @@ public class AssignEnquiryFacade {
       dpaPolicy;
   private final @NonNull SessionRoomGateway sessionRoomGateway;
   private final @NonNull SessionToConsultantVerifier sessionToConsultantVerifier;
-  private final @NonNull StatisticsService statisticsService;
   private final @NonNull EmailNotificationFacade emailNotificationFacade;
-  private final @NonNull HttpServletRequest httpServletRequest;
   private final @NonNull ConsultantRepository consultantRepository;
   private final @NonNull UserRepository userRepository;
   private final @NonNull UserHelper userHelper;
@@ -93,9 +86,6 @@ public class AssignEnquiryFacade {
    * Assigns the given {@link Session} to the given {@link Consultant} and removes consultants who
    * no longer have permission from its Matrix room.
    *
-   * <p>If the statistics function is enabled, the assignment of the enquired is processed as
-   * statistical event.
-   *
    * @param session the session to assign the consultant
    * @param consultant the consultant to assign
    */
@@ -107,8 +97,6 @@ public class AssignEnquiryFacade {
       Session session,
       Consultant consultant,
       boolean skipConsultantAssignmentAndSessionInProgressCheck) {
-    var requestURI = httpServletRequest.getRequestURI();
-    var requestReferer = httpServletRequest.getHeader(HttpHeaders.REFERER);
     boolean initialAcceptance = session.getStatus() == INITIAL || session.getStatus() == NEW;
     assignEnquiry(session, consultant, skipConsultantAssignmentAndSessionInProgressCheck);
     if (initialAcceptance) {
@@ -127,12 +115,6 @@ public class AssignEnquiryFacade {
     teamSessionReadOnly.enforceAfterCommit(session.getId());
     eventNotificationService.createInquiryAcceptedNotification(session, consultant);
     retireOpenEnquiryNotificationsAfterCommit(session, consultant.getId());
-    var event =
-        new AssignSessionStatisticsEvent(consultant.getId(), UserRole.CONSULTANT, session.getId());
-    event.setRequestUri(requestURI);
-    event.setRequestReferer(requestReferer);
-    event.setRequestUserId(consultant.getId());
-    statisticsService.fireEvent(event);
   }
 
   private void dispatchAcceptanceAfterCommit(Long sessionId) {

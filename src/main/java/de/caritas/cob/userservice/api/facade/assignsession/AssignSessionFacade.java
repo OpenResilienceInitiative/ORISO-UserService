@@ -8,16 +8,11 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionAssignmentChatGateway;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.AssignSessionStatisticsEvent;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
-import de.caritas.cob.userservice.statisticsservice.generated.web.model.UserRole;
-import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
 
 /**
@@ -35,8 +30,6 @@ public class AssignSessionFacade {
   private final @NonNull EmailNotificationFacade emailNotificationFacade;
   private final @NonNull SessionToConsultantVerifier sessionToConsultantVerifier;
   private final @NonNull UnauthorizedMembersProvider unauthorizedMembersProvider;
-  private final @NonNull StatisticsService statisticsService;
-  private final @NonNull HttpServletRequest httpServletRequest;
 
   /**
    * ADR-008 "Supervision (auto-assigned)": a case that changes hands must pick up the NEW
@@ -52,9 +45,6 @@ public class AssignSessionFacade {
   /**
    * Assigns the given {@link Session} session to the given {@link Consultant}. Removes consultants
    * from the Matrix room when they no longer have the right to view this session.
-   *
-   * <p>If the statistics function is enabled, the assignment of the session is processed as a
-   * statistical event.
    */
   public void assignSession(
       Session session, Consultant consultantToAssign, Consultant authConsultant) {
@@ -81,14 +71,6 @@ public class AssignSessionFacade {
     } else {
       teamSessionReadOnly.reenforceAfterCommitIfMarked(session.getId());
     }
-
-    var event =
-        new AssignSessionStatisticsEvent(
-            consultantToAssign.getId(), UserRole.CONSULTANT, session.getId());
-    event.setRequestUri(httpServletRequest.getRequestURI());
-    event.setRequestReferer(httpServletRequest.getHeader(HttpHeaders.REFERER));
-    event.setRequestUserId(authenticatedUser.getUserId());
-    statisticsService.fireEvent(event);
   }
 
   private void updateSessionInDatabase(Session session, Consultant consultant) {

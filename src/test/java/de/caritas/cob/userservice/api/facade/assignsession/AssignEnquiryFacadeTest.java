@@ -49,9 +49,7 @@ import de.caritas.cob.userservice.api.service.notification.EventNotificationServ
 import de.caritas.cob.userservice.api.service.session.AgencyEnquiryRoomRetirements;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService.OwnershipChange;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
-import jakarta.servlet.http.HttpServletRequest;
 import java.util.Optional;
 import org.jeasy.random.EasyRandom;
 import org.junit.jupiter.api.BeforeEach;
@@ -73,8 +71,6 @@ class AssignEnquiryFacadeTest {
   KeycloakService keycloakService;
 
   @Mock SessionToConsultantVerifier sessionToConsultantVerifier;
-  @Mock StatisticsService statisticsService;
-  @Mock HttpServletRequest httpServletRequest;
   @Mock EmailNotificationFacade emailNotificationFacade;
   @Mock SessionRoomGateway sessionRoomGateway;
   @Mock ConsultantRepository consultantRepository;
@@ -122,9 +118,7 @@ class AssignEnquiryFacadeTest {
             de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.policy(),
             sessionRoomGateway,
             sessionToConsultantVerifier,
-            statisticsService,
             emailNotificationFacade,
-            httpServletRequest,
             consultantRepository,
             userRepository,
             userHelper,

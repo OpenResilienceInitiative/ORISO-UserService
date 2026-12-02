@@ -13,9 +13,6 @@ import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.furthercounselling.TopicDuplicateService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.ArchiveOrDeleteSessionStatisticsEvent;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.function.Consumer;
 import lombok.NonNull;
@@ -36,7 +33,6 @@ public class SessionArchiveService {
   private final @NonNull AuthenticatedUser authenticatedUser;
   private final @NonNull SessionArchiveValidator sessionArchiveValidator;
   private final @NonNull AccountManager accountManager;
-  private final @NonNull StatisticsService statisticsService;
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
   private final @NonNull TopicDuplicateService topicDuplicateService;
 
@@ -52,7 +48,6 @@ public class SessionArchiveService {
     var olderSameTopic = olderSameTopicSessionsOf(session);
     changeSessionStatus(
         sessionId, SessionStatus.IN_ARCHIVE, sessionArchiveValidator::isValidForArchiving);
-    fireArchiveOrDeleteSessionEvent(session);
     noticeDuplicateEndedAfterCommit(session, olderSameTopic);
   }
 
@@ -82,7 +77,6 @@ public class SessionArchiveService {
           String.format("Session %s is no newer same-topic duplicate", sessionId));
     }
     executeArchiving(SessionStatus.IN_ARCHIVE, session);
-    fireArchiveOrDeleteSessionEvent(session);
     noticeDuplicateEndedAfterCommit(session, olderSameTopic);
   }
 
@@ -133,17 +127,6 @@ public class SessionArchiveService {
         });
   }
 
-  private void fireArchiveOrDeleteSessionEvent(Session session) {
-    try {
-      ArchiveOrDeleteSessionStatisticsEvent archiveOrDeleteSessionStatisticsEvent =
-          new ArchiveOrDeleteSessionStatisticsEvent(
-              session.getUser(), session.getId(), LocalDateTime.now());
-      statisticsService.fireEvent(archiveOrDeleteSessionStatisticsEvent);
-    } catch (Exception e) {
-      log.error("Could not create session archive statistics event", e);
-    }
-  }
-
   /**
    * Archives the shared conversation of an expired direct invitation (ORISO-Frontend#2252). Runs
    * without a person: the expiry sweep decided, so no caller permission is checked. A conversation
@@ -157,7 +140,6 @@ public class SessionArchiveService {
     }
     session.setStatus(SessionStatus.IN_ARCHIVE);
     sessionRepository.save(session);
-    fireArchiveOrDeleteSessionEvent(session);
     return true;
   }
 

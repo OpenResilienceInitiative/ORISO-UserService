@@ -1569,4 +1569,140 @@ class SessionSupervisorFacadeTest {
     assertThat(SessionSupervisorFacade.buildReplacedNoticeBody(null, "B", "x")).isNull();
     assertThat(SessionSupervisorFacade.buildReplacedNoticeBody("A", null, "x")).isNull();
   }
+
+  // ---- The case owner is a member of the supervision side room (supervision calls, 1 Dec 2026)
+  // ----
+  // A supervision added by one counsellor survives a handover; the new owner was never put into
+  // the side room, so their call buttons had nobody to call and stayed disabled.
+
+  private static final String NEW_OWNER_MXID = "@new:oriso";
+
+  private Consultant newOwner() {
+    Consultant owner = new Consultant();
+    owner.setId("con-new");
+    owner.setMatrixUserId(NEW_OWNER_MXID);
+    return owner;
+  }
+
+  private SessionSupervisor activeRow(String roomId) {
+    return SessionSupervisor.builder()
+        .session(session)
+        .supervisorConsultant(supervisor)
+        .addedByConsultant(addedBy)
+        .isActive(true)
+        .matrixRoomId(roomId)
+        .build();
+  }
+
+  @Test
+  void ensureOwnerInSupervisionSideRooms_Should_joinNewOwner_whenOwnerIsNotInTheSideRoom() {
+    Consultant owner = newOwner();
+    session.setConsultant(owner);
+    when(sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(SESSION_ID))
+        .thenReturn(List.of(activeRow(SIDE_ROOM)));
+    when(matrixSynapseService.getRoomMembers(SIDE_ROOM))
+        .thenReturn(Optional.of(List.of(CONSULTANT_MXID, SUPERVISOR_MXID)));
+    when(matrixSynapseService.forceJoinUserToRoom(eq(SIDE_ROOM), eq(NEW_OWNER_MXID), any()))
+        .thenReturn(true);
+
+    facade.ensureOwnerInSupervisionSideRooms(SESSION_ID);
+
+    verify(matrixSynapseService)
+        .forceJoinUserToRoom(SIDE_ROOM, NEW_OWNER_MXID, List.of(CONSULTANT_MXID, SUPERVISOR_MXID));
+  }
+
+  @Test
+  void ensureOwnerInSupervisionSideRooms_Should_doNothing_whenOwnerIsAlreadyAMember() {
+    when(sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(SESSION_ID))
+        .thenReturn(List.of(activeRow(SIDE_ROOM)));
+    when(matrixSynapseService.getRoomMembers(SIDE_ROOM))
+        .thenReturn(Optional.of(List.of(CONSULTANT_MXID, SUPERVISOR_MXID)));
+
+    facade.ensureOwnerInSupervisionSideRooms(SESSION_ID);
+
+    verify(matrixSynapseService, never()).forceJoinUserToRoom(any(), any(), any());
+  }
+
+  @Test
+  void ensureOwnerInSupervisionSideRooms_Should_visitEachSideRoomOnce_andNeverTheClientRoom() {
+    session.setConsultant(newOwner());
+    when(sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(SESSION_ID))
+        .thenReturn(List.of(activeRow(SIDE_ROOM), activeRow(SIDE_ROOM), activeRow(CLIENT_ROOM)));
+    when(matrixSynapseService.getRoomMembers(SIDE_ROOM))
+        .thenReturn(Optional.of(List.of(SUPERVISOR_MXID)));
+
+    facade.ensureOwnerInSupervisionSideRooms(SESSION_ID);
+
+    verify(matrixSynapseService, org.mockito.Mockito.times(1))
+        .forceJoinUserToRoom(eq(SIDE_ROOM), eq(NEW_OWNER_MXID), any());
+    verify(matrixSynapseService, never()).forceJoinUserToRoom(eq(CLIENT_ROOM), any(), any());
+  }
+
+  @Test
+  void ensureOwnerInSupervisionSideRooms_Should_fallBackToSupervisionMembers_whenMembersUnknown() {
+    session.setConsultant(newOwner());
+    when(sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(SESSION_ID))
+        .thenReturn(List.of(activeRow(SIDE_ROOM)));
+    when(matrixSynapseService.getRoomMembers(SIDE_ROOM)).thenReturn(Optional.empty());
+
+    facade.ensureOwnerInSupervisionSideRooms(SESSION_ID);
+
+    verify(matrixSynapseService)
+        .forceJoinUserToRoom(SIDE_ROOM, NEW_OWNER_MXID, List.of(SUPERVISOR_MXID, CONSULTANT_MXID));
+  }
+
+  @Test
+  void ensureOwnerInSupervisionSideRooms_Should_neverThrow_whenMatrixFails() {
+    session.setConsultant(newOwner());
+    when(sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(SESSION_ID))
+        .thenReturn(List.of(activeRow(SIDE_ROOM)));
+    when(matrixSynapseService.getRoomMembers(SIDE_ROOM)).thenThrow(new RuntimeException("down"));
+
+    facade.ensureOwnerInSupervisionSideRooms(SESSION_ID);
+  }
+
+  @Test
+  void attachStandingSupervisorIfAssigned_Should_firstJoinTheNewOwnerIntoExistingSideRooms() {
+    Consultant owner = newOwner();
+    session.setConsultant(owner);
+    when(sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(SESSION_ID))
+        .thenReturn(List.of(activeRow(SIDE_ROOM)));
+    when(matrixSynapseService.getRoomMembers(SIDE_ROOM))
+        .thenReturn(Optional.of(List.of(CONSULTANT_MXID, SUPERVISOR_MXID)));
+
+    facade.attachStandingSupervisorIfAssigned(SESSION_ID, owner);
+
+    verify(matrixSynapseService).forceJoinUserToRoom(eq(SIDE_ROOM), eq(NEW_OWNER_MXID), any());
+  }
+
+  @Test
+  void getSupervisors_Should_reconcileTheOwnerIntoTheSideRoom_whenTheOwnerAsks() {
+    Consultant owner = newOwner();
+    session.setConsultant(owner);
+    when(sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(SESSION_ID))
+        .thenReturn(List.of(activeRow(SIDE_ROOM)));
+    when(sessionSupervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
+            SESSION_ID, owner.getId()))
+        .thenReturn(Optional.empty());
+    when(matrixSynapseService.getRoomMembers(SIDE_ROOM))
+        .thenReturn(Optional.of(List.of(CONSULTANT_MXID, SUPERVISOR_MXID)));
+
+    facade.getSupervisors(SESSION_ID, owner);
+
+    verify(matrixSynapseService).forceJoinUserToRoom(eq(SIDE_ROOM), eq(NEW_OWNER_MXID), any());
+  }
+
+  @Test
+  void getSupervisors_Should_notTouchMatrix_whenASupervisorAsks() {
+    when(sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(SESSION_ID))
+        .thenReturn(List.of(activeRow(SIDE_ROOM)));
+    when(sessionSupervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
+            SESSION_ID, SUPERVISOR_ID))
+        .thenReturn(Optional.of(activeRow(SIDE_ROOM)));
+
+    facade.getSupervisors(SESSION_ID, supervisor);
+
+    verify(matrixSynapseService, never()).getRoomMembers(any());
+    verify(matrixSynapseService, never()).forceJoinUserToRoom(any(), any(), any());
+  }
 }

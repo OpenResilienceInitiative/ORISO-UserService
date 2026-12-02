@@ -11,7 +11,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import ch.qos.logback.classic.Level;
 import de.caritas.cob.userservice.api.AccountManager;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
@@ -22,17 +21,9 @@ import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ConsultantAgencyService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.ArchiveOrDeleteSessionStatisticsEvent;
-import de.caritas.cob.userservice.api.service.statistics.event.StatisticsEvent;
-import de.caritas.cob.userservice.statisticsservice.generated.web.model.EventType;
-import de.caritas.cob.userservice.testutils.LogbackCaptor;
 import java.util.Optional;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -62,23 +53,9 @@ public class SessionArchiveServiceTest {
   @SuppressWarnings("unused")
   AccountManager accountManager;
 
-  @Mock StatisticsService statisticsService;
-
   @Mock
   de.caritas.cob.userservice.api.service.furthercounselling.TopicDuplicateService
       topicDuplicateService;
-
-  private LogbackCaptor logCaptor;
-
-  @BeforeEach
-  public void setUp() {
-    logCaptor = LogbackCaptor.forClass(SessionArchiveService.class);
-  }
-
-  @AfterEach
-  public void tearDown() {
-    logCaptor.detach();
-  }
 
   @Test
   public void archiveSession_Should_ThrowNotFoundException_WhenSessionIsNotFound() {
@@ -188,47 +165,15 @@ public class SessionArchiveServiceTest {
   }
 
   @Test
-  public void
-      archiveSession_Should_ChangeStatusOfSessionAndFireArchiveStatisticsEvent_WhenUserHasPermission() {
+  public void archiveSession_Should_ChangeStatusOfSession_WhenUserHasPermission() {
 
     Session session = Mockito.mock(Session.class);
     when(session.isAdvised(any())).thenReturn(true);
-    when(session.getUser()).thenReturn(new User());
     when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
 
     sessionArchiveService.archiveSession(SESSION_ID);
 
     verify(session, times(1)).setStatus(SessionStatus.IN_ARCHIVE);
-    ArgumentCaptor<ArchiveOrDeleteSessionStatisticsEvent> statisticsEventArgumentCaptor =
-        ArgumentCaptor.forClass(ArchiveOrDeleteSessionStatisticsEvent.class);
-    verify(statisticsService).fireEvent(statisticsEventArgumentCaptor.capture());
-    ArchiveOrDeleteSessionStatisticsEvent event = statisticsEventArgumentCaptor.getValue();
-    assertThat(event.getEventType()).isEqualTo(EventType.ARCHIVE_SESSION);
-    assertThat(event.getPayload().get()).isNotEmpty();
-  }
-
-  @Test
-  public void archiveSession_Should_LogButNotFail_WhenErrorDuringStatisticsArchiveOccurs() {
-
-    Session session = Mockito.mock(Session.class);
-    when(session.isAdvised(any())).thenReturn(true);
-    when(session.getUser()).thenReturn(new User());
-    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
-    IllegalStateException illegalStateException = new IllegalStateException();
-    doThrow(illegalStateException)
-        .when(statisticsService)
-        .fireEvent(Mockito.any(StatisticsEvent.class));
-    sessionArchiveService.archiveSession(SESSION_ID);
-
-    verify(session, times(1)).setStatus(SessionStatus.IN_ARCHIVE);
-    ArgumentCaptor<ArchiveOrDeleteSessionStatisticsEvent> statisticsEventArgumentCaptor =
-        ArgumentCaptor.forClass(ArchiveOrDeleteSessionStatisticsEvent.class);
-    verify(statisticsService).fireEvent(statisticsEventArgumentCaptor.capture());
-    ArchiveOrDeleteSessionStatisticsEvent event = statisticsEventArgumentCaptor.getValue();
-    assertThat(event.getEventType()).isEqualTo(EventType.ARCHIVE_SESSION);
-    assertThat(event.getPayload().get()).isNotEmpty();
-    assertThat(logCaptor.contains(Level.ERROR, "Could not create session archive statistics event"))
-        .isTrue();
   }
 
   @Test
