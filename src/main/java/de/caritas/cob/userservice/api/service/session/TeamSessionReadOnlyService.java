@@ -127,6 +127,31 @@ public class TeamSessionReadOnlyService {
   }
 
   /**
+   * Whether {@code member} belongs at the reader level in this case's room: a counsellor other than
+   * the owner and the active supervisors of a 1:1 case that is marked read-only. FE#2710: a
+   * co-access that ends hands such a silent member this level back instead of member level, which
+   * would let them write to the advice seeker until the repair job comes by.
+   */
+  public boolean keepsReaderLevel(Session session, Consultant member) {
+    if (session == null
+        || member == null
+        || isBlank(member.getMatrixUserId())
+        || !session.isOneToOneCase()
+        || session.getTeamReadOnlySince() == null
+        || session.getConsultant() == null) {
+      return false;
+    }
+    if (member.getMatrixUserId().equals(session.getConsultant().getMatrixUserId())) {
+      return false;
+    }
+    return supervisors.findBySessionIdAndIsActiveTrue(session.getId()).stream()
+        .map(SessionSupervisor::getSupervisorConsultant)
+        .filter(Objects::nonNull)
+        .map(Consultant::getMatrixUserId)
+        .noneMatch(member.getMatrixUserId()::equals);
+  }
+
+  /**
    * @return true when every colleague in the room is read-only or there is nothing to do; false
    *     when Matrix could not be read or a colleague could not be lowered
    */

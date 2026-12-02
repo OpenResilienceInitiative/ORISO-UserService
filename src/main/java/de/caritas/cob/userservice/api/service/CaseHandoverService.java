@@ -3590,9 +3590,14 @@ public class CaseHandoverService {
         return false;
       }
       // Undo the read-only level first, also for a requester who is removed below: a stale -1
-      // would silence them again whenever they rejoin, even as the case owner.
+      // would silence them again whenever they rejoin, even as the case owner. FE#2710: a standing
+      // silent member of a case that is read-only for colleagues stays a reader, though.
+      int restoredLevel =
+          !membershipAdded && teamSessionReadOnlyService.keepsReaderLevel(accessSession, requester)
+              ? CO_ACCESS_POWER_LEVEL
+              : MEMBER_POWER_LEVEL;
       if (!matrixSynapseService.setUserPowerLevel(
-          roomId, requesterId, MEMBER_POWER_LEVEL, operatorToken)) {
+          roomId, requesterId, restoredLevel, operatorToken)) {
         return false;
       }
       if (!membershipAdded) {

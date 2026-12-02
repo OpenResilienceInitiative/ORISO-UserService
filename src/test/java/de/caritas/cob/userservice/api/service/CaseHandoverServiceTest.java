@@ -6258,6 +6258,29 @@ class CaseHandoverServiceTest {
     verifyNoMatrixRemoval();
   }
 
+  /**
+   * FE#2710 (ADR-019): in a marked 1:1 case the standing member was a silent reader before the
+   * co-access. Ending the co-access must not hand them member level, which would let them write to
+   * the advice seeker until the repair job comes by.
+   */
+  @Test
+  void expireCoAccess_keepsAStandingSilentMemberOfAReadOnlyCaseAtReaderLevel() {
+    CaseHandoverRequest request = expiredAdviceGrantOfAStandingMember();
+    when(teamSessionReadOnlyService.keepsReaderLevel(session, requester)).thenReturn(true);
+    when(matrixSynapseService.setUserPowerLevel(
+            "!room:matrix", "@requester:matrix", -1, "previous-token"))
+        .thenReturn(true);
+
+    assertEquals(1, caseHandoverService.expireCoAccess());
+
+    assertEquals(CaseHandoverRequest.Status.EXPIRED, request.getStatus());
+    verify(matrixSynapseService)
+        .setUserPowerLevel("!room:matrix", "@requester:matrix", -1, "previous-token");
+    verify(matrixSynapseService, never())
+        .setUserPowerLevel("!room:matrix", "@requester:matrix", 0, "previous-token");
+    verifyNoMatrixRemoval();
+  }
+
   @Test
   void expireCoAccess_keepsTheGrantForTheNextSweepWhenThePowerLevelCannotBeRestored() {
     CaseHandoverRequest request = expiredAdviceGrantOfAStandingMember();

@@ -352,6 +352,36 @@ class TeamSessionReadOnlyServiceTest {
     verify(matrix, never()).getRoomMembers(isNull());
   }
 
+  /**
+   * FE#2710: a co-access that ends must hand a silent member of a marked case back the reader
+   * level, not member level. The owner, an active supervisor and unmarked or non-1:1 cases are
+   * never held at reader level.
+   */
+  @Test
+  void keepsReaderLevelOnlyForAColleagueOfAMarkedOneToOneCase() {
+    var marked = session();
+    marked.setTeamSession(false);
+    marked.setTeamReadOnlySince(java.time.LocalDateTime.now());
+    var supervision = new SessionSupervisor();
+    supervision.setSupervisorConsultant(consultant(SUPERVISOR));
+    lenient()
+        .when(supervisors.findBySessionIdAndIsActiveTrue(42L))
+        .thenReturn(List.of(supervision));
+
+    assertThat(service.keepsReaderLevel(marked, consultant(COLLEAGUE))).isTrue();
+    assertThat(service.keepsReaderLevel(marked, consultant(OWNER))).isFalse();
+    assertThat(service.keepsReaderLevel(marked, consultant(SUPERVISOR))).isFalse();
+    assertThat(service.keepsReaderLevel(marked, null)).isFalse();
+
+    var unmarked = session();
+    assertThat(service.keepsReaderLevel(unmarked, consultant(COLLEAGUE))).isFalse();
+
+    var liveChat = session();
+    liveChat.setTeamReadOnlySince(java.time.LocalDateTime.now());
+    liveChat.setConversationType(ConversationType.LIVE_CHAT);
+    assertThat(service.keepsReaderLevel(liveChat, consultant(COLLEAGUE))).isFalse();
+  }
+
   private Session current(Session session) {
     lenient().when(sessions.findById(42L)).thenReturn(Optional.of(session));
     return session;
