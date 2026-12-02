@@ -3205,6 +3205,7 @@ public class CaseHandoverService {
 
   private void notifyGranted(CaseHandoverRequest request, CaseHandoverReason reason) {
     caseHandoverEmailNotification.ownershipGranted(request);
+    caseHandoverEmailNotification.clientInformed(request);
     Session session = request.getSession();
     Consultant requester = request.getRequesterConsultant();
     String requesterName = resolveConsultantName(requester);

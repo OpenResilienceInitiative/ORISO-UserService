@@ -236,6 +236,8 @@ class CaseHandoverServiceTest {
     verify(client).getTenantPermissionPolicies(7L);
     verify(sessionOwnershipService).updateOwner(eq(session), eq(requester), any(), any());
     verify(caseHandoverEmailNotification).ownershipGranted(any());
+    // ORISO-Frontend#2714: a grant without asking still informs the advice seeker by mail.
+    verify(caseHandoverEmailNotification).clientInformed(any());
   }
 
   @Test

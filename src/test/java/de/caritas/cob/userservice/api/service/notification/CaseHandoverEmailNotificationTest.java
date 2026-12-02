@@ -98,6 +98,59 @@ class CaseHandoverEmailNotificationTest {
     else verifyNoInteractions(sender);
   }
 
+  // ORISO-Frontend#2714: OPT_OUT and NONE never asked the advice seeker, so this mail is the only
+  // way they learn about the handover outside the app.
+  @ParameterizedTest
+  @EnumSource(AccessType.class)
+  void optOutGrantInformsTheAdviceSeekerWithTheAccessType(AccessType type) {
+    var request = request(Status.GRANTED_PENDING_CLIENT_OPTOUT, type);
+    request.setClientConsent(CaseHandoverConsentMode.OPT_OUT);
+    transaction.executeWithoutResult(status -> notification.clientInformed(request));
+    var sent = ArgumentCaptor.forClass(CaseHandoverEmailNotification.Mail.class);
+    verify(sender).send(sent.capture());
+    assertThat(sent.getValue().outcome())
+        .isEqualTo(CaseHandoverEmailNotification.Outcome.CLIENT_INFORMED);
+    assertThat(sent.getValue().recipient()).isEqualTo("asker@example.test");
+    assertThat(sent.getValue().recipientUserId()).isEqualTo("asker-id");
+    assertThat(sent.getValue().accessType()).isEqualTo(type);
+  }
+
+  @Test
+  void noneGrantInformsTheAdviceSeeker() {
+    var request = request(Status.GRANTED, AccessType.TAKEOVER);
+    request.setClientConsent(CaseHandoverConsentMode.NONE);
+    transaction.executeWithoutResult(status -> notification.clientInformed(request));
+    verify(sender).send(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
+  void grantAfterPersonalConsentDoesNotMailTheAdviceSeekerAgain() {
+    var request = request(Status.GRANTED, AccessType.TAKEOVER);
+    request.setClientConsent(CaseHandoverConsentMode.OPT_IN);
+    var unknown = request(Status.GRANTED, AccessType.TAKEOVER);
+    unknown.setId(13L);
+    var pending = request(Status.PENDING_CLIENT_CONSENT, AccessType.TAKEOVER);
+    pending.setId(14L);
+    pending.setClientConsent(CaseHandoverConsentMode.NONE);
+    transaction.executeWithoutResult(
+        status -> {
+          notification.clientInformed(request);
+          notification.clientInformed(unknown);
+          notification.clientInformed(pending);
+          notification.clientInformed(null);
+        });
+    verifyNoInteractions(sender);
+  }
+
+  @Test
+  void adviceSeekerWithoutUsableEmailIsInformedInAppOnly() {
+    var request = request(Status.GRANTED, AccessType.TAKEOVER);
+    request.setClientConsent(CaseHandoverConsentMode.NONE);
+    request.getSession().getUser().setEmail(" ");
+    transaction.executeWithoutResult(status -> notification.clientInformed(request));
+    verifyNoInteractions(sender);
+  }
+
   @Test
   void rolledBackTakeoverSendsNothing() {
     CaseHandoverRequest request = request(Status.PENDING_CLIENT_CONSENT, AccessType.TAKEOVER);
