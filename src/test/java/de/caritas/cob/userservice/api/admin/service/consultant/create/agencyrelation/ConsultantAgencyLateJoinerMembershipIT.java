@@ -173,7 +173,8 @@ class ConsultantAgencyLateJoinerMembershipIT {
   @Test
   void candidateQueryPagesOnlyEligibleRoomsUpToTheStartingId() {
     var first = givenOpenEnquiry(agencyId, "!new:example.org");
-    givenEnquiry(agencyId, "!direct:example.org", SessionStatus.NEW, true, null);
+    // FE#2710: a directly addressed open enquiry carries the department like any other enquiry.
+    var direct = givenEnquiry(agencyId, "!direct:example.org", SessionStatus.NEW, true, null);
     givenEnquiry(
         agencyId,
         "!assigned:example.org",
@@ -208,6 +209,10 @@ class ConsultantAgencyLateJoinerMembershipIT {
     assertThat(
             sessionRepository.findLateJoinerEnquiryRooms(
                 agencyId, statuses, first.getId(), upperId, page))
+        .containsExactly(new SessionRoomRow(direct.getId(), direct.getMatrixRoomId()));
+    assertThat(
+            sessionRepository.findLateJoinerEnquiryRooms(
+                agencyId, statuses, direct.getId(), upperId, page))
         .containsExactly(new SessionRoomRow(second.getId(), second.getMatrixRoomId()));
     assertThat(
             sessionRepository.findLateJoinerEnquiryRooms(

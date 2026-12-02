@@ -51,11 +51,15 @@ public class AgencyOpenEnquiryMembership {
                 matrixMembership.tryJoinConsultantIntoRoom(consultant.get(), roomId, agencyToken));
   }
 
+  /**
+   * Directly addressed enquiries count as open to the department too (FE#2710): their room holds
+   * the department as silent members like any other enquiry, so late joiners and departures are
+   * reconciled the same way.
+   */
   static boolean isOpenToDepartment(Session session, Long agencyId) {
     return Objects.equals(agencyId, session.getAgencyId())
         && OPEN_STATUSES.contains(session.getStatus())
         && session.getConsultant() == null
-        && !Boolean.TRUE.equals(session.getIsConsultantDirectlySet())
         && isNotBlank(session.getMatrixRoomId());
   }
 }
