@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -15,6 +16,7 @@ import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
+import de.caritas.cob.userservice.api.service.notification.AbsenceCancellationMailSender;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import de.caritas.cob.userservice.api.service.sessionappointment.AbsenceAppointmentCancellation.Window;
 import java.time.Clock;
@@ -29,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.support.TransactionOperations;
 
 /** ORISO-Frontend#2500: which appointments an absence cancels, and how. */
@@ -41,6 +44,7 @@ class AbsenceAppointmentCancellationTest {
   @Mock private SessionAppointmentRepository appointments;
   @Mock private EventNotificationService notifications;
   @Mock private CaseHandoverService caseHandovers;
+  @Mock private ApplicationEventPublisher events;
 
   /** Berlin wall-clock time as an instant. */
   private static Instant berlin(int year, int month, int day, int hour) {
@@ -66,7 +70,8 @@ class AbsenceAppointmentCancellationTest {
         notifications,
         Clock.fixed(NOW, Consultant.ABSENCE_ZONE),
         caseHandovers,
-        TransactionOperations.withoutTransaction());
+        TransactionOperations.withoutTransaction(),
+        events);
   }
 
   @Test
@@ -141,6 +146,9 @@ class AbsenceAppointmentCancellationTest {
     verify(notifications).createAppointmentCancelledForAbsenceNotification(scheduled);
     verify(notifications).createAppointmentCancelledForAbsenceNotification(requested);
     verify(notifications).createAbsenceCancellationRecord(consultant, 2);
+    // Both appointments of the helper start on 3 December at 10:00 in session 7.
+    verify(events, times(2))
+        .publishEvent(new AbsenceCancellationMailSender.Mail(7L, berlin(2026, 12, 3, 10)));
   }
 
   @Test
@@ -155,6 +163,7 @@ class AbsenceAppointmentCancellationTest {
     assertThat(covered.getStatus()).isEqualTo(Status.SCHEDULED);
     verify(notifications, never()).createAppointmentCancelledForAbsenceNotification(any());
     verify(notifications, never()).createAbsenceCancellationRecord(any(), anyInt());
+    verify(events, never()).publishEvent(any(Object.class));
   }
 
   @Test

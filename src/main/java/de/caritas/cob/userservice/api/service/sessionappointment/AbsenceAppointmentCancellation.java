@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
+import de.caritas.cob.userservice.api.service.notification.AbsenceCancellationMailSender;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import java.time.Clock;
 import java.time.DayOfWeek;
@@ -16,6 +17,7 @@ import java.util.function.Supplier;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionOperations;
 
@@ -25,9 +27,9 @@ import org.springframework.transaction.support.TransactionOperations;
  * time, Monday to Monday in {@link Consultant#ABSENCE_ZONE}: it cancels up to the next Monday, and
  * the sweep cancels each new week as it begins. Only the counsellor's own conversations are
  * touched, and none a colleague covers with co-access; a scheduled appointment is cancelled, a
- * waiting request declined, and the advice seeker is told in the app. Each appointment is cancelled
- * in its own transaction, so one that fails does not hold back the others, and running it again
- * changes nothing.
+ * waiting request declined, and the advice seeker is told in the app and, after the commit, by
+ * e-mail. Each appointment is cancelled in its own transaction, so one that fails does not hold
+ * back the others, and running it again changes nothing.
  */
 @Service
 @RequiredArgsConstructor
@@ -39,6 +41,7 @@ public class AbsenceAppointmentCancellation {
   private final @NonNull Clock clock;
   private final @NonNull CaseHandoverService caseHandovers;
   private final @NonNull TransactionOperations transactions;
+  private final @NonNull ApplicationEventPublisher events;
 
   /** When the absence is saved. */
   public int onAbsenceSaved(Consultant consultant) {
@@ -113,7 +116,10 @@ public class AbsenceAppointmentCancellation {
     return cancelled;
   }
 
-  /** Locks the appointment and checks it again; a colleague with co-access keeps it on. */
+  /**
+   * Locks the appointment and checks it again; a colleague with co-access keeps it on. The mail is
+   * published inside the appointment's own transaction, so it goes out once that one commits.
+   */
   private boolean cancelOne(UUID id, Consultant consultant, Window window) {
     var appointment =
         appointments
@@ -126,6 +132,9 @@ public class AbsenceAppointmentCancellation {
     appointment.setStatus(
         appointment.getStatus() == Status.REQUESTED ? Status.DECLINED : Status.CANCELLED);
     notifications.createAppointmentCancelledForAbsenceNotification(appointment);
+    events.publishEvent(
+        new AbsenceCancellationMailSender.Mail(
+            appointment.getSession().getId(), appointment.getStartTime()));
     return true;
   }
 
