@@ -606,6 +606,32 @@
       }
     },
     {
+      "id": "appointment-interaction-announcement-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentinteraction/scheduler/AppointmentInteractionScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "announceEndedAppointments"
+      ],
+      "decision": "One replica runs each pass through ScheduledTaskClaimService; every appointment is claimed by a conditional UPDATE of interaction_announced_at in the transaction that queues its session.interaction event for after the commit, so a repeated or concurrent run announces no appointment twice.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "taskClaimService.tryClaim(TASK_NAME, Duration.ofMinutes(4))"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "inactive-account-notification-scheduler",
       "source": "src/main/java/de/caritas/cob/userservice/api/workflow/inactiveaccountnotification/scheduler/InactiveAccountNotificationScheduler.java",
       "kind": "scheduler",

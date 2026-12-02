@@ -38,3 +38,4 @@ standard CaseHandoverStatusHttpMariaDbIT
 standard IdentityReactivationSagaMariaDbIT
 standard UserHardDeleteClaimMariaDbIT
 standard GuestRegistrationTypeQueriesMariaDbIT
+standard AppointmentInteractionAnnouncementMariaDbIT
