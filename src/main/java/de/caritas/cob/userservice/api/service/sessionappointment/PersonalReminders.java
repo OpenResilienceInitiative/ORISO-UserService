@@ -20,6 +20,14 @@ public class PersonalReminders {
   private final AuthenticatedUser caller;
 
   private SessionAppointment authorized(Long sessionId, UUID id, boolean lock) {
+    // Reject outsiders before looking up the appointment, including unknown IDs.
+    var s = db.find(Session.class, sessionId);
+    if (s == null) throw new NotFoundException("Appointment not found");
+    var tenant = s.getTenantId() == null ? 1L : s.getTenantId();
+    if (caller.getTenantId() != null && !caller.getTenantId().equals(tenant))
+      throw new NotFoundException("Appointment not found");
+    if (!participant(s, caller.getUserId(), caller.isConsultant()))
+      throw new ForbiddenException("Only appointment participants can manage reminders");
     var a =
         db.find(
             SessionAppointment.class,
@@ -27,12 +35,6 @@ public class PersonalReminders {
             lock ? LockModeType.PESSIMISTIC_WRITE : LockModeType.NONE);
     if (a == null || a.getSession() == null || !sessionId.equals(a.getSession().getId()))
       throw new NotFoundException("Appointment not found");
-    var s = a.getSession();
-    var tenant = s.getTenantId() == null ? 1L : s.getTenantId();
-    if (caller.getTenantId() != null && !caller.getTenantId().equals(tenant))
-      throw new NotFoundException("Appointment not found");
-    if (!participant(s, caller.getUserId(), caller.isConsultant()))
-      throw new ForbiddenException("Only appointment participants can manage reminders");
     return a;
   }
 

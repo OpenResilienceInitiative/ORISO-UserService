@@ -588,9 +588,9 @@ class SessionAppointmentControllerIT {
   private de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient mail;
 
   @ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
-  void personalMailUsesTenantTransportWithTimeAndConversationLink(boolean transientFailure)
-      throws Exception {
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"enabled", "transient", "disabledBeforeHandoff"})
+  void personalMailUsesTenantTransportWithTimeAndConversationLink(String policy) throws Exception {
     asker.setEmail("synthetic@example.test");
     asker.setNotificationsEnabled(true);
     asker.setNotificationsSettings("{\"appointmentNotificationEnabled\":true}");
@@ -598,11 +598,17 @@ class SessionAppointmentControllerIT {
     when(tenantService.getRestrictedTenantDataFresh(TENANT))
         .thenReturn(new RestrictedTenantDTO().id(TENANT).subdomain("synthetic"));
     var context = when(mail.readMailContext(TENANT));
-    if (transientFailure)
+    if ("transient".equals(policy))
       context = context.thenThrow(new IllegalStateException("temporarily unavailable"));
-    context.thenReturn(
-        new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient.MailContext(
-            true, "OWN", null, true, true));
+    var sequence =
+        context.thenReturn(
+            new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
+                .MailContext(true, "OWN", null, true, true));
+    boolean disabled = "disabledBeforeHandoff".equals(policy);
+    if (disabled)
+      sequence.thenReturn(
+          new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
+              .MailContext(false, "OWN", null, true, true));
     var start = in(2);
     actAsCounsellor(counsellor);
     String id = createdAppointment(start, in(3));
@@ -616,7 +622,7 @@ class SessionAppointmentControllerIT {
         .andExpect(status().isOk());
     dispatch.publish(start.minusSeconds(3600));
     dispatch.publish(start.minusSeconds(3590));
-    org.mockito.Mockito.verify(mail)
+    org.mockito.Mockito.verify(mail, org.mockito.Mockito.times(disabled ? 0 : 1))
         .deliver(
             org.mockito.ArgumentMatchers.eq(TENANT),
             org.mockito.ArgumentMatchers.anyString(),
@@ -684,6 +690,36 @@ class SessionAppointmentControllerIT {
           .andExpect(status().isNotFound());
     } finally {
       appointments.deleteById(id);
+    }
+  }
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.ConsultantMobileTokenRepository devices;
+
+  @Test
+  void counsellorReceivesPushOnlyOnTheirOwnDevice() throws Exception {
+    var token = new de.caritas.cob.userservice.api.model.ConsultantMobileToken();
+    token.setConsultant(counsellor);
+    token.setMobileAppToken("synthetic-counsellor-device");
+    devices.save(token);
+    try {
+      actAsCounsellor(counsellor);
+      var start = in(1);
+      var id = createdAppointment(start, in(2));
+      String url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+      mockMvc
+          .perform(
+              csrf(put(url))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
+          .andExpect(status().isOk());
+      dispatch.publish(start.minusSeconds(900));
+      org.mockito.Mockito.verify(firebase)
+          .pushAppointmentReminder(
+              org.mockito.ArgumentMatchers.eq("synthetic-counsellor-device"),
+              org.mockito.ArgumentMatchers.anyString());
+    } finally {
+      devices.deleteById(token.getId());
     }
   }
 }

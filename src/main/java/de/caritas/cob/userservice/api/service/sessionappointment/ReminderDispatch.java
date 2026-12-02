@@ -71,7 +71,11 @@ public class ReminderDispatch {
                   // Policy lookup failures roll back only this channel. Commit the claim
                   // before handing off. A crash or ambiguous transport result cannot be
                   // safely retried without provider idempotency.
-                  var claim = tx.execute(status -> claim(id, appointment, now, tenant, channel));
+                  var preflight =
+                      channel == Channel.MAIL ? tx.execute(status -> preflight(id, tenant)) : null;
+                  if (channel == Channel.MAIL && preflight == null) return;
+                  var claim =
+                      tx.execute(status -> claim(id, appointment, now, tenant, channel, preflight));
                   if (claim != null)
                     tx.executeWithoutResult(status -> deliver(id, appointment, claim, tenant));
                 });
@@ -90,7 +94,20 @@ public class ReminderDispatch {
     MAIL
   }
 
-  private record Claim(Instant start, ReminderMail.Prepared mail) {}
+  private record Claim(Instant start, String address) {}
+
+  // Tenant policy and routing require network calls. Do them outside both row locks.
+  private Claim preflight(long id, long tenant) {
+    var r = db.find(PersonalReminder.class, id);
+    if (r == null || !r.isEmail() || !PersonalReminders.active(r.getAppointment())) return null;
+    var start = r.getAppointment().getStartTime();
+    if (start.equals(r.getMailStart())) return null;
+    var recipient = recipient(r, tenant);
+    if (recipient == null) return null;
+    var prepared =
+        mail.prepare(r, tenant, recipient.consultant(), recipient.path(), recipient.title());
+    return prepared == null ? null : new Claim(start, prepared.address());
+  }
 
   private PersonalReminder locked(long id, UUID appointment) {
     if (db.find(SessionAppointment.class, appointment, LockModeType.PESSIMISTIC_WRITE) == null)
@@ -98,7 +115,8 @@ public class ReminderDispatch {
     return db.find(PersonalReminder.class, id, LockModeType.PESSIMISTIC_WRITE);
   }
 
-  private Claim claim(long id, UUID appointment, Instant now, long tenant, Channel channel) {
+  private Claim claim(
+      long id, UUID appointment, Instant now, long tenant, Channel channel, Claim preflight) {
     var r = locked(id, appointment);
     if (r == null) return null;
     var a = r.getAppointment();
@@ -115,12 +133,22 @@ public class ReminderDispatch {
     var recipient = recipient(r, tenant);
     if (recipient == null) return null;
     if (channel == Channel.MAIL) {
-      var prepared =
-          mail.prepare(r, tenant, recipient.consultant(), recipient.path(), recipient.title());
-      if (prepared == null) return null;
+      if (!start.equals(preflight.start())) return null;
       r.setMailStart(start);
-      return new Claim(start, prepared);
+      return preflight;
     }
+    // The durable in-app event and the push claim must commit together.
+    events.createEventOnce(
+        "personal-reminder:" + appointment + ":" + start.toEpochMilli(),
+        r.getPersonId(),
+        "appointment.reminder",
+        EventNotificationService.CATEGORY_SYSTEM,
+        recipient.title(),
+        recipient.title(),
+        "{}",
+        recipient.path(),
+        a.getSession().getId(),
+        tenant);
     r.setPushStart(start);
     return new Claim(start, null);
   }
@@ -155,7 +183,7 @@ public class ReminderDispatch {
   }
 
   private void deliver(long id, UUID appointment, Claim claim, long tenant) {
-    var r = locked(id, appointment);
+    var r = db.find(PersonalReminder.class, id);
     if (r == null) return;
     var start = claim.start();
     var a = r.getAppointment();
@@ -163,27 +191,18 @@ public class ReminderDispatch {
     var recipient = recipient(r, tenant);
     if (recipient == null) return;
     var s = a.getSession();
-    var person = r.getPersonId();
+
     boolean consultant = recipient.consultant();
     var path = recipient.path();
     var title = recipient.title();
-    if (claim.mail() != null) {
-      var address = consultant ? s.getConsultant().getEmail() : s.getUser().getEmail();
-      if (r.isEmail() && claim.mail().address().equals(address)) claim.mail().handoff().run();
+    if (claim.address() != null) {
+      if (!r.isEmail() || !start.equals(r.getMailStart())) return;
+      var fresh = mail.prepare(r, tenant, consultant, path, title);
+      if (fresh != null && claim.address().equals(fresh.address()) && start.isAfter(Instant.now()))
+        fresh.handoff().run();
       return;
     }
-    if (r.isPush()) {
-      events.createEventOnce(
-          "personal-reminder:" + appointment + ":" + start.toEpochMilli(),
-          person,
-          "appointment.reminder",
-          EventNotificationService.CATEGORY_SYSTEM,
-          title,
-          title,
-          "{}",
-          path,
-          s.getId(),
-          tenant);
+    if (r.isPush() && start.equals(r.getPushStart())) {
       var tokens = new HashSet<String>();
       if (consultant) {
         s.getConsultant()
