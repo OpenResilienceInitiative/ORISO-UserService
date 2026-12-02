@@ -40,7 +40,7 @@ jobs:
       with:
         repository: OpenResilienceInitiative/ORISO-AgencyService
         # AgencyService #402 adds opt-in multiple supervisors. Merge the provider first.
-        ref: ${{ github.event_name != 'push' && '30506fede7691f931d39d26ef954927f1a709ed6' || 'dev' }}
+        ref: ${{ github.event_name != 'push' && '75ef864fbfee2896708e7d59328f270b4de58f1e' || 'dev' }}
         path: .providers/agency
         persist-credentials: false
 
@@ -59,7 +59,7 @@ jobs:
       with:
         repository: OpenResilienceInitiative/ORISO-TenantService
         # TenantService #429 adds opt-in multiple supervisors. Merge the provider first.
-        ref: ${{ github.event_name != 'push' && '7618b1be335fcb0c773d2581c4cd149b817dd78f' || 'dev' }}
+        ref: ${{ github.event_name != 'push' && '6e59d6458f09001b4f85e3a44e65d50729f7df9f' || 'dev' }}
         path: .providers/tenant
         persist-credentials: false
 

@@ -502,7 +502,8 @@ public class SessionSupervisorFacade {
               || session.getStatus() == Session.SessionStatus.INITIAL)
           && tenant.equals(java.util.Objects.requireNonNullElse(session.getTenantId(), 1L))
           && session.getAgencyId() != null
-          && agencyIds.contains(session.getAgencyId());
+          && agencyIds.contains(session.getAgencyId())
+          && !membersOnlyChatAccess.excludes(session, actor);
     };
   }
 

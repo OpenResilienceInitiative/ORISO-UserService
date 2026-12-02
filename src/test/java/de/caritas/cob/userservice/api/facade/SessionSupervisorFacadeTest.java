@@ -1377,6 +1377,7 @@ class SessionSupervisorFacadeTest {
         "agency",
         "tenant",
         "inactive",
+        "private",
         "permanent"
       })
   void staleReturnIsNeitherVisibleNorActionable(String change) {
@@ -1400,6 +1401,7 @@ class SessionSupervisorFacadeTest {
       case "role" -> supervisor.setSupervisor(false);
       case "agency" -> session.setAgencyId(8L);
       case "tenant" -> session.setTenantId(2L);
+      case "private" -> when(membersOnlyChatAccess.excludes(session, supervisor)).thenReturn(true);
       case "inactive" -> cover.setIsActive(false);
       case "permanent" -> cover.setTemporary(false);
     }
