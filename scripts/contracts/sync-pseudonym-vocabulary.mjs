@@ -21,19 +21,17 @@ const usernameSource = fs.readFileSync(path.join(root, usernamePath), 'utf8');
 const validation = fs.readFileSync(path.join(root, 'src/components/registration/registrationDataValidation.ts'), 'utf8');
 const max = Number(validation.match(/USERNAME_MAX_LENGTH\s*=\s*(\d+)/)?.[1]);
 if (!max) throw new Error('Frontend username length contract changed');
-// The generator imports its slug rule from askerName.ts; carry that rule (and its umlaut
-// table) over verbatim so the handles still come from the Frontend's own code.
+// ORISO-Frontend#2643 moved the slug helper into src/utils/askerName.ts, which also imports UI
+// code. Take only its self-contained slug block (umlaut map + slugifyNameFragment) and run it in
+// front of the username module, so the check still uses the Frontend's actual slugging.
 const askerNamePath = 'src/utils/askerName.ts';
-const askerName = fs.readFileSync(path.join(root, askerNamePath), 'utf8');
-const slugStart = askerName.indexOf('const UMLAUTS');
-const slugDefinition = askerName.indexOf('export const slugifyNameFragment');
-const slugEnd = askerName.indexOf(';\n', slugDefinition);
-if (slugStart < 0 || slugDefinition < slugStart || slugEnd < 0) {
-  throw new Error(`Frontend slug rule shape changed: ${askerNamePath}`);
-}
-const slugRule = askerName.slice(slugStart, slugEnd + 2);
-const usernameBody = usernameSource.includes('slugifyNameFragment') ? slugRule + usernameSource : usernameSource;
-const runnable = stripTypeScriptTypes(usernameBody.replace(/^import[^\n]*\n/gm, '')).replace(/export const /g, 'const ');
+const askerNameSource = fs.readFileSync(path.join(root, askerNamePath), 'utf8');
+const slugStart = askerNameSource.indexOf('const UMLAUTS');
+const slugExport = askerNameSource.indexOf('export const slugifyNameFragment');
+const slugEnd = askerNameSource.indexOf(';\n', slugExport);
+if (slugStart < 0 || slugExport < slugStart || slugEnd < 0) throw new Error('Frontend slug helper shape changed');
+const slugBlock = askerNameSource.slice(slugStart, slugEnd + 2);
+const runnable = stripTypeScriptTypes(slugBlock + usernameSource.replace(/^import[^\n]*\n/gm, '')).replace(/export const /g, 'const ');
 const convert = vm.runInNewContext(runnable + '\ntoRegistrationUsername;', {
   USERNAME_MAX_LENGTH: max,
   Math: Object.assign(Object.create(Math), {random: () => 0})
