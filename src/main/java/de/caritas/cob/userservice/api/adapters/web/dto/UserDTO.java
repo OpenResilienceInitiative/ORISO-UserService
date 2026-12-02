@@ -11,6 +11,7 @@ import static de.caritas.cob.userservice.api.helper.UserHelper.TERMS_ACCEPTED_RE
 import static de.caritas.cob.userservice.api.helper.UserHelper.VALID_POSTCODE_REGEX;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonInclude.Include;
@@ -31,6 +32,8 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.Collection;
+import java.util.List;
+import java.util.Map;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -57,8 +60,10 @@ public class UserDTO implements UserRegistrationDTO {
   @JsonProperty("username")
   private String username;
 
-  @NotBlank(message = "{user.custom.postcode.notNull}")
-  @NotNull(message = "{user.custom.postcode.notNull}")
+  /**
+   * Required unless the check-in of the registration journey keeps the postcode for neither the
+   * counsellor nor the statistics (ADR-040 decision 9), see RegistrationCheckIn.
+   */
   @Pattern(regexp = VALID_POSTCODE_REGEX, message = "{user.custom.postcode.invalid}")
   @ApiModelProperty(required = true, example = "\"79098\"", position = 1)
   @JsonProperty("postcode")
@@ -135,6 +140,7 @@ public class UserDTO implements UserRegistrationDTO {
 
   @ApiModelProperty(required = false, example = "\"MALE\"", position = 14)
   @JsonProperty("gender")
+  @JsonAlias("userGender")
   private String userGender;
 
   @ApiModelProperty(required = false, example = "\"[1,5]\"")
@@ -181,6 +187,34 @@ public class UserDTO implements UserRegistrationDTO {
   @Pattern(regexp = REGISTRATION_REF_REGEXP, message = "{user.registrationRef.invalid}")
   @JsonProperty("registrationRef")
   private String registrationRef;
+
+  /** The registration journey whose check-in the person ran (ADR-040). */
+  @ApiModelProperty(hidden = true)
+  @JsonProperty("processJourneyId")
+  private String processJourneyId;
+
+  /** The check-in answers per step: {@code {stepId: {questions: {questionId: answer}}}}. */
+  @ApiModelProperty(hidden = true)
+  @JsonProperty("processAnswers")
+  private Map<String, Object> processAnswers;
+
+  /** The age is in years, kept as the session's age and not as a consulting type's age code. */
+  @ApiModelProperty(hidden = true)
+  @JsonProperty("ageInYears")
+  private Boolean ageInYears;
+
+  /** How the person came: a link address or a preselected centre; none for the registration. */
+  @ApiModelProperty(hidden = true)
+  @JsonProperty("entry")
+  private RegistrationEntryDTO entry;
+
+  /**
+   * Every choice of the shown check-in steps, whatever its use, only for the centre check: never
+   * stored, logged or copied.
+   */
+  @ApiModelProperty(hidden = true)
+  @JsonProperty("matchAnswers")
+  private Map<String, List<String>> matchAnswers;
 
   public Integer getUserAge() {
     return StringUtils.isNumeric(age) ? Integer.valueOf(age) : null;
