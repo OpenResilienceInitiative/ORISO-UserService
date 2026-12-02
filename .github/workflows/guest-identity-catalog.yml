@@ -1,7 +1,8 @@
 name: Guest identity catalog
 
 # ORISO-UserService#1696 / ORISO-Frontend#2346: one naming scheme for every guest.
-# The Frontend dice engine (src/utils/anonName/data.ts + registrationUsername.ts) owns the
+# The Frontend dice engine (src/utils/anonName/data.ts + registrationUsername.ts, with the slug
+# helper in src/utils/askerName.ts) owns the
 # vocabulary. src/main/resources/identity/pseudonym-vocabulary.json and
 # src/test/resources/identity/frontend-generated-handles.json are generated from it; the server
 # accepts a guest's rolled User-ID only when it is in that set. This job fails when the copies no
@@ -44,7 +45,7 @@ jobs:
         ref: dev
         path: .frontend
         sparse-checkout: |
-          src/utils/anonName
+          src/utils
           src/components/registration
         persist-credentials: false
 
