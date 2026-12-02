@@ -76,8 +76,7 @@ public class ReminderDispatch {
                   if (channel == Channel.MAIL && preflight == null) return;
                   var claim =
                       tx.execute(status -> claim(id, appointment, now, tenant, channel, preflight));
-                  if (claim != null)
-                    tx.executeWithoutResult(status -> deliver(id, appointment, claim, tenant));
+                  if (claim != null) deliver(tx, id, appointment, claim, tenant);
                 });
           } catch (RuntimeException failure) {
             log.warn(
@@ -182,25 +181,44 @@ public class ReminderDispatch {
     return new Recipient(consultant, path, title);
   }
 
-  private void deliver(long id, UUID appointment, Claim claim, long tenant) {
+  private void deliver(
+      TransactionTemplate tx, long id, UUID appointment, Claim claim, long tenant) {
+    Runnable handoff;
+    try {
+      handoff = tx.execute(status -> prepareHandoff(id, claim, tenant));
+    } catch (RuntimeException failure) {
+      // No provider has been called. Only a known pre-handoff mail failure
+      // can safely release its claim. The inbox push already committed.
+      if (claim.address() != null)
+        tx.executeWithoutResult(
+            status -> {
+              var r = locked(id, appointment);
+              if (r != null && claim.start().equals(r.getMailStart())) r.setMailStart(null);
+            });
+      throw failure;
+    }
+    if (handoff != null && claim.start().isAfter(Instant.now())) handoff.run();
+  }
+
+  private Runnable prepareHandoff(long id, Claim claim, long tenant) {
     var r = db.find(PersonalReminder.class, id);
-    if (r == null) return;
+    if (r == null) return null;
     var start = claim.start();
     var a = r.getAppointment();
-    if (!PersonalReminders.active(a) || !start.equals(a.getStartTime())) return;
+    if (!PersonalReminders.active(a) || !start.equals(a.getStartTime())) return null;
     var recipient = recipient(r, tenant);
-    if (recipient == null) return;
+    if (recipient == null) return null;
     var s = a.getSession();
 
     boolean consultant = recipient.consultant();
     var path = recipient.path();
     var title = recipient.title();
     if (claim.address() != null) {
-      if (!r.isEmail() || !start.equals(r.getMailStart())) return;
+      if (!r.isEmail() || !start.equals(r.getMailStart())) return null;
       var fresh = mail.prepare(r, tenant, consultant, path, title);
       if (fresh != null && claim.address().equals(fresh.address()) && start.isAfter(Instant.now()))
-        fresh.handoff().run();
-      return;
+        return fresh.handoff();
+      return null;
     }
     if (r.isPush() && start.equals(r.getPushStart())) {
       var tokens = new HashSet<String>();
@@ -212,9 +230,11 @@ public class ReminderDispatch {
         tokens.add(s.getUser().getMobileToken());
         s.getUser().getUserMobileTokens().forEach(token -> tokens.add(token.getMobileAppToken()));
       }
-      tokens.stream()
-          .filter(token -> token != null && !token.isBlank())
-          .forEach(token -> firebase.pushAppointmentReminder(token, title));
+      return () ->
+          tokens.stream()
+              .filter(token -> token != null && !token.isBlank())
+              .forEach(token -> firebase.pushAppointmentReminder(token, title));
     }
+    return null;
   }
 }

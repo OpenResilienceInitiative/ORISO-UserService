@@ -589,7 +589,7 @@ class SessionAppointmentControllerIT {
 
   @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"enabled", "transient", "disabledBeforeHandoff"})
+      strings = {"enabled", "transient", "transientBeforeHandoff", "disabledBeforeHandoff"})
   void personalMailUsesTenantTransportWithTimeAndConversationLink(String policy) throws Exception {
     asker.setEmail("synthetic@example.test");
     asker.setNotificationsEnabled(true);
@@ -604,6 +604,12 @@ class SessionAppointmentControllerIT {
         context.thenReturn(
             new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
                 .MailContext(true, "OWN", null, true, true));
+    if ("transientBeforeHandoff".equals(policy))
+      sequence
+          .thenThrow(new IllegalStateException("unavailable before handoff"))
+          .thenReturn(
+              new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
+                  .MailContext(true, "OWN", null, true, true));
     boolean disabled = "disabledBeforeHandoff".equals(policy);
     if (disabled)
       sequence.thenReturn(
