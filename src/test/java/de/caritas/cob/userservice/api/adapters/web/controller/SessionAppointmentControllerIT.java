@@ -564,7 +564,19 @@ class SessionAppointmentControllerIT {
     org.mockito.Mockito.verify(firebase, org.mockito.Mockito.never())
         .pushAppointmentReminder(
             org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
-    dispatch.publish(moved.minusSeconds(899));
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    java.util.concurrent.Callable<Void> scan =
+        () -> {
+          barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+          dispatch.publish(moved.minusSeconds(899));
+          return null;
+        };
+    try (var workers = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      var first = workers.submit(scan);
+      var second = workers.submit(scan);
+      first.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      second.get(30, java.util.concurrent.TimeUnit.SECONDS);
+    }
     dispatch.publish(moved.minusSeconds(870));
     org.mockito.Mockito.verify(firebase)
         .pushAppointmentReminder(
