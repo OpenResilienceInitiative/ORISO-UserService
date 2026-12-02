@@ -769,6 +769,23 @@ public class EventNotificationService {
     return serializeParams(params);
   }
 
+  /**
+   * FE#2494 *4: a Teamberatung colleague asks to take the case over. Only the access type goes out,
+   * so the advice seeker's card can say "möchte Ihren Fall übernehmen"; the reason stays
+   * staff-only.
+   */
+  public String buildCaseHandoverTakeoverParams(
+      Session session, String requesterName, Long caseHandoverRequestId, String clientConsent) {
+    Map<String, Object> params = baseParams(session);
+    putIfPresent(params, "requesterName", requesterName);
+    if (caseHandoverRequestId != null) {
+      params.put("caseHandoverRequestId", caseHandoverRequestId);
+    }
+    putIfPresent(params, "clientConsent", clientConsent);
+    params.put("accessType", "TAKEOVER");
+    return serializeParams(params);
+  }
+
   /** Redacted recipient-offer metadata. Free-text reason and explanation stay out of events. */
   public String buildCaseHandoverOfferParams(
       Session session, String initiatorName, Long caseHandoverRequestId) {

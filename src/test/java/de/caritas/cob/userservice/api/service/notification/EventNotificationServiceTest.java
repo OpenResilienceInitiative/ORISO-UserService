@@ -252,6 +252,20 @@ class EventNotificationServiceTest {
   }
 
   @Test
+  void buildCaseHandoverTakeoverParams_saysTakeoverButNeverTheReason() throws Exception {
+    // FE#2494 *4: the advice seeker's card reads "möchte Ihren Fall übernehmen".
+    JsonNode parsed =
+        objectMapper.readTree(
+            eventNotificationService.buildCaseHandoverTakeoverParams(
+                sessionMock(), "Jacqueline B.", 91L, "OPT_IN"));
+    assertThat(parsed.get("accessType").asText()).isEqualTo("TAKEOVER");
+    assertThat(parsed.get("caseHandoverRequestId").asLong()).isEqualTo(91L);
+    assertThat(parsed.get("clientConsent").asText()).isEqualTo("OPT_IN");
+    assertThat(parsed.has("reasonCode")).isFalse();
+    assertThat(parsed.has("reasonLabel")).isFalse();
+  }
+
+  @Test
   void buildCaseHandoverParams_marksTheExistingConsentCardAsOptOutVariant() throws Exception {
     JsonNode parsed =
         objectMapper.readTree(
@@ -559,6 +573,11 @@ class EventNotificationServiceTest {
             "callRoomId",
             "isVideo",
             "forcedScopeKey",
+            // #1714 / FE#2494 *4: the team takeover consent card (CaseHandoverService). Ids,
+            // display names and the access type, never the reason.
+            "caseHandoverRequestId",
+            "requesterName",
+            "accessType",
             // #924: opaque Matrix event id, so a timeline card can correlate
             // with the exact message. An identifier, never content.
             "matrixEventId",
@@ -648,11 +667,19 @@ class EventNotificationServiceTest {
         emitted.stream()
             .anyMatch(saved -> saved.getParams() != null && saved.getParams().contains("linkId")),
         "the sweep never exercised the direct invitation renewal request producer");
+    List<String> emittedParams = new java.util.ArrayList<>();
     for (EventNotification saved : emitted) {
-      if (saved.getParams() == null) {
-        continue;
+      if (saved.getParams() != null) {
+        emittedParams.add(saved.getParams());
       }
-      JsonNode params = objectMapper.readTree(saved.getParams());
+    }
+    // FE#2494 *4: CaseHandoverService hands this builder's output to createEvent, so the sweep
+    // checks it directly.
+    emittedParams.add(
+        eventNotificationService.buildCaseHandoverTakeoverParams(
+            session, "Dr. Muster", 88L, "OPT_IN"));
+    for (String serialized : emittedParams) {
+      JsonNode params = objectMapper.readTree(serialized);
       params
           .fieldNames()
           .forEachRemaining(

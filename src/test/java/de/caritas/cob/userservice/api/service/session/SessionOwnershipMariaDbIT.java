@@ -947,7 +947,9 @@ class SessionOwnershipMariaDbIT {
             org.mockito.Mockito.mock(
                 de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class),
             org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup.class));
+                de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService.class));
     var factory = new org.springframework.aop.framework.ProxyFactory(service);
     factory.setProxyTargetClass(true);
     factory.addAdvice(
