@@ -58,11 +58,13 @@ class SessionAppointmentServiceDelegateCancelTest {
   @InjectMocks private SessionAppointmentService service;
 
   private SessionAppointment appointment;
+  private Consultant owner;
 
   @BeforeEach
   void setUp() {
-    var owner = new Consultant();
+    owner = new Consultant();
     owner.setId(MARGE);
+    owner.setAbsent(true);
     var session = new Session();
     session.setId(SESSION_ID);
     session.setAgencyId(AGENCY_ID);
@@ -100,6 +102,31 @@ class SessionAppointmentServiceDelegateCancelTest {
     assertThatThrownBy(() -> service.cancel(SESSION_ID, APPOINTMENT_ID))
         .isInstanceOf(NotFoundException.class);
     assertThat(appointment.getStatus()).isEqualTo(Status.SCHEDULED);
+  }
+
+  /**
+   * Until the product owner decides between this gate and an explicit opt-in, the rule only applies
+   * while the counsellor is absent: a colleague never cancels for a counsellor who is at work.
+   */
+  @Test
+  void cancel_ShouldStayHidden_WhileTheOwnerIsNotAbsent() {
+    owner.setAbsent(false);
+    lenient().when(delegation.mayManageAppointmentsOf(MARGE, AGENCY_ID, HERB)).thenReturn(true);
+
+    assertThatThrownBy(() -> service.cancel(SESSION_ID, APPOINTMENT_ID))
+        .isInstanceOf(NotFoundException.class);
+    assertThat(appointment.getStatus()).isEqualTo(Status.SCHEDULED);
+    verify(delegation, never()).mayManageAppointmentsOf(any(), any(), any());
+  }
+
+  @Test
+  void cancel_ShouldStayHidden_OutsideTheOwnersPlannedAbsence() {
+    owner.setAbsenceStart(java.time.LocalDate.now(Consultant.ABSENCE_ZONE).plusDays(3));
+    lenient().when(delegation.mayManageAppointmentsOf(MARGE, AGENCY_ID, HERB)).thenReturn(true);
+
+    assertThatThrownBy(() -> service.cancel(SESSION_ID, APPOINTMENT_ID))
+        .isInstanceOf(NotFoundException.class);
+    verify(delegation, never()).mayManageAppointmentsOf(any(), any(), any());
   }
 
   @Test

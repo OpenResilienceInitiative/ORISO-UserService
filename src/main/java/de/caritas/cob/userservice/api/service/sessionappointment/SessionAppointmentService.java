@@ -304,9 +304,9 @@ public class SessionAppointmentService {
   }
 
   /**
-   * ORISO-Frontend#2712 (ADR-023): cancelling also opens to a colleague the counsellor of the
-   * conversation lets manage her appointments in its agency. Only cancelling: she does not become a
-   * participant of the conversation for anything else.
+   * ORISO-Frontend#2712 (ADR-023): cancelling also opens to a colleague the absent counsellor of
+   * the conversation lets manage her appointments in its agency. Only cancelling: she does not
+   * become a participant of the conversation for anything else.
    */
   private Session sessionOfCanceller(Long sessionId) {
     return sessions
@@ -318,9 +318,15 @@ public class SessionAppointmentService {
         .orElseThrow(() -> new NotFoundException(NOT_FOUND));
   }
 
+  /**
+   * Only while the counsellor of the conversation is absent today (existing absence model,
+   * ORISO-Frontend#2303): a colleague never cancels for a counsellor who is at work. Interim rule
+   * until the product owner decides between this gate and an explicit opt-in.
+   */
   private boolean isAppointmentDelegate(Session session) {
     return caller.isConsultant()
         && session.getConsultant() != null
+        && session.getConsultant().isAbsent()
         && delegation.mayManageAppointmentsOf(
             session.getConsultant().getId(), session.getAgencyId(), caller.getUserId());
   }
