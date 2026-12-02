@@ -111,30 +111,13 @@ public class CalendarGroupService {
     var members = new ArrayList<Session>();
     var askers = new HashSet<String>();
     for (var session : sessions.findAllById(ids)) {
-      if (!eligible(g, session)) throw missing();
+      if (!CalendarRoomAccess.eligible(g, session)) throw missing();
       if (!askers.add(session.getUser().getUserId()))
         throw new BadRequestException("Choose distinct advice seekers.");
       members.add(session);
     }
     if (members.size() != ids.size() || members.size() < 2) throw missing();
     return members;
-  }
-
-  private static boolean eligible(CalendarGroupAppointment g, Session session) {
-    var asker = session.getUser();
-    var owner = session.getConsultant();
-    var previous = g.getSeats().get(session.getId());
-    return asker != null
-        && owner != null
-        && session.getDeleteDate() == null
-        && asker.getDeleteDate() == null
-        && owner.getDeleteDate() == null
-        && g.getTenantId().equals(session.getTenantId())
-        && g.getTenantId().equals(asker.getTenantId())
-        && g.getTenantId().equals(owner.getTenantId())
-        && session.getStatus() == Session.SessionStatus.IN_PROGRESS
-        && g.getOwnerId().equals(owner.getId())
-        && (previous == null || previous.getAskerId().equals(asker.getUserId()));
   }
 
   /** One person's closed or reassigned conversation never invalidates another person's seat. */
@@ -146,7 +129,7 @@ public class CalendarGroupService {
             .map(java.util.Map.Entry::getKey)
             .toList();
     for (var session : sessions.findAllById(ids)) {
-      if (eligible(g, session)) return session;
+      if (CalendarRoomAccess.eligible(g, session)) return session;
     }
     throw missing();
   }

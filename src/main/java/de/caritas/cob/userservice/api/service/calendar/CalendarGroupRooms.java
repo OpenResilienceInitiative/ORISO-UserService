@@ -21,10 +21,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -46,11 +44,11 @@ public class CalendarGroupRooms {
   private final de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService cleanup;
   private final Clock clock;
 
-  @Value("${calendar.groups.matrix-identity-tenants:}")
-  private Set<String> allowed;
+  private final CalendarRoomAccess access;
+  private final de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService membership;
 
   boolean enabled(Long tenant) {
-    return tenant != null && allowed.contains(tenant.toString()) && config.isEncryptionEnabled();
+    return access.enabled(tenant);
   }
 
   /** Called under the appointment lock. The technical owner alone holds invitation power. */
@@ -69,16 +67,9 @@ public class CalendarGroupRooms {
         matrix
             .getRoomMembers(room)
             .orElseThrow(() -> new ConflictException("Room membership unavailable."));
-    var permitted = new java.util.HashSet<String>();
-    permitted.add("@" + config.getAdminUsername() + ":" + config.getServerName());
-    permitted.add(session.getConsultant().getMatrixUserId());
-    for (var seat : users.findByChat(chat)) {
-      if (g.invitation(seat.getUser().getUserId())
-          .filter(s -> s.getAnswer() == CalendarGroupAppointment.Answer.CONFIRMED)
-          .isPresent()) permitted.add(seat.getUser().getMatrixUserId());
-    }
-    permitted.add(member);
-    if (!permitted.containsAll(joined)) throw new ConflictException("Unexpected room membership.");
+    var admitted = access.admitted(g, chat);
+    if (admitted.isEmpty()) throw new ConflictException("The room is no longer available.");
+    reconcileMembers(chat, admitted, member);
     if (!joined.contains(member)) {
       try {
         matrix.inviteUserToRoom(room, member, matrix.getAdminToken());
@@ -146,7 +137,7 @@ public class CalendarGroupRooms {
   public void closeExpired() {
     TenantContext.supplyAcrossTenants(
         () -> {
-          for (var id : groups.expired(clock.instant())) {
+          for (var id : groups.openRooms()) {
             try {
               new TransactionTemplate(transactions)
                   .executeWithoutResult(tx -> groups.lock(id).ifPresent(this::close));
@@ -158,9 +149,52 @@ public class CalendarGroupRooms {
         });
   }
 
+  /** Keep stale rows until both Matrix departures are confirmed, so failed cleanup retries. */
+  private void reconcileMembers(Chat chat, java.util.Map<String, String> admitted, String joining) {
+    var allowed = new java.util.HashSet<>(admitted.values());
+    allowed.add("@" + config.getAdminUsername() + ":" + config.getServerName());
+    if (joining != null) allowed.add(joining);
+    var room = chat.getMatrixRoomId();
+    var stale =
+        users.findByChat(chat).stream()
+            .filter(u -> !admitted.containsKey(u.getUser().getUserId()))
+            .toList();
+    var removed = new java.util.HashSet<>(matrix.getRoomMembers(room).orElseThrow());
+    stale.forEach(u -> removed.add(u.getUser().getMatrixUserId()));
+    removed.remove(null);
+    removed.removeAll(allowed);
+    for (var media : calls.findRunningMediaRoomIds(room)) {
+      if (matrix.isRoomConfirmedGone(media)) continue;
+      var uninvited = new java.util.HashSet<>(matrix.getRoomMembers(media).orElseThrow());
+      uninvited.addAll(removed);
+      uninvited.removeAll(allowed);
+      for (var id : uninvited) {
+        eviction.evictFromCallRoom(media, id);
+        revoke(media, id);
+      }
+    }
+    for (var id : removed) revoke(room, id);
+    users.deleteAll(stale);
+  }
+
+  private void revoke(String room, String id) {
+    if (!membership.removeMemberFromRoomAndConfirm(room, id))
+      throw new ConflictException("Room membership could not be reconciled.");
+  }
+
   private void close(CalendarGroupAppointment g) {
     var room = g.getMatrixRoomId();
     if (room == null) return;
+    if (clock.instant().isBefore(g.getEnd()) && enabled(g.getTenantId())) {
+      var current = chats.findById(g.getChatId());
+      if (current.isPresent()) {
+        var admitted = access.admitted(g, current.get());
+        if (!admitted.isEmpty()) {
+          reconcileMembers(current.get(), admitted, null);
+          return;
+        }
+      }
+    }
     for (var media : calls.findRunningMediaRoomIds(room)) {
       if (matrix.isRoomConfirmedGone(media)) continue;
       for (var member : matrix.getRoomMembers(media).orElseThrow())

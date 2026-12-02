@@ -17,3 +17,9 @@ UserService scheduler attempts room cleanup every 15 seconds and retries purges
 after failures. An outage can delay teardown. No service can recall messages
 already delivered to participating devices. Conversation notices are sent by
 the client to individual sessions, as for existing appointments.
+
+Closing or reassigning a case removes that person's access to subsequent
+room lookups and call admissions. Each sweep rechecks consented memberships
+and verifies departures in Matrix. Withdrawing tenant permission closes the
+room. Existing media eviction is best effort through the configured gateway.
+An SFU outage or an untracked media room can delay a running call's cutoff.

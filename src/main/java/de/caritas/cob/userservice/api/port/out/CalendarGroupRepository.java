@@ -38,7 +38,8 @@ public interface CalendarGroupRepository extends JpaRepository<CalendarGroupAppo
       "select s.id as id,u.userId as asker,u.username as username,u.avatarId as avatarId from Session s join s.user u where s.id in :ids and s.consultant.id=:owner and s.deleteDate is null and u.deleteDate is null")
   List<Label> labels(Set<Long> ids, String owner);
 
-  @Query(
-      "select g.id from CalendarGroupAppointment g where g.matrixRoomId is not null and g.end<=:now")
-  List<UUID> expired(Instant now);
+  Optional<CalendarGroupAppointment> findByChatId(Long chatId);
+
+  @Query("select g.id from CalendarGroupAppointment g where g.matrixRoomId is not null")
+  List<UUID> openRooms();
 }

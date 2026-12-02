@@ -83,6 +83,11 @@ class CalendarGroupAppointmentControllerIT {
 
   @Autowired private de.caritas.cob.userservice.api.port.out.CalendarGroupRepository groups;
   @Autowired private de.caritas.cob.userservice.api.port.out.SessionRepository sessions;
+  @Autowired private de.caritas.cob.userservice.api.port.out.UserChatRepository userChats;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.service.matrixrtc.MatrixRtcCallPolicyService policy;
+
   @Autowired private TenantFixtures fixtures;
   @Autowired private de.caritas.cob.userservice.api.port.out.UserRepository users;
 
@@ -250,15 +255,49 @@ class CalendarGroupAppointmentControllerIT {
       mockMvc.perform(join(route, true)).andExpect(status().isNotFound());
       mockMvc.perform(csrf(post(route + "/accept"))).andExpect(status().isOk());
       mockMvc.perform(join(route, true)).andExpect(status().isOk());
-      assertThat(chatService.getChatsForUserId(alice.getUserId())).hasSize(1);
-      assertThat(chatService.getChatsForUserId(bob.getUserId())).isEmpty();
-      assertThat(
-              chatService.getChatSessionsForConsultantByRoomIds(
-                  Set.of(created.getRoomId()), counsellor))
-          .hasSize(1);
-      assertThat(
-              chatService.getChatSessionsForConsultantByRoomIds(Set.of(created.getRoomId()), third))
-          .isEmpty();
+      Tenants.in(
+          TENANT,
+          () -> {
+            assertThat(chatService.getChatsForUserId(alice.getUserId())).hasSize(1);
+            assertThat(chatService.getChatsForUserId(bob.getUserId())).isEmpty();
+            assertThat(
+                    chatService.getChatSessionsForConsultantByRoomIds(
+                        Set.of(created.getRoomId()), counsellor))
+                .hasSize(1);
+            assertThat(
+                    chatService.getChatSessionsForConsultantByRoomIds(
+                        Set.of(created.getRoomId()), third))
+                .isEmpty();
+          });
+      var present = new java.util.concurrent.atomic.AtomicBoolean(true);
+      when(matrixSynapseService.getRoomMembers(created.getRoomId()))
+          .thenAnswer(
+              call ->
+                  java.util.Optional.of(
+                      present.get()
+                          ? List.of(alice.getMatrixUserId(), counsellor.getMatrixUserId())
+                          : List.of(counsellor.getMatrixUserId())));
+      when(matrixSynapseService.leaveRoom(created.getRoomId(), "synthetic"))
+          .thenAnswer(
+              call -> {
+                present.set(false);
+                return true;
+              });
+      var closed = Tenants.in(TENANT, () -> sessions.findById(a.getId()).orElseThrow());
+      closed.setStatus(de.caritas.cob.userservice.api.model.Session.SessionStatus.DONE);
+      Tenants.in(TENANT, () -> sessions.save(closed));
+      var access = policy.resolve(created.getRoomId(), alice.getMatrixUserId());
+      assertThat(access.audioAllowed()).isFalse();
+      assertThat(access.videoAllowed()).isFalse();
+      Tenants.in(
+          TENANT,
+          () -> {
+            assertThat(chatService.getChatsForUserId(alice.getUserId())).isEmpty();
+          });
+      calendarRooms.closeExpired();
+      assertThat(present.get()).isFalse();
+      assertThat(userChats.findByUser(alice)).isEmpty();
+      assertThat(groups.findById(id).orElseThrow().getChatId()).isNotNull();
       org.mockito.Mockito.verify(matrixSynapseService).createPrivateAppointmentRoom(any());
     } finally {
       row = groups.findById(id).orElseThrow();
