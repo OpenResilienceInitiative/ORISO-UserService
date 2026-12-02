@@ -195,6 +195,43 @@ class AgencyDepartmentMembershipBackfillTest {
     verify(teamSessionReadOnly).reenforceAfterCommitIfMarked(SESSION_ID);
   }
 
+  /**
+   * FE#2710 (Codex P2 on #1843): a joined colleague must not keep member level while the backfill
+   * sleeps on a rate limit for the next one. Each successful join is made read-only before the next
+   * counsellor is attempted.
+   */
+  @Test
+  @DisplayName("FE#2710: each late join is made read-only before the backfill waits for the next")
+  void backfill_reenforcesAfterEachJoinBeforeWaitingForTheNext() {
+    var direct = new Session();
+    direct.setId(SESSION_ID);
+    direct.setAgencyId(AGENCY_ID);
+    direct.setStatus(SessionStatus.IN_PROGRESS);
+    direct.setIsConsultantDirectlySet(true);
+    direct.setConsultant(consultant("owner"));
+    direct.setMatrixRoomId(ROOM_ID);
+    when(sessionRepository.findByIdForUpdate(SESSION_ID)).thenReturn(Optional.of(direct));
+    var first = consultant("first");
+    var second = consultant("second");
+    when(sessionRoomGateway.loginAsUser("@owner:example.org")).thenReturn("owner-token");
+    when(membership.tryJoinConsultantIntoRoom(first, ROOM_ID, "owner-token"))
+        .thenReturn(JoinAttempt.JOINED);
+    when(membership.tryJoinConsultantIntoRoom(second, ROOM_ID, "owner-token"))
+        .thenReturn(JoinAttempt.rateLimited(30_000L))
+        .thenReturn(JoinAttempt.JOINED);
+    when(pause.pause(anyLong())).thenReturn(true);
+
+    assertEquals(
+        2,
+        underTest.backfill(
+            AGENCY_ID, SESSION_ID, ROOM_ID, AGENCY_MATRIX_ID, List.of(first, second)));
+
+    var order = inOrder(teamSessionReadOnly, pause);
+    order.verify(teamSessionReadOnly).reenforceAfterCommitIfMarked(SESSION_ID);
+    order.verify(pause).pause(anyLong());
+    order.verify(teamSessionReadOnly).reenforceAfterCommitIfMarked(SESSION_ID);
+  }
+
   @Test
   void backfill_withoutAnyJoinLeavesPowerLevelsAlone() {
     var accepted = consultant("owner");

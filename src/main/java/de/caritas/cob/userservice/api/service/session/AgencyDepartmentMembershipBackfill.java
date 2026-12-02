@@ -151,7 +151,13 @@ public class AgencyDepartmentMembershipBackfill {
     for (String queued : consultants) {
       var outcome = joinWithRetry(queued, agencyId, sessionId, roomId, agencyMatrixUserId);
       switch (outcome) {
-        case JOINED -> joined++;
+        case JOINED -> {
+          joined++;
+          // FE#2710: in an owned direct room the read-only level was set before this counsellor
+          // joined. Lower them now, before the next counsellor's join may wait on a rate limit,
+          // instead of leaving them able to post until the list or the repair job is done.
+          readOnly.reenforceAfterCommitIfMarked(sessionId);
+        }
         case NOT_ENTITLED -> skipped++;
         case GAVE_UP -> givenUp.add(queued);
       }
@@ -162,12 +168,6 @@ public class AgencyDepartmentMembershipBackfill {
           skipped,
           agencyId,
           roomId);
-    }
-
-    if (joined > 0) {
-      // FE#2710: in an owned direct room the read-only level was set before these counsellors
-      // joined. Lower them now instead of leaving them able to post until the repair job comes by.
-      readOnly.reenforceAfterCommitIfMarked(sessionId);
     }
 
     if (givenUp.isEmpty()) {
