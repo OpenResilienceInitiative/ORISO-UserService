@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
+import de.caritas.cob.userservice.api.service.conversationfeature.ConversationFeature;
 import de.caritas.cob.userservice.api.supervision.SupervisionConsent;
 import de.caritas.cob.userservice.api.supervision.SupervisionNotes;
 import de.caritas.cob.userservice.api.supervision.SupervisionReason;
@@ -1366,6 +1367,46 @@ class SessionSupervisorFacadeTest {
   private static final String NEW_SUPERVISOR_ID = "sup-2";
   private static final String NEW_SUPERVISOR_MXID = "@sup2:oriso";
 
+  @Test
+  void onlyOriginalMayResolvePendingReturnAndLaterLeavesItOpen() {
+    var original = activeSupervisorRow(1L);
+    original.setIsActive(false);
+    var cover = activeSupervisorRow(2L);
+    cover.setSupervisorConsultant(newSupervisorInSameAgency());
+    cover.setReplacesSessionSupervisorId(1L);
+    cover.setTemporary(true);
+    when(sessionSupervisorRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(cover));
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(original));
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.answerReturn(SESSION_ID, 2L, addedBy, "keep_permanent"))
+        .isInstanceOf(NotFoundException.class);
+    assertThat(facade.answerReturn(SESSION_ID, 2L, supervisor, "later")).isEmpty();
+    assertThat(cover.isTemporary()).isTrue();
+    assertThat(facade.answerReturn(SESSION_ID, 2L, supervisor, "keep_permanent")).isEmpty();
+    assertThat(cover.isTemporary()).isFalse();
+    cover.setTemporary(true);
+    when(matrixSynapseService.removeUserFromRoom(any(), any(), any())).thenReturn(true);
+    when(matrixSynapseService.loginAsUserAccessToken(CONSULTANT_MXID)).thenReturn("owner-token");
+    var result = facade.answerReturn(SESSION_ID, 2L, supervisor, "take_back").orElseThrow();
+    verify(matrixSynapseService).setUserPowerLevel(CLIENT_ROOM, SUPERVISOR_MXID, 10, "owner-token");
+    assertThat(result.added().getSupervisorConsultant()).isSameAs(supervisor);
+    assertThat(result.added().isTemporary()).isFalse();
+    assertThat(cover.getIsActive()).isFalse();
+  }
+
+  @Test
+  void secondSupervisorRequiresApprovalBeforeOpeningRooms() throws Exception {
+    newSupervisorInSameAgency();
+    when(sessionSupervisorRepository.countBySessionIdAndIsActiveTrue(SESSION_ID)).thenReturn(1L);
+    org.mockito.Mockito.doThrow(new ForbiddenException("Disabled"))
+        .when(conversationFeatureGate)
+        .require(ConversationFeature.MULTIPLE_SUPERVISORS, session);
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.addSupervisor(SESSION_ID, NEW_SUPERVISOR_ID, addedBy, null, null))
+        .isInstanceOf(ForbiddenException.class);
+    verify(matrixSynapseService, never()).createRoom(any(), any(), any());
+  }
+
   private Consultant newSupervisorInSameAgency() {
     Consultant next = new Consultant();
     next.setId(NEW_SUPERVISOR_ID);
@@ -1392,7 +1433,8 @@ class SessionSupervisorFacadeTest {
 
     var result =
         facade.replaceSupervisor(
-            SESSION_ID, 1L, NEW_SUPERVISOR_ID, addedBy, "PEER_SUPPORT", "Elternzeit");
+            SESSION_ID, 1L, NEW_SUPERVISOR_ID, addedBy, "PEER_SUPPORT", "Elternzeit", true);
+    assertThat(result.added().isTemporary()).isTrue();
 
     // Same side room: the new supervisor continues the history, no second room.
     assertThat(result.added().getMatrixRoomId()).isEqualTo(SIDE_ROOM);

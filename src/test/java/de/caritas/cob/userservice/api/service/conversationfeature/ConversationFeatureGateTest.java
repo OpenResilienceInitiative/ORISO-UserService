@@ -154,6 +154,18 @@ class ConversationFeatureGateTest {
   }
 
   @Test
+  void multipleSupervisorsRequiresExplicitOptInAtBothLevels() {
+    var feature = ConversationFeature.MULTIPLE_SUPERVISORS;
+    assertRefused(feature, ConversationKind.ONE_ON_ONE);
+    traeger(settings -> settings.featureMultipleSupervisorsEnabled(true));
+    assertRefused(feature, ConversationKind.ONE_ON_ONE);
+    agency(settings -> settings.featureMultipleSupervisorsEnabled(true));
+    assertAllowed(feature, ConversationKind.ONE_ON_ONE);
+    traeger(settings -> settings.featureMultipleSupervisorsEnabled(false));
+    assertRefused(feature, ConversationKind.ONE_ON_ONE);
+  }
+
+  @Test
   void supervisionKnowsNoSwitchPerKindForGroups_OnlyTheMaster() {
     traeger(settings -> settings.featureSupervisionEnabled(true));
     assertAllowed(ConversationFeature.SUPERVISION, ConversationKind.GROUP);
