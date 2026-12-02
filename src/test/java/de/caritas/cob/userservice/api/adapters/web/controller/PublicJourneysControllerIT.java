@@ -35,7 +35,7 @@ class PublicJourneysControllerIT {
 
   @Test
   void anyoneReadsTheJourneyOfARegistrationTopic() throws Exception {
-    when(service.forRegistration(1, null))
+    when(service.forRegistration(1L, null))
         .thenReturn(Optional.of(new PublicJourney("j1", Map.of("id", "j1"), null)));
     mvc.perform(get(BASE + "/registration").param("topicId", "1"))
         .andExpect(status().isOk())
@@ -52,8 +52,17 @@ class PublicJourneysControllerIT {
   }
 
   @Test
+  void withoutATopicAnyoneReadsTheJourneyThatAsksForItLater() throws Exception {
+    when(service.forRegistration(null, null))
+        .thenReturn(Optional.of(new PublicJourney("j2", Map.of("id", "j2"), null)));
+    mvc.perform(get(BASE + "/registration"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.journeyId").value("j2"));
+  }
+
+  @Test
   void anUnknownCentreIsNotFound() throws Exception {
-    when(service.forRegistration(1, 9L)).thenThrow(new NoSuchElementException("no agency"));
+    when(service.forRegistration(1L, 9L)).thenThrow(new NoSuchElementException("no agency"));
     mvc.perform(get(BASE + "/registration").param("topicId", "1").param("agencyId", "9"))
         .andExpect(status().isNotFound());
   }

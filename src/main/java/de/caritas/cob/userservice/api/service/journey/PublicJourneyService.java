@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -51,12 +52,20 @@ public class PublicJourneyService {
   public record PublicJourney(
       String journeyId, Map<String, Object> journey, Map<String, Object> link) {}
 
-  /** The journey whose registration runs for this topic, as the given centre's Träger sees it. */
-  public Optional<PublicJourney> forRegistration(long topicId, Long agencyId) {
+  /**
+   * The journey whose registration runs for this topic, as the given centre's Träger sees it.
+   * Without a topic: the registration journey that asks the topic later, if there is one.
+   */
+  public Optional<PublicJourney> forRegistration(Long topicId, Long agencyId) {
     var owners = owners(agencyId);
     return platformJourneys().stream()
         .filter(entry -> REGISTRATION_TYPE.equals(entry.row().getConversationType()))
-        .filter(entry -> JourneyView.registersTopic(entry.body(), topicId))
+        .filter(
+            entry ->
+                topicId == null
+                    ? JourneyRules.asksTopicLater(entry.body())
+                        && !JourneyRules.registrationTopics(entry.body()).isEmpty()
+                    : JourneyView.registersTopic(entry.body(), topicId))
         .findFirst()
         .map(entry -> view(entry, owners, null));
   }
@@ -141,9 +150,16 @@ public class PublicJourneyService {
   /** The link as the person needs it: where it leads; not the editors' name for it. */
   private static Map<String, Object> publicLink(Map<String, Object> link) {
     var topics = link.get("topicIds") instanceof List<?> ids ? ids : List.of();
-    return link.get("agencyName") instanceof String agency
-        ? Map.of("slug", link.get("slug"), "topicIds", topics, "agencyName", agency)
-        : Map.of("slug", link.get("slug"), "topicIds", topics);
+    var view = new LinkedHashMap<String, Object>();
+    view.put("slug", link.get("slug"));
+    view.put("topicIds", topics);
+    if (link.get("agencyName") instanceof String agency) {
+      view.put("agencyName", agency);
+    }
+    if (link.get("agencyId") instanceof Number agencyId) {
+      view.put("agencyId", agencyId.longValue());
+    }
+    return view;
   }
 
   private record Owners(Long tenantId, Long agencyId) {}

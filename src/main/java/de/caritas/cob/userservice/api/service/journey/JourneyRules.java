@@ -12,8 +12,9 @@ import java.util.regex.Pattern;
 
 /**
  * The rules a stored journey must keep, the same ones the Admin applies before it saves (ADR-036
- * decisions 36–39). The server does not trust the Admin: a journey or layer that breaks a rule is
- * refused with {@link IllegalArgumentException}, which the controller answers with 400.
+ * decisions 36 to 39, amended by ADR-040). The server does not trust the Admin: a journey or layer
+ * that breaks a rule is refused with {@link IllegalArgumentException}, which the controller answers
+ * with 400.
  *
  * <p>Journeys are handled as the JSON the Admin edits ({@code Map<String, Object>}); only the
  * fields the rules need are read, everything else is stored as it came.
@@ -38,6 +39,8 @@ public final class JourneyRules {
   private static final Pattern SLUG = Pattern.compile("[a-z0-9]+(-[a-z0-9]+)*");
   private static final int MAX_SLUG = 64;
 
+  private static final Set<String> FREE_TEXT = Set.of("text", "textarea");
+
   private JourneyRules() {}
 
   /** Checks a whole platform journey whose id is {@code journeyId}. */
@@ -56,10 +59,9 @@ public final class JourneyRules {
         require(steps.isEmpty(), "this conversation type has no check-in");
       }
       checkSteps(phase, steps, stepIds);
-      if (phase.equals("departure")) {
-        checkCheckInOrder(steps);
-      }
     }
+    StepConditions.check(journey);
+    checkUses(steps(phases.get("departure"), "departure"));
     var routes = asMap(journey.get("routes"), "routes");
     var registration = list(routes.get("registration"), "routes.registration");
     require(
@@ -79,7 +81,106 @@ public final class JourneyRules {
       var slug = link.get("slug");
       require(slug == null || slug instanceof String s && isSlug(s), "link slug invalid");
       require(link.get("name") == null || link.get("name") instanceof String, "link name invalid");
+      require(
+          link.get("agencyId") == null
+              || (link.get("agencyId") instanceof Integer || link.get("agencyId") instanceof Long)
+                  && ((Number) link.get("agencyId")).longValue() > 0,
+          "link centre invalid");
     }
+    if ("AGENCY_COUNSELLING".equals(type)) {
+      checkCentreBeforeConsent(
+          steps(phases.get("departure"), "departure"),
+          registration,
+          list(routes.get("links"), "routes.links"));
+    }
+  }
+
+  /**
+   * Topic and centre are known before the consent (ADR-014 decision 5, ADR-040 decision 14): a
+   * check-in that anyone can reach without a preselected centre chooses one before the consent.
+   */
+  private static void checkCentreBeforeConsent(
+      List<Object> steps, List<Object> registration, List<Object> links) {
+    if (steps.isEmpty()) {
+      return;
+    }
+    var everyEntryFixesCentre =
+        registration.isEmpty()
+            && links.stream()
+                .allMatch(link -> link instanceof Map<?, ?> map && map.get("agencyId") != null);
+    if (everyEntryFixesCentre) {
+      return;
+    }
+    var agency = indexOfCore(steps, "agency");
+    var consent = indexOfCore(steps, "consent");
+    require(
+        agency >= 0 && (consent < 0 || agency < consent),
+        "the check-in must choose the Beratungsstelle before the consent");
+  }
+
+  /** A free text answer is never kept for the statistics (ADR-040 decision 7). */
+  private static void checkUses(List<Object> departure) {
+    for (var entry : departure) {
+      var step = (Map<?, ?>) entry;
+      checkUseShape(step);
+      if (step.get("questions") instanceof List<?> questions) {
+        for (var question : questions) {
+          if (question instanceof Map<?, ?> map) {
+            checkUseShape(map);
+            require(
+                !(map.get("type") instanceof String type
+                    && FREE_TEXT.contains(type)
+                    && AnswerUse.of(map).statistics()),
+                "a free text answer cannot be used for the statistics");
+          }
+        }
+      }
+    }
+  }
+
+  private static void checkUseShape(Map<?, ?> holder) {
+    var use = holder.get("use");
+    require(
+        use == null
+            || use instanceof Map<?, ?> map
+                && map.values().stream().allMatch(Boolean.class::isInstance),
+        "answer use invalid");
+  }
+
+  /**
+   * Changing what an answer is used for changes the question's meaning (ADR-036 decision 38): the
+   * question keeps its id only with a higher version, so stored answers keep the use they had.
+   */
+  public static void checkUseChanges(Map<String, Object> journey, Map<String, Object> stored) {
+    var before = questionsById(stored);
+    questionsById(journey)
+        .forEach(
+            (id, question) -> {
+              var old = before.get(id);
+              if (old != null && !AnswerUse.of(old).equals(AnswerUse.of(question))) {
+                require(
+                    versionOf(question) > versionOf(old),
+                    "changing what an answer is used for raises the question version");
+              }
+            });
+  }
+
+  private static Map<String, Map<?, ?>> questionsById(Map<String, Object> journey) {
+    var questions = new LinkedHashMap<String, Map<?, ?>>();
+    for (var step : StepConditions.departure(journey)) {
+      if (step.get("questions") instanceof List<?> list) {
+        for (var question : list) {
+          if (question instanceof Map<?, ?> map && map.get("id") != null) {
+            questions.put(step.get("id") + "/" + map.get("id"), map);
+          }
+        }
+      }
+    }
+    return questions;
+  }
+
+  private static long versionOf(Map<?, ?> question) {
+    return question.get("version") instanceof Number number ? number.longValue() : 1;
   }
 
   /** Checks the layer of a Träger or Beratungsstelle: only on-board and arrival steps. */
@@ -148,6 +249,23 @@ public final class JourneyRules {
       }
     }
     return slugs;
+  }
+
+  /**
+   * Whether the check-in asks something before the topic (ADR-040 decision 1). Such a journey
+   * cannot be picked by the topic, so it has to be the only one the registration runs. Steps
+   * skipped because a link preselects them do not count.
+   */
+  public static boolean asksTopicLater(Map<String, Object> journey) {
+    for (var step : StepConditions.departure(journey)) {
+      if ("topic".equals(step.get("core"))) {
+        return false;
+      }
+      if (!Boolean.TRUE.equals(step.get("preselected"))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** The topics whose registration runs this journey. */
@@ -226,17 +344,10 @@ public final class JourneyRules {
       require(
           !(phase.equals("departure") && kind.equals("message")),
           "a chat message cannot be part of the check-in");
+      if (!phase.equals("departure")) {
+        StepConditions.requireNoCondition(phase, step);
+      }
     }
-  }
-
-  /** The topic first, and the postcode before the Beratungsstelle it finds (decision 36). */
-  private static void checkCheckInOrder(List<Object> steps) {
-    var topic = indexOfCore(steps, "topic");
-    var postcode = indexOfCore(steps, "postcode");
-    var agency = indexOfCore(steps, "agency");
-    require(topic <= 0, "choosing the topic must come first");
-    require(
-        postcode < 0 || agency < 0 || postcode < agency, "the postcode comes before the centre");
   }
 
   private static int indexOfCore(List<Object> steps, String core) {
