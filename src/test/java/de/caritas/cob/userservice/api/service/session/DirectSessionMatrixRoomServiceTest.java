@@ -73,6 +73,8 @@ class DirectSessionMatrixRoomServiceTest {
     session.setId(1L);
     session.setAgencyId(AGENCY_ID);
     session.setUser(user);
+    // FE#2710: a new direct case is marked read-only for colleagues before its room is provisioned.
+    session.setTeamReadOnlySince(java.time.LocalDateTime.of(2026, 12, 2, 9, 0));
 
     when(sessionRoomGateway.createRoomAsUser(any(), any(), eq(CONSULTANT_MXID)))
         .thenReturn(ROOM_ID);
@@ -459,6 +461,21 @@ class DirectSessionMatrixRoomServiceTest {
     assertThat(session.getMatrixRoomId()).isEqualTo(ROOM_ID);
     verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
     verify(sessionRoomGateway).joinRoom(ROOM_ID, "user-tok");
+  }
+
+  /**
+   * A direct session created before FE#2710 carries no read-only marker. Re-provisioning its room
+   * must not bring in colleagues who could then write, since nothing would make them readers.
+   */
+  @Test
+  void anUnmarkedDirectSessionGetsNoDepartment() throws Exception {
+    session.setTeamReadOnlySince(null);
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(agencySilentMembershipService, never())
+        .joinAgencyConsultantsWithoutWaiting(any(), any(), any(), any(), any());
+    verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
   }
 
   @Test

@@ -195,7 +195,9 @@ public class DirectSessionMatrixRoomService {
    */
   private DepartmentFanOut joinDepartment(
       Session session, String roomId, Consultant owner, String ownerToken) {
-    if (session.getAgencyId() == null) {
+    // Only a case that is read-only for colleagues gets them as silent members. A direct session
+    // created before FE#2710 that is only now given its room stays a 1:1 room, as it was.
+    if (session.getAgencyId() == null || session.getTeamReadOnlySince() == null) {
       return DepartmentFanOut.NONE;
     }
     try {
