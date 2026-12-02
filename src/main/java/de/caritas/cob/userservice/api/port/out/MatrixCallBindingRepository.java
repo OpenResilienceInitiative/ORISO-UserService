@@ -17,6 +17,11 @@ public interface MatrixCallBindingRepository
   java.util.List<String> findRunningMediaRoomIds(
       @org.springframework.data.repository.query.Param("room") String sourceRoomId);
 
+  /** A rollback or a delayed SFU eviction can outlive the call's ended marker. */
+  @org.springframework.data.jpa.repository.Query(
+      "select distinct b.mediaRoomId from MatrixCallBinding b where b.sourceRoomId=:room and b.mediaRoomId is not null")
+  java.util.List<String> findCalendarMediaRooms(String room);
+
   /** A call ran or runs in this conversation room (#1487 knock scope). */
   boolean existsBySourceRoomId(String sourceRoomId);
 

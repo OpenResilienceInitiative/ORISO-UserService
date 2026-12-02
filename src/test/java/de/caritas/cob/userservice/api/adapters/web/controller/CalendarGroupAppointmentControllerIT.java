@@ -99,6 +99,8 @@ class CalendarGroupAppointmentControllerIT {
   @Autowired private CalendarColleagueAppointmentRepository meetings;
   @Autowired private CalendarAutoAcceptRepository autoAccept;
 
+  @MockitoBean de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository calls;
+  @MockitoBean de.caritas.cob.userservice.api.service.matrixrtc.CallParticipantEviction eviction;
   @MockitoBean TenantService tenantService;
   @MockitoBean TenantResolverService tenantResolverService;
   @MockitoBean AgencyService agencyService;
@@ -294,6 +296,12 @@ class CalendarGroupAppointmentControllerIT {
           () -> {
             assertThat(chatService.getChatsForUserId(alice.getUserId())).isEmpty();
           });
+      when(calls.findCalendarMediaRooms(created.getRoomId()))
+          .thenReturn(List.of("!media:synthetic.oriso.test"));
+      when(eviction.confirmEviction(any(), any())).thenReturn(false, true);
+      calendarRooms.closeExpired();
+      assertThat(present.get()).isFalse();
+      assertThat(userChats.findByUser(alice)).hasSize(1);
       calendarRooms.closeExpired();
       assertThat(present.get()).isFalse();
       assertThat(userChats.findByUser(alice)).isEmpty();

@@ -21,5 +21,10 @@ the client to individual sessions, as for existing appointments.
 Closing or reassigning a case removes that person's access to subsequent
 room lookups and call admissions. Each sweep rechecks consented memberships
 and verifies departures in Matrix. Withdrawing tenant permission closes the
-room. Existing media eviction is best effort through the configured gateway.
-An SFU outage or an untracked media room can delay a running call's cutoff.
+room. Membership and appointment rows remain until the gateway confirms
+eviction from all tracked media rooms, including ended calls. A failed
+eviction is retried even if the Matrix departure already succeeded.
+
+Keep digital appointments disabled until the gateway is configured and
+tested against a real call. An SFU outage, missing room binding, or changed
+account identity can delay a running call's cutoff.

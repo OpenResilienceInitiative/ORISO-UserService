@@ -163,17 +163,19 @@ public class CalendarGroupRooms {
     stale.forEach(u -> removed.add(u.getUser().getMatrixUserId()));
     removed.remove(null);
     removed.removeAll(allowed);
-    for (var media : calls.findRunningMediaRoomIds(room)) {
-      if (matrix.isRoomConfirmedGone(media)) continue;
-      var uninvited = new java.util.HashSet<>(matrix.getRoomMembers(media).orElseThrow());
-      uninvited.addAll(removed);
+    boolean confirmed = true;
+    for (var media : calls.findCalendarMediaRooms(room)) {
+      boolean gone = matrix.isRoomConfirmedGone(media);
+      var uninvited = new java.util.HashSet<>(removed);
+      if (!gone) uninvited.addAll(matrix.getRoomMembers(media).orElseThrow());
       uninvited.removeAll(allowed);
       for (var id : uninvited) {
-        eviction.evictFromCallRoom(media, id);
-        revoke(media, id);
+        confirmed &= eviction.confirmEviction(media, id);
+        if (!gone) revoke(media, id);
       }
     }
     for (var id : removed) revoke(room, id);
+    if (!confirmed) throw new ConflictException("Media eviction still pending.");
     users.deleteAll(stale);
   }
 
@@ -195,13 +197,24 @@ public class CalendarGroupRooms {
         }
       }
     }
-    for (var media : calls.findRunningMediaRoomIds(room)) {
-      if (matrix.isRoomConfirmedGone(media)) continue;
-      for (var member : matrix.getRoomMembers(media).orElseThrow())
-        eviction.evictFromCallRoom(media, member);
-      if (!matrix.purgeRoom(media)) throw new IllegalStateException();
+    var targets = new java.util.HashSet<String>();
+    chats
+        .findById(g.getChatId())
+        .ifPresent(
+            chat -> {
+              targets.add(chat.getChatOwner().getMatrixUserId());
+              users.findByChat(chat).forEach(u -> targets.add(u.getUser().getMatrixUserId()));
+            });
+    targets.remove(null);
+    boolean confirmed = true;
+    for (var media : calls.findCalendarMediaRooms(room)) {
+      boolean gone = matrix.isRoomConfirmedGone(media);
+      var members = new java.util.HashSet<>(targets);
+      if (!gone) members.addAll(matrix.getRoomMembers(media).orElseThrow());
+      for (var member : members) confirmed &= eviction.confirmEviction(media, member);
+      if (!gone && !matrix.purgeRoom(media)) throw new IllegalStateException();
     }
-    if (!matrix.purgeRoom(room)) throw new IllegalStateException();
+    if (!matrix.purgeRoom(room) || !confirmed) throw new IllegalStateException();
     chats
         .findById(g.getChatId())
         .ifPresent(
