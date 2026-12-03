@@ -33,7 +33,9 @@ class AgencyEnquiryRevocationSchedulerTest {
   @Test
   void tickOnlySubmitsAndTheWorkerOwnsTheTechnicalTenantLease() {
     var submitted = new ArrayList<Runnable>();
-    var scheduler = new AgencyEnquiryRevocationScheduler(revocations, claims, submitted::add);
+    var scheduler =
+        new AgencyEnquiryRevocationScheduler(
+            revocations, claims, submitted::add, null, Runnable::run);
     var lease =
         new ClaimLease("agency-enquiry-access-revocation", LocalDateTime.now().plusMinutes(2));
     when(claims.tryClaimLease(lease.taskName(), Duration.ofMinutes(2)))
@@ -67,6 +69,13 @@ class AgencyEnquiryRevocationSchedulerTest {
         .withBean(AgencyEnquiryRevocations.class, () -> revocations)
         .withBean(ScheduledTaskClaimService.class, () -> claims)
         .withBean(
+            AgencyDepartmentMembershipBackfill.class,
+            () -> org.mockito.Mockito.mock(AgencyDepartmentMembershipBackfill.class))
+        .withBean(
+            AgencyMembershipBackfillExecutorConfig.EXECUTOR_BEAN,
+            Executor.class,
+            () -> Runnable::run)
+        .withBean(
             AgencyMembershipBackfillExecutorConfig.REVOCATION_EXECUTOR_BEAN,
             Executor.class,
             () -> Runnable::run)
@@ -75,7 +84,9 @@ class AgencyEnquiryRevocationSchedulerTest {
 
   @Test
   void workerReleasesItsLeaseWhenTheRetryBatchThrows() {
-    var scheduler = new AgencyEnquiryRevocationScheduler(revocations, claims, Runnable::run);
+    var scheduler =
+        new AgencyEnquiryRevocationScheduler(
+            revocations, claims, Runnable::run, null, Runnable::run);
     var lease =
         new ClaimLease("agency-enquiry-access-revocation", LocalDateTime.now().plusMinutes(2));
     var failure = new IllegalStateException("Retry storage is temporarily unavailable");
@@ -95,7 +106,9 @@ class AgencyEnquiryRevocationSchedulerTest {
             claims,
             ignored -> {
               throw new RejectedExecutionException();
-            });
+            },
+            null,
+            Runnable::run);
 
     scheduler.retryPending();
 

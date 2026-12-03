@@ -564,7 +564,8 @@ class AgencyEnquiryAcceptanceDepartureIT {
     when(clock.instant()).thenReturn(SAME_INSTANT.plusSeconds(300));
 
     var scheduler =
-        new AgencyEnquiryRevocationScheduler(revocations, scheduledClaims, Runnable::run);
+        new AgencyEnquiryRevocationScheduler(
+            revocations, scheduledClaims, Runnable::run, null, Runnable::run);
     long unrelatedTenant = TENANT_ID + 1;
     TenantContext.runIn(
         unrelatedTenant,
@@ -597,7 +598,8 @@ class AgencyEnquiryAcceptanceDepartureIT {
     readCommitted().executeWithoutResult(status -> stageDeparture());
     when(clock.instant()).thenReturn(SAME_INSTANT.plusSeconds(300));
 
-    new AgencyEnquiryRevocationScheduler(revocations, scheduledClaims, Runnable::run)
+    new AgencyEnquiryRevocationScheduler(
+            revocations, scheduledClaims, Runnable::run, null, Runnable::run)
         .retryPending();
 
     assertAssignedRoom(owner, oldRoom);

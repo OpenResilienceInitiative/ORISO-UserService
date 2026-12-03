@@ -376,7 +376,7 @@ class DirectSessionMatrixRoomServiceTest {
         .joinAgencyConsultantsWithoutWaiting(
             eq(AGENCY_ID), eq(ROOM_ID), eq("con-tok"), any(), eq(java.util.Set.of("con-1")));
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
-    verify(departmentMembershipBackfill, never()).schedule(any(), any(), any(), any(), any());
+    verify(departmentMembershipBackfill, never()).enqueue(any(), any(), any());
   }
 
   @Test
@@ -395,7 +395,7 @@ class DirectSessionMatrixRoomServiceTest {
     order.verify(rateLimitPause).pause(3_000L);
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
     verify(departmentMembershipBackfill)
-        .schedule(AGENCY_ID, 1L, ROOM_ID, CONSULTANT_MXID, java.util.List.of(deferred));
+        .enqueue(session, CONSULTANT_MXID, java.util.List.of("con-2"));
   }
 
   /**

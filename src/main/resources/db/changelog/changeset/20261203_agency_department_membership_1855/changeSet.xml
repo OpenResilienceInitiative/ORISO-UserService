@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <changeSet id="20261203-agency-department-membership-1855" author="oriso">
+    <createTable tableName="agency_department_membership_task">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="session_id" type="BIGINT"><constraints nullable="false"/></column>
+      <column name="agency_id" type="BIGINT"><constraints nullable="false"/></column>
+      <column name="tenant_id" type="BIGINT"/>
+      <column name="room_id" type="VARCHAR(255)"><constraints nullable="false"/></column>
+      <column name="consultant_id" type="VARCHAR(36)"><constraints nullable="false"/></column>
+      <column name="inviter_id" type="VARCHAR(255)"><constraints nullable="false"/></column>
+      <column name="attempts" type="INT"><constraints nullable="false"/></column>
+      <column name="retry_at" type="DATETIME(6)"><constraints nullable="false"/></column>
+    </createTable>
+    <addUniqueConstraint tableName="agency_department_membership_task"
+      columnNames="session_id,room_id,consultant_id" constraintName="uk_department_join_session_room_consultant"/>
+    <addForeignKeyConstraint baseTableName="agency_department_membership_task" baseColumnNames="session_id"
+      referencedTableName="session" referencedColumnNames="id" constraintName="fk_department_join_session" onDelete="CASCADE"/>
+    <createIndex tableName="agency_department_membership_task" indexName="idx_department_join_due">
+      <column name="retry_at"/>
+      <column name="id"/>
+    </createIndex>
+    <rollback><dropTable tableName="agency_department_membership_task"/></rollback>
+  </changeSet>
+</databaseChangeLog>

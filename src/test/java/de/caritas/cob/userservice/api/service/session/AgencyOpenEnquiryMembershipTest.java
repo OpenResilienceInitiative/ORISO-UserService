@@ -110,7 +110,7 @@ class AgencyOpenEnquiryMembershipTest {
         .thenReturn(true);
     org.mockito.Mockito.when(sessions.findByIdForUpdate(1L))
         .thenReturn(java.util.Optional.of(room));
-    var joined = new AgencySilentMembershipService.JoinAttempt(true, 0);
+    var joined = AgencySilentMembershipService.JoinAttempt.JOINED;
     org.mockito.Mockito.when(
             matrix.tryJoinConsultantIntoRoom(colleague, room.getMatrixRoomId(), "inviter-token"))
         .thenReturn(joined);

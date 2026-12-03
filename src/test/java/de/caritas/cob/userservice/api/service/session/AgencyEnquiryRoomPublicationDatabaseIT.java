@@ -2,10 +2,19 @@ package de.caritas.cob.userservice.api.service.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.neovisionaries.i18n.LanguageCode;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteRateLimitedException;
+import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
+import de.caritas.cob.userservice.api.helper.UserHelper;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.AgencyEnquiryRevocationTask;
 import de.caritas.cob.userservice.api.model.AgencyEnquiryRoomAttempt.InitialContact;
 import de.caritas.cob.userservice.api.model.AgencyEnquiryRoomAttempt.RequesterJoinPlan;
@@ -15,6 +24,7 @@ import de.caritas.cob.userservice.api.model.ConsultantAgencyStatus;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.AgencyDepartmentMembershipTaskRepository;
 import de.caritas.cob.userservice.api.port.out.AgencyEnquiryRevocationTaskRepository;
 import de.caritas.cob.userservice.api.port.out.AgencyEnquiryRoomAttemptRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
@@ -23,25 +33,34 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyMatrixCredentialClient;
+import de.caritas.cob.userservice.api.service.agency.dto.AgencyMatrixCredentialsDTO;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService.InitialRoomContact;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
+import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimWriter;
 import jakarta.persistence.EntityManagerFactory;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -64,7 +83,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Import({
   AgencyEnquiryRoomPublication.class,
   AgencyEnquiryRevocations.class,
-  AgencyEnquiryRoomAttempts.class
+  AgencyEnquiryRoomAttempts.class,
+  AgencyDepartmentMembershipBackfill.class,
+  AgencyPreAssignmentRoomService.class,
+  AgencyOpenEnquiryMembership.class,
+  AgencySilentMembershipService.class,
+  ScheduledTaskClaimService.class,
+  ScheduledTaskClaimWriter.class
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class AgencyEnquiryRoomPublicationDatabaseIT {
@@ -75,6 +100,11 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
   private static final String MEMBER_ID = "@member:example.invalid";
 
   @Autowired private AgencyEnquiryRoomPublication publication;
+  @Autowired private AgencyPreAssignmentRoomService registrationRoom;
+  @Autowired private AgencyOpenEnquiryMembership openMembership;
+  @Autowired private AgencyDepartmentMembershipBackfill membershipWorker;
+  @Autowired private AgencyDepartmentMembershipTaskRepository membershipTasks;
+  @Autowired private ScheduledTaskClaimService claims;
   @Autowired private AgencyEnquiryRevocations revocations;
   @Autowired private AgencyEnquiryRevocationTaskRepository tasks;
   @Autowired private AgencyEnquiryRoomAttempts roomAttempts;
@@ -94,6 +124,11 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
   @MockitoBean private SessionOwnershipService ownership;
   @MockitoBean private AgencyMatrixCredentialClient agencyCredentials;
   @MockitoBean private SessionRoomGateway matrix;
+  @MockitoBean private TeamSessionReadOnlyService readOnly;
+  @MockitoBean private UserHelper userHelper;
+  @MockitoBean private UsernameTranscoder usernameTranscoder;
+  @MockitoBean private ConsultantDisplayNameResolver displayNames;
+  @MockitoBean private MatrixRateLimitPause pause;
 
   private Session enquiry;
   private String consultantId;
@@ -176,6 +211,9 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
     try {
       attempts.deleteAllById(attemptIds);
       if (enquiry != null) {
+        membershipTasks.findAll().stream()
+            .filter(task -> enquiry.getId().equals(task.getSessionId()))
+            .forEach(membershipTasks::delete);
         tasks.findAll().stream()
             .filter(task -> enquiry.getId().equals(task.getSessionId()))
             .forEach(tasks::delete);
@@ -238,6 +276,166 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
     assertThat(attempts.findById(matchingAttempt)).isEmpty();
     assertThat(attempts.findById(differentAttempt).orElseThrow().isRequesterInvitationStarted())
         .isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 30})
+  void allTwelveCounsellorsAreJoinedBeforeTheRequesterCanSeeTheRoom(int priorIssuerInvites)
+      throws Exception {
+    var roster = new HashSet<String>();
+    roster.add(MEMBER_ID);
+    new TransactionTemplate(transactionManager)
+        .executeWithoutResult(
+            status -> {
+              for (int i = 1; i < 12; i++) {
+                var id = UUID.randomUUID().toString();
+                extraConsultantIds.add(id);
+                var matrixId = "@counsellor-" + i + ":example.invalid";
+                roster.add(matrixId);
+                registerAssignment(registerConsultant(id, matrixId), null);
+              }
+            });
+    var seeker = enquiry.getUser();
+    var agency = new AgencyMatrixCredentialsDTO();
+    agency.setMatrixUserId("@agency:example.invalid");
+    when(agencyCredentials.fetchMatrixCredentials(AGENCY_ID)).thenReturn(Optional.of(agency));
+    when(matrix.loginAsUser(any())).thenAnswer(call -> call.getArgument(0));
+    when(matrix.createRoom(any(), any(), eq(agency.getMatrixUserId()))).thenReturn(ROOM);
+
+    // Helm dev sets the per-room and per-issuer burst to 40 with one token per second.
+    // In the busy case, thirty earlier invites across other rooms have used issuer capacity.
+    var issuerAllowance = new AtomicInteger(40 - priorIssuerInvites);
+    when(pause.pause(1_000L))
+        .thenAnswer(
+            call -> {
+              issuerAllowance.incrementAndGet();
+              return true;
+            });
+    var invited = new HashSet<String>();
+    var joined = new HashSet<String>();
+    doAnswer(
+            call -> {
+              acceptInvite(invited, call.getArgument(1), issuerAllowance.get());
+              return null;
+            })
+        .when(matrix)
+        .inviteUserOnce(eq(ROOM), any(), eq(agency.getMatrixUserId()));
+    when(matrix.joinRoomOnce(eq(ROOM), any()))
+        .thenAnswer(
+            call -> {
+              String member = call.getArgument(1);
+              return invited.contains(member) && joined.add(member);
+            });
+    doAnswer(
+            call -> {
+              assertThat(joined).containsExactlyInAnyOrderElementsOf(roster);
+              // The production requester invite retries its own 429.
+              acceptInvite(
+                  invited, seeker.getMatrixUserId(), Math.min(40, issuerAllowance.get() + 1));
+              return null;
+            })
+        .when(matrix)
+        .inviteUser(ROOM, seeker.getMatrixUserId(), agency.getMatrixUserId());
+    when(matrix.joinRoomOnce(ROOM, seeker.getMatrixUserId()))
+        .thenAnswer(call -> invited.contains(seeker.getMatrixUserId()));
+
+    registrationRoom.ensureHoldingRoom(enquiry, seeker);
+
+    assertThat(enquiry.getMatrixRoomId()).isEqualTo(ROOM);
+    assertThat(joined).hasSize(12);
+    if (priorIssuerInvites > 0) {
+      verify(pause, times(2)).pause(1_000L);
+    }
+    assertThat(membershipTasks.findAll()).isEmpty();
+  }
+
+  @Test
+  void aReplacementWorkerResumesThePersistedJoinAfterTheServerDelay() throws Exception {
+    var requester = enquiry.getUser();
+    var secondConsultantId = UUID.randomUUID().toString();
+    var departedId = UUID.randomUUID().toString();
+    var secondMatrixId = "@second:example.invalid";
+    var departedMatrixId = "@departed:example.invalid";
+    var tx = new TransactionTemplate(transactionManager);
+    tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    tx.executeWithoutResult(
+        status -> {
+          extraConsultantIds.add(secondConsultantId);
+          registerAssignment(registerConsultant(secondConsultantId, secondMatrixId), null);
+          extraConsultantIds.add(departedId);
+          registerAssignment(registerConsultant(departedId, departedMatrixId), null);
+        });
+    var plan =
+        new RequesterJoinPlan(
+            requester.getUserId(),
+            requester.getMatrixUserId(),
+            "@agency:example.invalid",
+            false,
+            List.of(),
+            List.of(consultantId, secondConsultantId, departedId));
+    var attemptId = recordInvitationAttempt(ROOM);
+    var claim = roomAttempts.recordConfirmedInvitation(attemptId, plan);
+    tx.executeWithoutResult(
+        status -> {
+          assertThat(publication.publishPrepared(enquiry, claim, List.of())).contains(ROOM);
+          status.setRollbackOnly();
+        });
+    assertThat(attempts.findById(attemptId)).isPresent();
+    assertThat(sessions.findById(enquiry.getId()).orElseThrow().getMatrixRoomId()).isNull();
+    assertThat(membershipTasks.findAll()).isEmpty();
+
+    assertThat(publication.publishPrepared(enquiry, claim, List.of())).contains(ROOM);
+    assertThat(attempts.findById(attemptId)).isEmpty();
+
+    var joined = new HashSet<String>();
+    var invited = new HashSet<String>();
+    when(matrix.loginAsUser(any())).thenAnswer(call -> call.getArgument(0));
+    var burst = new AtomicInteger(0);
+    doAnswer(
+            call -> {
+              assertThat(TenantContext.getCurrentTenant()).isEqualTo(TENANT_ID);
+              acceptInvite(invited, call.getArgument(1), burst.get());
+              return null;
+            })
+        .when(matrix)
+        .inviteUserOnce(eq(ROOM), any(), eq(plan.agencyMatrixUserId()));
+    when(matrix.joinRoomOnce(eq(ROOM), any()))
+        .thenAnswer(
+            call -> {
+              String member = call.getArgument(1);
+              return invited.contains(member) && joined.add(member);
+            });
+
+    TenantContext.runIn(TenantContext.TECHNICAL_TENANT_ID, membershipWorker::retryDue);
+    assertThat(joined).isEmpty();
+    verify(matrix, times(1)).inviteUserOnce(eq(ROOM), any(), eq(plan.agencyMatrixUserId()));
+    tx.executeWithoutResult(
+        status -> {
+          var relation = assignments.findByConsultantId(departedId).getFirst();
+          relation.setDeleteDate(LocalDateTime.now(clock));
+        });
+
+    var replacement =
+        new AgencyDepartmentMembershipBackfill(
+            openMembership, matrix, readOnly, membershipTasks, claims, clock);
+    burst.set(40);
+    when(clock.instant()).thenReturn(Instant.parse("2026-11-19T12:00:00.999Z"));
+    TenantContext.runIn(TenantContext.TECHNICAL_TENANT_ID, replacement::retryDue);
+    assertThat(joined).isEmpty();
+    verify(matrix, times(1)).inviteUserOnce(eq(ROOM), any(), eq(plan.agencyMatrixUserId()));
+
+    when(clock.instant()).thenReturn(Instant.parse("2026-11-19T12:00:01Z"));
+    TenantContext.runIn(TenantContext.TECHNICAL_TENANT_ID, replacement::retryDue);
+    assertThat(joined).containsExactlyInAnyOrder(MEMBER_ID, secondMatrixId);
+    assertThat(membershipTasks.findAll()).isEmpty();
+  }
+
+  private static void acceptInvite(Set<String> invited, String member, int burst)
+      throws MatrixInviteRateLimitedException {
+    if (invited.size() >= burst) {
+      throw new MatrixInviteRateLimitedException("invite burst exhausted", 1_000L);
+    }
+    invited.add(member);
   }
 
   @Test

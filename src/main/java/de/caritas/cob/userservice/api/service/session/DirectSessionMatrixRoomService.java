@@ -165,12 +165,10 @@ public class DirectSessionMatrixRoomService {
       }
 
       if (!departmentFanOut.deferred().isEmpty()) {
-        departmentMembershipBackfill.schedule(
-            session.getAgencyId(),
-            session.getId(),
-            roomId,
+        departmentMembershipBackfill.enqueue(
+            session,
             consultant.getMatrixUserId(),
-            departmentFanOut.deferred());
+            departmentFanOut.deferred().stream().map(Consultant::getId).toList());
       }
 
       log.info(
