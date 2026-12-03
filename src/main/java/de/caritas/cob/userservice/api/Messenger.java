@@ -247,8 +247,8 @@ public class Messenger implements Messaging {
    * goodbye, which is why {@code anonymousChatSessionCleanup} has no unload hook. So the queue asks
    * the opposite question: who is still here? The waiting room polls the enquiry details every 4s,
    * and that poll lands here; anything that stops polling for {@code
-   * live.chat.queue.activePeriodMinutes} drops out of the consultant's list, and joins at the end
-   * of the line when it comes back.
+   * live.chat.queue.activePeriodMinutes} drops out of the consultant's list, is not revived, and
+   * its guest is deleted by {@code ExpiredLiveChatQueueCleanup}.
    *
    * <p>Only ever touches an unassigned NEW session, so it cannot disturb a chat a consultant has
    * already taken. Callers must have established that the caller owns the session.
@@ -259,18 +259,20 @@ public class Messenger implements Messaging {
       return false;
     }
     var now = nowInUtc();
-    // Back after their place ran out: the warning said the place would go, so it has; they join at
-    // the end instead of jumping ahead of everyone who kept waiting (Staging demo, Dec 2026).
-    boolean requeued =
-        sessionRepository.requeueExpiredLiveChatEnquiry(
-                sessionId,
-                SessionStatus.NEW,
-                now,
-                now.minusMinutes(liveChatQueueActivePeriodMinutes))
+    var holdCutoff = now.minusMinutes(liveChatQueueActivePeriodMinutes);
+    // Inactive longer than the hold window: the place ran out, as the warning said. The guest is
+    // sent back to the start and their access deleted; the entry is not revived (Staging demo,
+    // Dec 2026).
+    boolean placeRanOut =
+        sessionRepository.countExpiredLiveChatQueueEntry(sessionId, SessionStatus.NEW, holdCutoff)
             > 0;
     sessionRepository.touchLiveChatQueueHeartbeat(
-        sessionId, SessionStatus.NEW, now, now.minusSeconds(liveChatQueueHeartbeatThrottleSeconds));
-    return requeued;
+        sessionId,
+        SessionStatus.NEW,
+        now,
+        now.minusSeconds(liveChatQueueHeartbeatThrottleSeconds),
+        holdCutoff);
+    return placeRanOut;
   }
 
   @Override

@@ -139,10 +139,7 @@ public class ConversationController implements ConversationsApi {
     entry ever gets. The client cannot say goodbye reliably (a pagehide hook would also fire on
     every reload and destroy a waiting enquiry), so presence is proven by asking, not by leaving:
     this poll keeps the entry in the queue, and silence takes it out. #1404 */
-    if (messenger.touchLiveChatQueueHeartbeat(sessionId)) {
-      // Put back at the end of the line: count from the new place in this very answer.
-      sessionMap = messenger.findSession(sessionId).orElse(sessionMap);
-    }
+    boolean placeRanOut = messenger.touchLiveChatQueueHeartbeat(sessionId);
 
     var consultingTypeId = mapper.consultingTypeIdOf(sessionMap);
     var mainTopicId = mapper.mainTopicIdOf(sessionMap);
@@ -156,6 +153,10 @@ public class ConversationController implements ConversationsApi {
             sessionId);
     var anonymousEnquiry =
         mapper.anonymousEnquiryOf(sessionMap, numAvailableConsultants, peopleAhead);
+    // Inactive too long: the waiting page sends the guest back to the start (Staging Dec 2026).
+    if (placeRanOut) {
+      anonymousEnquiry.setQueueExpired(true);
+    }
 
     return ResponseEntity.ok(anonymousEnquiry);
   }

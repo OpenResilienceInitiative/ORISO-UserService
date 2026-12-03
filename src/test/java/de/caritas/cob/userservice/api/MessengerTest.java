@@ -181,28 +181,30 @@ class MessengerTest {
     messenger.touchLiveChatQueueHeartbeat(1L);
 
     var holdCutoff = ArgumentCaptor.forClass(LocalDateTime.class);
-    var requeuedAt = ArgumentCaptor.forClass(LocalDateTime.class);
+    var expiredCutoff = ArgumentCaptor.forClass(LocalDateTime.class);
     verify(sessionRepository)
-        .requeueExpiredLiveChatEnquiry(
+        .countExpiredLiveChatQueueEntry(
             org.mockito.ArgumentMatchers.eq(1L),
             org.mockito.ArgumentMatchers.eq(Session.SessionStatus.NEW),
-            requeuedAt.capture(),
-            holdCutoff.capture());
+            expiredCutoff.capture());
     verify(sessionRepository)
         .touchLiveChatQueueHeartbeat(
             org.mockito.ArgumentMatchers.eq(1L),
-                org.mockito.ArgumentMatchers.eq(Session.SessionStatus.NEW),
-            now.capture(), cutoff.capture());
+            org.mockito.ArgumentMatchers.eq(Session.SessionStatus.NEW),
+            now.capture(),
+            cutoff.capture(),
+            holdCutoff.capture());
     assertThat(now.getValue()).isCloseTo(nowInUtc(), within(1, ChronoUnit.SECONDS));
     assertThat(cutoff.getValue()).isEqualTo(now.getValue().minusSeconds(45));
-    assertThat(requeuedAt.getValue()).isEqualTo(now.getValue());
+    // An entry whose place ran out is not revived.
     assertThat(holdCutoff.getValue()).isEqualTo(now.getValue().minusMinutes(5));
+    assertThat(expiredCutoff.getValue()).isEqualTo(holdCutoff.getValue());
     org.mockito.Mockito.verifyNoMoreInteractions(sessionRepository);
   }
 
   @Test
-  void touchLiveChatQueueHeartbeat_Should_SayWhenTheGuestWasPutBackInLine() {
-    when(sessionRepository.requeueExpiredLiveChatEnquiry(any(), any(), any(), any())).thenReturn(1);
+  void touchLiveChatQueueHeartbeat_Should_SayWhenThePlaceRanOut() {
+    when(sessionRepository.countExpiredLiveChatQueueEntry(any(), any(), any())).thenReturn(1L);
 
     assertThat(messenger.touchLiveChatQueueHeartbeat(1L)).isTrue();
   }

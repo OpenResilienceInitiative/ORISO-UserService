@@ -1,8 +1,11 @@
 package de.caritas.cob.userservice.api.workflow.delete.service;
 
+import de.caritas.cob.userservice.api.model.Session.RegistrationType;
+import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import java.time.LocalDateTime;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +53,35 @@ public class AnonymousUserDeletionUnit {
         .filter(User::isTemporaryAccount)
         .map(this::performDeletion)
         .orElseGet(java.util.Collections::emptyList);
+  }
+
+  /**
+   * Deletes a live-chat guest who was inactive in the queue longer than the hold window (Staging
+   * demo, Dec 2026), read under the row lock: a guest accepted, back, or holding any other
+   * conversation in the meantime is left alone.
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public List<DeletionWorkflowError> deleteExpiredQueueGuest(
+      String userId, LocalDateTime holdCutoff) {
+    return userRepository
+        .findByUserIdForUpdate(userId)
+        .filter(user -> onlyExpiredQueueEntries(user, holdCutoff))
+        .map(this::performDeletion)
+        .orElseGet(java.util.Collections::emptyList);
+  }
+
+  private static boolean onlyExpiredQueueEntries(User user, LocalDateTime holdCutoff) {
+    var sessions = user.getSessions();
+    return sessions != null
+        && !sessions.isEmpty()
+        && sessions.stream()
+            .allMatch(
+                session ->
+                    session.getStatus() == SessionStatus.NEW
+                        && session.getRegistrationType() == RegistrationType.ANONYMOUS
+                        && session.getConsultant() == null
+                        && session.getUpdateDate() != null
+                        && session.getUpdateDate().isBefore(holdCutoff));
   }
 
   private List<DeletionWorkflowError> performDeletion(User user) {

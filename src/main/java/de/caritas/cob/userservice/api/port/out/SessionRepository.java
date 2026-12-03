@@ -114,25 +114,39 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("sessionId") Long sessionId, @Param("alwaysAsk") boolean alwaysAsk);
 
   /**
-   * Put a waiting enquiry whose place ran out back at the end of the line: its guest was silent
-   * longer than the hold window and has just come back (Staging demo, Dec 2026).
+   * Is this a waiting enquiry whose guest was silent longer than the hold window? Such a guest is
+   * sent back to the start and their access deleted (Staging demo, Dec 2026).
    *
-   * @return one if the enquiry was put back in line, otherwise zero
+   * @return one if so, otherwise zero
    */
-  @Transactional
-  @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query(
       """
-      UPDATE Session session SET session.createDate = :now, session.updateDate = :now
+      SELECT COUNT(session) FROM Session session
       WHERE session.id = :sessionId
         AND session.status = :waitingStatus
         AND session.consultant IS NULL
         AND session.updateDate < :holdCutoff
       """)
-  int requeueExpiredLiveChatEnquiry(
+  long countExpiredLiveChatQueueEntry(
       @Param("sessionId") Long sessionId,
       @Param("waitingStatus") SessionStatus waitingStatus,
-      @Param("now") LocalDateTime now,
+      @Param("holdCutoff") LocalDateTime holdCutoff);
+
+  /**
+   * The guests whose waiting enquiry was silent longer than the hold window: their access is
+   * deleted at once (Staging demo, Dec 2026). Read again under the row lock before deleting.
+   */
+  @Query(
+      """
+      SELECT DISTINCT session.user.userId FROM Session session
+      WHERE session.status = :waitingStatus
+        AND session.registrationType = :registrationType
+        AND session.consultant IS NULL
+        AND session.updateDate < :holdCutoff
+      """)
+  List<String> findUserIdsOfExpiredLiveChatQueueEntries(
+      @Param("waitingStatus") SessionStatus waitingStatus,
+      @Param("registrationType") RegistrationType registrationType,
       @Param("holdCutoff") LocalDateTime holdCutoff);
 
   /**
@@ -141,7 +155,10 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    * <p>The database checks eligibility and writes under the same row lock used by assignment.
    * Updating only updateDate prevents a stale heartbeat from overwriting a consultant or status.
    *
-   * @return one if refreshed, otherwise zero (missing, assigned, no longer waiting, or throttled)
+   * <p>An entry silent longer than the hold window is not revived: its place ran out.
+   *
+   * @return one if refreshed, otherwise zero (missing, assigned, no longer waiting, throttled, or
+   *     expired)
    */
   @Transactional
   @Modifying(flushAutomatically = true, clearAutomatically = true)
@@ -152,12 +169,14 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
         AND session.status = :waitingStatus
         AND session.consultant IS NULL
         AND (session.updateDate IS NULL OR session.updateDate < :cutoff)
+        AND (session.updateDate IS NULL OR session.updateDate >= :holdCutoff)
       """)
   int touchLiveChatQueueHeartbeat(
       @Param("sessionId") Long sessionId,
       @Param("waitingStatus") SessionStatus waitingStatus,
       @Param("now") LocalDateTime now,
-      @Param("cutoff") LocalDateTime cutoff);
+      @Param("cutoff") LocalDateTime cutoff,
+      @Param("holdCutoff") LocalDateTime holdCutoff);
 
   /**
    * Find a {@link Session} by a consultant id and a session status.

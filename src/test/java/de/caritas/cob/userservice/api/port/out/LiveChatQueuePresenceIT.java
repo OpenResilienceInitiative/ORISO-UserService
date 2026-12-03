@@ -121,33 +121,41 @@ class LiveChatQueuePresenceIT {
   }
 
   @Test
-  void aGuestBackAfterTheirPlaceRanOut_joinsAtTheEnd() {
+  void aGuestBackAfterTheirPlaceRanOut_isToldSo_andNotTakenBackIn() {
     long topic = 16003L;
-    var expired =
-        save(
-            topic,
-            s -> {
-              s.setCreateDate(moment.minusSeconds(10));
-              s.setUpdateDate(nowInUtc().minusMinutes(holdMinutes + 5));
-            });
-    var later = save(topic, s -> s.setCreateDate(moment));
+    var lastSeen = nowInUtc().minusMinutes(holdMinutes + 5).truncatedTo(ChronoUnit.SECONDS);
+    var expired = save(topic, s -> s.setUpdateDate(lastSeen));
 
-    var requeued = messenger.touchLiveChatQueueHeartbeat(expired.getId());
+    var placeRanOut = messenger.touchLiveChatQueueHeartbeat(expired.getId());
 
-    assertThat(requeued, is(true));
-    // Their place is gone, as the warning told them: back in line, behind everyone waiting.
-    assertThat(queue(topic), is(List.of(later.getId(), expired.getId())));
-    messenger.requireFirstLiveChatEnquiry(sessionRepository.findById(later.getId()).orElseThrow());
+    // Too long inactive: the guest is sent back to the start, and their access is deleted.
+    assertThat(placeRanOut, is(true));
+    assertThat(
+        sessionRepository.findById(expired.getId()).orElseThrow().getUpdateDate(), is(lastSeen));
+    assertThat(queue(topic), is(List.of()));
   }
 
   @Test
-  void aGuestBackWithinTheirTime_isNotRequeued() {
+  void aGuestBackWithinTheirTime_keepsTheirPlace() {
     long topic = 16004L;
     var asleep = save(topic, s -> s.setUpdateDate(nowInUtc().minusMinutes(holdMinutes - 1)));
 
     assertThat(messenger.touchLiveChatQueueHeartbeat(asleep.getId()), is(false));
-    assertThat(
-        sessionRepository.findById(asleep.getId()).orElseThrow().getCreateDate(), is(moment));
+    assertThat(queue(topic), is(List.of(asleep.getId())));
+  }
+
+  @Test
+  void expiredGuests_areTheOnesTheCleanUpDeletes() {
+    long topic = 16006L;
+    var expired = save(topic, s -> s.setUpdateDate(nowInUtc().minusMinutes(holdMinutes + 1)));
+    save(topic, s -> s.setUpdateDate(nowInUtc().minusMinutes(holdMinutes - 1)));
+
+    var candidates =
+        sessionRepository.findUserIdsOfExpiredLiveChatQueueEntries(
+            NEW, ANONYMOUS, nowInUtc().minusMinutes(holdMinutes));
+
+    assertThat(candidates.contains(expired.getUser().getUserId()), is(true));
+    assertThat(candidates.stream().filter(expired.getUser().getUserId()::equals).count(), is(1L));
   }
 
   @Test

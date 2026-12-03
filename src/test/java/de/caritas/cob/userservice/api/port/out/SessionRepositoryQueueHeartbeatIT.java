@@ -188,7 +188,8 @@ class SessionRepositoryQueueHeartbeatIT {
           () -> {
             ready.countDown();
             await(start);
-            return sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, now.minusSeconds(30));
+            return sessions.touchLiveChatQueueHeartbeat(
+                sessionId, NEW, now, now.minusSeconds(30), now.minusMinutes(15));
           };
       var first = workers.submit(poll);
       var second = workers.submit(poll);
@@ -207,7 +208,9 @@ class SessionRepositoryQueueHeartbeatIT {
   void heartbeatRefreshesAnEntryWithoutAPreviousTimestamp() {
     changeSession(session -> session.setUpdateDate(null));
     var now = nowInUtc().withNano(0);
-    assertThat(sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, now.minusSeconds(30)))
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(
+                sessionId, NEW, now, now.minusSeconds(30), now.minusMinutes(15)))
         .isEqualTo(1);
     assertThat(sessions.findById(sessionId).orElseThrow().getUpdateDate()).isEqualTo(now);
   }
@@ -217,7 +220,9 @@ class SessionRepositoryQueueHeartbeatIT {
     var now = nowInUtc().withNano(0);
     var cutoff = now.minusSeconds(30);
     changeSession(session -> session.setUpdateDate(cutoff));
-    assertThat(sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, cutoff)).isZero();
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, cutoff, now.minusMinutes(15)))
+        .isZero();
     assertThat(sessions.findById(sessionId).orElseThrow().getUpdateDate()).isEqualTo(cutoff);
   }
 
@@ -242,7 +247,9 @@ class SessionRepositoryQueueHeartbeatIT {
   void heartbeatIgnoresAMissingSession() {
     sessions.deleteById(sessionId);
     var now = nowInUtc();
-    assertThat(sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, now.minusSeconds(30)))
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(
+                sessionId, NEW, now, now.minusSeconds(30), now.minusMinutes(15)))
         .isZero();
     sessionId = null;
   }
@@ -250,7 +257,9 @@ class SessionRepositoryQueueHeartbeatIT {
   private void assertHeartbeatLeavesTimestampUnchanged() {
     var before = sessions.findById(sessionId).orElseThrow().getUpdateDate();
     var now = nowInUtc();
-    assertThat(sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, now.minusSeconds(30)))
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(
+                sessionId, NEW, now, now.minusSeconds(30), now.minusMinutes(15)))
         .isZero();
     assertThat(sessions.findById(sessionId).orElseThrow().getUpdateDate()).isEqualTo(before);
   }

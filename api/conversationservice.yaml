@@ -342,6 +342,13 @@ components:
             - IN_PROGRESS
             - DONE
             - IN_ARCHIVE
+        queueExpired:
+          type: boolean
+          description: >-
+            True when the guest was inactive in the live-chat queue longer than the hold window
+            (live.chat.queue.activePeriodMinutes): the place ran out, the access is deleted, and
+            the waiting page sends the guest back to the start. Additive - older clients can
+            ignore it.
 
   securitySchemes:
     Bearer:

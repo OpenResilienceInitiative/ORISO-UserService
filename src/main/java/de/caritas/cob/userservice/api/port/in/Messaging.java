@@ -34,7 +34,7 @@ public interface Messaging {
   void requireFirstLiveChatEnquiry(Session session);
 
   /**
-   * @return true when the guest's place had run out and the enquiry was put back at the end
+   * @return true when the guest was inactive longer than the hold window: the place ran out
    */
   boolean touchLiveChatQueueHeartbeat(Long sessionId);
 }
