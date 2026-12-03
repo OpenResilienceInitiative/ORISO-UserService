@@ -241,7 +241,9 @@ public class SessionSupervisorController {
     return ResponseEntity.ok(mapToDTO(replacement.added()));
   }
 
-  public record ReturnAnswer(String decision) {}
+  public record ReturnAnswer(
+      @NotNull @jakarta.validation.constraints.Pattern(regexp = "take_back|later|keep_permanent")
+          String decision) {}
 
   @GetMapping("/supervision/returns")
   public ResponseEntity<java.util.List<SessionSupervisorFacade.PendingReturn>> pendingReturns() {
@@ -254,7 +256,7 @@ public class SessionSupervisorController {
   public ResponseEntity<Void> answerReturn(
       @PathVariable("sessionId") Long sessionId,
       @PathVariable("supervisorId") Long supervisorId,
-      @RequestBody ReturnAnswer answer) {
+      @Valid @RequestBody ReturnAnswer answer) {
     var actor = userAccountService.retrieveValidatedConsultant();
     if (actor == null) return ResponseEntity.status(403).build();
     sessionSupervisorFacade

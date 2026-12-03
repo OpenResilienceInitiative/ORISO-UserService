@@ -40,8 +40,12 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Facade for managing session supervisors. Handles adding/removing supervisors and Matrix room
@@ -54,6 +58,7 @@ public class SessionSupervisorFacade {
 
   private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
   private final @NonNull SessionRepository sessionRepository;
+  private final @NonNull PlatformTransactionManager transactions;
   private final @NonNull ConsultantRepository consultantRepository;
   private final @NonNull ConsultantAgencyRepository consultantAgencyRepository;
   private final @NonNull MatrixSynapseService matrixSynapseService;
@@ -528,6 +533,7 @@ public class SessionSupervisorFacade {
                 row ->
                     sessionId.equals(row.getSession().getId())
                         && Boolean.FALSE.equals(row.getIsActive())
+                        && !row.isTemporary()
                         && actor.getId().equals(row.getSupervisorConsultant().getId()))
             .orElseThrow(() -> new NotFoundException("No pending return"));
     if (!returnEligibility(actor).test(cover)) {
@@ -577,6 +583,9 @@ public class SessionSupervisorFacade {
     if (!Boolean.TRUE.equals(old.getIsActive())) {
       throw new BadRequestException("Supervisor is already removed");
     }
+    if (temporary && old.isTemporary()) {
+      throw new BadRequestException("Resolve the pending return before another temporary swap");
+    }
     if (old.getSupervisorConsultant() != null
         && newSupervisorConsultantId != null
         && newSupervisorConsultantId.equals(old.getSupervisorConsultant().getId())) {
@@ -595,8 +604,11 @@ public class SessionSupervisorFacade {
     // On return the actor was removed from both rooms and cannot invite herself.
     // Use the assigned counsellor for room operations while recording the actual decision-maker.
     Consultant operator = authorizedReturn ? session.getConsultant() : actor;
-    if (operator == null)
-      throw new BadRequestException("No assigned counsellor to restore room access");
+    if (!ConsultantChatIdentityService.hasChatIdentity(operator)
+        || operator.getDeleteDate() != null) {
+      throw new BadRequestException(
+          "An assigned counsellor with a chat identity is required to restore room access");
+    }
     SessionSupervisor added = provisionAndSave(plan, actor, operator, sideRoomId, old.getId());
     added.setTemporary(temporary);
 
@@ -903,54 +915,57 @@ public class SessionSupervisorFacade {
    * @param sessionId the just-accepted session
    * @param acceptingConsultant the counsellor who accepted it (carries the standing assignment)
    */
-  /**
-   * Runs {@link #attachStandingSupervisorIfAssigned} inside a transaction of its own. For
-   * after-commit callers only.
-   *
-   * <p>During an {@code afterCommit} callback the just-committed transaction's resources are still
-   * bound to the thread. A repository write issued from there joins that transaction, which can no
-   * longer commit, so the {@code SessionSupervisor} row is silently lost — after {@code
-   * addSupervisor} has already provisioned Matrix access. {@code addSupervisor}'s own {@code
-   * &#64;Transactional} cannot save us either, because {@link #attachStandingSupervisorIfAssigned}
-   * self-invokes it and so never passes through the proxy.
-   *
-   * <p>REQUIRES_NEW on this externally proxied entry point gives the write a live transaction. The
-   * facade still swallows supervision failures, so this never undoes the caller's handover.
-   */
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void attachStandingSupervisorInNewTransaction(
-      Long sessionId, Consultant acceptingConsultant) {
-    attachStandingSupervisorIfAssigned(sessionId, acceptingConsultant);
-  }
-
-  @Transactional
   public void attachStandingSupervisorIfAssigned(Long sessionId, Consultant acceptingConsultant) {
-    // Every owner change (accept, reassign, handover) passes here. The new owner joins the case's
-    // existing supervision side rooms first: a supervision outlives a handover, and the standing
-    // attach below invites with the new owner's own token, which only works once they are in.
-    ensureOwnerInSupervisionSideRooms(sessionId);
-    String standingSupervisorId = acceptingConsultant.getAssignedSupervisorId();
-    if (standingSupervisorId == null || standingSupervisorId.isBlank()) {
+    // The assignment may still hold the session lock. Run only after it commits.
+    if (TransactionSynchronizationManager.isActualTransactionActive()
+        && TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(
+          new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+              attachStandingSupervisorInNewTransaction(sessionId, acceptingConsultant);
+            }
+          });
       return;
     }
+    attachStandingSupervisorInNewTransaction(sessionId, acceptingConsultant);
+  }
+
+  /** Also used by handovers that already dispatch after commit. Catch commit failures here too. */
+  public void attachStandingSupervisorInNewTransaction(
+      Long sessionId, Consultant acceptingConsultant) {
+    var transaction = new TransactionTemplate(transactions);
+    transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     try {
-      addSupervisor(
-          sessionId,
-          standingSupervisorId,
-          acceptingConsultant,
-          SupervisionReason.CLINICAL_OVERSIGHT.name(),
-          STANDING_SUPERVISION_JUSTIFICATION);
-      log.info(
-          "Attached standing supervisor {} to session {} for counsellor {}",
-          standingSupervisorId,
-          sessionId,
-          acceptingConsultant.getId());
-    } catch (Exception e) {
-      // Deliberately swallowed — see the contract above. The case stays unsupervised.
+      transaction.executeWithoutResult(
+          status -> {
+            // A later handover may already have committed. Verify the current owner under the
+            // session lock before granting any room access on behalf of this callback.
+            var owner =
+                sessionRepository
+                    .findByIdForUpdate(sessionId)
+                    .map(Session::getConsultant)
+                    .filter(
+                        current ->
+                            current.getDeleteDate() == null
+                                && current.getId().equals(acceptingConsultant.getId()))
+                    .orElse(null);
+            if (owner == null) return;
+            // The new owner must join existing side rooms even without a standing assignment.
+            ensureOwnerInSupervisionSideRooms(sessionId);
+            String supervisorId = owner.getAssignedSupervisorId();
+            if (supervisorId != null && !supervisorId.isBlank()) {
+              addSupervisor(
+                  sessionId,
+                  supervisorId,
+                  owner,
+                  SupervisionReason.CLINICAL_OVERSIGHT.name(),
+                  STANDING_SUPERVISION_JUSTIFICATION);
+            }
+          });
+    } catch (RuntimeException e) {
       log.warn(
-          "Could not attach standing supervisor {} to session {} for counsellor {}: {}. "
-              + "The case proceeds unsupervised.",
-          standingSupervisorId,
+          "Could not attach standing supervisor to session {} for counsellor {}: {}",
           sessionId,
           acceptingConsultant.getId(),
           e.getMessage());

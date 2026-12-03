@@ -43,6 +43,9 @@ class SessionSupervisorReturnsIT {
                 .build());
     assertThat(supervisors.pendingReturns(original.getId())).contains(cover);
     assertThat(supervisors.pendingReturns(standIn.getId())).doesNotContain(cover);
+    old.setTemporary(true);
+    assertThat(supervisors.pendingReturns(original.getId())).doesNotContain(cover);
+    old.setTemporary(false);
     cover.setTemporary(false);
     assertThat(supervisors.pendingReturns(original.getId())).doesNotContain(cover);
     cover.setTemporary(true);

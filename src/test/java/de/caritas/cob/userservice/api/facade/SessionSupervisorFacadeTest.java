@@ -73,6 +73,7 @@ class SessionSupervisorFacadeTest {
       conversationFeatureGate;
 
   @Mock private SessionSupervisorRepository sessionSupervisorRepository;
+  @Mock private org.springframework.transaction.PlatformTransactionManager transactions;
   @Mock private SessionRepository sessionRepository;
   @Mock private ConsultantRepository consultantRepository;
   @Mock private ConsultantAgencyRepository consultantAgencyRepository;
@@ -104,6 +105,7 @@ class SessionSupervisorFacadeTest {
     session.setConsultant(addedBy); // assigned consultant == addedBy → has permission
 
     when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(sessionRepository.findByIdForUpdate(SESSION_ID)).thenReturn(Optional.of(session));
     when(consultantRepository.findById(SUPERVISOR_ID)).thenReturn(Optional.of(supervisor));
     when(sessionSupervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
             SESSION_ID, SUPERVISOR_ID))
@@ -1440,6 +1442,94 @@ class SessionSupervisorFacadeTest {
     assertThat(result.added().getSupervisorConsultant()).isSameAs(supervisor);
     assertThat(result.added().isTemporary()).isFalse();
     assertThat(cover.getIsActive()).isFalse();
+  }
+
+  @Test
+  void aTemporaryStandInCannotBeReplacedTemporarilyOrAnswerAMalformedChain() {
+    var old = activeSupervisorRow(1L);
+    old.setTemporary(true);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    var next = newSupervisorInSameAgency();
+    when(sessionSupervisorRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(old));
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                facade.replaceSupervisor(
+                    SESSION_ID, 1L, NEW_SUPERVISOR_ID, addedBy, null, null, true))
+        .isInstanceOf(BadRequestException.class);
+    old.setIsActive(false);
+    var cover = activeSupervisorRow(2L);
+    cover.setSupervisorConsultant(next);
+    cover.setTemporary(true);
+    cover.setReplacesSessionSupervisorId(1L);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(old));
+    when(sessionSupervisorRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(cover));
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.answerReturn(SESSION_ID, 2L, supervisor, "keep_permanent"))
+        .isInstanceOf(NotFoundException.class);
+    verify(matrixSynapseService, never()).loginAsUserAccessToken(any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void returnRequiresAnActiveOwnerWithAChatIdentityBeforeTouchingRooms(boolean deleted) {
+    var original = activeSupervisorRow(1L);
+    original.setIsActive(false);
+    var cover = activeSupervisorRow(2L);
+    cover.setSupervisorConsultant(newSupervisorInSameAgency());
+    cover.setTemporary(true);
+    cover.setReplacesSessionSupervisorId(1L);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    if (deleted) addedBy.setDeleteDate(java.time.LocalDateTime.now());
+    else addedBy.setMatrixUserId(" ");
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(original));
+    when(sessionSupervisorRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(cover));
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.answerReturn(SESSION_ID, 2L, supervisor, "take_back"))
+        .isInstanceOf(BadRequestException.class);
+    verify(matrixSynapseService, never()).loginAsUserAccessToken(any());
+    assertThat(cover.getIsActive()).isTrue();
+  }
+
+  @Test
+  void staleAssignmentCannotAttachAFormerOwnersStandingSupervisor() {
+    var current = new Consultant();
+    current.setId("subsequent-owner");
+    session.setConsultant(current);
+    addedBy.setAssignedSupervisorId(SUPERVISOR_ID);
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(addedBy.getId()))
+        .thenReturn(List.of(ConsultantAgency.builder().agencyId(7L).build()));
+    facade.attachStandingSupervisorIfAssigned(SESSION_ID, addedBy);
+    verify(matrixSynapseService, never()).loginAsUserAccessToken(any());
+    verify(sessionSupervisorRepository, never()).save(any());
+  }
+
+  @Test
+  void standingAttachmentContainsEvenACommitFailure() {
+    addedBy.setAssignedSupervisorId(SUPERVISOR_ID);
+    org.mockito.Mockito.doThrow(
+            new org.springframework.transaction.UnexpectedRollbackException("failed commit"))
+        .when(transactions)
+        .commit(any());
+    facade.attachStandingSupervisorIfAssigned(SESSION_ID, addedBy);
+    verify(transactions)
+        .getTransaction(
+            org.mockito.ArgumentMatchers.argThat(
+                tx ->
+                    tx.getPropagationBehavior()
+                        == org.springframework.transaction.TransactionDefinition
+                            .PROPAGATION_REQUIRES_NEW));
+    verify(transactions).commit(any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(longs = {0, 1})
+  void allowedAddsConsultTheMultipleSupervisorGateOnlyForAdditionalSupervisors(long count) {
+    newSupervisorInSameAgency();
+    when(sessionSupervisorRepository.countBySessionIdAndIsActiveTrue(SESSION_ID)).thenReturn(count);
+    var added = facade.addSupervisor(SESSION_ID, NEW_SUPERVISOR_ID, addedBy, null, null);
+    assertThat(added.getSupervisorConsultant().getId()).isEqualTo(NEW_SUPERVISOR_ID);
+    verify(conversationFeatureGate, org.mockito.Mockito.times((int) count))
+        .require(ConversationFeature.MULTIPLE_SUPERVISORS, session);
   }
 
   @Test

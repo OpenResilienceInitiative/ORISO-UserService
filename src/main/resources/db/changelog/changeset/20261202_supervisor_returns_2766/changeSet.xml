@@ -3,11 +3,52 @@
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
   <changeSet id="20261202-supervisor-returns-2766" author="oriso">
+    <!-- Only skip an existing column with the required shape. An incompatible manual
+         column must halt the update instead of silently enabling temporary returns. -->
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not>
+        <and>
+          <columnExists tableName="session_supervisor" columnName="is_temporary"/>
+          <sqlCheck expectedResult="1">
+            SELECT COUNT(*) FROM information_schema.columns
+            WHERE table_schema = SCHEMA()
+              AND LOWER(table_name) = 'session_supervisor'
+              AND LOWER(column_name) = 'is_temporary'
+              AND LOWER(data_type) IN ('boolean', 'tinyint', 'bit')
+              AND is_nullable = 'NO'
+              AND LOWER(column_default) IN ('false', '0', 'b''0''')
+          </sqlCheck>
+          <or>
+            <and>
+              <dbms type="mariadb,mysql"/>
+              <sqlCheck expectedResult="1">
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema = DATABASE()
+                  AND LOWER(table_name) = 'session_supervisor'
+                  AND LOWER(column_name) = 'is_temporary'
+                  AND LOWER(column_type) IN ('tinyint(1)', 'bit(1)')
+              </sqlCheck>
+            </and>
+            <and>
+              <dbms type="h2"/>
+              <sqlCheck expectedResult="1">
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema = SCHEMA()
+                  AND LOWER(table_name) = 'session_supervisor'
+                  AND LOWER(column_name) = 'is_temporary'
+                  AND LOWER(data_type) = 'boolean'
+              </sqlCheck>
+            </and>
+          </or>
+        </and>
+      </not>
+    </preConditions>
     <addColumn tableName="session_supervisor">
       <column name="is_temporary" type="boolean" defaultValueBoolean="false">
         <constraints nullable="false"/>
       </column>
     </addColumn>
+    <!-- Preserve pending returns on rollback, including manually migrated data. -->
     <rollback><sql>SELECT 1</sql></rollback>
   </changeSet>
 </databaseChangeLog>

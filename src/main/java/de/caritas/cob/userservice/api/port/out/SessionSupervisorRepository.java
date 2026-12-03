@@ -21,7 +21,7 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
      join fetch cover.supervisorConsultant
      join SessionSupervisor original on original.id = cover.replacesSessionSupervisorId
      where original.supervisorConsultant.id = :caller and original.session = cover.session
-     and original.isActive = false and cover.isActive = true and cover.temporary = true
+     and original.isActive = false and original.temporary = false and cover.isActive = true and cover.temporary = true
      order by cover.id
      """)
   List<SessionSupervisor> pendingReturns(@Param("caller") String caller);

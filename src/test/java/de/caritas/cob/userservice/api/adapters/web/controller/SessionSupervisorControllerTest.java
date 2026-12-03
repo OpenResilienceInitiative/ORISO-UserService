@@ -173,6 +173,18 @@ class SessionSupervisorControllerTest {
   }
 
   @Test
+  void invalidReturnDecisionsFailRequestValidation() {
+    try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+      var validator = factory.getValidator();
+      for (String value : new String[] {null, "", "typo"}) {
+        org.assertj.core.api.Assertions.assertThat(
+                validator.validate(new SessionSupervisorController.ReturnAnswer(value)))
+            .isNotEmpty();
+      }
+    }
+  }
+
+  @Test
   void takeBackNotifiesCounsellorAndStandInWithoutTellingTheClient() {
     var result = replacement();
     var caller = result.added().getSupervisorConsultant();
@@ -188,7 +200,7 @@ class SessionSupervisorControllerTest {
 
     assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
     verify(eventNotificationService)
-        .createSupervisorReplacedNotification(any(), eq("owner"), any(), any());
+        .createSupervisorReplacedNotification(any(), eq("owner"), eq("Mona S."), eq("Blinky F."));
     verify(eventNotificationService, never())
         .createSupervisorReplacedNotification(any(), eq("u-9"), any(), any());
     verify(supervisorAddedEmailNotificationService)
