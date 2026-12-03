@@ -19,21 +19,15 @@ class AgencyEnquiryRevocationScheduler {
   private final AgencyEnquiryRevocations revocations;
   private final ScheduledTaskClaimService claims;
   private final Executor executor;
-  private final AgencyDepartmentMembershipBackfill membership;
-  private final Executor membershipExecutor;
 
   AgencyEnquiryRevocationScheduler(
       AgencyEnquiryRevocations revocations,
       ScheduledTaskClaimService claims,
-      @Qualifier(AgencyMembershipBackfillExecutorConfig.REVOCATION_EXECUTOR_BEAN) Executor executor,
-      AgencyDepartmentMembershipBackfill membership,
-      @Qualifier(AgencyMembershipBackfillExecutorConfig.EXECUTOR_BEAN)
-          Executor membershipExecutor) {
+      @Qualifier(AgencyMembershipBackfillExecutorConfig.REVOCATION_EXECUTOR_BEAN)
+          Executor executor) {
     this.revocations = revocations;
     this.claims = claims;
     this.executor = executor;
-    this.membership = membership;
-    this.membershipExecutor = membershipExecutor;
   }
 
   @Scheduled(fixedDelayString = "${matrix.membership.revocation.retry-delay-ms:60000}")
@@ -41,16 +35,6 @@ class AgencyEnquiryRevocationScheduler {
     try {
       executor.execute(
           () -> TenantContext.runIn(TenantContext.TECHNICAL_TENANT_ID, this::runClaimedBatch));
-    } catch (RejectedExecutionException busy) {
-      // The current sweep owns the only worker. The next tick will pick up persisted work.
-    }
-  }
-
-  @Scheduled(fixedDelayString = "${matrix.membership.backfill.retry-delay-ms:2000}")
-  public void retryPendingJoins() {
-    try {
-      membershipExecutor.execute(
-          () -> TenantContext.runIn(TenantContext.TECHNICAL_TENANT_ID, membership::retryDue));
     } catch (RejectedExecutionException busy) {
       // The current sweep owns the only worker. The next tick will pick up persisted work.
     }

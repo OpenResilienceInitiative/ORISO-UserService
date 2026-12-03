@@ -919,7 +919,7 @@
     },
     {
       "id": "agency-department-membership",
-      "source": "src/main/java/de/caritas/cob/userservice/api/service/session/AgencyEnquiryRevocationScheduler.java",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/session/AgencyDepartmentMembershipScheduler.java",
       "kind": "scheduler",
       "owner": "sessions-matrix",
       "risk": "correctness",
