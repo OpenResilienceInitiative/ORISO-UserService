@@ -117,6 +117,23 @@ class RegistrationCheckInTest {
   }
 
   @Test
+  void stepsSharingAScreenRegisterAsSeparateSteps() throws Exception {
+    phase(journey, "departure")
+        .forEach(
+            step -> {
+              var id = ((Map<?, ?>) step).get("id");
+              if ("j1:gender".equals(id) || "j1:relatives".equals(id)) {
+                ((Map<String, Object>) step).put("withPrevious", true);
+              }
+            });
+    store(journey);
+    var prepared = checkIn.prepare(registration(), true).orElseThrow();
+    assertThat(prepared.hidden()).isEmpty();
+    assertThat(prepared.answers()).containsKeys("j1:reason", "j1:relatives", "j1:matching");
+    assertThat(prepared.gender()).isEqualTo("FEMALE");
+  }
+
+  @Test
   void anUnknownJourneyIsRefused() {
     when(journeys.findById(any())).thenReturn(Optional.empty());
     assertThatThrownBy(() -> checkIn.prepare(registration(), true))

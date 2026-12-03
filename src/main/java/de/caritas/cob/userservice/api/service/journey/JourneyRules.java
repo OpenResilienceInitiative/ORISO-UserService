@@ -42,6 +42,10 @@ public final class JourneyRules {
   private static final Set<String> ADDONS =
       Set.of("age", "state", "accountCompletion", "gender", "topics", "language");
 
+  /** Add-ons that may share a check-in screen with a neighbouring step. */
+  private static final Set<String> LINKABLE_ADDONS =
+      Set.of("age", "gender", "language", "state", "topics");
+
   private static final Pattern OPTION_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
   /** The Admin's "Must" elements of a check-in: no registration without them. */
@@ -394,8 +398,8 @@ public final class JourneyRules {
   }
 
   private static void checkSteps(String phase, List<Object> steps, Set<String> stepIds) {
-    for (var entry : steps) {
-      var step = asMap(entry, "step");
+    for (var index = 0; index < steps.size(); index++) {
+      var step = asMap(steps.get(index), "step");
       require(step.get("id") instanceof String id && ID.matcher(id).matches(), "step id invalid");
       require(stepIds.add((String) step.get("id")), "step id used twice: " + step.get("id"));
       var kind = step.get("kind");
@@ -410,7 +414,34 @@ public final class JourneyRules {
       if (!phase.equals("departure")) {
         StepConditions.requireNoCondition(phase, step);
       }
+      checkWithPrevious(phase, step, index == 0 ? null : steps.get(index - 1));
     }
+  }
+
+  /** Check-in steps may share a screen with the step before them (ADR-040, screens). */
+  private static void checkWithPrevious(String phase, Map<String, Object> step, Object previous) {
+    var withPrevious = step.get("withPrevious");
+    var id = step.get("id");
+    require(
+        withPrevious == null || withPrevious instanceof Boolean,
+        "withPrevious must be true or false: " + id);
+    if (!Boolean.TRUE.equals(withPrevious)) {
+      return;
+    }
+    require(phase.equals("departure"), "only check-in steps can share a screen: " + id);
+    require(previous != null, "the first check-in step cannot share a screen: " + id);
+    require(
+        isLinkable(step) && isLinkable((Map<?, ?>) previous),
+        "this step cannot share a screen with the step before it: " + id);
+  }
+
+  private static boolean isLinkable(Map<?, ?> step) {
+    return switch (String.valueOf(step.get("kind"))) {
+      case "question" -> true;
+      case "addon" -> LINKABLE_ADDONS.contains(step.get("addon"));
+      case "core" -> "postcode".equals(step.get("core"));
+      default -> false;
+    };
   }
 
   private static int indexOfCore(List<Object> steps, String core) {

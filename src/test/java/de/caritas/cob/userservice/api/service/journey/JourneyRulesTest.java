@@ -325,6 +325,92 @@ class JourneyRulesTest {
         .doesNotThrowAnyException();
   }
 
+  @Test
+  void letsLinkableCheckInStepsShareAScreen() {
+    var journey = CheckInFixtures.journey();
+    var departure = phase(journey, "departure");
+    stepWithId(journey, "j1:gender").put("withPrevious", true);
+    stepWithId(journey, "j1:relatives").put("withPrevious", true);
+    stepWithId(journey, "j1:matching").put("withPrevious", true);
+    stepWithId(journey, "j1:topic").put("withPrevious", false);
+    var language = CheckInFixtures.addon("language", null);
+    language.put("withPrevious", true);
+    departure.add(departure.indexOf(stepWithId(journey, "j1:postcode")) + 1, language);
+    assertThatCode(() -> JourneyRules.checkJourney("j1", journey)).doesNotThrowAnyException();
+  }
+
+  @Test
+  void refusesSharingAScreenOnTheFirstCheckInStep() {
+    var journey = CheckInFixtures.journey();
+    stepWithId(journey, "j1:age").put("withPrevious", true);
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("first check-in step")
+        .hasMessageContaining("j1:age");
+  }
+
+  @Test
+  void refusesSharingAScreenOutsideTheCheckIn() {
+    var journey = mail("j1");
+    var second = step("j1:after", "question", null);
+    second.put("withPrevious", true);
+    phase(journey, "flight").add(second);
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("only check-in steps can share a screen")
+        .hasMessageContaining("j1:after");
+    assertThatThrownBy(
+            () ->
+                JourneyRules.checkLayer(
+                    Map.of("arrival", List.of(step("a", "question", null), second))))
+        .hasMessageContaining("only check-in steps can share a screen");
+  }
+
+  @Test
+  void refusesSharingAScreenWithTopicCentreOrAccount() {
+    for (var id : List.of("j1:topic", "j1:postcode", "j1:agency", "j1:username")) {
+      var journey = CheckInFixtures.journey();
+      stepWithId(journey, id).put("withPrevious", true);
+      assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+          .hasMessageContaining("cannot share a screen with the step before it: " + id);
+    }
+    var journey = CheckInFixtures.journey();
+    var departure = phase(journey, "departure");
+    var afterAccount = CheckInFixtures.question("j1:late", "late", "single", null, "a", "b");
+    afterAccount.put("withPrevious", true);
+    departure.add(departure.indexOf(stepWithId(journey, "j1:username")) + 1, afterAccount);
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("cannot share a screen with the step before it: j1:late");
+  }
+
+  @Test
+  void refusesSharingAScreenWithAnAddonThatHasAPageOfItsOwn() {
+    var journey = CheckInFixtures.journey();
+    var departure = phase(journey, "departure");
+    departure.add(2, CheckInFixtures.addon("accountCompletion", null));
+    stepWithId(journey, "j1:reason").put("withPrevious", true);
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("j1:reason");
+  }
+
+  @Test
+  void refusesAWithPreviousThatIsNotABoolean() {
+    for (Object value : List.of("true", 1, Map.of())) {
+      var journey = CheckInFixtures.journey();
+      stepWithId(journey, "j1:gender").put("withPrevious", value);
+      assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+          .hasMessageContaining("withPrevious must be true or false: j1:gender");
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> stepWithId(Map<String, Object> journey, String id) {
+    return (Map<String, Object>)
+        phase(journey, "departure").stream()
+            .filter(step -> id.equals(((Map<?, ?>) step).get("id")))
+            .findFirst()
+            .orElseThrow();
+  }
+
   private static Map<String, Object> withOptions(
       Map<String, Object> journey, String questionId, List<String> optionIds) {
     var question = new LinkedHashMap<String, Object>();
