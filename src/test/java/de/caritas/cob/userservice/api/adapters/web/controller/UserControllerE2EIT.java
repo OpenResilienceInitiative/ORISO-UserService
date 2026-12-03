@@ -2405,6 +2405,54 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
   }
 
   @Test
+  void registerUserWithAnAgeBeyondAnyNumberShouldBeRejectedWithoutAnAccount() throws Exception {
+    givenAValidTopicServiceResponse();
+    givenConsultingTypeServiceResponse();
+    givenARealmResource();
+    givenAUserDTO();
+    var body =
+        objectMapper
+            .writeValueAsString(userDTO)
+            .replace("\"age\":\"17\"", "\"age\":\"99999999999999999999\"");
+
+    mockMvc
+        .perform(
+            post("/users/askers/new")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+        .andExpect(status().isBadRequest());
+
+    assertThat(body).contains("99999999999999999999");
+    assertThat(userRepository.findAll())
+        .noneMatch(dbUser -> userDTO.getEmail().equals(dbUser.getEmail()));
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
+  void registerUserWithAnUnknownTopicShouldBeRejectedWithoutAnAccount() throws Exception {
+    givenAValidTopicServiceResponse();
+    givenConsultingTypeServiceResponse();
+    givenARealmResource();
+    givenAUserDTO();
+    userDTO.setTopicIds(List.of(2L, 987654321L));
+
+    mockMvc
+        .perform(
+            post("/users/askers/new")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(userDTO)))
+        .andExpect(status().isBadRequest());
+
+    assertThat(userRepository.findAll())
+        .noneMatch(dbUser -> userDTO.getEmail().equals(dbUser.getEmail()));
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
   @WithMockUser(authorities = {AuthorityValue.USER_DEFAULT})
   void registerNewSession_Should_ReturnCreated_When_ProvidedWithValidRequestBody()
       throws Exception {
@@ -2569,7 +2617,7 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
 
   private void givenAUserDTOWithTopics() {
     givenAUserDTO();
-    userDTO.setTopicIds(List.of(0L, 1L));
+    userDTO.setTopicIds(List.of(1L, 2L));
   }
 
   private long aPositiveLong() {

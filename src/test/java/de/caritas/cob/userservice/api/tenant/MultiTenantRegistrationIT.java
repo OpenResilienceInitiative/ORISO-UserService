@@ -68,6 +68,7 @@ import de.caritas.cob.userservice.api.service.accountinvite.TwoFactorGateStatus;
 import de.caritas.cob.userservice.api.service.accountinvite.onboarding.OperatorDpaContentClient;
 import de.caritas.cob.userservice.api.service.accountinvite.onboarding.TenantCreationClient;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.testHelper.ChatRecoveryPolicyFixtures;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.GroupChatDTO;
@@ -76,6 +77,7 @@ import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.Regi
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.SessionDataInitializingDTO;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.WelcomeMessageDTO;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO;
+import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
 import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
@@ -158,6 +160,7 @@ class MultiTenantRegistrationIT {
 
   @MockitoBean TenantService tenantService;
   @MockitoBean AgencyService agencyService;
+  @MockitoBean TopicService topicService;
   @MockitoBean ConsultingTypeManager consultingTypeManager;
   @MockitoBean MatrixSynapseService matrixSynapseService;
 
@@ -389,6 +392,8 @@ class MultiTenantRegistrationIT {
   @Test
   void registerAdviceSeeker_Should_CreateUserAndSessionInTheAgencysTenant_When_TopicChosen()
       throws Exception {
+    when(topicService.getAllActiveTopicsMap())
+        .thenReturn(Map.of(1L, new TopicDTO().id(1L).status("ACTIVE")));
     var result =
         mockMvc.perform(register(Map.of("mainTopicId", 1, "topicIds", List.of(1)))).andReturn();
 
