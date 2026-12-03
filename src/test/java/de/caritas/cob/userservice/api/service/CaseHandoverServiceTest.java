@@ -3747,6 +3747,52 @@ class CaseHandoverServiceTest {
                         == TransactionDefinition.PROPAGATION_REQUIRES_NEW));
   }
 
+  /**
+   * FE#2710 (Codex P1 on #1843): A granted B co-access, then C took the case over. In a case that
+   * is read-only for colleagues the takeover made A a reader, so A can no longer change power
+   * levels or remove anyone. The sweep must use the current owner C, or B keeps reading and the
+   * grant never expires.
+   */
+  @Test
+  void expireCoAccess_afterATakeoverUsesTheCurrentOwnerAsMatrixOperator() {
+    CaseHandoverRequest request = grantedAdviceRequest();
+    request.setExpiresAt(LocalDateTime.of(2026, 8, 16, 10, 0));
+    request.setMatrixMembershipAdded(true);
+    Consultant taker = consultant("taker", "Taker");
+    taker.setMatrixUserId("@taker:matrix");
+    session.setConsultant(taker);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTeamReadOnlySince(LocalDateTime.of(2026, 8, 1, 9, 0));
+    session.setMatrixRoomId("!room:matrix");
+    requester.setMatrixUserId("@requester:matrix");
+    previous.setMatrixUserId("@previous:matrix");
+    when(matrixSynapseService.loginAsUserAccessToken("@previous:matrix"))
+        .thenReturn("previous-token");
+    when(matrixSynapseService.loginAsUserAccessToken("@taker:matrix")).thenReturn("taker-token");
+    // A sits at -1 since the takeover: Synapse refuses every power-level change with A's token.
+    when(matrixSynapseService.setUserPowerLevel(
+            anyString(), anyString(), anyInt(), eq("previous-token")))
+        .thenReturn(false);
+    when(matrixSynapseService.getRoomMembers("!room:matrix"))
+        .thenReturn(Optional.of(List.of("@requester:matrix", "@taker:matrix")));
+    when(matrixSynapseService.removeUserFromRoom(
+            "!room:matrix", "@requester:matrix", "taker-token"))
+        .thenReturn(true);
+    when(caseHandoverRequestRepository.findByStatusAndAccessTypeAndExpiresAtLessThanEqual(
+            CaseHandoverRequest.Status.GRANTED,
+            CaseHandoverRequest.AccessType.CO_ACCESS,
+            LocalDateTime.of(2026, 8, 16, 10, 0)))
+        .thenReturn(List.of(request));
+    when(caseHandoverRequestRepository.findByIdForUpdate(request.getId()))
+        .thenReturn(Optional.of(request));
+
+    assertEquals(1, caseHandoverService.expireCoAccess());
+
+    assertEquals(CaseHandoverRequest.Status.EXPIRED, request.getStatus());
+    verify(matrixSynapseService)
+        .removeUserFromRoom("!room:matrix", "@requester:matrix", "taker-token");
+  }
+
   @Test
   void hasAnyActiveCoAccessSeesALiveGrantOfAnyColleagueButNotAnExpiredOne() {
     CaseHandoverRequest grant = grantedAdviceRequest();
@@ -3882,10 +3928,52 @@ class CaseHandoverServiceTest {
   }
 
   /**
-   * In a read-only team case the takeover lowered the returning owner to reader level. The cover
-   * counsellor is the only one who can raise them again, so reclaim hands the room to the read-only
-   * re-enforcement instead of lowering the cover to member level first.
+   * FE#2710 (ADR-019): while the cover counsellor owned the case, the original counsellor was made
+   * a reader (-1). Once the cover counsellor stepped down to 0, nobody left in the room could raise
+   * the original counsellor again, so the cover counsellor hands the owner level back first.
    */
+  @Test
+  void reclaim_givesTheOwnerLevelBackBeforeTheCoverCounsellorStepsDown() {
+    givenGrantedTakeoverInMatrixRoom();
+    when(matrixSynapseService.loginAsUserAccessToken("@requester:matrix.test"))
+        .thenReturn("cover-token");
+    when(matrixSynapseService.setUserPowerLevel(any(), any(), anyInt(), any())).thenReturn(true);
+
+    caseHandoverService.reclaim(123L);
+
+    var order = org.mockito.Mockito.inOrder(matrixSynapseService);
+    order
+        .verify(matrixSynapseService)
+        .setUserPowerLevel("!case:matrix.test", "@previous:matrix.test", 100, "cover-token");
+    order
+        .verify(matrixSynapseService)
+        .setUserPowerLevel("!case:matrix.test", "@requester:matrix.test", 0, "cover-token");
+  }
+
+  /**
+   * FE#2710 (CodeRabbit on #1843): in a case that is read-only for colleagues, reclaim changes no
+   * Matrix level inside its transaction. Raising the returning owner there would survive a failed
+   * commit, which leaves ownership with the cover. The after-commit re-enforcement restores the
+   * committed owner with the cover's token and only then lowers the cover. If the restore fails,
+   * the cover keeps the owner level.
+   */
+  @Test
+  void reclaim_inAReadOnlyCaseWithoutTeamberatung_changesNoMatrixLevelBeforeCommit() {
+    var takeover = givenGrantedTakeoverInMatrixRoom();
+    session.setTeamSession(false);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTeamReadOnlySince(LocalDateTime.of(2026, 12, 2, 9, 0));
+    when(matrixSynapseService.loginAsUserAccessToken("@requester:matrix.test"))
+        .thenReturn("cover-token");
+
+    caseHandoverService.reclaim(123L);
+
+    assertEquals(previous, session.getConsultant());
+    assertEquals(CaseHandoverRequest.Status.RECLAIMED, takeover.getStatus());
+    verify(matrixSynapseService, never()).setUserPowerLevel(any(), any(), anyInt(), any());
+    verify(teamSessionReadOnlyService).reenforceAfterCommitIfMarked(123L);
+  }
+
   @Test
   void reclaim_inAReadOnlyTeamCase_reappliesReadOnlyInsteadOfDemotingTheCover() {
     var takeover = givenGrantedTakeoverInMatrixRoom();
@@ -6231,6 +6319,29 @@ class CaseHandoverServiceTest {
 
     assertEquals(CaseHandoverRequest.Status.EXPIRED, request.getStatus());
     verify(matrixSynapseService)
+        .setUserPowerLevel("!room:matrix", "@requester:matrix", 0, "previous-token");
+    verifyNoMatrixRemoval();
+  }
+
+  /**
+   * FE#2710 (ADR-019): in a marked 1:1 case the standing member was a silent reader before the
+   * co-access. Ending the co-access must not hand them member level, which would let them write to
+   * the advice seeker until the repair job comes by.
+   */
+  @Test
+  void expireCoAccess_keepsAStandingSilentMemberOfAReadOnlyCaseAtReaderLevel() {
+    CaseHandoverRequest request = expiredAdviceGrantOfAStandingMember();
+    when(teamSessionReadOnlyService.keepsReaderLevel(session, requester)).thenReturn(true);
+    when(matrixSynapseService.setUserPowerLevel(
+            "!room:matrix", "@requester:matrix", -1, "previous-token"))
+        .thenReturn(true);
+
+    assertEquals(1, caseHandoverService.expireCoAccess());
+
+    assertEquals(CaseHandoverRequest.Status.EXPIRED, request.getStatus());
+    verify(matrixSynapseService)
+        .setUserPowerLevel("!room:matrix", "@requester:matrix", -1, "previous-token");
+    verify(matrixSynapseService, never())
         .setUserPowerLevel("!room:matrix", "@requester:matrix", 0, "previous-token");
     verifyNoMatrixRemoval();
   }

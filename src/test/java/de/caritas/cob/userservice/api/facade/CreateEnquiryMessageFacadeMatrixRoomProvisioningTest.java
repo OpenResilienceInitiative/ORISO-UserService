@@ -197,7 +197,10 @@ class CreateEnquiryMessageFacadeMatrixRoomProvisioningTest {
                     silentMembership),
                 gateway,
                 pause,
-                Runnable::run),
+                Runnable::run,
+                org.mockito.Mockito.mock(
+                    de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
+                        .class)),
             pause,
             roomAttempts);
     setField(createEnquiryMessageFacade, "agencyPreAssignmentRoomService", realRoomService);

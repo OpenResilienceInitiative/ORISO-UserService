@@ -308,8 +308,12 @@ class CreateSessionFacadeTest {
     order.verify(teamSessionReadOnly).enforceAfterCommit(77L);
   }
 
+  /**
+   * FE#2710 (ADR-019): every direct 1:1 case is owned from creation, so its silent department
+   * members are readers whatever the case sharing model.
+   */
   @Test
-  void createDirectUserSession_Should_NotMarkANonTeamCase() {
+  void createDirectUserSession_Should_MarkANonTeamCaseReadOnlyToo() {
     var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
     agencyDTO.setTenantId(41L);
     var session = new Session();
@@ -327,8 +331,8 @@ class CreateSessionFacadeTest {
     createSessionFacade.createDirectUserSession(
         null, mock(UserDTO.class), null, mock(ExtendedConsultingTypeResponseDTO.class));
 
-    org.junit.jupiter.api.Assertions.assertNull(session.getTeamReadOnlySince());
-    verify(teamSessionReadOnly, never()).enforceAfterCommit(any());
+    org.junit.jupiter.api.Assertions.assertNotNull(session.getTeamReadOnlySince());
+    verify(teamSessionReadOnly).enforceAfterCommit(78L);
   }
 
   @Test

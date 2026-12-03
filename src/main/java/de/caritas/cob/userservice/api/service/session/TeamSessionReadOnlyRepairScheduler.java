@@ -14,12 +14,13 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Repairs the Matrix reader level of team cases that were made read-only when accepted or
- * reassigned (FE#2494 *4, decision d): a failed after-commit run or a later raise heals here. It
- * never reads the centre's case sharing model and never converts a case: cases accepted before
- * read-only existed carry no {@code team_read_only_since} and stay as they are ("cases that are
- * already running stay as they are", Frank, 2026-11-25). Each run handles one batch and continues
- * after the last id.
+ * Repairs the Matrix reader level of 1:1 cases that were made read-only when accepted, created
+ * directly or reassigned (FE#2494 *4, decision d; FE#2710 for every 1:1 case): a failed
+ * after-commit run, a handover, a counsellor joined later by the background fan-out or a later
+ * raise heals here. It never reads the centre's case sharing model and never converts a case: cases
+ * accepted before read-only existed carry no {@code team_read_only_since} and stay as they are
+ * ("cases that are already running stay as they are", Frank, 2026-11-25). Each run handles one
+ * batch and continues after the last id.
  */
 @Component
 @Profile("!testing")

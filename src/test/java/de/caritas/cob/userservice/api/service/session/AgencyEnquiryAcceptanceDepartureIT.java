@@ -102,6 +102,11 @@ class AgencyEnquiryAcceptanceDepartureIT {
   @Autowired private AgencyEnquiryRoomRetirements retirements;
   @Autowired private AgencyEnquiryRevocations revocations;
   @Autowired private ScheduledTaskClaimService scheduledClaims;
+
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
+      teamSessionReadOnly;
+
   @MockitoBean private Clock clock;
   @MockitoBean private AgencyMatrixCredentialClient agencyCredentials;
   @MockitoBean private InquiryAcceptanceNoticeStore acceptanceNotices;

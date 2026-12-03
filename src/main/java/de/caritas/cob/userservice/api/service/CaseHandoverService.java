@@ -1852,21 +1852,26 @@ public class CaseHandoverService {
     takeover.setAuditOutcome(OUTCOME_RECLAIMED);
     takeover.setResolvedAt(now);
     caseHandoverRequestRepository.save(takeover);
-    if (isReadOnlyTeamCase(session)) {
+    if (isReadOnlyCase(session)) {
       // The takeover left the returning owner at reader level. Only the cover counsellor still
       // holds a level that may raise them, so the cover is not lowered to member level here: the
       // re-enforcement restores the owner with the cover's token and then makes the cover a reader.
-      reenforceTeamReadOnlyAfterCommit(session);
+      // FE#2710: every marked 1:1 case, and only after commit, guarded by the committed owner, so a
+      // failed reclaim never leaves the original counsellor with the owner level.
+      teamSessionReadOnlyService.reenforceAfterCommitIfMarked(session.getId());
     } else {
-      demoteCoverCounsellor(session, takeover.getRequesterConsultant());
+      demoteCoverCounsellor(session, takeover.getRequesterConsultant(), original);
     }
     attachStandingSupervisorAfterCommit(sessionId, original);
     return getStatus(sessionId);
   }
 
-  /** A Teamberatung case in which colleagues are held at reader level. */
-  private static boolean isReadOnlyTeamCase(Session session) {
-    return session.isTeamCounsellingCase() && session.getTeamReadOnlySince() != null;
+  /**
+   * A 1:1 case in which colleagues are held at reader level: Teamberatung since FE#2494 *4, every
+   * accepted or direct 1:1 case since FE#2710 (ADR-019).
+   */
+  private static boolean isReadOnlyCase(Session session) {
+    return session.isOneToOneCase() && session.getTeamReadOnlySince() != null;
   }
 
   /**
@@ -1874,14 +1879,26 @@ public class CaseHandoverService {
    * so both sit at the same level now, and Matrix refuses to lower another member whose level is
    * not below your own. Lowering your own entry is always allowed, so the cover counsellor does it.
    * Best effort like the takeover side: the reclaim never fails over room rights.
+   *
+   * <p>Only for cases that are not read-only for colleagues ({@link #isReadOnlyCase}); there the
+   * original counsellor was never lowered, so handing the owner level back is a no-op safeguard.
    */
-  private void demoteCoverCounsellor(Session session, Consultant cover) {
+  private void demoteCoverCounsellor(Session session, Consultant cover, Consultant original) {
     String roomId = session.getMatrixRoomId();
     if (isBlank(roomId) || cover == null || isBlank(cover.getMatrixUserId())) {
       return;
     }
     try {
       String coverToken = matrixSynapseService.loginAsUserAccessToken(cover.getMatrixUserId());
+      if (!isBlank(coverToken)
+          && original != null
+          && !isBlank(original.getMatrixUserId())
+          && !matrixSynapseService.setUserPowerLevel(
+              roomId, original.getMatrixUserId(), OWNER_POWER_LEVEL, coverToken)) {
+        log.warn(
+            "Could not give the owner level back to the original counsellor of session {}",
+            session.getId());
+      }
       if (isBlank(coverToken)
           || !matrixSynapseService.setUserPowerLevel(
               roomId, cover.getMatrixUserId(), MEMBER_POWER_LEVEL, coverToken)) {
@@ -3564,10 +3581,7 @@ public class CaseHandoverService {
       if (anotherGrantStillNeedsAccess) {
         return true;
       }
-      Consultant operator =
-          request.getPreviousConsultant() != null
-              ? request.getPreviousConsultant()
-              : accessSession.getConsultant();
+      Consultant operator = coAccessOperator(request, accessSession, requester);
       if (operator == null || isBlank(operator.getMatrixUserId())) {
         return false;
       }
@@ -3577,9 +3591,14 @@ public class CaseHandoverService {
         return false;
       }
       // Undo the read-only level first, also for a requester who is removed below: a stale -1
-      // would silence them again whenever they rejoin, even as the case owner.
+      // would silence them again whenever they rejoin, even as the case owner. FE#2710: a standing
+      // silent member of a case that is read-only for colleagues stays a reader, though.
+      int restoredLevel =
+          !membershipAdded && teamSessionReadOnlyService.keepsReaderLevel(accessSession, requester)
+              ? CO_ACCESS_POWER_LEVEL
+              : MEMBER_POWER_LEVEL;
       if (!matrixSynapseService.setUserPowerLevel(
-          roomId, requesterId, MEMBER_POWER_LEVEL, operatorToken)) {
+          roomId, requesterId, restoredLevel, operatorToken)) {
         return false;
       }
       if (!membershipAdded) {
@@ -3608,6 +3627,24 @@ public class CaseHandoverService {
           exception.getClass().getSimpleName());
       return false;
     }
+  }
+
+  /**
+   * The account that undoes a co-access in Matrix: the case's current owner, who holds the room's
+   * owner level. FE#2710: after a later takeover the granting counsellor is a reader in a case that
+   * is read-only for colleagues, and their token can no longer change levels or remove anyone. The
+   * granting counsellor stays the operator only when the case has no other owner (or the requester
+   * owns it now), as before.
+   */
+  private static Consultant coAccessOperator(
+      CaseHandoverRequest request, Session accessSession, Consultant requester) {
+    Consultant owner = accessSession.getConsultant();
+    if (owner != null
+        && !isBlank(owner.getMatrixUserId())
+        && !owner.getMatrixUserId().equals(requester.getMatrixUserId())) {
+      return owner;
+    }
+    return request.getPreviousConsultant() != null ? request.getPreviousConsultant() : owner;
   }
 
   private Optional<CaseHandoverRequest> findAnotherActiveGrant(CaseHandoverRequest request) {

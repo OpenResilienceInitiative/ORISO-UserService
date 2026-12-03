@@ -399,6 +399,43 @@ class SessionServiceTest {
     assertThat(session.getCaseSharingModel()).isEqualTo(CaseSharingModel.TEAM_COUNSELLING);
   }
 
+  /**
+   * FE#2710 (Codex P1 on #1843): a counsellor-link or booking session is directly assigned. Its
+   * department room, the background backfill and the leaver revocations recognise it by this flag,
+   * so the flag must be persisted before the room is provisioned.
+   */
+  @Test
+  void initializeDirectSession_Should_PersistTheSessionAsDirectlyAssigned() {
+    var savedFlags = new java.util.ArrayList<Boolean>();
+    when(sessionRepository.save(any(Session.class)))
+        .thenAnswer(
+            invocation -> {
+              Session persisted = invocation.getArgument(0);
+              savedFlags.add(persisted.getIsConsultantDirectlySet());
+              return persisted;
+            });
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
+
+    var session =
+        sessionService.initializeDirectSession(
+            mock(Consultant.class), USER, USER_DTO, false, CaseSharingModel.NONE);
+
+    assertThat(session.getIsConsultantDirectlySet()).isTrue();
+    assertThat(savedFlags.getLast()).isTrue();
+  }
+
+  @Test
+  void initializeSession_Should_NotMarkAnEnquiryAsDirectlyAssigned() {
+    when(sessionRepository.save(any(Session.class))).thenAnswer(i -> i.getArgument(0));
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
+
+    var session = sessionService.initializeSession(USER, USER_DTO, false);
+
+    assertThat(session.getIsConsultantDirectlySet()).isFalse();
+  }
+
   @Test
   void initializeSession_Should_PersistCurrentTenant() {
     TenantContext.setCurrentTenant(83L);

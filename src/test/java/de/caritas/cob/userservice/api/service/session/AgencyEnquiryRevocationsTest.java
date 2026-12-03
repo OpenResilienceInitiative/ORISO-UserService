@@ -88,6 +88,49 @@ class AgencyEnquiryRevocationsTest {
     when(clock.instant()).thenReturn(NOW);
   }
 
+  /**
+   * FE#2710: the direct-room fan-out has no publication transaction. A counsellor removed from the
+   * agency while the fan-out joined them gets a revocation task once their roster row is locked, so
+   * the race cannot leave them in the room.
+   */
+  @Test
+  void stagesTheDirectRoomContactsRemovedDuringTheFanOutUnderTheirRosterLocks() {
+    var session = new Session();
+    session.setId(SESSION_ID);
+    session.setAgencyId(AGENCY_ID);
+    session.setMatrixRoomId(ROOM);
+    var removed =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository
+                .PublicationRevocationCandidate.class);
+    when(removed.getConsultantId()).thenReturn(CONSULTANT_ID);
+    when(removed.getRelationId()).thenReturn(RELATION_ID);
+    when(assignments.findPublicationRevocationCandidates(
+            AGENCY_ID, java.util.Set.of(CONSULTANT_ID, "c-0"), SESSION_ID, ROOM))
+        .thenReturn(List.of(removed));
+
+    revocations.stageAfterDirectRoomFanOut(
+        session,
+        List.of(
+            new AgencySilentMembershipService.InitialRoomContact(CONSULTANT_ID, MEMBER_ID),
+            new AgencySilentMembershipService.InitialRoomContact("c-0", "@other:example.org")));
+
+    var order = inOrder(consultants, assignments, tasks);
+    order.verify(consultants).lockConsultant("c-0");
+    order.verify(consultants).lockConsultant(CONSULTANT_ID);
+    order.verify(assignments).findPublicationRevocationCandidates(any(), any(), any(), any());
+    order.verify(tasks).saveAll(staged.capture());
+    assertThat(staged.getValue())
+        .singleElement()
+        .satisfies(
+            task -> {
+              assertThat(task.getMemberId()).isEqualTo(MEMBER_ID);
+              assertThat(task.getRoomId()).isEqualTo(ROOM);
+              assertThat(task.getSessionId()).isEqualTo(SESSION_ID);
+            });
+    verifyNoInteractions(rooms);
+  }
+
   @Test
   void stagesOneTaskPerOpenAgencyWideRoomWithoutCallingMatrix() {
     var consultant = new Consultant();
@@ -120,6 +163,62 @@ class AgencyEnquiryRevocationsTest {
         .extracting(AgencyEnquiryRevocationTask::getMemberId)
         .containsOnly(MEMBER_ID);
     verifyNoInteractions(rooms, agencyCredentials);
+  }
+
+  @Test
+  @org.junit.jupiter.api.DisplayName(
+      "FE#2710: a leaver is also staged out of the direct case rooms of colleagues")
+  void stagesTheDirectCaseRoomsTheLeaverSitsInSilently() {
+    var consultant = new Consultant();
+    consultant.setId(CONSULTANT_ID);
+    consultant.setMatrixUserId(MEMBER_ID);
+    var relation =
+        ConsultantAgency.builder()
+            .id(RELATION_ID)
+            .consultant(consultant)
+            .agencyId(AGENCY_ID)
+            .build();
+    var open = roomBinding(SESSION_ID, ROOM);
+    var direct = roomBinding(31L, "!direct:example.org");
+    var duplicate = roomBinding(SESSION_ID, ROOM);
+    when(sessions.lockOpenEnquiryBindings(AGENCY_ID, AgencyOpenEnquiryMembership.OPEN_STATUSES))
+        .thenReturn(List.of(open));
+    when(sessions.findDirectCaseRoomBindings(
+            AGENCY_ID, CONSULTANT_ID, AgencyOpenEnquiryMembership.DIRECT_CASE_STATUSES))
+        .thenReturn(List.of(direct, duplicate));
+
+    revocations.stage(relation);
+
+    verify(tasks).saveAll(staged.capture());
+    assertThat(staged.getValue())
+        .extracting(AgencyEnquiryRevocationTask::getRoomId)
+        .containsExactly(ROOM, "!direct:example.org");
+    assertThat(staged.getValue())
+        .extracting(AgencyEnquiryRevocationTask::getRoomDecisionId)
+        .containsOnlyNulls();
+    verifyNoInteractions(rooms, agencyCredentials);
+  }
+
+  @Test
+  @org.junit.jupiter.api.DisplayName(
+      "FE#2710: a leaver leaves an owned direct room with their own token")
+  void aStagedDirectCaseRoomIsLeftByTheDepartedMember() {
+    var task = queuedTask();
+    ready(task);
+    var direct = enquiry(SESSION_ID, SessionStatus.IN_PROGRESS);
+    direct.setIsConsultantDirectlySet(true);
+    var owner = new Consultant();
+    owner.setId("direct-owner");
+    direct.setConsultant(owner);
+    when(sessions.findByIdForUpdate(SESSION_ID)).thenReturn(Optional.of(direct));
+    when(rooms.loginAsUser(MEMBER_ID)).thenReturn("member-token");
+    when(rooms.isConfirmedOutOfRoom(ROOM, MEMBER_ID)).thenReturn(false, true);
+
+    revocations.retryDue();
+
+    verify(rooms, never()).removeUserFromRoom(any(), any(), any());
+    verify(rooms).leaveRoom(ROOM, "member-token");
+    verify(tasks).delete(task);
   }
 
   @Test
