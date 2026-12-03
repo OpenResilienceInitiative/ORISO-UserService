@@ -44,13 +44,14 @@ public class AnonymousEnquiryConversationListProvider implements ConversationLis
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull ConsultantSessionEnricher consultantSessionEnricher;
   private final @NonNull ConsultantTopicRepository consultantTopicRepository;
+  private final @NonNull LiveChatQueuePresence liveChatQueuePresence;
 
   /**
    * How long a queue entry stays visible without a sign of life from the waiting guest — the same
    * window the asker's own "people ahead" count uses, so both sides of the queue agree on who is
    * still there (ORISO-Frontend#1404).
    */
-  @Value("${live.chat.queue.activePeriodMinutes:5}")
+  @Value("${live.chat.queue.activePeriodMinutes:15}")
   private long liveChatQueueActivePeriodMinutes;
 
   /** {@inheritDoc} */
@@ -65,9 +66,15 @@ public class AnonymousEnquiryConversationListProvider implements ConversationLis
     Page<Session> anonymousSessionsOfConsultant =
         queryForRelevantSessions(pageableListRequest, consultantTopicIds);
 
+    var now = nowInUtc();
     List<ConsultantSessionResponseDTO> sessions =
         anonymousSessionsOfConsultant.stream()
-            .map(session -> new SessionMapper().toConsultantSessionDto(session))
+            .map(
+                session ->
+                    new SessionMapper()
+                        .toConsultantSessionDto(session)
+                        // Awake or asleep, and how long the place is held (Staging demo, Dec 2026).
+                        .queuePresence(liveChatQueuePresence.of(session.getUpdateDate(), now)))
             .collect(Collectors.toList());
 
     // The queue must stay visible even when enrichment (chat room info, last message,

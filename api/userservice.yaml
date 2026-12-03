@@ -4498,6 +4498,24 @@ components:
           allOf:
             - $ref: '#/components/schemas/CaseHandoverListStatusDTO'
           x-field-extra-annotation: "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)"
+        queuePresence:
+          allOf:
+            - $ref: '#/components/schemas/LiveChatQueuePresenceDTO'
+          x-field-extra-annotation: "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)"
+
+    LiveChatQueuePresenceDTO:
+      description: >-
+        Live-chat queue entries only: whether the waiting guest is still on the waiting page.
+        An asleep guest keeps their place but is skipped when a counsellor accepts; after
+        secondsUntilRemoved without a sign of life the entry leaves the queue. Computed on the
+        server, so the client's clock does not matter.
+      type: object
+      required: [asleep, secondsUntilRemoved]
+      properties:
+        asleep:
+          type: boolean
+        secondsUntilRemoved:
+          type: integer
 
     CaseHandoverListStatusDTO:
       description: >-

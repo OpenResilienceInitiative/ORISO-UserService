@@ -66,7 +66,7 @@ public class Messenger implements Messaging {
    * so shortening it would end running conversations after a few quiet minutes. This one only
    * decides what the queue shows.
    */
-  @Value("${live.chat.queue.activePeriodMinutes:5}")
+  @Value("${live.chat.queue.activePeriodMinutes:15}")
   private long liveChatQueueActivePeriodMinutes;
 
   /**
@@ -74,8 +74,16 @@ public class Messenger implements Messaging {
    * write per guest per this many seconds is enough to keep an entry alive within a window measured
    * in minutes, and keeps the queue from turning into a write loop.
    */
-  @Value("${live.chat.queue.heartbeatThrottleSeconds:30}")
+  @Value("${live.chat.queue.heartbeatThrottleSeconds:5}")
   private long liveChatQueueHeartbeatThrottleSeconds;
+
+  /**
+   * A waiting guest silent for this long is asleep: they keep their place for {@code
+   * live.chat.queue.activePeriodMinutes}, but do not hold up the guests behind them when a
+   * counsellor accepts (Staging demo, Dec 2026).
+   */
+  @Value("${live.chat.queue.asleepAfterSeconds:15}")
+  private long liveChatQueueAsleepAfterSeconds;
 
   @Value("${consultant.availability.activeWindowMs:120000}")
   private long consultantAvailabilityActiveWindowMs;
@@ -157,7 +165,9 @@ public class Messenger implements Messaging {
       diagnosticMetrics.recordInvalidQueueRequest();
       return 0L;
     }
-    long depth = queryEarlierPending(agencyId, consultingTypeId, mainTopicId, beforeDate, beforeId);
+    long depth =
+        queryEarlierPending(
+            agencyId, consultingTypeId, mainTopicId, beforeDate, beforeId, liveChatQueueCutoff());
     diagnosticMetrics.recordQueueDepth(depth);
     return depth;
   }
@@ -167,7 +177,8 @@ public class Messenger implements Messaging {
       Integer consultingTypeId,
       Long mainTopicId,
       LocalDateTime beforeDate,
-      Long beforeId) {
+      Long beforeId,
+      LocalDateTime lastSeenCutoff) {
     // Public topic queues are shared across Träger. Leave the legacy agency/no-topic lookup local.
     Long queueAgencyId = mainTopicId == null ? agencyId : null;
     java.util.function.Supplier<Long> count =
@@ -179,7 +190,7 @@ public class Messenger implements Messaging {
                 consultingTypeId,
                 mainTopicId,
                 queueAgencyId,
-                liveChatQueueCutoff(),
+                lastSeenCutoff,
                 RegistrationType.ANONYMOUS);
     return mainTopicId != null ? TenantContext.supplyAcrossTenants(count) : count.get();
   }
@@ -204,7 +215,9 @@ public class Messenger implements Messaging {
             session.getConsultingTypeId(),
             session.getMainTopicId(),
             session.getCreateDate(),
-            session.getId());
+            session.getId(),
+            // Only awake guests hold up the next one; a sleeping guest keeps their place.
+            nowInUtc().minusSeconds(liveChatQueueAsleepAfterSeconds));
     if (earlier > 0) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.LIVE_CHAT_QUEUE_NOT_FIRST, HttpStatus.CONFLICT);

@@ -57,7 +57,8 @@ class AnonymousEnquiryConversationListProviderCrossTenantTest {
             userAccountProvider,
             sessionRepository,
             consultantSessionEnricher,
-            consultantTopicRepository);
+            consultantTopicRepository,
+            new LiveChatQueuePresence(60, 15));
     ReflectionTestUtils.setField(provider, "liveChatQueueActivePeriodMinutes", 60L);
     return provider;
   }
