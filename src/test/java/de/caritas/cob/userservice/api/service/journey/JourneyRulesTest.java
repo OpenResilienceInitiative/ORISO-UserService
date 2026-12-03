@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The server keeps the rules the Admin keeps (ADR-036 decisions 36–39). */
 class JourneyRulesTest {
@@ -168,6 +170,38 @@ class JourneyRulesTest {
     return step;
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"topic", "username", "consent"})
+  void refusesAMailCheckInWithoutAMustStep(String core) {
+    var journey = mail("j1");
+    phase(journey, "departure").removeIf(step -> core.equals(((Map<?, ?>) step).get("core")));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("the check-in must contain the step " + core);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"topic", "consent"})
+  void refusesALiveChatCheckInWithoutAMustStep(String core) {
+    var journey = liveChat("j1");
+    phase(journey, "departure").removeIf(step -> core.equals(((Map<?, ?>) step).get("core")));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessage("the check-in must contain the step " + core);
+  }
+
+  @Test
+  void acceptsALiveChatCheckInWithoutUsername() {
+    assertThatCode(() -> JourneyRules.checkJourney("j1", liveChat("j1")))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void acceptsAJourneyWithoutCheckIn() {
+    var journey = mail("j1");
+    phase(journey, "departure").clear();
+    assertThatCode(() -> JourneyRules.checkJourney("j1", journey)).doesNotThrowAnyException();
+  }
+
   @Test
   void refusesARegistrationRouteForLiveChat() {
     var journey = mail("j1");
@@ -236,6 +270,16 @@ class JourneyRulesTest {
   void makesReadableSlugs() {
     assertThat(JourneyRules.slugOf("Über 25 – Sucht")).isEqualTo("ueber-25-sucht");
     assertThat(JourneyRules.slugOf("")).isEqualTo("link");
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> liveChat(String id) {
+    var journey = mail(id);
+    journey.put("conversationType", "LIVE_CHAT");
+    ((Map<String, Object>) journey.get("routes")).put("registration", List.of());
+    phase(journey, "departure")
+        .removeIf(step -> !List.of("topic", "consent").contains(((Map<?, ?>) step).get("core")));
+    return journey;
   }
 
   @Test
@@ -332,7 +376,7 @@ class JourneyRulesTest {
       var journey = mail("j1");
       phase(journey, "departure").removeIf(step -> core.equals(((Map<?, ?>) step).get("core")));
       assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
-          .hasMessageContaining("core step " + core);
+          .hasMessageContaining("must contain the step " + core);
     }
     var withoutCheckIn = mail("j1");
     phase(withoutCheckIn, "departure").clear();

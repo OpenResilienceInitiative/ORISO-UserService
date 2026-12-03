@@ -48,8 +48,11 @@ public final class JourneyRules {
 
   private static final Pattern OPTION_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
-  /** The Admin's "Must" elements of a check-in: no registration without them. */
-  private static final List<String> REQUIRED_CORE = List.of("topic", "username", "consent");
+  /** The check-in steps the Admin marks "Must": no check-in of the type may lack them. */
+  private static final Map<String, List<String>> MUST_CHECK_IN_STEPS =
+      Map.of(
+          "AGENCY_COUNSELLING", List.of("topic", "username", "consent"),
+          "LIVE_CHAT", List.of("topic", "consent"));
 
   /** The cores the Frontend shows together on its last check-in screen, the account page. */
   private static final Set<String> ACCOUNT_CORES = Set.of("username", "consent", "email");
@@ -123,8 +126,8 @@ public final class JourneyRules {
                   && ((Number) link.get("agencyId")).longValue() > 0,
           "link centre invalid");
     }
+    checkMustSteps((String) type, steps(phases.get("departure"), "departure"));
     if ("AGENCY_COUNSELLING".equals(type)) {
-      checkRequiredCore(steps(phases.get("departure"), "departure"));
       checkCentreBeforeConsent(
           steps(phases.get("departure"), "departure"),
           registration,
@@ -135,12 +138,12 @@ public final class JourneyRules {
     checkHandover(journey.get("handover"), type);
   }
 
-  private static void checkRequiredCore(List<Object> departure) {
+  private static void checkMustSteps(String type, List<Object> departure) {
     if (departure.isEmpty()) {
       return;
     }
-    for (var core : REQUIRED_CORE) {
-      require(indexOfCore(departure, core) >= 0, "the check-in must keep the core step " + core);
+    for (var core : MUST_CHECK_IN_STEPS.getOrDefault(type, List.of())) {
+      require(indexOfCore(departure, core) >= 0, "the check-in must contain the step " + core);
     }
   }
 
