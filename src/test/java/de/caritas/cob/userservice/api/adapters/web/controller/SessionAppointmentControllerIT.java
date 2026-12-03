@@ -627,7 +627,8 @@ class SessionAppointmentControllerIT {
                 .content("{\"leadMinutes\":60,\"channels\":[\"email\"]}"))
         .andExpect(status().isOk());
     dispatch.publish(start.minusSeconds(3600));
-    dispatch.publish(start.minusSeconds(3590));
+    // A transient preflight failure may outlast several dispatcher ticks.
+    dispatch.publish(start.minusSeconds(3420));
     org.mockito.Mockito.verify(mail, org.mockito.Mockito.times(disabled ? 0 : 1))
         .deliver(
             org.mockito.ArgumentMatchers.eq(TENANT),
@@ -702,8 +703,12 @@ class SessionAppointmentControllerIT {
   @Autowired
   private de.caritas.cob.userservice.api.port.out.ConsultantMobileTokenRepository devices;
 
-  @Test
-  void counsellorReceivesPushOnlyOnTheirOwnDevice() throws Exception {
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(longs = {0, 180, 899, 900, 901})
+  void counsellorReceivesDuePushOnlyOnTheirOwnDeviceWhileAppointmentIsUpcoming(long secondsAfterDue)
+      throws Exception {
+    asker.setMobileToken("synthetic-asker-device");
+    users.save(asker);
     var token = new de.caritas.cob.userservice.api.model.ConsultantMobileToken();
     token.setConsultant(counsellor);
     token.setMobileAppToken("synthetic-counsellor-device");
@@ -719,11 +724,17 @@ class SessionAppointmentControllerIT {
                   .contentType(MediaType.APPLICATION_JSON)
                   .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
           .andExpect(status().isOk());
-      dispatch.publish(start.minusSeconds(900));
-      org.mockito.Mockito.verify(firebase)
-          .pushAppointmentReminder(
-              org.mockito.ArgumentMatchers.eq("synthetic-counsellor-device"),
-              org.mockito.ArgumentMatchers.anyString());
+      org.mockito.Mockito.clearInvocations(firebase);
+      var firstScan = start.minusSeconds(900).plusSeconds(secondsAfterDue);
+      dispatch.publish(firstScan);
+      dispatch.publish(firstScan.plusSeconds(1));
+      if (firstScan.isBefore(start)) {
+        org.mockito.Mockito.verify(firebase)
+            .pushAppointmentReminder(
+                org.mockito.ArgumentMatchers.eq("synthetic-counsellor-device"),
+                org.mockito.ArgumentMatchers.anyString());
+      }
+      org.mockito.Mockito.verifyNoMoreInteractions(firebase);
     } finally {
       devices.deleteById(token.getId());
     }

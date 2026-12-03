@@ -48,13 +48,12 @@ public class ReminderDispatch {
  where r.id > :after and (a.status <> 'SCHEDULED' or a.startTime <= :now or
  (((r.push = true and (r.pushStart is null or r.pushStart <> a.startTime))
  or (r.email = true and (r.mailStart is null or r.mailStart <> a.startTime)))
- and timestampadd(minute,-r.leadMinutes,a.startTime) between :oldest and :now))
+ and timestampadd(minute,-r.leadMinutes,a.startTime) <= :now))
  order by r.id
  """,
                                   Object[].class)
                               .setParameter("after", after)
                               .setParameter("now", now)
-                              .setParameter("oldest", now.minusSeconds(120))
                               .setMaxResults(500)
                               .getResultList()));
       if (rows.isEmpty()) return;
@@ -125,7 +124,7 @@ public class ReminderDispatch {
       return null;
     }
     var due = start.minusSeconds(60L * r.getLeadMinutes());
-    if (due.isAfter(now) || due.isBefore(now.minusSeconds(120))) return null;
+    if (due.isAfter(now)) return null;
     if (channel == Channel.PUSH
         ? (!r.isPush() || start.equals(r.getPushStart()))
         : (!r.isEmail() || start.equals(r.getMailStart()))) return null;
