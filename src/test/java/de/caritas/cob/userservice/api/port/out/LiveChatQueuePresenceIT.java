@@ -55,6 +55,9 @@ class LiveChatQueuePresenceIT {
   @Value("${live.chat.queue.asleepAfterSeconds}")
   private long asleepAfterSeconds;
 
+  @Value("${live.chat.queue.idleAfterSeconds}")
+  private long idleAfterSeconds;
+
   @Value("${live.chat.queue.heartbeatThrottleSeconds}")
   private long heartbeatThrottleSeconds;
 
@@ -109,7 +112,7 @@ class LiveChatQueuePresenceIT {
     messenger.requireFirstLiveChatEnquiry(later);
 
     // The guest is back on the waiting page.
-    messenger.touchLiveChatQueueHeartbeat(earlier.getId());
+    messenger.touchLiveChatQueueHeartbeat(earlier.getId(), null);
 
     var refused =
         assertThrows(
@@ -126,7 +129,7 @@ class LiveChatQueuePresenceIT {
     var lastSeen = nowInUtc().minusMinutes(holdMinutes + 5).truncatedTo(ChronoUnit.SECONDS);
     var expired = save(topic, s -> s.setUpdateDate(lastSeen));
 
-    var placeRanOut = messenger.touchLiveChatQueueHeartbeat(expired.getId());
+    var placeRanOut = messenger.touchLiveChatQueueHeartbeat(expired.getId(), null);
 
     // Too long inactive: the guest is sent back to the start, and their access is deleted.
     assertThat(placeRanOut, is(true));
@@ -140,7 +143,7 @@ class LiveChatQueuePresenceIT {
     long topic = 16004L;
     var asleep = save(topic, s -> s.setUpdateDate(nowInUtc().minusMinutes(holdMinutes - 1)));
 
-    assertThat(messenger.touchLiveChatQueueHeartbeat(asleep.getId()), is(false));
+    assertThat(messenger.touchLiveChatQueueHeartbeat(asleep.getId(), null), is(false));
     assertThat(queue(topic), is(List.of(asleep.getId())));
   }
 
@@ -173,9 +176,33 @@ class LiveChatQueuePresenceIT {
 
     assertThat(peopleAheadOf(me), is(1L));
 
-    messenger.touchLiveChatQueueHeartbeat(asleep.getId());
+    messenger.touchLiveChatQueueHeartbeat(asleep.getId(), null);
 
     assertThat(peopleAheadOf(me), is(2L));
+  }
+
+  @Test
+  void aGuestIdleOnTheVisiblePage_isAsleepSinceTheirLastActivity_andNeverMadeYounger() {
+    // Staging demo, Dec 2026: three minutes without touching the page count from the last
+    // activity: asleep at once, and 12 of the 15 minutes left.
+    long topic = 16007L;
+    var idle = save(topic, s -> s.setUpdateDate(nowInUtc()));
+
+    messenger.touchLiveChatQueueHeartbeat(idle.getId(), 200);
+
+    var since = sessionRepository.findById(idle.getId()).orElseThrow().getUpdateDate();
+    assertThat(
+        Math.abs(ChronoUnit.SECONDS.between(nowInUtc().minusSeconds(200), since)) <= 2, is(true));
+    assertThat(queue(topic), is(List.of(idle.getId())));
+
+    // A later, shorter idle report does not make the entry younger.
+    messenger.touchLiveChatQueueHeartbeat(idle.getId(), 190);
+    assertThat(sessionRepository.findById(idle.getId()).orElseThrow().getUpdateDate(), is(since));
+  }
+
+  @Test
+  void idleAfterSeconds_isThreeMinutes_withThePingHalfAMinuteBefore() {
+    assertThat(idleAfterSeconds, is(180L));
   }
 
   private long peopleAheadOf(Session session) {

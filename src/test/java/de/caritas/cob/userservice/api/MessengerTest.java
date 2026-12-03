@@ -167,7 +167,7 @@ class MessengerTest {
 
   @Test
   void touchLiveChatQueueHeartbeat_Should_DoNothing_When_SessionIdIsNull() {
-    messenger.touchLiveChatQueueHeartbeat(null);
+    messenger.touchLiveChatQueueHeartbeat(null, null);
 
     org.mockito.Mockito.verifyNoInteractions(sessionRepository);
   }
@@ -178,7 +178,7 @@ class MessengerTest {
     var now = ArgumentCaptor.forClass(LocalDateTime.class);
     var cutoff = ArgumentCaptor.forClass(LocalDateTime.class);
 
-    messenger.touchLiveChatQueueHeartbeat(1L);
+    messenger.touchLiveChatQueueHeartbeat(1L, null);
 
     var holdCutoff = ArgumentCaptor.forClass(LocalDateTime.class);
     var expiredCutoff = ArgumentCaptor.forClass(LocalDateTime.class);
@@ -206,7 +206,54 @@ class MessengerTest {
   void touchLiveChatQueueHeartbeat_Should_SayWhenThePlaceRanOut() {
     when(sessionRepository.countExpiredLiveChatQueueEntry(any(), any(), any())).thenReturn(1L);
 
-    assertThat(messenger.touchLiveChatQueueHeartbeat(1L)).isTrue();
+    assertThat(messenger.touchLiveChatQueueHeartbeat(1L, null)).isTrue();
+  }
+
+  @Test
+  void touchLiveChatQueueHeartbeat_Should_DateTheEntryBack_When_TheGuestIsIdleOnTheVisiblePage() {
+    // Business reason (Staging demo, Dec 2026): a guest who stays on the page without touching it
+    // for three minutes is inactive. Those minutes already count: their place is held for what is
+    // left of the 15, and the counsellor sees them asleep since their last activity.
+    ReflectionTestUtils.setField(messenger, "liveChatQueueIdleAfterSeconds", 180L);
+    var since = ArgumentCaptor.forClass(LocalDateTime.class);
+    var holdCutoff = ArgumentCaptor.forClass(LocalDateTime.class);
+
+    messenger.touchLiveChatQueueHeartbeat(1L, 200);
+
+    verify(sessionRepository)
+        .backdateLiveChatQueueHeartbeat(
+            eq(1L), eq(Session.SessionStatus.NEW), since.capture(), holdCutoff.capture());
+    verify(sessionRepository, org.mockito.Mockito.never())
+        .touchLiveChatQueueHeartbeat(any(), any(), any(), any(), any());
+    assertThat(since.getValue())
+        .isCloseTo(nowInUtc().minusSeconds(200), within(1, ChronoUnit.SECONDS));
+    assertThat(holdCutoff.getValue())
+        .isCloseTo(nowInUtc().minusMinutes(5), within(1, ChronoUnit.SECONDS));
+  }
+
+  @Test
+  void touchLiveChatQueueHeartbeat_Should_KeepTheGuestAwake_When_IdleShorterThanTheThreshold() {
+    ReflectionTestUtils.setField(messenger, "liveChatQueueIdleAfterSeconds", 180L);
+
+    messenger.touchLiveChatQueueHeartbeat(1L, 150);
+
+    verify(sessionRepository).touchLiveChatQueueHeartbeat(eq(1L), any(), any(), any(), any());
+    verify(sessionRepository, org.mockito.Mockito.never())
+        .backdateLiveChatQueueHeartbeat(any(), any(), any(), any());
+  }
+
+  @Test
+  void touchLiveChatQueueHeartbeat_Should_NotDateBackFurtherThanTheHoldWindow() {
+    ReflectionTestUtils.setField(messenger, "liveChatQueueIdleAfterSeconds", 180L);
+    var since = ArgumentCaptor.forClass(LocalDateTime.class);
+    var holdCutoff = ArgumentCaptor.forClass(LocalDateTime.class);
+
+    messenger.touchLiveChatQueueHeartbeat(1L, Integer.MAX_VALUE);
+
+    verify(sessionRepository)
+        .backdateLiveChatQueueHeartbeat(
+            eq(1L), eq(Session.SessionStatus.NEW), since.capture(), holdCutoff.capture());
+    assertThat(since.getValue()).isEqualTo(holdCutoff.getValue());
   }
 
   // ── markAsDirectConsultant ────────────────────────────────────────────────

@@ -85,6 +85,14 @@ public class Messenger implements Messaging {
   @Value("${live.chat.queue.asleepAfterSeconds:15}")
   private long liveChatQueueAsleepAfterSeconds;
 
+  /**
+   * A guest who has not touched the visible waiting page for this long is inactive, counted from
+   * their last activity (Staging demo, Dec 2026). The page asks "Sind Sie noch da?" half a minute
+   * before.
+   */
+  @Value("${live.chat.queue.idleAfterSeconds:180}")
+  private long liveChatQueueIdleAfterSeconds;
+
   @Value("${consultant.availability.activeWindowMs:120000}")
   private long consultantAvailabilityActiveWindowMs;
 
@@ -254,7 +262,7 @@ public class Messenger implements Messaging {
    * already taken. Callers must have established that the caller owns the session.
    */
   @Override
-  public boolean touchLiveChatQueueHeartbeat(Long sessionId) {
+  public boolean touchLiveChatQueueHeartbeat(Long sessionId, Integer idleSeconds) {
     if (sessionId == null) {
       return false;
     }
@@ -266,6 +274,17 @@ public class Messenger implements Messaging {
     boolean placeRanOut =
         sessionRepository.countExpiredLiveChatQueueEntry(sessionId, SessionStatus.NEW, holdCutoff)
             > 0;
+    // Idle on the visible page: inactive since the last activity, never later than that, and
+    // never further back than the hold window (Staging demo, Dec 2026).
+    if (idleSeconds != null && idleSeconds >= liveChatQueueIdleAfterSeconds) {
+      var lastActivity = now.minusSeconds(idleSeconds);
+      sessionRepository.backdateLiveChatQueueHeartbeat(
+          sessionId,
+          SessionStatus.NEW,
+          lastActivity.isBefore(holdCutoff) ? holdCutoff : lastActivity,
+          holdCutoff);
+      return placeRanOut;
+    }
     sessionRepository.touchLiveChatQueueHeartbeat(
         sessionId,
         SessionStatus.NEW,

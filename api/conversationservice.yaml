@@ -233,6 +233,16 @@ paths:
           schema:
             type: integer
             format: int64
+        - name: idleSeconds
+          in: query
+          description: >-
+            Seconds the guest has not touched the visible waiting page. From
+            live.chat.queue.idleAfterSeconds on, the guest is inactive since then.
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
       responses:
         200:
           description: OK - successful operation

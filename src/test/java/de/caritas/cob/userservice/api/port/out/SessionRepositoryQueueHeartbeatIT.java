@@ -93,7 +93,7 @@ class SessionRepositoryQueueHeartbeatIT {
           workers.submit(
               () -> {
                 heartbeatStarted.countDown();
-                messenger.touchLiveChatQueueHeartbeat(sessionId);
+                messenger.touchLiveChatQueueHeartbeat(sessionId, null);
               });
       await(heartbeatStarted);
       assertThrows(TimeoutException.class, () -> heartbeat.get(250, TimeUnit.MILLISECONDS));

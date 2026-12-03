@@ -146,7 +146,7 @@ class ConversationControllerTest {
         .thenReturn(2L);
     when(mapper.anonymousEnquiryOf(sessionMap, 0, 2L)).thenReturn(enquiry);
 
-    var response = controller.getAnonymousEnquiryDetails(99L);
+    var response = controller.getAnonymousEnquiryDetails(99L, null);
 
     assertEquals(HttpStatus.OK, response.getStatusCode());
     assertEquals(enquiry, response.getBody());
@@ -168,7 +168,7 @@ class ConversationControllerTest {
     when(topicConsultantRoutingService.findAvailableConsultantIds(7L))
         .thenThrow(new IllegalStateException("presence down for asker-1"));
 
-    controller.getAnonymousEnquiryDetails(99L);
+    controller.getAnonymousEnquiryDetails(99L, null);
 
     assertThat(logAppender.list)
         .singleElement()
@@ -198,7 +198,7 @@ class ConversationControllerTest {
     when(mapper.mainTopicIdOf(sessionMap)).thenReturn(7L);
     when(topicConsultantRoutingService.findAvailableConsultantIds(7L)).thenReturn(List.of());
 
-    controller.getAnonymousEnquiryDetails(98L);
+    controller.getAnonymousEnquiryDetails(98L, null);
 
     assertThat(logAppender.list).isEmpty();
     verifyNoInteractions(liveChatDiagnosticMetrics);
@@ -220,7 +220,7 @@ class ConversationControllerTest {
     when(messenger.countPendingEnquiriesAheadOf(12L, null, null, createdAt, 100L)).thenReturn(0L);
     when(mapper.anonymousEnquiryOf(sessionMap, 0, 0L)).thenReturn(enquiry);
 
-    var response = controller.getAnonymousEnquiryDetails(100L);
+    var response = controller.getAnonymousEnquiryDetails(100L, null);
 
     assertEquals(HttpStatus.OK, response.getStatusCode());
     assertEquals(enquiry, response.getBody());
@@ -237,9 +237,9 @@ class ConversationControllerTest {
     when(mapper.adviceSeekerIdOf(sessionMap)).thenReturn("asker-3");
     when(mapper.createDateOf(sessionMap)).thenReturn(LocalDateTime.now());
 
-    controller.getAnonymousEnquiryDetails(101L);
+    controller.getAnonymousEnquiryDetails(101L, null);
 
-    verify(messenger).touchLiveChatQueueHeartbeat(101L);
+    verify(messenger).touchLiveChatQueueHeartbeat(101L, null);
   }
 
   @Test
@@ -251,10 +251,10 @@ class ConversationControllerTest {
     when(messenger.findSession(103L)).thenReturn(Optional.of(sessionMap));
     when(authenticatedUser.getUserId()).thenReturn("asker-4");
     when(mapper.adviceSeekerIdOf(sessionMap)).thenReturn("asker-4");
-    when(messenger.touchLiveChatQueueHeartbeat(103L)).thenReturn(true);
+    when(messenger.touchLiveChatQueueHeartbeat(103L, null)).thenReturn(true);
     when(mapper.anonymousEnquiryOf(eq(sessionMap), anyInt(), anyLong())).thenReturn(enquiry);
 
-    var response = controller.getAnonymousEnquiryDetails(103L);
+    var response = controller.getAnonymousEnquiryDetails(103L, null);
 
     assertEquals(Boolean.TRUE, response.getBody().getQueueExpired());
   }
@@ -268,8 +268,24 @@ class ConversationControllerTest {
     when(authenticatedUser.getUserId()).thenReturn("somebody-else");
     when(mapper.adviceSeekerIdOf(sessionMap)).thenReturn("asker-3");
 
-    assertThrows(ForbiddenException.class, () -> controller.getAnonymousEnquiryDetails(102L));
+    assertThrows(ForbiddenException.class, () -> controller.getAnonymousEnquiryDetails(102L, null));
 
-    verify(messenger, never()).touchLiveChatQueueHeartbeat(any());
+    verify(messenger, never()).touchLiveChatQueueHeartbeat(any(), any());
+  }
+
+  @Test
+  void getAnonymousEnquiryDetails_passesOnHowLongTheGuestHasBeenIdle() {
+    // Business reason (Staging demo, Dec 2026): a guest idle on the visible page reports it with
+    // the poll, so the queue counts their inactivity from their last activity.
+    Map<String, Object> sessionMap = Map.of("status", "NEW");
+    when(messenger.findSession(104L)).thenReturn(Optional.of(sessionMap));
+    when(authenticatedUser.getUserId()).thenReturn("asker-5");
+    when(mapper.adviceSeekerIdOf(sessionMap)).thenReturn("asker-5");
+    when(mapper.anonymousEnquiryOf(eq(sessionMap), anyInt(), anyLong()))
+        .thenReturn(new AnonymousEnquiry());
+
+    controller.getAnonymousEnquiryDetails(104L, 200);
+
+    verify(messenger).touchLiveChatQueueHeartbeat(104L, 200);
   }
 }

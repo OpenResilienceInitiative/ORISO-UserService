@@ -34,7 +34,8 @@ public interface Messaging {
   void requireFirstLiveChatEnquiry(Session session);
 
   /**
+   * @param idleSeconds how long the guest has not touched the visible waiting page, or null
    * @return true when the guest was inactive longer than the hold window: the place ran out
    */
-  boolean touchLiveChatQueueHeartbeat(Long sessionId);
+  boolean touchLiveChatQueueHeartbeat(Long sessionId, Integer idleSeconds);
 }

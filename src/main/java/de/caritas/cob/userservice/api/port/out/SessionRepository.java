@@ -179,6 +179,31 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("holdCutoff") LocalDateTime holdCutoff);
 
   /**
+   * Date a still-waiting enquiry back to the guest's last activity on the visible page.
+   *
+   * <p>Only backwards: an entry already older than {@code lastActivity} keeps its date, so a report
+   * cannot make a guest younger. An entry whose place ran out is not touched.
+   *
+   * @return one if dated back, otherwise zero
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      """
+      UPDATE Session session SET session.updateDate = :lastActivity
+      WHERE session.id = :sessionId
+        AND session.status = :waitingStatus
+        AND session.consultant IS NULL
+        AND (session.updateDate IS NULL OR session.updateDate > :lastActivity)
+        AND (session.updateDate IS NULL OR session.updateDate >= :holdCutoff)
+      """)
+  int backdateLiveChatQueueHeartbeat(
+      @Param("sessionId") Long sessionId,
+      @Param("waitingStatus") SessionStatus waitingStatus,
+      @Param("lastActivity") LocalDateTime lastActivity,
+      @Param("holdCutoff") LocalDateTime holdCutoff);
+
+  /**
    * Find a {@link Session} by a consultant id and a session status.
    *
    * @param consultant {@link Consultant}
