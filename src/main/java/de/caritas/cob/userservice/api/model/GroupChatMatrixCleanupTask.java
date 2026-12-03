@@ -28,7 +28,8 @@ public class GroupChatMatrixCleanupTask {
     PURGE_ROOM,
     /** Written before a room is created; {@code roomId} holds the full alias it will get. */
     PURGE_ALIAS,
-    REMOVE_MEMBER
+    REMOVE_MEMBER,
+    RESTORE_MEMBER
   }
 
   @Id

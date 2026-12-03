@@ -62,6 +62,9 @@ class CalendarColleagueAppointmentServiceTest {
   @Mock CalendarAutoAcceptRepository autoAccept;
   @Mock CalendarColleagueScope colleagues;
   @Mock ConsultantRepository consultants;
+  @Mock de.caritas.cob.userservice.api.facade.InternalChatInvitationFacade invitations;
+  @Mock de.caritas.cob.userservice.api.service.chat.GroupChatRoleService roles;
+  @Mock de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService cleanup;
   @Mock InternalSubsetChatFacade rooms;
 
   private final AuthenticatedUser caller = new AuthenticatedUser();
@@ -83,6 +86,9 @@ class CalendarColleagueAppointmentServiceTest {
             colleagues,
             consultants,
             rooms,
+            invitations,
+            roles,
+            cleanup,
             Clock.fixed(NOW, ZoneOffset.UTC));
     lenient()
         .when(appointments.save(any()))
@@ -367,5 +373,59 @@ class CalendarColleagueAppointmentServiceTest {
     consultant.setLastName(parts[1]);
     consultant.setTenantId(1L);
     return consultant;
+  }
+
+  @Test
+  void editingATeamKeepsItsRoomAndJournalsEachNewMembership() {
+    for (var id : List.of("third", "fourth")) {
+      var person = consultant(id, "Sam Smith");
+      person.setMatrixUserId("@" + id + ":test");
+      when(colleagues.find(ME, id))
+          .thenReturn(
+              Optional.of(new Colleague(person, "Sam Smith", Relation.SAME_AGENCY, 5L, false)));
+    }
+    when(rooms.reachableColleagues(eq(me), any())).thenReturn(Set.of(COLLEAGUE, "third", "fourth"));
+    when(rooms.openAppointment(any(), eq(me))).thenReturn(new OpenedRoom("!team:test", 12L, true));
+    var team = request().colleagueId(null).colleagueIds(List.of(COLLEAGUE, "third"));
+    var id = UUID.fromString(service.create(team).getId());
+    when(appointments.findByIdForUpdate(id)).thenReturn(Optional.of(saved.getFirst()));
+    var edited =
+        service.update(
+            id,
+            team.colleagueIds(List.of(COLLEAGUE, "fourth"))
+                .start(START.plusDays(1))
+                .end(END.plusDays(1)));
+    assertThat(edited.getMatrixRoomId()).isEqualTo("!team:test");
+    assertThat(edited.getStart().toInstant()).isEqualTo(START.plusDays(1).toInstant());
+    assertThat(edited.getInvitees())
+        .extracting(i -> i.getId())
+        .containsExactlyInAnyOrder(COLLEAGUE, "fourth");
+    verify(cleanup).recordRemoval(any(), eq("third"), eq("!team:test"));
+    verify(roles).removeParticipant(12L, ME, "third");
+    verify(cleanup).recordJoin(any(), eq("fourth"), eq("!team:test"), eq("@fourth:test"));
+    verify(invitations).inviteForAppointment(me, 12L, "fourth");
+    caller.setUserId("third");
+    assertThatThrownBy(() -> service.accept(id)).isInstanceOf(NotFoundException.class);
+  }
+
+  @Test
+  void teammatesAnswerIndependently() {
+    var third = consultant("third", "Sam Smith");
+    when(colleagues.find(ME, "third"))
+        .thenReturn(Optional.of(new Colleague(third, "Sam", Relation.SAME_AGENCY, 5L, false)));
+    var created =
+        service.create(
+            request()
+                .colleagueId(null)
+                .colleagueIds(List.of(COLLEAGUE, "third"))
+                .kind(AppointmentKind.ONSITE));
+    var id = UUID.fromString(created.getId());
+    when(appointments.findByIdForUpdate(id)).thenReturn(Optional.of(saved.getFirst()));
+    caller.setUserId("third");
+    service.decline(id);
+    caller.setUserId(COLLEAGUE);
+    assertThat(service.accept(id).getInvitees())
+        .extracting(i -> i.getStatus())
+        .containsExactlyInAnyOrder("DECLINED", "CONFIRMED");
   }
 }

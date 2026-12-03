@@ -29,18 +29,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Appointments between two counsellors (ORISO-Frontend#2305, Frank's decisions of 2026-11-17).
- *
- * <ul>
- *   <li>Every kind is allowed; the appointment belongs to the private internal chat of the two,
- *       which is opened (or reused) through {@link InternalSubsetChatFacade}.
- *   <li>The colleague must be inside the caller's calendar reach ({@link CalendarColleagueScope}).
- *       Where the Träger's internal-chat reach does not include them, only an on-site appointment
- *       is possible, without a chat.
- *   <li>It is fixed at once when the colleague accepts the caller automatically ({@code
- *       calendar_auto_accept}); otherwise it waits for the colleague's answer.
- *   <li>Either of the two may cancel it; only the invited one answers.
- * </ul>
+ * Internal appointments with independent answers. A pair shares its existing room. Larger rosters
+ * have their own room. Responses affect attendance; removal by the organizer revokes chat
+ * membership. Cancelling leaves the conversation history.
  */
 @Service
 @RequiredArgsConstructor
@@ -55,11 +46,36 @@ public class CalendarColleagueAppointmentService {
   private final CalendarColleagueScope colleagues;
   private final ConsultantRepository consultants;
   private final InternalSubsetChatFacade rooms;
+  private final de.caritas.cob.userservice.api.facade.InternalChatInvitationFacade invitations;
+  private final de.caritas.cob.userservice.api.service.chat.GroupChatRoleService roles;
+  private final de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService cleanup;
   private final Clock clock;
 
-  /** Makes the appointment and opens the internal chat of the two. */
+  /** Makes one appointment and opens its chat when everyone is reachable. */
   @Transactional
   public CalendarEntryDTO create(ColleagueAppointmentCreateDTO request) {
+    requireConsultant();
+    var appointment = new CalendarColleagueAppointment();
+    appointment.setOrganizerId(caller.getUserId());
+    appointment.setCreatedAt(Instant.now(clock));
+    return schedule(appointment, request);
+  }
+
+  @Transactional
+  public CalendarEntryDTO update(UUID id, ColleagueAppointmentCreateDTO request) {
+    requireConsultant();
+    var appointment = ofCaller(id);
+    if (!appointment.getOrganizerId().equals(caller.getUserId()))
+      throw new NotFoundException(NOT_FOUND);
+    if (!appointment.getStartTime().isAfter(Instant.now(clock))
+        || appointment.getStatus() == Status.CANCELLED
+        || appointment.getStatus() == Status.DECLINED)
+      throw new ConflictException("Only an upcoming appointment can be changed.");
+    return schedule(appointment, request);
+  }
+
+  private CalendarEntryDTO schedule(
+      CalendarColleagueAppointment appointment, ColleagueAppointmentCreateDTO request) {
     requireConsultant();
     var me = caller.getUserId();
     if (request.getStart() == null || request.getEnd() == null || request.getKind() == null) {
@@ -73,71 +89,138 @@ public class CalendarColleagueAppointmentService {
     if (!start.isAfter(Instant.now(clock))) {
       throw new BadRequestException("An appointment must start in the future.");
     }
-    if (request.getColleagueId() == null || request.getColleagueId().equals(me)) {
-      throw new BadRequestException("An appointment with a colleague names another counsellor.");
+    var ids = new LinkedHashSet<String>();
+    if (request.getColleagueIds() != null) ids.addAll(request.getColleagueIds());
+    if (request.getColleagueId() != null) ids.add(request.getColleagueId());
+    if (ids.isEmpty() || ids.size() > 100 || ids.contains(null) || ids.contains(me))
+      throw new BadRequestException("Choose between one and 100 other counsellors.");
+    var people =
+        new java.util.LinkedHashMap<String, de.caritas.cob.userservice.api.model.Consultant>();
+    for (var id : ids) {
+      var colleague =
+          colleagues
+              .find(me, id)
+              .orElseThrow(
+                  () ->
+                      request.getColleagueId() != null
+                          ? new NotFoundException("Colleague not found.")
+                          : new ForbiddenException("Outside calendar reach."));
+      people.put(id, colleague.consultant());
     }
-    var colleague =
-        colleagues
-            .find(me, request.getColleagueId())
-            .orElseThrow(() -> new NotFoundException("Colleague not found."));
     var creator =
         consultants
             .findByIdAndDeleteDateIsNull(me)
-            .orElseThrow(() -> new ForbiddenException("The caller is no active counsellor."));
+            .orElseThrow(() -> new ForbiddenException("Inactive counsellor."));
     var kind = SessionAppointment.Kind.valueOf(request.getKind().name());
-    var withChat =
-        rooms
-            .reachableColleagues(creator, List.of(colleague.consultant()))
-            .contains(colleague.consultant().getId());
-    // Without an internal chat only an on-site appointment is possible (Frank, 2026-11-17).
-    if (!withChat && kind != SessionAppointment.Kind.ONSITE) {
-      throw new ForbiddenException(
-          "Without an internal chat with this colleague only an on-site appointment is possible.");
+    boolean withChat =
+        rooms.reachableColleagues(creator, List.copyOf(people.values())).containsAll(ids);
+    if (!withChat && kind != SessionAppointment.Kind.ONSITE)
+      throw new ForbiddenException("Without internal chat only on-site appointments are possible.");
+    var previous =
+        appointment.getId() == null
+            ? java.util.Map.<String, Status>of()
+            : java.util.Map.copyOf(appointment.answers());
+    boolean moved =
+        !start.equals(appointment.getStartTime())
+            || !end.equals(appointment.getEndTime())
+            || kind != appointment.getKind();
+    var answers = new java.util.LinkedHashMap<String, Status>();
+    for (var id : ids) {
+      var answer = moved ? null : previous.get(id);
+      if (answer == null)
+        answer =
+            Boolean.TRUE.equals(
+                    TenantContext.supplyAcrossTenants(
+                        () -> autoAccept.existsByConsultantIdAndColleagueId(id, me)))
+                ? Status.CONFIRMED
+                : Status.PENDING;
+      answers.put(id, answer);
     }
-    var appointment = new CalendarColleagueAppointment();
-    appointment.setOrganizerId(me);
-    appointment.setInviteeId(colleague.consultant().getId());
+    synchronizeRoom(appointment, creator, previous.keySet(), people, withChat);
+    appointment.setInviteeId(ids.getFirst());
     appointment.setStartTime(start);
     appointment.setEndTime(end);
     appointment.setKind(kind);
-    var acceptsMe =
-        TenantContext.supplyAcrossTenants(
-            () ->
-                autoAccept.existsByConsultantIdAndColleagueId(colleague.consultant().getId(), me));
-    appointment.setStatus(Boolean.TRUE.equals(acceptsMe) ? Status.CONFIRMED : Status.PENDING);
-    appointment.setCreatedAt(Instant.now(clock));
-    // The Matrix room is the one step a rollback cannot undo, so it comes last, after every check
-    // and read. Opening is find-or-create: should the save still fail, a retry reuses the room.
+    appointment.getAttendees().clear();
+    appointment.getAttendees().putAll(answers);
+    appointment.summarize();
+    people.put(me, creator);
+    return CalendarService.own(
+        CalendarColleagueAppointmentReader.entryOf(appointments.save(appointment), me, people),
+        me,
+        false);
+  }
+
+  private void synchronizeRoom(
+      CalendarColleagueAppointment appointment,
+      de.caritas.cob.userservice.api.model.Consultant creator,
+      java.util.Set<String> previous,
+      java.util.Map<String, de.caritas.cob.userservice.api.model.Consultant> people,
+      boolean withChat) {
+    var ids = people.keySet();
+    var chatId = appointment.getChatId();
+    boolean team = withChat && ids.size() > 1;
+    if (chatId != null && previous.size() > 1) {
+      cleanup.lockOwner(creator);
+      var owner =
+          new de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService.GroupOwner(
+              chatId, creator.getId(), creator.getTenantId());
+      for (var id : previous) {
+        if (!team || !ids.contains(id)) {
+          var marker = cleanup.recordRemoval(owner, id, appointment.getMatrixRoomId());
+          roles.removeParticipant(chatId, creator.getId(), id);
+          cleanup.clear(marker);
+        }
+      }
+      if (team) {
+        for (var id : ids)
+          if (!previous.contains(id)) {
+            var marker =
+                cleanup.recordJoin(
+                    owner, id, appointment.getMatrixRoomId(), people.get(id).getMatrixUserId());
+            invitations.inviteForAppointment(creator, chatId, id);
+            cleanup.clear(marker);
+          }
+        return;
+      }
+    }
     if (withChat) {
-      var room =
-          rooms.open(
-              new InternalSubsetChatDTO().consultantIds(List.of(colleague.consultant().getId())),
-              creator);
+      var dto = new InternalSubsetChatDTO().consultantIds(List.copyOf(ids));
+      var room = team ? rooms.openAppointment(dto, creator) : rooms.open(dto, creator);
       appointment.setChatId(room.chatId());
       appointment.setMatrixRoomId(room.matrixRoomId());
+    } else {
+      appointment.setChatId(null);
+      appointment.setMatrixRoomId(null);
     }
-    var saved = appointments.save(appointment);
-    return view(saved, me, colleague.name());
   }
 
   /** The invited counsellor fixes the appointment. */
   @Transactional
   public CalendarEntryDTO accept(UUID appointmentId) {
     var appointment = invitationOfCaller(appointmentId);
-    appointment.setStatus(Status.CONFIRMED);
+    appointment.getAttendees().put(caller.getUserId(), Status.CONFIRMED);
+    appointment.summarize();
     appointments.save(appointment);
-    return view(appointment, caller.getUserId(), nameOf(appointment.getOrganizerId()));
+    var viewer = caller.getUserId();
+    return CalendarService.own(
+        new CalendarColleagueAppointmentReader(appointments, consultants)
+            .project(List.of(appointment), viewer)
+            .getFirst(),
+        viewer,
+        false);
   }
 
-  /** The invited counsellor turns the appointment down; it leaves both calendars. */
+  /** Declining a team appointment does not decline for anyone else. */
   @Transactional
   public void decline(UUID appointmentId) {
     var appointment = invitationOfCaller(appointmentId);
-    appointment.setStatus(Status.DECLINED);
+    appointment.getAttendees().put(caller.getUserId(), Status.DECLINED);
+    appointment.summarize();
     appointments.save(appointment);
   }
 
-  /** Either of the two cancels; it leaves both calendars. */
+  /** Only the organizer may cancel for a team. A pair keeps its two-sided cancellation. */
   @Transactional
   public void cancel(UUID appointmentId) {
     requireConsultant();
@@ -145,6 +228,9 @@ public class CalendarColleagueAppointmentService {
     if (appointment.getStatus() == Status.CANCELLED || appointment.getStatus() == Status.DECLINED) {
       return;
     }
+    if (appointment.answers().size() > 1
+        && !caller.getUserId().equals(appointment.getOrganizerId()))
+      throw new NotFoundException(NOT_FOUND);
     appointment.setStatus(Status.CANCELLED);
     appointments.save(appointment);
   }
@@ -192,10 +278,11 @@ public class CalendarColleagueAppointmentService {
   private CalendarColleagueAppointment invitationOfCaller(UUID appointmentId) {
     requireConsultant();
     var appointment = ofCaller(appointmentId);
-    if (!appointment.getInviteeId().equals(caller.getUserId())) {
+    if (!appointment.answers().containsKey(caller.getUserId())) {
       throw new NotFoundException(NOT_FOUND);
     }
-    if (appointment.getStatus() != Status.PENDING) {
+    if (appointment.getStatus() == Status.CANCELLED
+        || appointment.statusFor(caller.getUserId()) != Status.PENDING) {
       throw new ConflictException("The appointment no longer waits for an answer.");
     }
     return appointment;
@@ -206,21 +293,6 @@ public class CalendarColleagueAppointmentService {
     return TenantContext.supplyAcrossTenants(() -> appointments.findByIdForUpdate(appointmentId))
         .filter(appointment -> appointment.involves(caller.getUserId()))
         .orElseThrow(() -> new NotFoundException(NOT_FOUND));
-  }
-
-  private String nameOf(String consultantId) {
-    return TenantContext.supplyAcrossTenants(
-            () -> consultants.findByIdAndDeleteDateIsNull(consultantId))
-        .map(CalendarColleagueScope::nameOf)
-        .orElse("");
-  }
-
-  private static CalendarEntryDTO view(
-      CalendarColleagueAppointment appointment, String consultantId, String otherName) {
-    return CalendarService.own(
-        CalendarColleagueAppointmentReader.entryOf(appointment, consultantId, otherName),
-        consultantId,
-        false);
   }
 
   private void requireConsultant() {
