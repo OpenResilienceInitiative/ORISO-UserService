@@ -201,6 +201,39 @@ class LiveChatQueuePresenceIT {
   }
 
   @Test
+  void aGuestIdleOnTheVisiblePage_noLongerHoldsUpTheGuestsBehind() {
+    long topic = 16008L;
+    var idle =
+        save(
+            topic,
+            s -> {
+              s.setCreateDate(moment.minusSeconds(10));
+              s.setUpdateDate(nowInUtc());
+            });
+    var later = save(topic, s -> s.setCreateDate(moment));
+    var me = save(topic, s -> s.setCreateDate(moment.plusSeconds(10)));
+
+    messenger.touchLiveChatQueueHeartbeat(idle.getId(), 200);
+
+    // Asleep: the counsellor may take the next awake guest, and it is not counted ahead.
+    messenger.requireFirstLiveChatEnquiry(later);
+    assertThat(peopleAheadOf(me), is(1L));
+  }
+
+  @Test
+  void anExpiredGuest_isNotDatedBackIntoTheHoldWindow() {
+    long topic = 16009L;
+    var lastSeen = nowInUtc().minusMinutes(holdMinutes + 5).truncatedTo(ChronoUnit.SECONDS);
+    var expired = save(topic, s -> s.setUpdateDate(lastSeen));
+
+    var placeRanOut = messenger.touchLiveChatQueueHeartbeat(expired.getId(), 200);
+
+    assertThat(placeRanOut, is(true));
+    assertThat(
+        sessionRepository.findById(expired.getId()).orElseThrow().getUpdateDate(), is(lastSeen));
+  }
+
+  @Test
   void idleAfterSeconds_isThreeMinutes_withThePingHalfAMinuteBefore() {
     assertThat(idleAfterSeconds, is(180L));
   }
