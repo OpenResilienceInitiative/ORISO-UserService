@@ -93,7 +93,8 @@ class DeactivateAnonymousUserSchedulerIT extends AccountInactivityPolicyHttpFixt
                 new de.caritas.cob.userservice.agencyserivce.generated.ApiClient()));
     var createAnonymousEnquiryDTO = new CreateAnonymousEnquiryDTO().consultingType(12);
     var responseDTO =
-        createAnonymousEnquiryFacade.createAnonymousEnquiry(createAnonymousEnquiryDTO, false);
+        createAnonymousEnquiryFacade.createAnonymousEnquiry(
+            createAnonymousEnquiryDTO, false, nextRolledHandle());
 
     var sessionOptional = sessionRepository.findById(responseDTO.getSessionId());
     currentSession = sessionOptional.get();
@@ -160,5 +161,13 @@ class DeactivateAnonymousUserSchedulerIT extends AccountInactivityPolicyHttpFixt
     var timeToDeactivation = LocalDateTime.now().minusMinutes(deactivatePeriodInMinutes);
     currentSession.setUpdateDate(timeToDeactivation);
     sessionRepository.save(currentSession);
+  }
+
+  private static final java.util.concurrent.atomic.AtomicInteger HANDLE_SUFFIX =
+      new java.util.concurrent.atomic.AtomicInteger(1000);
+
+  /** ADR-041: the client rolls the guest name; the server never does. */
+  private static String nextRolledHandle() {
+    return "katze_mika_" + HANDLE_SUFFIX.getAndIncrement();
   }
 }
