@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 /** Matrix adapter for session-assignment room membership changes. */
 @Component
 @RequiredArgsConstructor
+@lombok.extern.slf4j.Slf4j
 public class MatrixSessionAssignmentGateway implements SessionAssignmentChatGateway {
 
   private final MatrixSynapseService matrixSynapseService;
@@ -47,13 +48,19 @@ public class MatrixSessionAssignmentGateway implements SessionAssignmentChatGate
           String.format("Could not authorize Matrix handover for session %s", session.getId()));
     }
 
+    // FE#2710 (ADR-002 §1): the department's counsellors are silent members of the room, so
+    // Synapse answers this invite with 403 "already in the room" for most targets. That is the
+    // normal case, not a failure: the join below is the actual assertion and fails the handover
+    // when the consultant really cannot enter. Mirrors CaseHandoverService and
+    // AgencySilentMembershipService.joinSilently.
     try {
       matrixSynapseService.inviteUserToRoom(roomId, newConsultantId, currentConsultantToken);
     } catch (Exception exception) {
-      throw new InternalServerErrorException(
-          String.format(
-              "Could not invite consultant %s to Matrix room %s", consultant.getId(), roomId),
-          exception);
+      log.debug(
+          "Invite of consultant {} to Matrix room {} did not succeed, the join decides: {}",
+          consultant.getId(),
+          roomId,
+          exception.getClass().getSimpleName());
     }
 
     String newConsultantToken = matrixSynapseService.loginAsUserAccessToken(newConsultantId);

@@ -224,6 +224,27 @@ class AgencySilentMembershipServiceTest {
   }
 
   @Test
+  @DisplayName("FE#2710: the room's owner is not invited into their own direct room again")
+  void joinAgencyConsultantsWithoutWaiting_skipsCounsellorsAlreadyInTheRoom() throws Exception {
+    var owner = consultantWithAccount("owner", "@owner:example.org");
+    var colleague = consultantWithAccount("colleague", "@colleague:example.org");
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(owner, colleague));
+    when(sessionRoomGateway.loginAsUser("@colleague:example.org")).thenReturn("colleague-token");
+    when(sessionRoomGateway.joinRoom(ROOM_ID, "colleague-token")).thenReturn(true);
+
+    var fanOut =
+        underTest.joinAgencyConsultantsWithoutWaiting(
+            AGENCY_ID, ROOM_ID, AGENCY_TOKEN, Duration.ofSeconds(10), java.util.Set.of("owner"));
+
+    assertEquals(1, fanOut.joined());
+    assertEquals(List.of(), fanOut.deferred());
+    verify(sessionRoomGateway).inviteUserOnce(ROOM_ID, "@colleague:example.org", AGENCY_TOKEN);
+    verify(sessionRoomGateway, never())
+        .inviteUserOnce(eq(ROOM_ID), eq("@owner:example.org"), anyString());
+  }
+
+  @Test
   @DisplayName("an exhausted in-request budget defers the remaining consultants")
   void joinAgencyConsultantsWithoutWaiting_defersEveryoneWhenBudgetIsSpent() {
     var consultants =

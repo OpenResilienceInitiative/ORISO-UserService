@@ -4,6 +4,7 @@ import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import de.caritas.cob.userservice.api.config.AgencyMembershipBackfillExecutorConfig;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService.JoinAttempt;
 import java.util.ArrayList;
@@ -49,16 +50,19 @@ public class AgencyDepartmentMembershipBackfill {
   private final SessionRoomGateway sessionRoomGateway;
   private final MatrixRateLimitPause rateLimitPause;
   private final Executor executor;
+  private final TeamSessionReadOnlyService readOnly;
 
   public AgencyDepartmentMembershipBackfill(
       AgencyOpenEnquiryMembership openEnquiryMembership,
       SessionRoomGateway sessionRoomGateway,
       MatrixRateLimitPause rateLimitPause,
-      @Qualifier(AgencyMembershipBackfillExecutorConfig.EXECUTOR_BEAN) Executor executor) {
+      @Qualifier(AgencyMembershipBackfillExecutorConfig.EXECUTOR_BEAN) Executor executor,
+      TeamSessionReadOnlyService readOnly) {
     this.openEnquiryMembership = openEnquiryMembership;
     this.sessionRoomGateway = sessionRoomGateway;
     this.rateLimitPause = rateLimitPause;
     this.executor = executor;
+    this.readOnly = readOnly;
   }
 
   /**
@@ -147,7 +151,13 @@ public class AgencyDepartmentMembershipBackfill {
     for (String queued : consultants) {
       var outcome = joinWithRetry(queued, agencyId, sessionId, roomId, agencyMatrixUserId);
       switch (outcome) {
-        case JOINED -> joined++;
+        case JOINED -> {
+          joined++;
+          // FE#2710: in an owned direct room the read-only level was set before this counsellor
+          // joined. Lower them now, before the next counsellor's join may wait on a rate limit,
+          // instead of leaving them able to post until the list or the repair job is done.
+          readOnly.reenforceAfterCommitIfMarked(sessionId);
+        }
         case NOT_ENTITLED -> skipped++;
         case GAVE_UP -> givenUp.add(queued);
       }
@@ -222,6 +232,28 @@ public class AgencyDepartmentMembershipBackfill {
     return Outcome.GAVE_UP;
   }
 
+  /**
+   * FE#2710: the room of an owned direct case is administered by its owner, and a handover while
+   * this backfill waits makes the queued inviter a reader that may no longer invite. So the owner
+   * the locked session names now invites; an unowned holding room keeps the agency service account.
+   */
+  private String inviterToken(
+      Session session, Long agencyId, String roomId, String queuedInviterMatrixId) {
+    String inviter = queuedInviterMatrixId;
+    if (AgencyOpenEnquiryMembership.isDepartmentRoomOfDirectCase(session, agencyId)
+        && !isBlank(session.getConsultant().getMatrixUserId())) {
+      inviter = session.getConsultant().getMatrixUserId();
+    }
+    var token = sessionRoomGateway.loginAsUser(inviter);
+    if (isBlank(token)) {
+      log.warn(
+          "Could not mint Matrix token for inviter {}; background membership of room {} cannot proceed",
+          inviter,
+          roomId);
+    }
+    return token;
+  }
+
   private Optional<JoinAttempt> tryJoin(
       String consultantId,
       Long agencyId,
@@ -229,16 +261,12 @@ public class AgencyDepartmentMembershipBackfill {
       String roomId,
       String agencyMatrixUserId) {
     try {
-      var agencyToken = sessionRoomGateway.loginAsUser(agencyMatrixUserId);
-      if (isBlank(agencyToken)) {
-        log.warn(
-            "Could not mint Matrix token for agency service account {}; background membership of room {} cannot proceed",
-            agencyMatrixUserId,
-            roomId);
-        return Optional.of(JoinAttempt.FAILED);
-      }
       return openEnquiryMembership.joinIfCurrent(
-          consultantId, agencyId, sessionId, roomId, agencyToken);
+          consultantId,
+          agencyId,
+          sessionId,
+          roomId,
+          session -> inviterToken(session, agencyId, roomId, agencyMatrixUserId));
     } catch (RuntimeException ex) {
       log.warn(
           "Background membership of consultant {} in room {} failed: {}",

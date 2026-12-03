@@ -175,9 +175,10 @@ public class CreateSessionFacade {
     sessionDataService.saveInitialSessionData(session, user, fromUserDTO(userDTO));
     session.setConsultant(consultant);
     session.setStatus(SessionStatus.IN_PROGRESS);
-    if (session.isTeamCounsellingCase()) {
-      // FE#2494 *4: counselling starts here, without an acceptance, so this versioned save marks
-      // the new team case read-only for colleagues, as the acceptance does for an enquiry.
+    if (session.isOneToOneCase()) {
+      // FE#2494 *4, FE#2710 (ADR-019): counselling starts here, without an acceptance, so this
+      // versioned save marks the new case read-only for the department's silent members, as the
+      // acceptance does for an enquiry.
       session.setTeamReadOnlySince(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
     }
     session = sessionService.saveSession(session);
