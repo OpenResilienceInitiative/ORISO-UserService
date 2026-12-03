@@ -790,6 +790,30 @@
 							<output>target/generated-sources</output>
 						</configuration>
 					</execution>
+					<!-- Generate appointment delegation API (ORISO-Frontend#2712, ADR-023) -->
+					<execution>
+						<id>appointment-delegation-service</id>
+						<goals>
+							<goal>generate</goal>
+						</goals>
+						<configuration>
+								<configOptions>
+									<interfaceOnly>true</interfaceOnly>
+									<sourceFolder>/</sourceFolder>
+									<useJakartaEe>true</useJakartaEe>
+									<useSpringBoot3>true</useSpringBoot3>
+									<openApiNullable>false</openApiNullable>
+								</configOptions>
+							<inputSpec>${project.basedir}/api/appointmentdelegation.yaml</inputSpec>
+							<generatorName>spring</generatorName>
+							<apiPackage>
+								${project.groupId}.${project.artifactId}.generated.api.appointmentdelegation.controller
+							</apiPackage>
+							<modelPackage>${adapters.web.dto.path}</modelPackage>
+							<generateSupportingFiles>true</generateSupportingFiles>
+							<output>target/generated-sources</output>
+						</configuration>
+					</execution>
 					<!-- Generate calendar API (ADR-032, ORISO-UserService#1000, #1645) -->
 					<execution>
 						<id>calendar-service</id>

@@ -333,4 +333,5 @@
   <include file="db/changelog/changeset/20261130_consultant_ui_preferences_2558/changeSet.xml"/>
   <include file="db/changelog/changeset/20261201_consultant_message_stat_drop_session_ref_1027/changeSet.xml"/>
   <include file="db/changelog/changeset/20261201_consultant_absent_since_2500/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261202_consultant_appointment_delegation_2712/changeSet.xml"/>
 </databaseChangeLog>

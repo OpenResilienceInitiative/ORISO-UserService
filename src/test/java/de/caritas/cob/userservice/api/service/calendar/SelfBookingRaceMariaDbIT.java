@@ -21,6 +21,7 @@ import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
+import de.caritas.cob.userservice.api.service.appointmentdelegation.AppointmentDelegationService;
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentService;
 import de.caritas.cob.userservice.api.tenant.Tenants;
 import java.sql.DriverManager;
@@ -70,6 +71,7 @@ import org.testcontainers.containers.MariaDBContainer;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({
   SessionAppointmentService.class,
+  AppointmentDelegationService.class,
   CounsellorFreeTime.class,
   CalendarEntryReader.class,
   SelfBookingRaceMariaDbIT.Clocks.class
