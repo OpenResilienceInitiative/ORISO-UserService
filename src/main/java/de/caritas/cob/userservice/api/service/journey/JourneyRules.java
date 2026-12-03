@@ -34,6 +34,12 @@ public final class JourneyRules {
   /** Groups have no check-in: nobody registers into a group through a journey. */
   private static final Set<String> WITHOUT_DEPARTURE = Set.of("SELF_HELP", "INTERNAL_GROUP");
 
+  /** The check-in steps the Admin marks "Must": no check-in of the type may lack them. */
+  private static final Map<String, List<String>> MUST_CHECK_IN_STEPS =
+      Map.of(
+          "AGENCY_COUNSELLING", List.of("topic", "username", "consent"),
+          "LIVE_CHAT", List.of("topic", "consent"));
+
   public static final Pattern ID = Pattern.compile("[A-Za-z0-9:._@-]{1,64}");
   private static final Pattern SLUG = Pattern.compile("[a-z0-9]+(-[a-z0-9]+)*");
   private static final int MAX_SLUG = 64;
@@ -57,6 +63,7 @@ public final class JourneyRules {
       }
       checkSteps(phase, steps, stepIds);
       if (phase.equals("departure")) {
+        checkMustSteps((String) type, steps);
         checkCheckInOrder(steps);
       }
     }
@@ -226,6 +233,15 @@ public final class JourneyRules {
       require(
           !(phase.equals("departure") && kind.equals("message")),
           "a chat message cannot be part of the check-in");
+    }
+  }
+
+  private static void checkMustSteps(String type, List<Object> steps) {
+    if (steps.isEmpty()) {
+      return;
+    }
+    for (var core : MUST_CHECK_IN_STEPS.getOrDefault(type, List.of())) {
+      require(indexOfCore(steps, core) >= 0, "the check-in must contain the step " + core);
     }
   }
 
