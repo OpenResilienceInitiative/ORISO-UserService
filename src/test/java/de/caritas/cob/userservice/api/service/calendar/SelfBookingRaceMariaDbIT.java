@@ -72,6 +72,7 @@ import org.testcontainers.containers.MariaDBContainer;
   SessionAppointmentService.class,
   CounsellorFreeTime.class,
   CalendarEntryReader.class,
+  CalendarGroupReader.class,
   SelfBookingRaceMariaDbIT.Clocks.class
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)

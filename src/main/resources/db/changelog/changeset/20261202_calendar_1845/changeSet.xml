@@ -2,7 +2,14 @@
 <databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- Each table is its own guarded changeset, so a database that already received a table
+       manually marks that step as run instead of failing on startup. -->
   <changeSet id="20261202-calendar-private-group-1845" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not>
+        <tableExists tableName="calendar_group_appointment"/>
+      </not>
+    </preConditions>
     <createTable tableName="calendar_group_appointment">
       <column name="id" type="CHAR(36)"><constraints nullable="false" primaryKey="true"/></column>
       <column name="owner_id" type="varchar(36) CHARACTER SET utf8 COLLATE utf8_unicode_ci"><constraints nullable="false"/></column>
@@ -20,6 +27,16 @@
     <addForeignKeyConstraint baseTableName="calendar_group_appointment" baseColumnNames="owner_id"
        referencedTableName="consultant" referencedColumnNames="consultant_id"
        constraintName="fk_group_owner" onDelete="CASCADE"/>
+    <rollback>
+      <dropTable tableName="calendar_group_appointment"/>
+    </rollback>
+  </changeSet>
+  <changeSet id="20261202-calendar-private-group-seat-1845" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not>
+        <tableExists tableName="calendar_group_seat"/>
+      </not>
+    </preConditions>
     <createTable tableName="calendar_group_seat">
       <column name="appointment_id" type="CHAR(36)"><constraints nullable="false" primaryKey="true"/></column>
       <column name="session_id" type="BIGINT UNSIGNED"><constraints nullable="false" primaryKey="true"/></column>
@@ -37,7 +54,6 @@
     </createIndex>
     <rollback>
       <dropTable tableName="calendar_group_seat"/>
-      <dropTable tableName="calendar_group_appointment"/>
     </rollback>
   </changeSet>
 </databaseChangeLog>

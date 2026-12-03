@@ -84,6 +84,9 @@ class CalendarGroupAppointmentControllerIT {
   @Autowired private de.caritas.cob.userservice.api.port.out.CalendarGroupRepository groups;
   @Autowired private de.caritas.cob.userservice.api.port.out.SessionRepository sessions;
   @Autowired private de.caritas.cob.userservice.api.port.out.UserChatRepository userChats;
+  @Autowired private de.caritas.cob.userservice.api.port.out.ChatRepository chats;
+
+  @Autowired private de.caritas.cob.userservice.api.service.calendar.CalendarRoomAccess roomAccess;
 
   @Autowired
   private de.caritas.cob.userservice.api.service.matrixrtc.MatrixRtcCallPolicyService policy;
@@ -316,6 +319,98 @@ class CalendarGroupAppointmentControllerIT {
     mockMvc.perform(join(route, true)).andExpect(status().isConflict());
     org.mockito.Mockito.verify(matrixSynapseService).purgeRoom(created.getRoomId());
     assertThat(groups.findById(id).orElseThrow().getChatId()).isNull();
+  }
+
+  /** #1845: a handover during the call cuts only that person; a refused removal is retried. */
+  @Test
+  void handoverDuringTheCallRemovesOnlyThatSeekerAndRetriesARefusedRemoval() throws Exception {
+    var alice = fixtures.adviceSeeker(TENANT);
+    alice.setMatrixUserId("@alice:synthetic.oriso.test");
+    users.save(alice);
+    var bob = fixtures.adviceSeeker(TENANT);
+    var a = fixtures.session(alice, AGENCY, counsellor);
+    var b = fixtures.session(bob, AGENCY, counsellor);
+    actAs(counsellor);
+    var path = "/users/calendar/group-appointments";
+    var body =
+        Map.of(
+            "sessionIds",
+            List.of(a.getId(), b.getId()),
+            "kind",
+            "VIDEO",
+            "start",
+            in(24).toString(),
+            "end",
+            in(25).toString());
+    mockMvc
+        .perform(
+            csrf(post(path))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(JSON.writeValueAsString(body)))
+        .andExpect(status().isCreated());
+    var id = java.util.UUID.fromString(list(entries()).getFirst().get("id").toString());
+    var route = path + "/" + id;
+    var row = groups.findById(id).orElseThrow();
+    row.setStart(java.time.Instant.now().minusSeconds(60));
+    row.setEnd(java.time.Instant.now().plusSeconds(600));
+    groups.save(row);
+    var created =
+        new de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateRoomResponseDTO();
+    created.setRoomId("!handover:synthetic.oriso.test");
+    when(matrixSynapseService.createPrivateAppointmentRoom(any()))
+        .thenReturn(org.springframework.http.ResponseEntity.ok(created));
+    when(matrixSynapseService.getRoomMembers(any())).thenReturn(java.util.Optional.of(List.of()));
+    when(matrixSynapseService.loginAsUserAccessToken(any())).thenReturn("synthetic");
+    when(matrixSynapseService.joinRoom(any(), any())).thenReturn(true);
+    when(matrixSynapseService.purgeRoom(any())).thenReturn(true);
+    try {
+      mockMvc.perform(join(route, true)).andExpect(status().isOk());
+      Tenants.actAs(caller, alice.getUserId(), TENANT, UserRole.USER);
+      mockMvc.perform(csrf(post(route + "/accept"))).andExpect(status().isOk());
+      mockMvc.perform(join(route, true)).andExpect(status().isOk());
+      var present = new java.util.concurrent.atomic.AtomicBoolean(true);
+      var departures = new java.util.concurrent.atomic.AtomicInteger();
+      when(matrixSynapseService.getRoomMembers(created.getRoomId()))
+          .thenAnswer(
+              call ->
+                  java.util.Optional.of(
+                      present.get()
+                          ? List.of(alice.getMatrixUserId(), counsellor.getMatrixUserId())
+                          : List.of(counsellor.getMatrixUserId())));
+      // Synapse refuses the first departure; the next sweep must try again.
+      when(matrixSynapseService.leaveRoom(created.getRoomId(), "synthetic"))
+          .thenAnswer(
+              call -> {
+                if (departures.incrementAndGet() == 1) return false;
+                present.set(false);
+                return true;
+              });
+      var handedOver = Tenants.in(TENANT, () -> sessions.findById(a.getId()).orElseThrow());
+      handedOver.setConsultant(colleague);
+      Tenants.in(TENANT, () -> sessions.save(handedOver));
+      // The roster that call admission, room listings and the sweep all read: the counsellor
+      // stays for the remaining advice seeker, the handed-over one is out.
+      var chatId = groups.findById(id).orElseThrow().getChatId();
+      var chat = Tenants.in(TENANT, () -> chats.findById(chatId).orElseThrow());
+      assertThat(Tenants.in(TENANT, () -> roomAccess.admitted(chat)))
+          .containsKey(counsellor.getId())
+          .doesNotContainKey(alice.getUserId());
+      Tenants.in(
+          TENANT, () -> assertThat(chatService.getChatsForUserId(alice.getUserId())).isEmpty());
+      mockMvc.perform(join(route, true)).andExpect(status().isNotFound());
+      calendarRooms.closeExpired();
+      assertThat(present.get()).isTrue();
+      assertThat(userChats.findByUser(alice)).hasSize(1);
+      calendarRooms.closeExpired();
+      assertThat(present.get()).isFalse();
+      assertThat(userChats.findByUser(alice)).isEmpty();
+      assertThat(groups.findById(id).orElseThrow().getChatId()).isNotNull();
+    } finally {
+      row = groups.findById(id).orElseThrow();
+      row.setEnd(java.time.Instant.now().minusSeconds(1));
+      groups.save(row);
+      calendarRooms.closeExpired();
+    }
   }
 
   private MockHttpServletRequestBuilder join(String route, boolean consent) throws Exception {
