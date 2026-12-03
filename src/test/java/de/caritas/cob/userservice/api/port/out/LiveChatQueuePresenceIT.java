@@ -58,6 +58,9 @@ class LiveChatQueuePresenceIT {
   @Value("${live.chat.queue.heartbeatThrottleSeconds}")
   private long heartbeatThrottleSeconds;
 
+  /** The guest's waiting page polls the enquiry details this often (ORISO-Frontend). */
+  private static final long WAITING_PAGE_POLL_SECONDS = 4;
+
   private User user;
   private LocalDateTime moment;
 
@@ -73,8 +76,12 @@ class LiveChatQueuePresenceIT {
   void oneTime_fifteenMinutesOnHold_asleepAfterFifteenSeconds() {
     assertThat(holdMinutes, is(15L));
     assertThat(asleepAfterSeconds, is(15L));
-    // A guest on the page must never look asleep between two stored signs of life.
-    assertThat(heartbeatThrottleSeconds < asleepAfterSeconds, is(true));
+    // A guest on the page must never look asleep between two stored signs of life. The waiting
+    // page polls every WAITING_PAGE_POLL_SECONDS; with a throttle below that, every poll writes,
+    // so the stored sign of life is at most one poll old, and two lost polls in a row still stay
+    // below the asleep threshold.
+    assertThat(heartbeatThrottleSeconds < WAITING_PAGE_POLL_SECONDS, is(true));
+    assertThat(3 * WAITING_PAGE_POLL_SECONDS < asleepAfterSeconds, is(true));
   }
 
   @Test
@@ -111,6 +118,65 @@ class LiveChatQueuePresenceIT {
     assertThat(refused.getHttpStatus(), is(HttpStatus.CONFLICT));
     // Same place as before: not put at the end.
     assertThat(queue(topic), is(List.of(earlier.getId(), later.getId())));
+  }
+
+  @Test
+  void aGuestBackAfterTheirPlaceRanOut_joinsAtTheEnd() {
+    long topic = 16003L;
+    var expired =
+        save(
+            topic,
+            s -> {
+              s.setCreateDate(moment.minusSeconds(10));
+              s.setUpdateDate(nowInUtc().minusMinutes(holdMinutes + 5));
+            });
+    var later = save(topic, s -> s.setCreateDate(moment));
+
+    var requeued = messenger.touchLiveChatQueueHeartbeat(expired.getId());
+
+    assertThat(requeued, is(true));
+    // Their place is gone, as the warning told them: back in line, behind everyone waiting.
+    assertThat(queue(topic), is(List.of(later.getId(), expired.getId())));
+    messenger.requireFirstLiveChatEnquiry(sessionRepository.findById(later.getId()).orElseThrow());
+  }
+
+  @Test
+  void aGuestBackWithinTheirTime_isNotRequeued() {
+    long topic = 16004L;
+    var asleep = save(topic, s -> s.setUpdateDate(nowInUtc().minusMinutes(holdMinutes - 1)));
+
+    assertThat(messenger.touchLiveChatQueueHeartbeat(asleep.getId()), is(false));
+    assertThat(
+        sessionRepository.findById(asleep.getId()).orElseThrow().getCreateDate(), is(moment));
+  }
+
+  @Test
+  void peopleAhead_countsOnlyAwakeGuests_whoWillReallyBeTakenFirst() {
+    long topic = 16005L;
+    var asleep =
+        save(
+            topic,
+            s -> {
+              s.setCreateDate(moment.minusSeconds(20));
+              s.setUpdateDate(nowInUtc().minusSeconds(asleepAfterSeconds + 30));
+            });
+    save(topic, s -> s.setCreateDate(moment.minusSeconds(10)));
+    var me = save(topic, s -> s.setCreateDate(moment));
+
+    assertThat(peopleAheadOf(me), is(1L));
+
+    messenger.touchLiveChatQueueHeartbeat(asleep.getId());
+
+    assertThat(peopleAheadOf(me), is(2L));
+  }
+
+  private long peopleAheadOf(Session session) {
+    return messenger.countPendingEnquiriesAheadOf(
+        session.getAgencyId(),
+        session.getConsultingTypeId(),
+        session.getMainTopicId(),
+        session.getCreateDate(),
+        session.getId());
   }
 
   private List<Long> queue(long topic) {

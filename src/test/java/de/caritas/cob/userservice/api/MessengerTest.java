@@ -72,6 +72,7 @@ class MessengerTest {
   void setUp() {
     ReflectionTestUtils.setField(messenger, "liveChatQueueActivePeriodMinutes", 5L);
     ReflectionTestUtils.setField(messenger, "liveChatQueueHeartbeatThrottleSeconds", 30L);
+    ReflectionTestUtils.setField(messenger, "liveChatQueueAsleepAfterSeconds", 15L);
     ReflectionTestUtils.setField(messenger, "consultantAvailabilityActiveWindowMs", 120000L);
   }
 
@@ -136,13 +137,14 @@ class MessengerTest {
     verify(sessionRepository)
         .countPendingEnquiriesAheadOf(
             any(), any(), any(), any(), any(), any(), minUpdateDate.capture(), any());
-    /* Sessions store UTC, so the cutoff must sit five minutes below UTC now — not below the
-    server's local clock, which on a non-UTC host would be hours away and empty the queue.
+    /* Sessions store UTC, so the cutoff must sit below UTC now — not below the server's local
+    clock, which on a non-UTC host would be hours away and empty the queue. Only awake guests are
+    counted: they are the ones a counsellor takes first (Staging demo, Dec 2026).
     Note this assertion only bites where the two differ: on a host already running UTC it holds
     either way. SessionRepositoryQueueCountIT proves the behaviour against a real database and is
     the guard that does not depend on the host's zone. */
     assertThat(minUpdateDate.getValue())
-        .isCloseTo(nowInUtc().minusMinutes(5), within(2, ChronoUnit.SECONDS));
+        .isCloseTo(nowInUtc().minusSeconds(15), within(2, ChronoUnit.SECONDS));
   }
 
   @Test
@@ -178,6 +180,14 @@ class MessengerTest {
 
     messenger.touchLiveChatQueueHeartbeat(1L);
 
+    var holdCutoff = ArgumentCaptor.forClass(LocalDateTime.class);
+    var requeuedAt = ArgumentCaptor.forClass(LocalDateTime.class);
+    verify(sessionRepository)
+        .requeueExpiredLiveChatEnquiry(
+            org.mockito.ArgumentMatchers.eq(1L),
+            org.mockito.ArgumentMatchers.eq(Session.SessionStatus.NEW),
+            requeuedAt.capture(),
+            holdCutoff.capture());
     verify(sessionRepository)
         .touchLiveChatQueueHeartbeat(
             org.mockito.ArgumentMatchers.eq(1L),
@@ -185,7 +195,16 @@ class MessengerTest {
             now.capture(), cutoff.capture());
     assertThat(now.getValue()).isCloseTo(nowInUtc(), within(1, ChronoUnit.SECONDS));
     assertThat(cutoff.getValue()).isEqualTo(now.getValue().minusSeconds(45));
+    assertThat(requeuedAt.getValue()).isEqualTo(now.getValue());
+    assertThat(holdCutoff.getValue()).isEqualTo(now.getValue().minusMinutes(5));
     org.mockito.Mockito.verifyNoMoreInteractions(sessionRepository);
+  }
+
+  @Test
+  void touchLiveChatQueueHeartbeat_Should_SayWhenTheGuestWasPutBackInLine() {
+    when(sessionRepository.requeueExpiredLiveChatEnquiry(any(), any(), any(), any())).thenReturn(1);
+
+    assertThat(messenger.touchLiveChatQueueHeartbeat(1L)).isTrue();
   }
 
   // ── markAsDirectConsultant ────────────────────────────────────────────────

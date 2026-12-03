@@ -116,6 +116,8 @@ class SessionRepositoryQueueHeartbeatIT {
     long topicId = 15003L;
     var oldest = sessions.findById(sessionId).orElseThrow();
     oldest.setMainTopicId(topicId);
+    // Awake: only an awake earlier guest holds up the next one (Staging demo, Dec 2026).
+    oldest.setUpdateDate(nowInUtc());
     sessions.save(oldest);
     var newer =
         new Session(oldest.getUser(), CONSULTING_TYPE_ID_OFFENDER, "12345", null, NEW, false);

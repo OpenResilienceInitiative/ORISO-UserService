@@ -114,6 +114,28 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("sessionId") Long sessionId, @Param("alwaysAsk") boolean alwaysAsk);
 
   /**
+   * Put a waiting enquiry whose place ran out back at the end of the line: its guest was silent
+   * longer than the hold window and has just come back (Staging demo, Dec 2026).
+   *
+   * @return one if the enquiry was put back in line, otherwise zero
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      """
+      UPDATE Session session SET session.createDate = :now, session.updateDate = :now
+      WHERE session.id = :sessionId
+        AND session.status = :waitingStatus
+        AND session.consultant IS NULL
+        AND session.updateDate < :holdCutoff
+      """)
+  int requeueExpiredLiveChatEnquiry(
+      @Param("sessionId") Long sessionId,
+      @Param("waitingStatus") SessionStatus waitingStatus,
+      @Param("now") LocalDateTime now,
+      @Param("holdCutoff") LocalDateTime holdCutoff);
+
+  /**
    * Refresh only the timestamp of a still-waiting enquiry whose heartbeat is due.
    *
    * <p>The database checks eligibility and writes under the same row lock used by assignment.

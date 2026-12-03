@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -237,6 +238,27 @@ class ConversationControllerTest {
     controller.getAnonymousEnquiryDetails(101L);
 
     verify(messenger).touchLiveChatQueueHeartbeat(101L);
+  }
+
+  @Test
+  void getAnonymousEnquiryDetails_countsFromTheNewPlace_whenTheGuestWasPutBackInLine() {
+    // Business reason: a guest back after their place ran out joins at the end; the answer to that
+    // very poll must already count the people ahead from the new place, not the lost one.
+    Map<String, Object> before = Map.of("status", "NEW", "v", 1);
+    Map<String, Object> after = Map.of("status", "NEW", "v", 2);
+    LocalDateTime lostPlace = LocalDateTime.now().minusMinutes(20);
+    LocalDateTime newPlace = LocalDateTime.now();
+    when(messenger.findSession(103L)).thenReturn(Optional.of(before), Optional.of(after));
+    when(authenticatedUser.getUserId()).thenReturn("asker-4");
+    when(mapper.adviceSeekerIdOf(before)).thenReturn("asker-4");
+    when(messenger.touchLiveChatQueueHeartbeat(103L)).thenReturn(true);
+    when(mapper.createDateOf(after)).thenReturn(newPlace);
+
+    controller.getAnonymousEnquiryDetails(103L);
+
+    verify(messenger).countPendingEnquiriesAheadOf(any(), any(), any(), eq(newPlace), eq(103L));
+    verify(messenger, never())
+        .countPendingEnquiriesAheadOf(any(), any(), any(), eq(lostPlace), any());
   }
 
   @Test

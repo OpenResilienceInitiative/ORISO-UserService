@@ -24,6 +24,11 @@ public class LiveChatQueuePresence {
     this.asleepAfterSeconds = asleepAfterSeconds;
   }
 
+  /** Entries silent since before this moment have lost their place. */
+  public LocalDateTime holdCutoff(LocalDateTime now) {
+    return now.minusSeconds(holdSeconds);
+  }
+
   /**
    * @param lastSeen the guest's last stored sign of life (the session's updateDate, UTC)
    * @param now the current moment in UTC

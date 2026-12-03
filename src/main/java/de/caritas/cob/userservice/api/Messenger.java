@@ -74,7 +74,7 @@ public class Messenger implements Messaging {
    * write per guest per this many seconds is enough to keep an entry alive within a window measured
    * in minutes, and keeps the queue from turning into a write loop.
    */
-  @Value("${live.chat.queue.heartbeatThrottleSeconds:5}")
+  @Value("${live.chat.queue.heartbeatThrottleSeconds:3}")
   private long liveChatQueueHeartbeatThrottleSeconds;
 
   /**
@@ -165,9 +165,11 @@ public class Messenger implements Messaging {
       diagnosticMetrics.recordInvalidQueueRequest();
       return 0L;
     }
+    // Only awake guests ahead are counted: they are the ones a counsellor takes first. A sleeping
+    // guest who comes back counts again, from their own place (Staging demo, Dec 2026).
     long depth =
         queryEarlierPending(
-            agencyId, consultingTypeId, mainTopicId, beforeDate, beforeId, liveChatQueueCutoff());
+            agencyId, consultingTypeId, mainTopicId, beforeDate, beforeId, awakeCutoff());
     diagnosticMetrics.recordQueueDepth(depth);
     return depth;
   }
@@ -217,7 +219,7 @@ public class Messenger implements Messaging {
             session.getCreateDate(),
             session.getId(),
             // Only awake guests hold up the next one; a sleeping guest keeps their place.
-            nowInUtc().minusSeconds(liveChatQueueAsleepAfterSeconds));
+            awakeCutoff());
     if (earlier > 0) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.LIVE_CHAT_QUEUE_NOT_FIRST, HttpStatus.CONFLICT);
@@ -232,9 +234,9 @@ public class Messenger implements Messaging {
     return AnonymousSessionRegistration.matches(session);
   }
 
-  private LocalDateTime liveChatQueueCutoff() {
+  private LocalDateTime awakeCutoff() {
     // Session timestamps are stored in UTC, independently of the server's local time zone.
-    return nowInUtc().minusMinutes(liveChatQueueActivePeriodMinutes);
+    return nowInUtc().minusSeconds(liveChatQueueAsleepAfterSeconds);
   }
 
   /**
@@ -245,19 +247,30 @@ public class Messenger implements Messaging {
    * goodbye, which is why {@code anonymousChatSessionCleanup} has no unload hook. So the queue asks
    * the opposite question: who is still here? The waiting room polls the enquiry details every 4s,
    * and that poll lands here; anything that stops polling for {@code
-   * live.chat.queue.activePeriodMinutes} drops out of the count and out of the consultant's list.
+   * live.chat.queue.activePeriodMinutes} drops out of the consultant's list, and joins at the end
+   * of the line when it comes back.
    *
    * <p>Only ever touches an unassigned NEW session, so it cannot disturb a chat a consultant has
    * already taken. Callers must have established that the caller owns the session.
    */
   @Override
-  public void touchLiveChatQueueHeartbeat(Long sessionId) {
+  public boolean touchLiveChatQueueHeartbeat(Long sessionId) {
     if (sessionId == null) {
-      return;
+      return false;
     }
     var now = nowInUtc();
+    // Back after their place ran out: the warning said the place would go, so it has; they join at
+    // the end instead of jumping ahead of everyone who kept waiting (Staging demo, Dec 2026).
+    boolean requeued =
+        sessionRepository.requeueExpiredLiveChatEnquiry(
+                sessionId,
+                SessionStatus.NEW,
+                now,
+                now.minusMinutes(liveChatQueueActivePeriodMinutes))
+            > 0;
     sessionRepository.touchLiveChatQueueHeartbeat(
         sessionId, SessionStatus.NEW, now, now.minusSeconds(liveChatQueueHeartbeatThrottleSeconds));
+    return requeued;
   }
 
   @Override
