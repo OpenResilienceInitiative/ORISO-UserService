@@ -173,9 +173,14 @@ class SessionSupervisorControllerTest {
   }
 
   @Test
-  void invalidReturnDecisionsFailRequestValidation() {
+  void validationAcceptsAllThreeReturnDecisionsAndRejectsOtherValues() {
     try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
       var validator = factory.getValidator();
+      for (String value : java.util.List.of("take_back", "later", "keep_permanent")) {
+        org.assertj.core.api.Assertions.assertThat(
+                validator.validate(new SessionSupervisorController.ReturnAnswer(value)))
+            .isEmpty();
+      }
       for (String value : new String[] {null, "", "typo"}) {
         org.assertj.core.api.Assertions.assertThat(
                 validator.validate(new SessionSupervisorController.ReturnAnswer(value)))

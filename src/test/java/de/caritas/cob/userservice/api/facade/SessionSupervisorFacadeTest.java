@@ -1444,8 +1444,9 @@ class SessionSupervisorFacadeTest {
     assertThat(cover.getIsActive()).isFalse();
   }
 
-  @Test
-  void aTemporaryStandInCannotBeReplacedTemporarilyOrAnswerAMalformedChain() {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void onlyTheOriginalMayDecideAnUnresolvedReturn(boolean temporary) {
     var old = activeSupervisorRow(1L);
     old.setTemporary(true);
     session.setStatus(Session.SessionStatus.IN_PROGRESS);
@@ -1454,7 +1455,7 @@ class SessionSupervisorFacadeTest {
     org.assertj.core.api.Assertions.assertThatThrownBy(
             () ->
                 facade.replaceSupervisor(
-                    SESSION_ID, 1L, NEW_SUPERVISOR_ID, addedBy, null, null, true))
+                    SESSION_ID, 1L, NEW_SUPERVISOR_ID, addedBy, null, null, temporary))
         .isInstanceOf(BadRequestException.class);
     old.setIsActive(false);
     var cover = activeSupervisorRow(2L);

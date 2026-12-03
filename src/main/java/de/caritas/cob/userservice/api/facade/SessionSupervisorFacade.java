@@ -583,8 +583,9 @@ public class SessionSupervisorFacade {
     if (!Boolean.TRUE.equals(old.getIsActive())) {
       throw new BadRequestException("Supervisor is already removed");
     }
-    if (temporary && old.isTemporary()) {
-      throw new BadRequestException("Resolve the pending return before another temporary swap");
+    if (old.isTemporary() && !authorizedReturn) {
+      throw new BadRequestException(
+          "The original supervisor must resolve the pending return before another swap");
     }
     if (old.getSupervisorConsultant() != null
         && newSupervisorConsultantId != null

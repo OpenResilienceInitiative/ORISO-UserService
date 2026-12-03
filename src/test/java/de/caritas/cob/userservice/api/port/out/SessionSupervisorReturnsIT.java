@@ -17,9 +17,55 @@ import org.springframework.test.context.ActiveProfiles;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import(JpaAuditingConfiguration.class)
 class SessionSupervisorReturnsIT {
+  @Autowired jakarta.persistence.EntityManager em;
   @Autowired SessionRepository sessions;
   @Autowired ConsultantRepository consultants;
   @Autowired SessionSupervisorRepository supervisors;
+
+  @Test
+  void pendingReturnSessionsAndStandInsLoadInOneRead() {
+    var people = consultants.findAll().iterator();
+    var original = people.next();
+    var standIn = people.next();
+    var owner = people.next();
+    var cases = sessions.findAll().iterator();
+    for (int i = 0; i < 2; i++) {
+      var builder =
+          SessionSupervisor.builder()
+              .session(cases.next())
+              .addedByConsultant(owner)
+              .addedDate(LocalDateTime.now());
+      var previous =
+          supervisors.save(builder.supervisorConsultant(original).isActive(false).build());
+      supervisors.save(
+          builder
+              .supervisorConsultant(standIn)
+              .isActive(true)
+              .temporary(true)
+              .replacesSessionSupervisorId(previous.getId())
+              .build());
+    }
+    em.flush();
+    em.clear();
+    var statistics =
+        em.getEntityManagerFactory().unwrap(org.hibernate.SessionFactory.class).getStatistics();
+    var enabled = statistics.isStatisticsEnabled();
+    statistics.setStatisticsEnabled(true);
+    try {
+      long before = statistics.getPrepareStatementCount();
+      var list = supervisors.pendingReturns(original.getId());
+      assertThat(list)
+          .hasSize(2)
+          .allSatisfy(
+              row -> {
+                assertThat(row.getSession().getStatus()).isNotNull();
+                assertThat(row.getSupervisorConsultant().getUsername()).isNotNull();
+              });
+      assertThat(statistics.getPrepareStatementCount() - before).isOne();
+    } finally {
+      statistics.setStatisticsEnabled(enabled);
+    }
+  }
 
   @Test
   void onlyAnActiveTemporaryReplacementIsListedForItsOriginalSupervisor() {
