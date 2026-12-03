@@ -195,6 +195,10 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   List<Session> findByConsultantAndStatusOrderByUpdateDateDesc(
       Consultant consultant, SessionStatus sessionStatus);
 
+  /** The consultant's sessions in any of these states, the latest change first. */
+  List<Session> findByConsultantAndStatusInOrderByUpdateDateDesc(
+      Consultant consultant, List<SessionStatus> statuses);
+
   /**
    * Find a {@link Session} with unassigned consultant by agency ids and status ordery by creation
    * date ascending.

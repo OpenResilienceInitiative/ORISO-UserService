@@ -285,6 +285,46 @@ class SessionServiceTest {
   }
 
   @Test
+  void getArchivedSessionsForConsultant_Should_holdFinishedLiveChatsToo_newestFirst() {
+    // Staging demo, Dec 2026: a finished live chat goes to the counsellor's archive by itself,
+    // next to the conversations they archived; a finished counselling case does not.
+    Consultant consultant = mock(Consultant.class);
+    var archived = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, null, 3);
+    var finishedLiveChat = archiveCandidate(2L, SessionStatus.DONE, ConversationType.LIVE_CHAT, 2);
+    var finishedCase =
+        archiveCandidate(3L, SessionStatus.DONE, ConversationType.AGENCY_COUNSELLING, 1);
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenReturn(List.of(archived, finishedLiveChat, finishedCase));
+
+    var ids =
+        sessionService.getArchivedSessionsForConsultant(consultant).stream()
+            .map(dto -> dto.getSession().getId())
+            .toList();
+
+    assertThat(ids).containsExactly(1L, 2L);
+  }
+
+  private static Session archiveCandidate(
+      long id, SessionStatus status, ConversationType type, int minutesAgo) {
+    var session =
+        Session.builder()
+            .id(id)
+            .registrationType(
+                type == ConversationType.LIVE_CHAT
+                    ? Session.RegistrationType.ANONYMOUS
+                    : Session.RegistrationType.REGISTERED)
+            .postcode("12345")
+            .languageCode(LanguageCode.de)
+            .status(status)
+            .teamSession(false)
+            .build();
+    session.setConversationType(type);
+    session.setUpdateDate(java.time.LocalDateTime.now().minusMinutes(minutesAgo));
+    return session;
+  }
+
+  @Test
   void getSession_Should_ReturnSession_WhenGetSessionIsSuccessful() {
 
     Optional<Session> session = Optional.of(SESSION);
