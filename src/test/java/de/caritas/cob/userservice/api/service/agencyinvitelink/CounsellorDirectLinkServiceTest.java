@@ -68,6 +68,8 @@ class CounsellorDirectLinkServiceTest {
   @Mock private DirectInvitationExpiryService expiry;
   @Mock private GuestAccountModePolicy guestAccountModes;
 
+  @Mock private de.caritas.cob.userservice.api.service.session.SessionConsentService consents;
+
   @Mock
   private de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository sessionAppointments;
 
@@ -90,7 +92,8 @@ class CounsellorDirectLinkServiceTest {
             invitations,
             sessionAppointments,
             expiry,
-            guestAccountModes);
+            guestAccountModes,
+            consents);
     owner = consultantIn(AGENCY);
     when(consultantRepository.findByIdAndDeleteDateIsNull(OWNER_ID)).thenReturn(Optional.of(owner));
     var agency = new AgencyDTO().id(AGENCY).tenantId(TENANT).consultingType(3).postcode("12345");
@@ -1036,6 +1039,39 @@ class CounsellorDirectLinkServiceTest {
 
     assertThat(started.knockId()).isEqualTo(3L);
     assertThat(started.admission()).isEqualTo(InviteLinkAdmission.KNOCK);
+  }
+
+  /** ORISO-Frontend#2791: nobody is asked to let in a person who cannot enter yet. */
+  @Test
+  void startConversation_Should_NotKnock_BeforeThePersonAgreed() {
+    var link = appointmentLink("tok", "VIDEO", LocalDateTime.now().plusMinutes(10));
+    var shared = sharedSession(500L);
+    when(invitations.openAppointmentConversation(eq(link), any(), any()))
+        .thenReturn(new DirectInvitationService.Opened(shared, true, false));
+    when(consents.consentRequired(eq(shared), any())).thenReturn(true);
+
+    var started = service.startConversation("tok", asker("guest"));
+
+    assertThat(started.knockId()).isNull();
+    assertThat(started.callAdmitted()).isNotEqualTo(Boolean.TRUE);
+    assertThat(started.admission()).isEqualTo(InviteLinkAdmission.KNOCK);
+    verify(knockService, never()).knock(any(), any(), any(), any());
+    verify(knockService, never()).admitWithoutKnock(any(), any(), any(), any());
+  }
+
+  @Test
+  void startConversation_Should_NotLetIn_BeforeThePersonAgreed_When_KnockIsOff() {
+    var link = appointmentLink("tok", "VIDEO", LocalDateTime.now().plusMinutes(5));
+    link.setKnock(false);
+    var shared = sharedSession(500L);
+    when(invitations.openAppointmentConversation(eq(link), any(), any()))
+        .thenReturn(new DirectInvitationService.Opened(shared, false, false));
+    when(consents.consentRequired(eq(shared), any())).thenReturn(true);
+
+    var started = service.startConversation("tok", asker("guest"));
+
+    assertThat(started.callAdmitted()).isNotEqualTo(Boolean.TRUE);
+    verify(knockService, never()).admitWithoutKnock(any(), any(), any(), any());
   }
 
   @Test
