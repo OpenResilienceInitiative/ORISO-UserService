@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -1057,6 +1058,29 @@ class CounsellorDirectLinkServiceTest {
     assertThat(started.admission()).isEqualTo(InviteLinkAdmission.KNOCK);
     verify(knockService, never()).knock(any(), any(), any(), any());
     verify(knockService, never()).admitWithoutKnock(any(), any(), any(), any());
+  }
+
+  @Test
+  void startConversation_Should_Knock_When_ThePersonStartsAgainAfterAgreeing() {
+    var link = appointmentLink("tok", "VIDEO", LocalDateTime.now().plusMinutes(10));
+    var shared = sharedSession(500L);
+    when(invitations.openAppointmentConversation(eq(link), any(), any()))
+        .thenReturn(new DirectInvitationService.Opened(shared, true, false))
+        .thenReturn(new DirectInvitationService.Opened(shared, false, false));
+    // The guest's own consent: first missing, then recorded.
+    when(consents.consentRequired(shared, "guest")).thenReturn(true, false);
+    var knock =
+        GroupChatJoinRequest.builder().id(7L).status(GroupChatJoinRequest.Status.PENDING).build();
+    when(knockService.knock(eq(500L), any(), eq(link.getId()), eq(InviteLinkChatType.VIDEO)))
+        .thenReturn(knock);
+
+    var beforeAgreeing = service.startConversation("tok", asker("guest"));
+    var afterAgreeing = service.startConversation("tok", asker("guest"));
+
+    assertThat(beforeAgreeing.knockId()).isNull();
+    assertThat(afterAgreeing.knockId()).isEqualTo(7L);
+    assertThat(afterAgreeing.admission()).isEqualTo(InviteLinkAdmission.KNOCK);
+    verify(knockService, times(1)).knock(any(), any(), any(), any());
   }
 
   @Test
