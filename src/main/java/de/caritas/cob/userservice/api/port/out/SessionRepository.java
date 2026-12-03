@@ -212,17 +212,16 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       boolean isTeamSession);
 
   /**
-   * Accepted Teamberatung 1:1 cases that were made read-only for colleagues, in id order after
-   * {@code afterId}: the repair of {@code TeamSessionReadOnlyRepairScheduler} (FE#2494 *4). Cases
-   * accepted before read-only existed are not marked and stay as they are.
+   * Accepted 1:1 cases that were made read-only for colleagues, in id order after {@code afterId}:
+   * the repair of {@code TeamSessionReadOnlyRepairScheduler} (FE#2494 *4; since FE#2710 every 1:1
+   * case, not only Teamberatung). Cases accepted before read-only existed are not marked and stay
+   * as they are.
    */
   @Query(
       """
       select s.id from Session s
       where s.status = :status and s.consultant is not null
         and s.teamReadOnlySince is not null
-        and (s.caseSharingModel = de.caritas.cob.userservice.api.model.CaseSharingModel.TEAM_COUNSELLING
-          or (s.caseSharingModel is null and s.teamSession = true))
         and (s.conversationType is null
           or s.conversationType = de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING)
         and s.matrixRoomId is not null and s.id > :afterId
@@ -523,6 +522,28 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       """)
   List<OpenEnquiryRoomBinding> lockOpenEnquiryBindings(
       @Param("agencyId") Long agencyId, @Param("statuses") List<SessionStatus> statuses);
+
+  /**
+   * FE#2710: the rooms of the agency's direct cases (counsellor link, appointment booking, {@code
+   * ?cid=}) that a departing counsellor may sit in as a silent member, i.e. every such case they do
+   * not own. Read like {@link #lockOpenEnquiryBindings}: current, even when a roster transaction
+   * has an earlier snapshot.
+   */
+  @Lock(LockModeType.PESSIMISTIC_READ)
+  @Query(
+      """
+      select direct.id as sessionId, direct.matrixRoomId as roomId
+      from Session direct
+      where direct.agencyId = :agencyId
+        and direct.isConsultantDirectlySet = true
+        and direct.status in :statuses
+        and direct.consultant is not null and direct.consultant.id <> :consultantId
+        and direct.matrixRoomId is not null and trim(direct.matrixRoomId) <> ''
+      """)
+  List<OpenEnquiryRoomBinding> findDirectCaseRoomBindings(
+      @Param("agencyId") Long agencyId,
+      @Param("consultantId") String consultantId,
+      @Param("statuses") List<SessionStatus> statuses);
 
   interface OpenEnquiryRoomBinding {
     Long getSessionId();

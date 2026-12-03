@@ -580,17 +580,9 @@ class AgencyPasswordFreeSynapseIT {
                 sessionRepository,
                 sessions,
                 mock(AgencyEnquiryRevocations.class),
-                roomAttempts),
+                roomAttempts,
+                mock(AgencyDepartmentMembershipBackfill.class)),
             silentMembership,
-            new AgencyDepartmentMembershipBackfill(
-                new AgencyOpenEnquiryMembership(
-                    consultants,
-                    mock(ConsultantAgencyRepository.class),
-                    sessionRepository,
-                    silentMembership),
-                gateway,
-                pause,
-                Runnable::run),
             pause,
             roomAttempts)
         .ensureHoldingRoom(session, session.getUser());

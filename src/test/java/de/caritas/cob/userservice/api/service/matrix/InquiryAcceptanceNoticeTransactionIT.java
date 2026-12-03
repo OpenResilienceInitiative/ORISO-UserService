@@ -31,6 +31,10 @@ import org.springframework.transaction.support.TransactionTemplate;
   ConsultantDisplayNameResolver.class
 })
 class InquiryAcceptanceNoticeTransactionIT {
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
+      teamSessionReadOnly;
+
   @MockitoBean
   private de.caritas.cob.userservice.api.service.session.AgencyEnquiryRoomDecisions roomDecisions;
 

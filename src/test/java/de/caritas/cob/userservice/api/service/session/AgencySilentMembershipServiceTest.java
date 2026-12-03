@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteRateLimitedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteUserException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinRateLimitedException;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
@@ -205,7 +206,7 @@ class AgencySilentMembershipServiceTest {
         .when(sessionRoomGateway)
         .inviteUserOnce(ROOM_ID, "@c10:example.org", AGENCY_TOKEN);
     lenient().when(sessionRoomGateway.loginAsUser(anyString())).thenReturn("consultant-token");
-    lenient().when(sessionRoomGateway.joinRoom(ROOM_ID, "consultant-token")).thenReturn(true);
+    lenient().when(sessionRoomGateway.joinRoomOnce(ROOM_ID, "consultant-token")).thenReturn(true);
 
     var fanOut =
         underTest.joinAgencyConsultantsWithoutWaiting(
@@ -221,6 +222,27 @@ class AgencySilentMembershipServiceTest {
     verify(sessionRoomGateway, org.mockito.Mockito.times(11))
         .inviteUserOnce(eq(ROOM_ID), anyString(), eq(AGENCY_TOKEN));
     verify(sessionRoomGateway, never()).inviteUser(anyString(), anyString(), anyString());
+  }
+
+  @Test
+  @DisplayName("FE#2710: the room's owner is not invited into their own direct room again")
+  void joinAgencyConsultantsWithoutWaiting_skipsCounsellorsAlreadyInTheRoom() throws Exception {
+    var owner = consultantWithAccount("owner", "@owner:example.org");
+    var colleague = consultantWithAccount("colleague", "@colleague:example.org");
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(owner, colleague));
+    when(sessionRoomGateway.loginAsUser("@colleague:example.org")).thenReturn("colleague-token");
+    when(sessionRoomGateway.joinRoomOnce(ROOM_ID, "colleague-token")).thenReturn(true);
+
+    var fanOut =
+        underTest.joinAgencyConsultantsWithoutWaiting(
+            AGENCY_ID, ROOM_ID, AGENCY_TOKEN, Duration.ofSeconds(10), java.util.Set.of("owner"));
+
+    assertEquals(1, fanOut.joined());
+    assertEquals(List.of(), fanOut.deferred());
+    verify(sessionRoomGateway).inviteUserOnce(ROOM_ID, "@colleague:example.org", AGENCY_TOKEN);
+    verify(sessionRoomGateway, never())
+        .inviteUserOnce(eq(ROOM_ID), eq("@owner:example.org"), anyString());
   }
 
   @Test
@@ -257,7 +279,7 @@ class AgencySilentMembershipServiceTest {
           .inviteUserOnce(ROOM_ID, "@a:example.org", AGENCY_TOKEN);
     }
     when(sessionRoomGateway.loginAsUser("@a:example.org")).thenReturn("consultant-token");
-    when(sessionRoomGateway.joinRoom(ROOM_ID, "consultant-token")).thenReturn(false);
+    when(sessionRoomGateway.joinRoomOnce(ROOM_ID, "consultant-token")).thenReturn(false);
 
     var fanOut =
         underTest.joinAgencyConsultantsWithoutWaiting(
@@ -283,6 +305,26 @@ class AgencySilentMembershipServiceTest {
     assertEquals(false, attempt.joined());
     assertEquals(true, attempt.rateLimited());
     assertEquals(1_234L, attempt.retryAfterMs());
-    verify(sessionRoomGateway, never()).joinRoom(anyString(), anyString());
+    verify(sessionRoomGateway, never()).joinRoomOnce(anyString(), anyString());
+  }
+
+  @Test
+  void aRateLimitedJoinRetainsTheContactAndTheServerDelay() throws Exception {
+    var consultant = consultantWithAccount("a", "@a:example.org");
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(consultant));
+    when(sessionRoomGateway.loginAsUser("@a:example.org")).thenReturn("consultant-token");
+    when(sessionRoomGateway.joinRoomOnce(ROOM_ID, "consultant-token"))
+        .thenThrow(new MatrixJoinRateLimitedException("limited", 4_000L));
+
+    var fanOut =
+        underTest.joinAgencyConsultantsWithoutWaiting(
+            AGENCY_ID, ROOM_ID, AGENCY_TOKEN, Duration.ofSeconds(10));
+
+    assertEquals(List.of(consultant), fanOut.deferred());
+    assertEquals(4_000L, fanOut.retryAfterMs());
+    assertEquals(
+        List.of(new AgencySilentMembershipService.InitialRoomContact("a", "@a:example.org")),
+        fanOut.contacts());
   }
 }

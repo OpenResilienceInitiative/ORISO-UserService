@@ -124,50 +124,88 @@ class ConsultantAgencyLateJoinerMembershipIT {
   @MockitoBean private SessionRoomGateway sessionRoomGateway;
 
   @BeforeEach
-  void setUp() {
+  void setUp() throws Exception {
     Tenants.actAs(caller, "tenant-admin", TENANT, UserRole.TENANT_ADMIN, UserRole.USER_ADMIN);
     givenAgencyExists(agencyId);
     givenAgencyExists(otherAgencyId);
     givenConsultingTypeSettings();
     givenAgencyServiceAccount();
     when(sessionRoomGateway.loginAsUser(CONSULTANT_MATRIX_USER_ID)).thenReturn(CONSULTANT_TOKEN);
-    when(sessionRoomGateway.joinRoom(anyString(), eq(CONSULTANT_TOKEN))).thenReturn(true);
+    when(sessionRoomGateway.joinRoomOnce(anyString(), eq(CONSULTANT_TOKEN))).thenReturn(true);
   }
 
   @Test
   @DisplayName("a counsellor added after the enquiry arrived is joined into its existing room")
-  void addingAConsultantToAnAgencyWithAnExistingOpenEnquiry_joinsThemIntoThatRoom() {
+  void addingAConsultantToAnAgencyWithAnExistingOpenEnquiry_joinsThemIntoThatRoom()
+      throws Exception {
     var consultant = givenConsultantWithoutAgency();
     givenOpenEnquiry(agencyId, ENQUIRY_ROOM_ID);
 
     consultantAdminFacade.createNewConsultantAgency(consultant.getId(), agencyRelation(agencyId));
 
-    verify(sessionRoomGateway).joinRoom(ENQUIRY_ROOM_ID, CONSULTANT_TOKEN);
+    verify(sessionRoomGateway).joinRoomOnce(ENQUIRY_ROOM_ID, CONSULTANT_TOKEN);
   }
 
   @Test
   @DisplayName("the admin panel's agency editor joins the counsellor into the new agency's rooms")
-  void replacingAConsultantsAgencies_joinsThemIntoTheNewAgencysOpenEnquiryRooms() {
+  void replacingAConsultantsAgencies_joinsThemIntoTheNewAgencysOpenEnquiryRooms() throws Exception {
     var consultant = givenConsultantWithoutAgency();
     givenOpenEnquiry(agencyId, ENQUIRY_ROOM_ID);
 
     consultantAdminFacade.setConsultantAgencies(
         consultant.getId(), List.of(agencyRelation(agencyId)));
 
-    verify(sessionRoomGateway).joinRoom(ENQUIRY_ROOM_ID, CONSULTANT_TOKEN);
+    verify(sessionRoomGateway).joinRoomOnce(ENQUIRY_ROOM_ID, CONSULTANT_TOKEN);
   }
 
   @Test
   @DisplayName("the backfill stays inside the assigned agency and never leaks another one's rooms")
-  void addingAConsultantToAnAgency_leavesOtherAgenciesEnquiryRoomsAlone() {
+  void addingAConsultantToAnAgency_leavesOtherAgenciesEnquiryRoomsAlone() throws Exception {
     var consultant = givenConsultantWithoutAgency();
     givenOpenEnquiry(agencyId, ENQUIRY_ROOM_ID);
     givenOpenEnquiry(otherAgencyId, OTHER_AGENCY_ROOM_ID);
 
     consultantAdminFacade.createNewConsultantAgency(consultant.getId(), agencyRelation(agencyId));
 
-    verify(sessionRoomGateway).joinRoom(ENQUIRY_ROOM_ID, CONSULTANT_TOKEN);
-    verify(sessionRoomGateway, never()).joinRoom(eq(OTHER_AGENCY_ROOM_ID), anyString());
+    verify(sessionRoomGateway).joinRoomOnce(ENQUIRY_ROOM_ID, CONSULTANT_TOKEN);
+    verify(sessionRoomGateway, never()).joinRoomOnce(eq(OTHER_AGENCY_ROOM_ID), anyString());
+  }
+
+  @Autowired private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+  @Test
+  void directCaseRoomQueryListsTheRunningDirectRoomsTheLeaverDoesNotOwn() {
+    var leaver = givenConsultantWithoutAgency();
+    var colleague = givenConsultantWithoutAgency();
+    var colleaguesCase =
+        givenEnquiry(
+            agencyId, "!direct-owned:example.org", SessionStatus.IN_PROGRESS, true, colleague);
+    givenEnquiry(agencyId, "!direct-own:example.org", SessionStatus.IN_PROGRESS, true, leaver);
+    givenEnquiry(agencyId, "!accepted:example.org", SessionStatus.IN_PROGRESS, false, colleague);
+    givenEnquiry(agencyId, "!direct-done:example.org", SessionStatus.DONE, true, colleague);
+    givenEnquiry(agencyId, "!direct-unowned:example.org", SessionStatus.NEW, true, null);
+    givenEnquiry(agencyId, "  ", SessionStatus.IN_PROGRESS, true, colleague);
+    givenEnquiry(
+        otherAgencyId, "!direct-other:example.org", SessionStatus.IN_PROGRESS, true, colleague);
+
+    var bindings =
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+            .execute(
+                status ->
+                    sessionRepository
+                        .findDirectCaseRoomBindings(
+                            agencyId,
+                            leaver.getId(),
+                            List.of(
+                                SessionStatus.NEW,
+                                SessionStatus.INITIAL,
+                                SessionStatus.IN_PROGRESS))
+                        .stream()
+                        .map(binding -> binding.getSessionId() + " " + binding.getRoomId())
+                        .toList());
+
+    assertThat(bindings)
+        .containsExactly(colleaguesCase.getId() + " " + colleaguesCase.getMatrixRoomId());
   }
 
   @Test

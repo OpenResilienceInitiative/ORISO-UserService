@@ -288,6 +288,10 @@ public class SessionService {
             SessionStatus.NEW,
             caseSharingModel);
     session.setConsultant(consultant);
+    // FE#2710: a counsellor-link or booking session is directly assigned. The department room
+    // backfill and the leaver revocations recognise its room by this flag, so it is persisted here,
+    // before the room is provisioned.
+    session.setIsConsultantDirectlySet(true);
     return saveSession(session);
   }
 

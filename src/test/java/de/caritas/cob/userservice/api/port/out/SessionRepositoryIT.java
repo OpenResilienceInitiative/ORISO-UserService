@@ -398,9 +398,11 @@ class SessionRepositoryIT {
             ids.get(0) - 1,
             org.springframework.data.domain.PageRequest.of(0, 50));
 
+    // FE#2710 (ADR-019): every marked 1:1 case is repaired, whatever its case sharing model.
     assertEquals(
-        List.of(ids.get(0), ids.get(1), stampedTeamId), found, "group chats are never repaired");
-    assertFalse(found.contains(stampedNoneId), "a case stamped none is no team case");
+        List.of(ids.get(0), ids.get(1), stampedTeamId, stampedNoneId),
+        found,
+        "group chats are never repaired");
     assertFalse(found.contains(legacyId), "a case accepted before read-only stays as it is");
   }
 

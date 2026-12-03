@@ -2,42 +2,30 @@ package de.caritas.cob.userservice.api.service.session;
 
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
-import de.caritas.cob.userservice.api.config.AgencyMembershipBackfillExecutorConfig;
-import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.AgencyDepartmentMembershipTask;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.port.out.AgencyDepartmentMembershipTaskRepository;
+import de.caritas.cob.userservice.api.port.out.AgencyDepartmentMembershipTaskRepository.DueTask;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService.JoinAttempt;
-import java.util.ArrayList;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
+import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService.ClaimLease;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.annotation.Transactional;
 
-/**
- * Joins the counsellors that the registration request could not join without waiting (see {@link
- * AgencySilentMembershipService#joinAgencyConsultantsWithoutWaiting}) into the enquiry room, off
- * the request thread.
- *
- * <p>Unlike the request, this worker is allowed to wait, and it waits exactly as long as Synapse
- * says: a {@code 429} is retried after the server's own {@code retry_after_ms} (capped at {@link
- * #MAX_RATE_LIMIT_WAIT_MS}), any other failure after a doubling backoff. Counsellors are joined one
- * at a time, because the limit that throttles them is per room.
- *
- * <p>Entitlement is re-checked from the database before every attempt, because minutes can pass
- * between queueing and joining: a counsellor detached from the agency, or an enquiry accepted
- * meanwhile, must not gain membership the at-creation fan-out would no longer grant (ADR-002). The
- * actual join uses the same entitlement check and row locks as the late-joiner repair.
- *
- * <p>Observability: every retry is a WARN, the end of each room's backfill is one INFO line, and a
- * counsellor given up on after {@link #MAX_ATTEMPTS} is an ERROR naming them. Pending work lives
- * only in memory; a pod restart drops it, and the counsellors concerned then rely on the
- * history-key transfer described in {@link AgencyLateJoinerMembershipService}.
- */
+/** Persists the deferred fan-out with its room binding and retries it off the request thread. */
 @Service
+@RequiredArgsConstructor
 @Slf4j
 public class AgencyDepartmentMembershipBackfill {
 
@@ -45,211 +33,145 @@ public class AgencyDepartmentMembershipBackfill {
   static final long MAX_RATE_LIMIT_WAIT_MS = 60_000L;
   static final long INITIAL_FAILURE_BACKOFF_MS = 2_000L;
 
+  private static final String TASK_NAME = "agency-department-membership";
+  private static final int BATCH_SIZE = 50;
+  private static final Duration BATCH_BUDGET = Duration.ofSeconds(25);
+
   private final AgencyOpenEnquiryMembership openEnquiryMembership;
   private final SessionRoomGateway sessionRoomGateway;
-  private final MatrixRateLimitPause rateLimitPause;
-  private final Executor executor;
+  private final TeamSessionReadOnlyService readOnly;
+  private final AgencyDepartmentMembershipTaskRepository tasks;
+  private final ScheduledTaskClaimService claims;
+  private final Clock clock;
 
-  public AgencyDepartmentMembershipBackfill(
-      AgencyOpenEnquiryMembership openEnquiryMembership,
-      SessionRoomGateway sessionRoomGateway,
-      MatrixRateLimitPause rateLimitPause,
-      @Qualifier(AgencyMembershipBackfillExecutorConfig.EXECUTOR_BEAN) Executor executor) {
-    this.openEnquiryMembership = openEnquiryMembership;
-    this.sessionRoomGateway = sessionRoomGateway;
-    this.rateLimitPause = rateLimitPause;
-    this.executor = executor;
-  }
-
-  /**
-   * Queues the deferred counsellors and returns at once.
-   *
-   * @param agencyMatrixUserId the agency service account; a fresh token is minted per counsellor,
-   *     because a large department can outlive a single server-operation token
-   */
-  public void schedule(
-      Long agencyId,
-      Long sessionId,
-      String roomId,
-      String agencyMatrixUserId,
-      List<Consultant> consultants) {
-    if (consultants != null) {
-      scheduleConsultantIds(agencyId, sessionId, roomId, agencyMatrixUserId, ids(consultants));
-    }
-  }
-
-  public void scheduleConsultantIds(
-      Long agencyId,
-      Long sessionId,
-      String roomId,
-      String agencyMatrixUserId,
-      List<String> consultantIds) {
-    if (consultantIds.isEmpty() || isBlank(roomId) || sessionId == null) {
+  @Transactional
+  public void enqueue(Session session, String inviterId, List<String> consultantIds) {
+    if (consultantIds.isEmpty()) {
       return;
     }
-    var pending = List.copyOf(consultantIds);
-    // The worker re-reads the session to check entitlement, so it must not start before the
-    // registration transaction that saved the room id has committed.
-    if (TransactionSynchronizationManager.isSynchronizationActive()) {
-      TransactionSynchronizationManager.registerSynchronization(
-          new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-              submit(agencyId, sessionId, roomId, agencyMatrixUserId, pending);
-            }
-          });
+    var now = LocalDateTime.now(clock);
+    tasks.saveAll(
+        consultantIds.stream()
+            .distinct()
+            .map(
+                id ->
+                    new AgencyDepartmentMembershipTask(
+                        session.getId(),
+                        session.getAgencyId(),
+                        session.getTenantId(),
+                        session.getMatrixRoomId(),
+                        id,
+                        inviterId,
+                        now))
+            .toList());
+  }
+
+  public void retryDue() {
+    var due = tasks.dueTasks(LocalDateTime.now(clock), PageRequest.of(0, BATCH_SIZE));
+    if (due.isEmpty()) {
       return;
     }
-    submit(agencyId, sessionId, roomId, agencyMatrixUserId, pending);
+    claims
+        .tryClaimLease(TASK_NAME, Duration.ofMinutes(2))
+        .ifPresent(
+            lease -> {
+              try {
+                retryDue(lease, due);
+              } finally {
+                claims.release(lease);
+              }
+            });
   }
 
-  private void submit(
-      Long agencyId,
-      Long sessionId,
-      String roomId,
-      String agencyMatrixUserId,
-      List<String> pending) {
-    try {
-      executor.execute(() -> backfillIds(agencyId, sessionId, roomId, agencyMatrixUserId, pending));
-      log.info(
-          "Queued {} consultants of agency {} for background membership of room {}",
-          pending.size(),
-          agencyId,
-          roomId);
-    } catch (RejectedExecutionException ex) {
-      log.error(
-          "Background membership queue is full; {} consultants of agency {} were NOT joined into room {}: {}",
-          pending.size(),
-          agencyId,
-          roomId,
-          pending);
-    }
-  }
-
-  int backfill(
-      Long agencyId,
-      Long sessionId,
-      String roomId,
-      String agencyMatrixUserId,
-      List<Consultant> consultants) {
-    return backfillIds(agencyId, sessionId, roomId, agencyMatrixUserId, ids(consultants));
-  }
-
-  private int backfillIds(
-      Long agencyId,
-      Long sessionId,
-      String roomId,
-      String agencyMatrixUserId,
-      List<String> consultants) {
-    int joined = 0;
-    int skipped = 0;
-    List<String> givenUp = new ArrayList<>();
-    for (String queued : consultants) {
-      var outcome = joinWithRetry(queued, agencyId, sessionId, roomId, agencyMatrixUserId);
-      switch (outcome) {
-        case JOINED -> joined++;
-        case NOT_ENTITLED -> skipped++;
-        case GAVE_UP -> givenUp.add(queued);
+  private void retryDue(ClaimLease lease, List<DueTask> due) {
+    long started = System.nanoTime();
+    for (var task : due) {
+      if (System.nanoTime() - started >= BATCH_BUDGET.toNanos()) {
+        return;
       }
-    }
-    if (skipped > 0) {
-      log.info(
-          "Background membership skipped {} consultants of agency {} for room {}: no longer entitled",
-          skipped,
-          agencyId,
-          roomId);
-    }
-
-    if (givenUp.isEmpty()) {
-      log.info(
-          "Background membership joined all {} deferred consultants of agency {} into room {}",
-          joined,
-          agencyId,
-          roomId);
-    } else {
-      log.error(
-          "Background membership joined {} of {} deferred consultants of agency {} into room {}; gave up on consultants {}",
-          joined,
-          consultants.size(),
-          agencyId,
-          roomId,
-          givenUp);
-    }
-    return joined;
-  }
-
-  enum Outcome {
-    JOINED,
-    NOT_ENTITLED,
-    GAVE_UP
-  }
-
-  private Outcome joinWithRetry(
-      String queued, Long agencyId, Long sessionId, String roomId, String agencyMatrixUserId) {
-    long failureBackoffMs = INITIAL_FAILURE_BACKOFF_MS;
-    for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      var outcome = tryJoin(queued, agencyId, sessionId, roomId, agencyMatrixUserId);
-      if (outcome.isEmpty()) {
-        return Outcome.NOT_ENTITLED;
-      }
-      var result = outcome.get();
-      if (result.joined()) {
-        return Outcome.JOINED;
-      }
-      if (attempt == MAX_ATTEMPTS) {
-        break;
-      }
-
-      long waitMs;
-      if (result.rateLimited()) {
-        waitMs = Math.min(result.retryAfterMs(), MAX_RATE_LIMIT_WAIT_MS);
-      } else {
-        waitMs = failureBackoffMs;
-        failureBackoffMs *= 2;
-      }
-      log.warn(
-          "Background membership of consultant {} in room {} {}; retrying attempt {} of {} after {} ms",
-          queued,
-          roomId,
-          result.rateLimited() ? "was rate limited" : "failed",
-          attempt + 1,
-          MAX_ATTEMPTS,
-          waitMs);
-      if (!rateLimitPause.pause(waitMs)) {
-        return Outcome.GAVE_UP;
-      }
-    }
-    return Outcome.GAVE_UP;
-  }
-
-  private Optional<JoinAttempt> tryJoin(
-      String consultantId,
-      Long agencyId,
-      Long sessionId,
-      String roomId,
-      String agencyMatrixUserId) {
-    try {
-      var agencyToken = sessionRoomGateway.loginAsUser(agencyMatrixUserId);
-      if (isBlank(agencyToken)) {
+      try {
+        var ran = new AtomicBoolean();
+        TenantContext.runIn(
+            task.getTenantId(),
+            () -> ran.set(claims.runIfHeld(lease, () -> attempt(task.getId()))));
+        if (!ran.get()) {
+          return;
+        }
+      } catch (RuntimeException failure) {
         log.warn(
-            "Could not mint Matrix token for agency service account {}; background membership of room {} cannot proceed",
-            agencyMatrixUserId,
-            roomId);
-        return Optional.of(JoinAttempt.FAILED);
+            "Department membership task {} remains pending ({})",
+            task.getId(),
+            failure.getClass().getSimpleName());
       }
+    }
+  }
+
+  private void attempt(Long id) {
+    var task = tasks.findById(id).orElse(null);
+    if (task == null || task.getRetryAt().isAfter(LocalDateTime.now(clock))) {
+      return;
+    }
+
+    var outcome = tryJoin(task);
+    if (outcome.isEmpty()) {
+      tasks.delete(task);
+      return;
+    }
+
+    var result = outcome.get();
+    if (result.joined()) {
+      readOnly.reenforceAfterCommitIfMarked(task.getSessionId());
+      tasks.delete(task);
+      return;
+    }
+
+    long waitMs =
+        result.rateLimited()
+            ? Math.min(result.retryAfterMs(), MAX_RATE_LIMIT_WAIT_MS)
+            : INITIAL_FAILURE_BACKOFF_MS << task.getAttempts();
+    var nextTry = LocalDateTime.now(clock).plus(Duration.ofMillis(waitMs));
+    int attempts = task.getAttempts() + 1;
+    if (attempts == MAX_ATTEMPTS) {
+      log.error(
+          "Department membership remains incomplete for session {}, room {}, consultant {} after {} attempts",
+          task.getSessionId(),
+          task.getRoomId(),
+          task.getConsultantId(),
+          attempts);
+      tasks.delete(task);
+    } else {
+      task.retryAt(nextTry);
+    }
+    if (result.rateLimited()) {
+      // The room shares an invite limit. Do not spend the other counsellors' attempts
+      // while waiting for it to refill, including across a service restart.
+      tasks.deferRoom(task.getSessionId(), task.getRoomId(), nextTry);
+    }
+  }
+
+  private Optional<JoinAttempt> tryJoin(AgencyDepartmentMembershipTask task) {
+    try {
       return openEnquiryMembership.joinIfCurrent(
-          consultantId, agencyId, sessionId, roomId, agencyToken);
-    } catch (RuntimeException ex) {
+          task.getConsultantId(),
+          task.getAgencyId(),
+          task.getSessionId(),
+          task.getRoomId(),
+          session -> inviterToken(session, task));
+    } catch (RuntimeException failure) {
       log.warn(
-          "Background membership of consultant {} in room {} failed: {}",
-          consultantId,
-          roomId,
-          ex.getClass().getSimpleName());
+          "Department membership attempt {} failed ({})",
+          task.getId(),
+          failure.getClass().getSimpleName());
       return Optional.of(JoinAttempt.FAILED);
     }
   }
 
-  private static List<String> ids(List<Consultant> consultants) {
-    return consultants.stream().map(Consultant::getId).toList();
+  private String inviterToken(Session session, AgencyDepartmentMembershipTask task) {
+    String inviter = task.getInviterId();
+    if (AgencyOpenEnquiryMembership.isDepartmentRoomOfDirectCase(session, task.getAgencyId())
+        && !isBlank(session.getConsultant().getMatrixUserId())) {
+      inviter = session.getConsultant().getMatrixUserId();
+    }
+    return sessionRoomGateway.loginAsUser(inviter);
   }
 }

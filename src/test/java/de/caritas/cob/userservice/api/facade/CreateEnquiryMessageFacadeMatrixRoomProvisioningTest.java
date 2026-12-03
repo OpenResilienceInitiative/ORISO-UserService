@@ -184,20 +184,11 @@ class CreateEnquiryMessageFacadeMatrixRoomProvisioningTest {
                 sessionService,
                 org.mockito.Mockito.mock(
                     de.caritas.cob.userservice.api.service.session.AgencyEnquiryRevocations.class),
-                roomAttempts),
+                roomAttempts,
+                org.mockito.Mockito.mock(
+                    de.caritas.cob.userservice.api.service.session
+                        .AgencyDepartmentMembershipBackfill.class)),
             silentMembership,
-            // Runs deferred counsellors inline, so the test sees the same membership end state.
-            new de.caritas.cob.userservice.api.service.session.AgencyDepartmentMembershipBackfill(
-                new de.caritas.cob.userservice.api.service.session.AgencyOpenEnquiryMembership(
-                    consultantRepository,
-                    org.mockito.Mockito.mock(
-                        de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository.class),
-                    org.mockito.Mockito.mock(
-                        de.caritas.cob.userservice.api.port.out.SessionRepository.class),
-                    silentMembership),
-                gateway,
-                pause,
-                Runnable::run),
             pause,
             roomAttempts);
     setField(createEnquiryMessageFacade, "agencyPreAssignmentRoomService", realRoomService);
@@ -374,7 +365,7 @@ class CreateEnquiryMessageFacadeMatrixRoomProvisioningTest {
     when(matrixSynapseService.loginAsUserAccessToken(USER_MATRIX_ID)).thenReturn(USER_TOKEN);
     when(matrixSynapseService.loginAsUserAccessToken(consultantMatrixId))
         .thenReturn(consultantToken);
-    when(matrixSynapseService.joinRoom(NEW_ROOM_ID, consultantToken)).thenReturn(true);
+    when(matrixSynapseService.joinRoomOnce(NEW_ROOM_ID, consultantToken)).thenReturn(true);
     when(matrixSynapseService.joinRoomOnce(NEW_ROOM_ID, USER_TOKEN)).thenReturn(true);
     when(matrixSynapseService.getRoomEvent(NEW_ROOM_ID, MATRIX_EVENT_ID, USER_TOKEN))
         .thenReturn(
@@ -391,11 +382,11 @@ class CreateEnquiryMessageFacadeMatrixRoomProvisioningTest {
     // The counsellor is a real member of the room...
     verify(matrixSynapseService)
         .inviteUserToRoomOnce(NEW_ROOM_ID, consultantMatrixId, AGENCY_TOKEN);
-    verify(matrixSynapseService).joinRoom(NEW_ROOM_ID, consultantToken);
+    verify(matrixSynapseService).joinRoomOnce(NEW_ROOM_ID, consultantToken);
 
     // ...and joined before the backend finalizes the referenced encrypted enquiry event.
     var inOrder = Mockito.inOrder(matrixSynapseService);
-    inOrder.verify(matrixSynapseService).joinRoom(NEW_ROOM_ID, consultantToken);
+    inOrder.verify(matrixSynapseService).joinRoomOnce(NEW_ROOM_ID, consultantToken);
     inOrder.verify(matrixSynapseService).getRoomEvent(NEW_ROOM_ID, MATRIX_EVENT_ID, USER_TOKEN);
 
     RequestContextHolder.resetRequestAttributes();
