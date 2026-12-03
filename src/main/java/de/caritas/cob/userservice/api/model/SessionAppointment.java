@@ -95,4 +95,11 @@ public class SessionAppointment {
    */
   @Column(name = "notice_pending", nullable = false)
   private boolean noticePending;
+
+  /**
+   * When the ended appointment was announced as a {@code session.interaction} lifecycle event
+   * (ORISO-UserService#1837); empty while it is not.
+   */
+  @Column(name = "interaction_announced_at")
+  private Instant interactionAnnouncedAt;
 }
