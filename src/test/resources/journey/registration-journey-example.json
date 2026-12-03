@@ -1,0 +1,274 @@
+{
+  "id": "standard-AGENCY_COUNSELLING",
+  "number": 1,
+  "name": "Example check-in",
+  "conversationType": "AGENCY_COUNSELLING",
+  "phases": {
+    "departure": [
+      {
+        "id": "step-e1dzuchcf1i7",
+        "kind": "addon",
+        "title": {
+          "de": "Wie alt sind Sie?",
+          "en": "How old are you?"
+        },
+        "description": {},
+        "addon": "age",
+        "use": {
+          "counsellor": true,
+          "statistics": true
+        }
+      },
+      {
+        "id": "step-a404dxryn9ol",
+        "kind": "addon",
+        "title": {
+          "de": "Was ist Ihr Geschlecht?",
+          "en": "What is your gender?"
+        },
+        "description": {},
+        "addon": "gender",
+        "use": {
+          "counsellor": true,
+          "statistics": true
+        }
+      },
+      {
+        "id": "step-t9j9duer3xwt",
+        "kind": "question",
+        "title": {
+          "de": "Schritt 3xwt",
+          "en": "Step 3xwt"
+        },
+        "description": {},
+        "questions": [
+          {
+            "id": "step-dr3g9u746jlw",
+            "type": "single",
+            "display": "radio",
+            "required": true,
+            "label": {
+              "de": "Frage",
+              "en": "Question"
+            },
+            "options": [
+              {
+                "id": "option1",
+                "label": {
+                  "de": "Antwort 1",
+                  "en": "Answer 1"
+                }
+              },
+              {
+                "id": "option2",
+                "label": {
+                  "de": "Antwort 2",
+                  "en": "Answer 2"
+                }
+              },
+              {
+                "id": "option-w4ccv7rd8tzn",
+                "label": {
+                  "de": "Antwort 3",
+                  "en": "Answer 3"
+                }
+              }
+            ],
+            "version": 1,
+            "use": {
+              "counsellor": true,
+              "statistics": true
+            }
+          }
+        ]
+      },
+      {
+        "id": "step-ynmfdaafjk07",
+        "kind": "addon",
+        "title": {
+          "de": "Welche Themen betreffen Sie?",
+          "en": "Which topics concern you?"
+        },
+        "description": {},
+        "addon": "topics",
+        "use": {
+          "counsellor": true,
+          "statistics": false
+        }
+      },
+      {
+        "id": "standard-AGENCY_COUNSELLING:topic",
+        "kind": "core",
+        "core": "topic",
+        "title": {
+          "de": "Schritt opic",
+          "en": "Step opic"
+        },
+        "description": {}
+      },
+      {
+        "id": "standard-AGENCY_COUNSELLING:agency",
+        "kind": "core",
+        "core": "agency",
+        "title": {
+          "de": "Schritt ency",
+          "en": "Step ency"
+        },
+        "description": {}
+      },
+      {
+        "id": "step-uoplehl4ex3l",
+        "kind": "question",
+        "title": {
+          "de": "Nur bei Antwort 2 oder 3",
+          "en": "Only for answer 2 or 3"
+        },
+        "description": {},
+        "questions": [
+          {
+            "id": "step-dxa53a98y2q0",
+            "type": "single",
+            "display": "radio",
+            "required": false,
+            "label": {
+              "de": "Frage",
+              "en": "Question"
+            },
+            "options": [
+              {
+                "id": "option1",
+                "label": {
+                  "de": "Antwort 1",
+                  "en": "Answer 1"
+                }
+              },
+              {
+                "id": "option2",
+                "label": {
+                  "de": "Antwort 2",
+                  "en": "Answer 2"
+                }
+              }
+            ],
+            "version": 1,
+            "use": {
+              "counsellor": true,
+              "statistics": false
+            }
+          }
+        ],
+        "when": {
+          "match": "all",
+          "rules": [
+            {
+              "kind": "answer",
+              "stepId": "step-t9j9duer3xwt",
+              "questionId": "step-dr3g9u746jlw",
+              "optionIds": [
+                "option2",
+                "option-w4ccv7rd8tzn"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "standard-AGENCY_COUNSELLING:username",
+        "kind": "core",
+        "core": "username",
+        "title": {
+          "de": "Schritt name",
+          "en": "Step name"
+        },
+        "description": {}
+      },
+      {
+        "id": "standard-AGENCY_COUNSELLING:consent",
+        "kind": "core",
+        "core": "consent",
+        "title": {
+          "de": "Schritt sent",
+          "en": "Step sent"
+        },
+        "description": {}
+      },
+      {
+        "id": "standard-AGENCY_COUNSELLING:email",
+        "kind": "core",
+        "core": "email",
+        "title": {
+          "de": "Schritt mail",
+          "en": "Step mail"
+        },
+        "description": {}
+      }
+    ],
+    "flight": [
+      {
+        "id": "standard-AGENCY_COUNSELLING:enquiry",
+        "kind": "core",
+        "core": "enquiry",
+        "title": {
+          "de": "Schritt uiry",
+          "en": "Step uiry"
+        },
+        "description": {}
+      },
+      {
+        "id": "standard-AGENCY_COUNSELLING:agencyGreeting",
+        "kind": "core",
+        "core": "agencyGreeting",
+        "title": {
+          "de": "Schritt ting",
+          "en": "Step ting"
+        },
+        "description": {}
+      },
+      {
+        "id": "standard-AGENCY_COUNSELLING:suggestAlternative",
+        "kind": "core",
+        "core": "suggestAlternative",
+        "title": {
+          "de": "Schritt tive",
+          "en": "Step tive"
+        },
+        "description": {},
+        "trigger": "manual"
+      }
+    ],
+    "arrival": [
+      {
+        "id": "standard-AGENCY_COUNSELLING:agencySurvey",
+        "kind": "core",
+        "core": "agencySurvey",
+        "title": {
+          "de": "Schritt rvey",
+          "en": "Step rvey"
+        },
+        "description": {}
+      }
+    ]
+  },
+  "survey": {
+    "anonymous": true
+  },
+  "routes": {
+    "registration": [
+      1,
+      2,
+      3
+    ],
+    "links": [
+      {
+        "id": "link-example",
+        "name": "Example link",
+        "topicIds": [
+          1
+        ],
+        "agencyId": 1,
+        "agencyName": "Example centre",
+        "slug": "example"
+      }
+    ]
+  }
+}

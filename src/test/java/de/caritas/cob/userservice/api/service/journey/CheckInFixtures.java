@@ -56,7 +56,7 @@ final class CheckInFixtures {
     departure.clear();
     departure.add(addon("age", use(true, true)));
     departure.add(addon("gender", use(false, true)));
-    departure.add(question("j1:reason", "reason", "single", use(true, true), "self", "relative"));
+    departure.add(question("j1:reason", "reason", "multi", use(true, true), "self", "relative"));
     var relatives = question("j1:relatives", "relativesText", "text", null);
     relatives.put(
         "when",
@@ -81,6 +81,7 @@ final class CheckInFixtures {
     postcode.put("use", use(false, false));
     departure.add(postcode);
     departure.add(step("j1:agency", "core", "agency"));
+    departure.add(step("j1:username", "core", "username"));
     departure.add(step("j1:consent", "core", "consent"));
     return journey;
   }

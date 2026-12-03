@@ -39,7 +39,13 @@ public final class JourneyRules {
   private static final Pattern SLUG = Pattern.compile("[a-z0-9]+(-[a-z0-9]+)*");
   private static final int MAX_SLUG = 64;
 
-  private static final Set<String> FREE_TEXT = Set.of("text", "textarea");
+  private static final Set<String> ADDONS =
+      Set.of("age", "state", "accountCompletion", "gender", "topics", "language");
+
+  private static final Pattern OPTION_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
+
+  /** The Admin's "Must" elements of a check-in: no registration without them. */
+  private static final List<String> REQUIRED_CORE = List.of("topic", "username", "consent");
 
   private JourneyRules() {}
 
@@ -60,6 +66,7 @@ public final class JourneyRules {
       }
       checkSteps(phase, steps, stepIds);
     }
+    checkQuestions(phases);
     StepConditions.check(journey);
     checkUses(steps(phases.get("departure"), "departure"));
     var routes = asMap(journey.get("routes"), "routes");
@@ -88,10 +95,50 @@ public final class JourneyRules {
           "link centre invalid");
     }
     if ("AGENCY_COUNSELLING".equals(type)) {
+      checkRequiredCore(steps(phases.get("departure"), "departure"));
       checkCentreBeforeConsent(
           steps(phases.get("departure"), "departure"),
           registration,
           list(routes.get("links"), "routes.links"));
+    }
+  }
+
+  private static void checkRequiredCore(List<Object> departure) {
+    if (departure.isEmpty()) {
+      return;
+    }
+    for (var core : REQUIRED_CORE) {
+      require(indexOfCore(departure, core) >= 0, "the check-in must keep the core step " + core);
+    }
+  }
+
+  /**
+   * Question ids name an answer in records, statistics and centre criteria, so one id means one
+   * question in the whole journey; option ids are read the same way.
+   */
+  private static void checkQuestions(Map<String, Object> phases) {
+    var questionIds = new HashSet<Object>();
+    for (var phase : PHASES) {
+      for (var step : steps(phases.get(phase), phase)) {
+        for (var question : JourneyQuestions.questions((Map<?, ?>) step)) {
+          require(
+              question.get("id") == null || questionIds.add(question.get("id")),
+              "question id used twice: " + question.get("id"));
+          checkOptions(question);
+        }
+      }
+    }
+  }
+
+  private static void checkOptions(Map<?, ?> question) {
+    var ids = new HashSet<String>();
+    for (var id : JourneyQuestions.optionIds(question)) {
+      require(
+          id instanceof String text
+              && OPTION_ID.matcher(text).matches()
+              && !JourneyQuestions.OTHER_OPTION.equals(text),
+          "option id invalid");
+      require(ids.add((String) id), "option id used twice: " + id);
     }
   }
 
@@ -128,9 +175,7 @@ public final class JourneyRules {
           if (question instanceof Map<?, ?> map) {
             checkUseShape(map);
             require(
-                !(map.get("type") instanceof String type
-                    && FREE_TEXT.contains(type)
-                    && AnswerUse.of(map).statistics()),
+                !(JourneyQuestions.isFreeText(map) && AnswerUse.of(map).statistics()),
                 "a free text answer cannot be used for the statistics");
           }
         }
@@ -148,16 +193,23 @@ public final class JourneyRules {
   }
 
   /**
-   * Changing what an answer is used for changes the question's meaning (ADR-036 decision 38): the
-   * question keeps its id only with a higher version, so stored answers keep the use they had.
+   * A question keeps its id only with the same meaning (ADR-036 decision 38): its version never
+   * goes back, and changing what an answer is used for raises it, so stored answers, statistics and
+   * centre criteria keep reading the version they were given for.
    */
-  public static void checkUseChanges(Map<String, Object> journey, Map<String, Object> stored) {
+  public static void checkQuestionChanges(Map<String, Object> journey, Map<String, Object> stored) {
     var before = questionsById(stored);
     questionsById(journey)
         .forEach(
             (id, question) -> {
               var old = before.get(id);
-              if (old != null && !AnswerUse.of(old).equals(AnswerUse.of(question))) {
+              if (old == null) {
+                return;
+              }
+              require(
+                  versionOf(question) >= versionOf(old),
+                  "a question version cannot go back: " + id);
+              if (!AnswerUse.of(old).equals(AnswerUse.of(question))) {
                 require(
                     versionOf(question) > versionOf(old),
                     "changing what an answer is used for raises the question version");
@@ -167,11 +219,18 @@ public final class JourneyRules {
 
   private static Map<String, Map<?, ?>> questionsById(Map<String, Object> journey) {
     var questions = new LinkedHashMap<String, Map<?, ?>>();
-    for (var step : StepConditions.departure(journey)) {
-      if (step.get("questions") instanceof List<?> list) {
-        for (var question : list) {
-          if (question instanceof Map<?, ?> map && map.get("id") != null) {
-            questions.put(step.get("id") + "/" + map.get("id"), map);
+    if (journey == null || !(journey.get("phases") instanceof Map<?, ?> phases)) {
+      return questions;
+    }
+    for (var steps : phases.values()) {
+      if (steps instanceof List<?> list) {
+        for (var step : list) {
+          if (step instanceof Map<?, ?> map) {
+            for (var question : JourneyQuestions.questions(map)) {
+              if (question.get("id") != null) {
+                questions.put(map.get("id") + "/" + question.get("id"), question);
+              }
+            }
           }
         }
       }
@@ -341,6 +400,10 @@ public final class JourneyRules {
       require(stepIds.add((String) step.get("id")), "step id used twice: " + step.get("id"));
       var kind = step.get("kind");
       require(kind instanceof String && STEP_KINDS.contains(kind), "unknown step kind");
+      require(
+          !"addon".equals(kind)
+              || step.get("addon") instanceof String addon && ADDONS.contains(addon),
+          "unknown add-on: " + step.get("addon"));
       require(
           !(phase.equals("departure") && kind.equals("message")),
           "a chat message cannot be part of the check-in");

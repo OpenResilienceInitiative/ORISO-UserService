@@ -5,6 +5,7 @@ import static de.caritas.cob.userservice.api.model.JourneyRecord.PLATFORM_SCOPE_
 
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.model.JourneyRecord;
 import de.caritas.cob.userservice.api.port.out.JourneyRecordRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyMatchClient;
@@ -12,6 +13,7 @@ import de.caritas.cob.userservice.api.service.agency.AgencyMatchClient.MatchRequ
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +38,9 @@ import org.springframework.stereotype.Service;
 public class RegistrationCheckIn {
 
   static final String REGISTRATION_TYPE = "AGENCY_COUNSELLING";
+
+  private static final int MIN_AGE = 1;
+  private static final int MAX_AGE = 120;
 
   static final Map<String, String> SESSION_GENDERS =
       Map.of("female", "FEMALE", "male", "MALE", "diverse", "DIVERS", "notStated", "NOT_PROVIDED");
@@ -84,22 +89,20 @@ public class RegistrationCheckIn {
             .filter(row -> REGISTRATION_TYPE.equals(row.getConversationType()))
             .map(JourneyService::bodyOf)
             .orElseThrow(() -> new BadRequestException("Unknown registration journey"));
+    checkGivenFields(user);
+    checkTopics(user, journey);
     var gender = SESSION_GENDERS.getOrDefault(user.getUserGender(), user.getUserGender());
+    var departure = StepConditions.departure(journey);
+    var answers = CheckInAnswers.validated(departure, user.getProcessAnswers());
     var hidden =
         StepConditions.hiddenStepIds(
             journey,
             new StepConditions.Given(
-                user.getMainTopicId(), user.getTopicIds(), user.getProcessAnswers()));
-    var answers = new LinkedHashMap<String, Object>();
-    if (user.getProcessAnswers() != null) {
-      user.getProcessAnswers()
-          .forEach(
-              (stepId, answer) -> {
-                if (!hidden.contains(stepId)) {
-                  answers.put(stepId, answer);
-                }
-              });
-    }
+                user.getMainTopicId(),
+                user.getTopicIds(),
+                CheckInAnswers.merged(
+                    answers, CheckInAnswers.matchingOnly(departure, user.getMatchAnswers()))));
+    answers.keySet().removeAll(hidden);
     var checkIn =
         new CheckIn(
             user.getProcessJourneyId(),
@@ -122,6 +125,63 @@ public class RegistrationCheckIn {
     keepForSession(user, checkIn, postcodeStep);
     user.setUserGender(user.getUserGender() == null ? null : gender);
     return Optional.of(checkIn);
+  }
+
+  private static void checkGivenFields(UserDTO user) {
+    var gender = user.getUserGender();
+    if (gender != null
+        && !SESSION_GENDERS.containsKey(gender)
+        && !SESSION_GENDERS.containsValue(gender)) {
+      throw new BadRequestException("Gender invalid");
+    }
+    if (user.getState() != null && !user.getState().matches(UserHelper.STATE_REGEXP)) {
+      throw new BadRequestException("State invalid");
+    }
+    if (Boolean.TRUE.equals(user.getAgeInYears())
+        && StringUtils.isNotBlank(user.getAge())
+        && !isAgeInYears(user.getAge())) {
+      throw new BadRequestException("Age invalid");
+    }
+  }
+
+  private static boolean isAgeInYears(String age) {
+    if (!StringUtils.isNumeric(age) || age.length() > 3) {
+      return false;
+    }
+    var years = Integer.parseInt(age);
+    return years >= MIN_AGE && years <= MAX_AGE;
+  }
+
+  /**
+   * The topics a registration names are those of the journey's registration route, or of the link
+   * it came through: a topic outside them would run a check-in the journey does not ask for.
+   */
+  private static void checkTopics(UserDTO user, Map<String, Object> journey) {
+    var allowed = new HashSet<>(JourneyRules.registrationTopics(journey));
+    var entry = user.getEntry();
+    if (entry != null && entry.getSlug() != null) {
+      JourneyView.linkWithSlug(journey, entry.getSlug())
+          .map(link -> link.get("topicIds"))
+          .filter(List.class::isInstance)
+          .ifPresent(
+              ids ->
+                  ((List<?>) ids)
+                      .forEach(
+                          id -> {
+                            if (id instanceof Number number) {
+                              allowed.add(number.longValue());
+                            }
+                          }));
+    }
+    var mainTopic = user.getMainTopicId();
+    if (mainTopic != null && !allowed.contains(mainTopic)) {
+      throw new BadRequestException("Topic not offered by the registration");
+    }
+    if (user.getTopicIds() != null
+        && !user.getTopicIds().stream()
+            .allMatch(id -> id != null && (allowed.contains(id) || id.equals(mainTopic)))) {
+      throw new BadRequestException("Topics not offered by the registration");
+    }
   }
 
   private static void requirePostcode(UserDTO user) {
@@ -158,9 +218,11 @@ public class RegistrationCheckIn {
             new MatchRequest(
                 checkIn.mainTopicId(),
                 checkIn.postcode(),
-                user.getMatchAnswers() != null
-                    ? user.getMatchAnswers()
-                    : choicesByQuestion(checkIn),
+                choicesByQuestion(
+                    checkIn,
+                    CheckInAnswers.merged(
+                        checkIn.answers(),
+                        CheckInAnswers.matchingOnly(checkIn.shownSteps(), user.getMatchAnswers()))),
                 checkIn.topicIds()),
             TenantContext.getCurrentTenant())
         .ifPresent(fitting -> requireCentre(fitting.contains(agencyId)));
@@ -172,25 +234,24 @@ public class RegistrationCheckIn {
     }
   }
 
-  /** The chosen options per question of the shown steps, as the matching criteria read them. */
-  static Map<String, List<String>> choicesByQuestion(CheckIn checkIn) {
+  /**
+   * The chosen options per question of the shown steps, as the matching criteria read them; "Etwas
+   * anderes" is no option a criterion can name.
+   */
+  static Map<String, List<String>> choicesByQuestion(CheckIn checkIn, Map<String, Object> answers) {
     var result = new LinkedHashMap<String, List<String>>();
     for (var step : checkIn.shownSteps()) {
-      if (step.get("questions") instanceof List<?> questions) {
-        for (var question : questions) {
-          if (question instanceof Map<?, ?> map) {
-            var chosen = new ArrayList<String>();
-            StepConditions.choices(checkIn.answers(), step.get("id"), map.get("id"))
-                .forEach(
-                    choice -> {
-                      if (choice instanceof String text) {
-                        chosen.add(text);
-                      }
-                    });
-            if (!chosen.isEmpty()) {
-              result.put(String.valueOf(map.get("id")), chosen);
-            }
-          }
+      for (var question : JourneyQuestions.questions(step)) {
+        var chosen = new ArrayList<String>();
+        StepConditions.choices(answers, step.get("id"), question.get("id"))
+            .forEach(
+                choice -> {
+                  if (choice instanceof String id && !JourneyQuestions.OTHER_OPTION.equals(id)) {
+                    chosen.add(id);
+                  }
+                });
+        if (!chosen.isEmpty()) {
+          result.put(String.valueOf(question.get("id")), chosen);
         }
       }
     }
