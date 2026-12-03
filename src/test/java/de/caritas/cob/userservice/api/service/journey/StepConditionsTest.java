@@ -27,13 +27,25 @@ class StepConditionsTest {
     return Map.of(stepId, Map.of("questions", Map.of("q1", Map.of("choices", List.of(options)))));
   }
 
+  static Map<String, Object> choice(String id, String... options) {
+    return Map.of(
+        "id",
+        id,
+        "type",
+        "single",
+        "other",
+        true,
+        "options",
+        java.util.Arrays.stream(options).map(option -> Map.of("id", option)).toList());
+  }
+
   /** topic, a question, a step shown on a condition, a second one reading it, then the core. */
   static Map<String, Object> branching(Map<String, Object> when) {
     var journey = mail("j1");
     var question = step("j1:q", "question", null);
-    question.put("questions", List.of(Map.of("id", "q1", "type", "single", "options", List.of())));
+    question.put("questions", List.of(choice("q1", "o1", "o2")));
     var extra = step("j1:extra", "question", null);
-    extra.put("questions", List.of(Map.of("id", "q1", "type", "single", "options", List.of())));
+    extra.put("questions", List.of(choice("q2", "x")));
     if (when != null) extra.put("when", when);
     var departure = phase(journey, "departure");
     departure.add(1, question);
@@ -160,5 +172,51 @@ class StepConditionsTest {
     assertThat(
             StepConditions.hiddenStepIds(journey, new StepConditions.Given(1L, List.of(), answers)))
         .containsExactlyInAnyOrder("j1:extra", "j1:after");
+  }
+
+  @Test
+  void refusesAnAnswerRuleWithoutOptionsOrWithOptionsTheQuestionLacks() {
+    assertThatThrownBy(
+            () -> JourneyRules.checkJourney("j1", branching(when("all", answerRule("j1:q")))))
+        .hasMessageContaining("options invalid");
+    assertThatThrownBy(
+            () -> JourneyRules.checkJourney("j1", branching(when("all", answerRule("j1:q", "o9")))))
+        .hasMessageContaining("options invalid");
+    assertThatThrownBy(
+            () -> JourneyRules.checkJourney("j1", branching(when("all", answerRule("j1:q", "")))))
+        .hasMessageContaining("options invalid");
+    assertThatCode(
+            () ->
+                JourneyRules.checkJourney(
+                    "j1", branching(when("all", answerRule("j1:q", "__other")))))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void refusesEtwasAnderesInARuleWhenTheQuestionLacksIt() {
+    var journey = branching(when("all", answerRule("j1:q", "__other")));
+    var question = new java.util.HashMap<>(choice("q1", "o1", "o2"));
+    question.put("other", false);
+    ((Map<String, Object>) phase(journey, "departure").get(1)).put("questions", List.of(question));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("options invalid");
+  }
+
+  @Test
+  void refusesAnAnswerRuleOnAFreeTextQuestion() {
+    var journey = branching(when("all", answerRule("j1:q", "o1")));
+    ((Map<String, Object>) phase(journey, "departure").get(1))
+        .put("questions", List.of(Map.of("id", "q1", "type", "text")));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("question with options");
+  }
+
+  @Test
+  void refusesTopicRulesWithoutPositiveTopicIds() {
+    for (var ids : List.<List<Object>>of(List.of(), List.of(0), List.of(-3), List.of("1"))) {
+      var journey = branching(when("all", Map.of("kind", "topic", "topicIds", ids)));
+      assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+          .hasMessageContaining("topics invalid");
+    }
   }
 }

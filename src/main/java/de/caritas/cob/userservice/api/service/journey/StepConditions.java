@@ -67,7 +67,8 @@ public final class StepConditions {
     if ("topic".equals(kind) || "topics".equals(kind)) {
       require(
           rule.get("topicIds") instanceof List<?> ids
-              && ids.stream().allMatch(Number.class::isInstance),
+              && !ids.isEmpty()
+              && ids.stream().allMatch(StepConditions::isTopicId),
           "step condition topics invalid");
       var asks =
           "topic".equals(kind)
@@ -82,13 +83,21 @@ public final class StepConditions {
             .filter(entry -> Objects.equals(entry.get("id"), rule.get("stepId")))
             .findFirst();
     require(step.isPresent(), "a step condition reads only what an earlier step asks");
+    var question = JourneyQuestions.question(step.get(), rule.get("questionId"));
+    require(question.isPresent(), "step condition question unknown");
     require(
-        questionIds(step.get()).contains(rule.get("questionId")),
-        "step condition question unknown");
+        JourneyQuestions.isChoice(question.get()),
+        "a step condition reads only a question with options");
+    var choosable = JourneyQuestions.choosableIds(question.get());
     require(
         rule.get("optionIds") instanceof List<?> options
-            && options.stream().allMatch(String.class::isInstance),
+            && !options.isEmpty()
+            && options.stream().allMatch(choosable::contains),
         "step condition options invalid");
+  }
+
+  private static boolean isTopicId(Object id) {
+    return (id instanceof Integer || id instanceof Long) && ((Number) id).longValue() > 0;
   }
 
   /**
@@ -173,19 +182,6 @@ public final class StepConditions {
           });
     }
     return result;
-  }
-
-  private static Set<Object> questionIds(Map<String, Object> step) {
-    var ids = new HashSet<Object>();
-    if (step.get("questions") instanceof List<?> questions) {
-      questions.forEach(
-          question -> {
-            if (question instanceof Map<?, ?> map && map.get("id") != null) {
-              ids.add(map.get("id"));
-            }
-          });
-    }
-    return ids;
   }
 
   @SuppressWarnings("unchecked")

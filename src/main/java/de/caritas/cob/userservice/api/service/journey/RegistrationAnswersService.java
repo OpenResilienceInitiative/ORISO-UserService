@@ -41,8 +41,6 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class RegistrationAnswersService {
 
-  static final String OTHER_OPTION = "__other";
-
   /** The languages the public topic service names topics in. */
   private static final List<String> TOPIC_LANGUAGES = List.of("de", "en");
 
@@ -148,7 +146,7 @@ public class RegistrationAnswersService {
 
   /**
    * One row per answer with the statistics use: the chosen option ids, never a text; that "Etwas
-   * anderes" was chosen is kept as {@link #OTHER_OPTION}.
+   * anderes" was chosen is kept as {@link JourneyQuestions#OTHER_OPTION}.
    */
   static List<RegistrationStatisticsAnswer> statisticsRows(
       CheckIn checkIn, Long tenantId, LocalDateTime now) {
@@ -235,18 +233,7 @@ public class RegistrationAnswersService {
   }
 
   private static List<String> chosenOptionIds(Map<?, ?> question, Map<?, ?> answer) {
-    var known = new ArrayList<Object>();
-    if (question.get("options") instanceof List<?> options) {
-      options.forEach(
-          option -> {
-            if (option instanceof Map<?, ?> map) {
-              known.add(map.get("id"));
-            }
-          });
-    }
-    if (Boolean.TRUE.equals(question.get("other"))) {
-      known.add(OTHER_OPTION);
-    }
+    var known = JourneyQuestions.choosableIds(question);
     var chosen = new ArrayList<String>();
     if (answer.get("choices") instanceof List<?> choices) {
       choices.forEach(
@@ -300,7 +287,12 @@ public class RegistrationAnswersService {
 
   private static Optional<Map<String, Object>> questionAnswer(
       Map<?, ?> question, Map<?, ?> answer) {
-    var text = answer.get("text") instanceof String value && !value.isBlank() ? value : null;
+    var text =
+        answer.get("text") instanceof String value
+                && !value.isBlank()
+                && JourneyQuestions.keepsText(question, chosenOptionIds(question, answer))
+            ? value
+            : null;
     var chosen = new ArrayList<Object>();
     if (answer.get("choices") instanceof List<?> choices
         && question.get("options") instanceof List<?> options) {

@@ -9,6 +9,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -133,13 +137,14 @@ class JourneyRulesTest {
   void changingTheUseRaisesTheQuestionVersion() {
     var stored = withQuestion(mail("j1"), Map.of("counsellor", true, "statistics", false), 1);
     var sameVersion = withQuestion(mail("j1"), Map.of("counsellor", true, "statistics", true), 1);
-    assertThatThrownBy(() -> JourneyRules.checkUseChanges(sameVersion, stored))
+    assertThatThrownBy(() -> JourneyRules.checkQuestionChanges(sameVersion, stored))
         .hasMessageContaining("version");
     var raised = withQuestion(mail("j1"), Map.of("counsellor", true, "statistics", true), 2);
-    assertThatCode(() -> JourneyRules.checkUseChanges(raised, stored)).doesNotThrowAnyException();
+    assertThatCode(() -> JourneyRules.checkQuestionChanges(raised, stored))
+        .doesNotThrowAnyException();
     var spelledOutDefault = withQuestion(mail("j1"), Map.of("counsellor", true), 1);
     var withoutUse = withQuestion(mail("j1"), null, 1);
-    assertThatCode(() -> JourneyRules.checkUseChanges(spelledOutDefault, withoutUse))
+    assertThatCode(() -> JourneyRules.checkQuestionChanges(spelledOutDefault, withoutUse))
         .doesNotThrowAnyException();
   }
 
@@ -242,5 +247,93 @@ class JourneyRulesTest {
             () -> JourneyRules.checkJourney("j1", journey))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("topic ids");
+  }
+
+  @Test
+  void acceptsAFullCheckInJourney() throws Exception {
+    try (var json = getClass().getResourceAsStream("/journey/registration-journey-example.json")) {
+      var journey =
+          new ObjectMapper().readValue(json, new TypeReference<LinkedHashMap<String, Object>>() {});
+      assertThatCode(() -> JourneyRules.checkJourney((String) journey.get("id"), journey))
+          .doesNotThrowAnyException();
+      assertThatCode(() -> JourneyRules.checkQuestionChanges(journey, journey))
+          .doesNotThrowAnyException();
+    }
+  }
+
+  @Test
+  void refusesInvalidOptionIds() {
+    for (var options :
+        List.of(List.of("a,b"), List.of("a", "a"), List.of("__other"), List.of(""))) {
+      var journey = withOptions(mail("j1"), "q1", options);
+      assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+          .hasMessageContaining("option id");
+    }
+    assertThatCode(
+            () ->
+                JourneyRules.checkJourney(
+                    "j1", withOptions(mail("j1"), "q1", List.of("option-1", "Ja_2"))))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void refusesAQuestionIdUsedTwiceInTheJourney() {
+    var journey = withOptions(mail("j1"), "q1", List.of("a"));
+    var again = step("j1:again", "question", null);
+    again.put("questions", List.of(Map.of("id", "q1", "type", "text")));
+    phase(journey, "arrival").add(again);
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("question id used twice");
+  }
+
+  @Test
+  void refusesALowerQuestionVersion() {
+    var stored = withQuestion(mail("j1"), null, 3);
+    assertThatThrownBy(
+            () -> JourneyRules.checkQuestionChanges(withQuestion(mail("j1"), null, 2), stored))
+        .hasMessageContaining("cannot go back");
+    assertThatCode(
+            () -> JourneyRules.checkQuestionChanges(withQuestion(mail("j1"), null, 3), stored))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void refusesAnUnknownAddon() {
+    var journey = mail("j1");
+    phase(journey, "departure").add(1, addon("j1:x", "shoeSize"));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("unknown add-on");
+    for (var known : List.of("age", "state", "accountCompletion", "gender", "topics", "language")) {
+      var withKnown = mail("j1");
+      phase(withKnown, "departure").add(1, addon("j1:" + known, known));
+      assertThatCode(() -> JourneyRules.checkJourney("j1", withKnown)).doesNotThrowAnyException();
+    }
+  }
+
+  @Test
+  void refusesARegistrationCheckInWithoutTopicAccountOrConsent() {
+    for (var core : List.of("topic", "username", "consent")) {
+      var journey = mail("j1");
+      phase(journey, "departure").removeIf(step -> core.equals(((Map<?, ?>) step).get("core")));
+      assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+          .hasMessageContaining("core step " + core);
+    }
+    var withoutCheckIn = mail("j1");
+    phase(withoutCheckIn, "departure").clear();
+    ((Map<String, Object>) withoutCheckIn.get("routes")).put("registration", new ArrayList<>());
+    assertThatCode(() -> JourneyRules.checkJourney("j1", withoutCheckIn))
+        .doesNotThrowAnyException();
+  }
+
+  private static Map<String, Object> withOptions(
+      Map<String, Object> journey, String questionId, List<String> optionIds) {
+    var question = new LinkedHashMap<String, Object>();
+    question.put("id", questionId);
+    question.put("type", "single");
+    question.put("options", optionIds.stream().map(id -> Map.of("id", id)).toList());
+    var step = step("j1:q", "question", null);
+    step.put("questions", List.of(question));
+    phase(journey, "departure").add(1, step);
+    return journey;
   }
 }

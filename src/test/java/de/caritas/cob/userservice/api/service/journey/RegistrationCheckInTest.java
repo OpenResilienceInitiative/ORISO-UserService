@@ -67,8 +67,8 @@ class RegistrationCheckInTest {
     user.setAge("52");
     user.setAgeInYears(true);
     user.setUserGender("female");
-    user.setMainTopicId(3L);
-    user.setTopicIds(new ArrayList<>(List.of(3L)));
+    user.setMainTopicId(1L);
+    user.setTopicIds(new ArrayList<>(List.of(1L)));
     user.setAgencyId(12L);
     return user;
   }
@@ -162,20 +162,168 @@ class RegistrationCheckInTest {
     checkIn.prepare(registration(), true);
     var request = ArgumentCaptor.forClass(MatchRequest.class);
     verify(agencyMatch).matchingAgencyIds(request.capture(), any());
-    assertThat(request.getValue().topicId()).isEqualTo(3L);
+    assertThat(request.getValue().topicId()).isEqualTo(1L);
     assertThat(request.getValue().answers())
-        .containsEntry("reason", List.of("relative", "__other"))
+        .containsEntry("reason", List.of("relative"))
         .containsEntry("gambling", List.of("yes"));
   }
 
   @Test
-  void theMatchingReadsTheMatchAnswersWhenSent() {
+  void theMatchingReadsMatchAnswersOnlyForMatchingOnlyQuestionsAndOnlyTheirOptions() {
+    var user = registration();
+    user.getProcessAnswers().remove("j1:matching");
+    user.setMatchAnswers(
+        Map.of("gambling", List.of("no", "maybe"), "reason", List.of("self"), "x", List.of("y")));
+    checkIn.prepare(user, true);
+    var request = ArgumentCaptor.forClass(MatchRequest.class);
+    verify(agencyMatch).matchingAgencyIds(request.capture(), any());
+    assertThat(request.getValue().answers())
+        .isEqualTo(Map.of("reason", List.of("relative"), "gambling", List.of("no")));
+  }
+
+  @Test
+  void matchAnswersNeverReplaceTheCheckInAnswers() {
     var user = registration();
     user.setMatchAnswers(Map.of("gambling", List.of("no")));
     checkIn.prepare(user, true);
     var request = ArgumentCaptor.forClass(MatchRequest.class);
     verify(agencyMatch).matchingAgencyIds(request.capture(), any());
-    assertThat(request.getValue().answers()).isEqualTo(Map.of("gambling", List.of("no")));
+    assertThat(request.getValue().answers()).containsEntry("gambling", List.of("yes"));
+  }
+
+  @Test
+  void aGenderOutsideTheChoicesIsRefused() {
+    for (var gender : List.of("female", "MALE", "diverse", "DIVERS", "notStated", "NOT_PROVIDED")) {
+      var user = registration();
+      user.setUserGender(gender);
+      assertThat(checkIn.prepare(user, true)).isPresent();
+    }
+    var user = registration();
+    user.setUserGender("<b>whatever I like</b>");
+    assertThatThrownBy(() -> checkIn.prepare(user, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("Gender");
+  }
+
+  @Test
+  void anAgeInYearsOutsideOneToHundredTwentyIsRefused() {
+    for (var age : List.of("0", "121", "-1", "abc", "1000")) {
+      var user = registration();
+      user.setAge(age);
+      assertThatThrownBy(() -> checkIn.prepare(user, true))
+          .isInstanceOf(BadRequestException.class)
+          .hasMessageContaining("Age");
+    }
+    var oldest = registration();
+    oldest.setAge("120");
+    assertThat(checkIn.prepare(oldest, true)).isPresent();
+  }
+
+  @Test
+  void aStateOutsideTheStateAddonIsRefused() {
+    var user = registration();
+    user.setState("17");
+    assertThatThrownBy(() -> checkIn.prepare(user, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("State");
+  }
+
+  @Test
+  void aLanguageAnswerIsAnyOrAnIsoCode() throws Exception {
+    var language = CheckInFixtures.addon("language", use(true, false));
+    phase(journey, "departure").add(0, language);
+    store(journey);
+    var tr = registration();
+    tr.getProcessAnswers().put("j1:language", Map.of("language", "tr"));
+    assertThat(checkIn.prepare(tr, true).orElseThrow().answers())
+        .containsEntry("j1:language", Map.of("language", "tr"));
+    var any = registration();
+    any.getProcessAnswers().put("j1:language", Map.of("language", "any"));
+    assertThat(checkIn.prepare(any, true)).isPresent();
+    var free = registration();
+    free.getProcessAnswers().put("j1:language", Map.of("language", "Klingonisch"));
+    assertThatThrownBy(() -> checkIn.prepare(free, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("language");
+  }
+
+  @Test
+  void aSingleChoiceTakesOneAnswer() {
+    var user = registration();
+    user.getProcessAnswers()
+        .put("j1:matching", CheckInFixtures.answer("gambling", List.of("yes", "no"), null));
+    assertThatThrownBy(() -> checkIn.prepare(user, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("single choice");
+    var unknownToo = registration();
+    unknownToo
+        .getProcessAnswers()
+        .put("j1:matching", CheckInFixtures.answer("gambling", List.of("yes", "maybe"), null));
+    assertThat(checkIn.prepare(unknownToo, true).orElseThrow().answers())
+        .containsEntry("j1:matching", CheckInFixtures.answer("gambling", List.of("yes"), null));
+  }
+
+  @Test
+  void aTextIsKeptOnlyWhereTheQuestionTakesOne() {
+    var user = registration();
+    user.getProcessAnswers()
+        .put("j1:reason", CheckInFixtures.answer("reason", List.of("relative"), "no other chosen"));
+    user.getProcessAnswers()
+        .put("j1:matching", CheckInFixtures.answer("gambling", List.of("yes"), "no other offered"));
+    var answers = checkIn.prepare(user, true).orElseThrow().answers();
+    assertThat(answers.toString())
+        .doesNotContain("no other chosen")
+        .doesNotContain("no other offered")
+        .contains("He plays every night.");
+    var other = registration();
+    assertThat(checkIn.prepare(other, true).orElseThrow().answers().toString())
+        .contains("my brother");
+  }
+
+  @Test
+  void aTextLongerThanTheCheckInAllowsIsRefused() {
+    var user = registration();
+    user.getProcessAnswers()
+        .put("j1:relatives", CheckInFixtures.answer("relativesText", List.of(), "x".repeat(2001)));
+    assertThatThrownBy(() -> checkIn.prepare(user, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("too long");
+    var longest = registration();
+    longest
+        .getProcessAnswers()
+        .put("j1:relatives", CheckInFixtures.answer("relativesText", List.of(), "x".repeat(2000)));
+    assertThat(checkIn.prepare(longest, true)).isPresent();
+  }
+
+  @Test
+  void aTopicOutsideTheRegistrationIsRefused() {
+    var user = registration();
+    user.setMainTopicId(18L);
+    assertThatThrownBy(() -> checkIn.prepare(user, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("Topic");
+    var ticked = registration();
+    ticked.setTopicIds(new ArrayList<>(List.of(1L, 2L, 18L)));
+    assertThatThrownBy(() -> checkIn.prepare(ticked, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("Topics");
+    var withinRoute = registration();
+    withinRoute.setTopicIds(new ArrayList<>(List.of(1L, 2L)));
+    assertThat(checkIn.prepare(withinRoute, true)).isPresent();
+  }
+
+  @Test
+  void aLinkAddsItsTopics() throws Exception {
+    var link = JourneyFixtures.link("l1", "Flyer");
+    link.put("slug", "flyer");
+    link.put("topicIds", List.of(18));
+    JourneyFixtures.links(journey).add(link);
+    store(journey);
+    var user = registration();
+    user.setMainTopicId(18L);
+    user.setTopicIds(new ArrayList<>(List.of(18L)));
+    user.setEntry(new RegistrationEntryDTO("flyer", null));
+    assertThat(checkIn.prepare(user, true)).isPresent();
   }
 
   @Test
