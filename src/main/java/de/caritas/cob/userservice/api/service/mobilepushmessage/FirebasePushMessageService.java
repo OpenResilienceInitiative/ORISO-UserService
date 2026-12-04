@@ -57,12 +57,20 @@ public class FirebasePushMessageService {
    * @param registrationToken the mobile device identifier
    */
   public void pushNewMessageEvent(String registrationToken) {
+    send(registrationToken, pushNotificationMessage);
+  }
+
+  public void pushAppointmentReminder(String token, String title) {
+    send(token, title);
+  }
+
+  private void send(String registrationToken, String body) {
     if (!this.isEnabled) {
       return;
     }
     var message =
         Message.builder()
-            .setNotification(Notification.builder().setBody(this.pushNotificationMessage).build())
+            .setNotification(Notification.builder().setBody(body).build())
             .setToken(registrationToken)
             .build();
 

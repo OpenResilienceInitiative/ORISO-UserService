@@ -60,6 +60,7 @@ class ReplicaSafetyInventoryContractTest {
           "group-chat-admission-matrix-repair",
           "group-chat-matrix-cleanup",
           "anonymous-deactivation-scheduler",
+          "personal-appointment-reminders",
           "group-chat-reminder-scheduler",
           "appointment-request-expiry-scheduler",
           "absence-appointment-sweep-scheduler",
