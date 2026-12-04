@@ -9,10 +9,13 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.furthercounselling.TopicDuplicateService;
+import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.List;
 import java.util.function.Consumer;
 import lombok.NonNull;
@@ -42,13 +45,55 @@ public class SessionArchiveService {
    * @param sessionId the session id
    */
   public void archiveSession(Long sessionId) {
+    inReachOfCaller(
+        sessionId,
+        () -> {
+          Session session = retrieveSession(sessionId);
+          if (isEndedLiveChat(session)) {
+            // The guest ended (or deleted) the chat first: it is in the archive already and
+            // waits there for its clean-up. Archiving it again is no error.
+            checkPermission(session);
+            return;
+          }
+          // FE#1876: read before the status changes — afterwards the session is no duplicate any
+          // more.
+          var olderSameTopic = olderSameTopicSessionsOf(session);
+          changeSessionStatus(
+              sessionId, SessionStatus.IN_ARCHIVE, sessionArchiveValidator::isValidForArchiving);
+          noticeDuplicateEndedAfterCommit(session, olderSameTopic);
+        });
+  }
 
-    Session session = retrieveSession(sessionId);
-    // FE#1876: read before the status changes — afterwards the session is no duplicate any more.
-    var olderSameTopic = olderSameTopicSessionsOf(session);
-    changeSessionStatus(
-        sessionId, SessionStatus.IN_ARCHIVE, sessionArchiveValidator::isValidForArchiving);
-    noticeDuplicateEndedAfterCommit(session, olderSameTopic);
+  private static boolean isEndedLiveChat(Session session) {
+    return session.getStatus() == SessionStatus.DONE && LiveChatRetention.isLiveChat(session);
+  }
+
+  /**
+   * #774 follow-up: a Live Chat accepted from another Träger's queue keeps the guest's tenant, so
+   * the counsellor's tenant does not find it and archiving answered 404. As in ending such a chat
+   * (FinishAnonymousConversationFacade), the directly assigned counsellor reaches it across
+   * tenants; nothing else is widened: registered sessions of another tenant stay out of reach.
+   */
+  private void inReachOfCaller(Long sessionId, Runnable action) {
+    if (sessionRepository.findById(sessionId).isPresent()
+        || TenantContext.isTechnicalOrSuperAdminContext()) {
+      action.run();
+      return;
+    }
+    TenantContext.supplyAcrossTenants(
+        () -> {
+          sessionRepository
+              .findById(sessionId)
+              .filter(this::isAnonymousSessionOfCaller)
+              .orElseThrow(() -> new NotFoundException("Session with id %s not found.", sessionId));
+          action.run();
+          return null;
+        });
+  }
+
+  private boolean isAnonymousSessionOfCaller(Session session) {
+    return session.getRegistrationType() == RegistrationType.ANONYMOUS
+        && session.isAdvisedBy(authenticatedUser.getUserId());
   }
 
   /**
@@ -161,8 +206,13 @@ public class SessionArchiveService {
    * @param sessionId the session id
    */
   public void dearchiveSession(Long sessionId) {
-    changeSessionStatus(
-        sessionId, SessionStatus.IN_PROGRESS, sessionArchiveValidator::isValidForDearchiving);
+    inReachOfCaller(
+        sessionId,
+        () ->
+            changeSessionStatus(
+                sessionId,
+                SessionStatus.IN_PROGRESS,
+                sessionArchiveValidator::isValidForDearchiving));
   }
 
   private void changeSessionStatus(

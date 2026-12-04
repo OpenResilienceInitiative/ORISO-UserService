@@ -44,13 +44,41 @@ class AnonymousUserDeletionCandidatesTest {
   }
 
   @Test
-  void findOverdueAnonymousUserIds_Should_onlyConsiderAnonymousSessions() {
+  void findOverdueAnonymousUserIds_Should_onlyConsiderEndedOrArchivedAnonymousSessions() {
     when(sessionRepository.findByStatusInAndRegistrationType(any(), any())).thenReturn(List.of());
 
     deletionCandidates.findOverdueAnonymousUserIds();
 
     verify(sessionRepository)
-        .findByStatusInAndRegistrationType(Set.of(SessionStatus.DONE), RegistrationType.ANONYMOUS);
+        .findByStatusInAndRegistrationType(
+            Set.of(SessionStatus.DONE, SessionStatus.IN_ARCHIVE), RegistrationType.ANONYMOUS);
+  }
+
+  @Test
+  void findOverdueAnonymousUserIds_Should_returnUserId_When_theCounsellorArchivedTheLiveChat() {
+    // Product decision Dec 2026: an archived Live Chat is removed like an ended one.
+    whenRepositoryReturnsUserSessionsWithStatus(SessionStatus.IN_ARCHIVE);
+
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).containsExactly(USER_ID);
+  }
+
+  @Test
+  void findOverdueAnonymousUserIds_Should_returnUserId_When_sessionsAreEndedAndArchived() {
+    whenRepositoryReturnsUserSessionsWithStatus(SessionStatus.DONE, SessionStatus.IN_ARCHIVE);
+
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).containsExactly(USER_ID);
+  }
+
+  @Test
+  void findOverdueAnonymousUserIds_Should_returnNothing_When_anArchivedChatIsWithinThePeriod() {
+    User user = anonymousUser();
+    Set<Session> userSessions =
+        Set.of(createSessionForUser(user, LocalDateTime.now(), SessionStatus.IN_ARCHIVE));
+    user.setSessions(userSessions);
+    when(sessionRepository.findByStatusInAndRegistrationType(any(), any()))
+        .thenReturn(new ArrayList<>(userSessions));
+
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
   }
 
   @Test
@@ -61,8 +89,8 @@ class AnonymousUserDeletionCandidatesTest {
   }
 
   @Test
-  void findOverdueAnonymousUserIds_Should_returnNothing_When_noSessionIsDone() {
-    whenRepositoryReturnsUserSessionsWithStatus(getAnyStatusWhichIsNotDone());
+  void findOverdueAnonymousUserIds_Should_returnNothing_When_noSessionIsOver() {
+    whenRepositoryReturnsUserSessionsWithStatus(getAnyStatusWhichIsNotOver());
 
     assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
   }
@@ -99,10 +127,11 @@ class AnonymousUserDeletionCandidatesTest {
     assertThat(deletionCandidates.findOverdueAnonymousUserIds()).containsExactly(USER_ID);
   }
 
-  private SessionStatus[] getAnyStatusWhichIsNotDone() {
-    List<SessionStatus> anyStatusNotDone = new ArrayList<>(List.of(SessionStatus.values()));
-    anyStatusNotDone.remove(SessionStatus.DONE);
-    return anyStatusNotDone.toArray(SessionStatus[]::new);
+  private SessionStatus[] getAnyStatusWhichIsNotOver() {
+    List<SessionStatus> anyStatusNotOver = new ArrayList<>(List.of(SessionStatus.values()));
+    anyStatusNotOver.remove(SessionStatus.DONE);
+    anyStatusNotOver.remove(SessionStatus.IN_ARCHIVE);
+    return anyStatusNotOver.toArray(SessionStatus[]::new);
   }
 
   private void whenRepositoryReturnsUserSessionsWithStatus(SessionStatus... sessionStatus) {
