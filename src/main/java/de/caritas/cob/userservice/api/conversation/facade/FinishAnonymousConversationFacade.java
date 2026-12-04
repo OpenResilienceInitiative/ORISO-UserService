@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService.EndedBy;
 import de.caritas.cob.userservice.api.service.session.SessionService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -43,12 +44,50 @@ public class FinishAnonymousConversationFacade {
    * @param sessionId the session id
    */
   public void finishConversation(Long sessionId) {
-    var session =
-        this.sessionService
-            .getSession(sessionId)
-            .orElseThrow(
-                () -> new NotFoundException("Session with id %s does not exist", sessionId));
+    var visible = this.sessionService.getSession(sessionId);
+    if (visible.isPresent()) {
+      finish(visible.get());
+      return;
+    }
+    if (!acceptedAcrossTenantsByCaller(sessionId)) {
+      throw new NotFoundException("Session with id %s does not exist", sessionId);
+    }
+    // The guest, the claim and the session all live in the guest's tenant: finish there as a
+    // whole, the way AcceptAnonymousEnquiryFacade accepts. The caller's tenant is restored after.
+    TenantContext.runIn(
+        TenantContext.TECHNICAL_TENANT_ID,
+        () ->
+            finish(
+                this.sessionService
+                    .getSession(sessionId)
+                    .orElseThrow(
+                        () ->
+                            new NotFoundException(
+                                "Session with id %s does not exist", sessionId))));
+  }
 
+  /**
+   * #774 follow-up: the Live Chat queue is cross-tenant and an accepted chat keeps the guest's
+   * tenant, so the counsellor's own tenant does not show the session they are running and finish
+   * answered 404 for a live chat. Only the directly assigned consultant of an anonymous session
+   * reaches it this way; everyone else keeps the 404 of a session that is not theirs to see.
+   */
+  private boolean acceptedAcrossTenantsByCaller(Long sessionId) {
+    if (!this.authenticatedUser.isConsultant()) {
+      return false;
+    }
+    var userId = this.authenticatedUser.getUserId();
+    return Boolean.TRUE.equals(
+        TenantContext.supplyAcrossTenants(
+            () ->
+                this.sessionService
+                    .getSession(sessionId)
+                    .filter(session -> session.getRegistrationType() == ANONYMOUS)
+                    .filter(session -> session.isAdvisedBy(userId))
+                    .isPresent()));
+  }
+
+  private void finish(Session session) {
     verifyPermissionToFinish(session);
 
     // Notify the room first while user/consultant Matrix credentials are still valid.
