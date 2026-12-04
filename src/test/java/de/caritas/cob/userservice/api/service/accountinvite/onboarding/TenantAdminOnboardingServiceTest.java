@@ -911,6 +911,8 @@ class TenantAdminOnboardingServiceTest {
     assertEquals("legal@example.org", captor.getValue().recipientEmail());
     assertEquals(RESERVED_TENANT_ID, captor.getValue().tenantId());
     assertEquals("https://app.example.org/dpa-sign/RAWSIGNTOKEN", captor.getValue().signLink());
+    // the tenant is only reserved: TenantService has no mail settings for it yet (#1724)
+    assertTrue(captor.getValue().reservedTenant());
   }
 
   @Test
