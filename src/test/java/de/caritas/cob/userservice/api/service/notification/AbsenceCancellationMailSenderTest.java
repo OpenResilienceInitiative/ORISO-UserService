@@ -65,7 +65,6 @@ class AbsenceCancellationMailSenderTest {
           branding,
           brandValues,
           new OrisoEmailRenderer(true));
-  // 10:00 in Berlin, winter time.
   private final AbsenceCancellationMailSender.Mail mail =
       new AbsenceCancellationMailSender.Mail(SESSION);
   private final RestrictedTenantDTO tenant =

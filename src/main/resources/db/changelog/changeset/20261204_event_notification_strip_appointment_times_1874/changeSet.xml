@@ -67,4 +67,30 @@
     </sql>
     <rollback><!-- The removed times are not kept anywhere; nothing to restore. --></rollback>
   </changeSet>
+  <!-- A group-chat key names an occurrence without an index by its start
+       ("group-chat:<type>:<seriesId>:<start>"). Rewritten to the SHA-256 the producer now writes,
+       so a repeat after the deploy is still recognised as the same event. -->
+  <changeSet id="20261204-event-notification-dedup-key-1874" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="event_notification"/>
+      <columnExists tableName="event_notification" columnName="deduplication_key"/>
+    </preConditions>
+    <sql>
+      UPDATE event_notification
+         SET deduplication_key = CONCAT(
+               SUBSTRING_INDEX(deduplication_key, ':', 3),
+               ':t',
+               SHA2(
+                 CONCAT(
+                   SUBSTRING_INDEX(SUBSTRING_INDEX(deduplication_key, ':', 3), ':', -1),
+                   '|',
+                   SUBSTRING(deduplication_key, CHAR_LENGTH(SUBSTRING_INDEX(deduplication_key, ':', 3)) + 2)),
+                 256))
+       WHERE event_type IN ('group_chat.opened', 'group_chat.reminder', 'group_chat.cancelled')
+         AND deduplication_key LIKE 'group-chat:%'
+         AND SUBSTRING(deduplication_key, CHAR_LENGTH(SUBSTRING_INDEX(deduplication_key, ':', 3)) + 2)
+             REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+    </sql>
+    <rollback><!-- The start is not kept anywhere; nothing to restore. --></rollback>
+  </changeSet>
 </databaseChangeLog>

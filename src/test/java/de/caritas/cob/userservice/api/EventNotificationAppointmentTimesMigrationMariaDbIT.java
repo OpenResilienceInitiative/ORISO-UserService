@@ -55,6 +55,9 @@ class EventNotificationAppointmentTimesMigrationMariaDbIT {
           "{\"start\":\"keep\",\"maintenanceDate\":\"2026-12-24\"}");
       row(c, 5, "appointment.cancelled.absence", "not json");
       row(c, 6, "group_chat.cancelled", null);
+      key(c, 2, "group-chat:group_chat.reminder:42:3");
+      key(c, 7, "group_chat.cancelled", "group-chat:group_chat.cancelled:42:2026-07-10T18:30");
+      key(c, 8, "message.new", "message.new:$event-1:2026-07-10T18:30");
 
       update(c);
 
@@ -68,7 +71,46 @@ class EventNotificationAppointmentTimesMigrationMariaDbIT {
       assertThat(params(c, 4)).as("other events keep their params").contains("\"start\":\"keep\"");
       assertThat(params(c, 5)).isEqualTo("not json");
       assertThat(params(c, 6)).isNull();
+      assertThat(key(c, 2))
+          .as("an indexed key stays")
+          .isEqualTo("group-chat:group_chat.reminder:42:3");
+      assertThat(key(c, 7))
+          .as("the same key the producer now writes")
+          .isEqualTo("group-chat:group_chat.cancelled:42:t" + sha256("42|2026-07-10T18:30"));
+      assertThat(key(c, 8)).isEqualTo("message.new:$event-1:2026-07-10T18:30");
     }
+  }
+
+  private static void key(Connection c, long id, String key) throws SQLException {
+    try (var sql =
+        c.prepareStatement("UPDATE event_notification SET deduplication_key = ? WHERE id = ?")) {
+      sql.setString(1, key);
+      sql.setLong(2, id);
+      sql.executeUpdate();
+    }
+  }
+
+  private static void key(Connection c, long id, String type, String key) throws SQLException {
+    row(c, id, type, null);
+    key(c, id, key);
+  }
+
+  private static String key(Connection c, long id) throws SQLException {
+    try (var sql =
+        c.prepareStatement("SELECT deduplication_key FROM event_notification WHERE id = ?")) {
+      sql.setLong(1, id);
+      try (var rows = sql.executeQuery()) {
+        rows.next();
+        return rows.getString(1);
+      }
+    }
+  }
+
+  private static String sha256(String value) throws Exception {
+    return java.util.HexFormat.of()
+        .formatHex(
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
   }
 
   private static Connection connect() throws SQLException {
@@ -83,7 +125,8 @@ class EventNotificationAppointmentTimesMigrationMariaDbIT {
     exec(
         c,
         "CREATE TABLE event_notification (id BIGINT PRIMARY KEY,"
-            + " event_type VARCHAR(100) NOT NULL, params TEXT NULL)");
+            + " event_type VARCHAR(100) NOT NULL, params TEXT NULL,"
+            + " deduplication_key VARCHAR(191) NULL)");
   }
 
   private static void row(Connection c, long id, String type, String params) throws SQLException {

@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.EventNotification;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.TeamDiscussion;
 import de.caritas.cob.userservice.api.model.TeamDiscussionParticipant;
 import de.caritas.cob.userservice.api.model.User;
@@ -44,6 +45,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
@@ -629,9 +631,9 @@ class EventNotificationServiceTest {
     eventNotificationService.createSupervisorRemovedNotification(
         session, "asker-1", "Sue Pervisor");
     eventNotificationService.createCounselorRenamedNotification(session, "asker-1");
-    var cancelled = mock(de.caritas.cob.userservice.api.model.SessionAppointment.class);
+    var cancelled = mock(SessionAppointment.class);
     when(cancelled.getSession()).thenReturn(session);
-    when(cancelled.getId()).thenReturn(java.util.UUID.randomUUID());
+    when(cancelled.getId()).thenReturn(UUID.randomUUID());
     eventNotificationService.createAppointmentCancelledForAbsenceNotification(cancelled);
     eventNotificationService.createCallKnockRequestedNotification(
         directLinkConversation(), knock(31L, "VIDEO"));
@@ -762,12 +764,12 @@ class EventNotificationServiceTest {
     User user = mock(User.class);
     when(user.getUserId()).thenReturn("asker-1");
     when(session.getUser()).thenReturn(user);
-    var appointmentId = java.util.UUID.fromString("6f1c2b1e-1111-4222-8333-944455556666");
-    var appointment = mock(de.caritas.cob.userservice.api.model.SessionAppointment.class);
+    var appointmentId = UUID.fromString("6f1c2b1e-1111-4222-8333-944455556666");
+    var appointment = mock(SessionAppointment.class);
     when(appointment.getSession()).thenReturn(session);
     when(appointment.getId()).thenReturn(appointmentId);
-    when(appointment.getStartTime()).thenReturn(java.time.Instant.parse("2026-12-10T09:00:00Z"));
-    when(appointment.getEndTime()).thenReturn(java.time.Instant.parse("2026-12-10T10:00:00Z"));
+    when(appointment.getStartTime()).thenReturn(Instant.parse("2026-12-10T09:00:00Z"));
+    when(appointment.getEndTime()).thenReturn(Instant.parse("2026-12-10T10:00:00Z"));
 
     eventNotificationService.createAppointmentCancelledForAbsenceNotification(appointment);
 

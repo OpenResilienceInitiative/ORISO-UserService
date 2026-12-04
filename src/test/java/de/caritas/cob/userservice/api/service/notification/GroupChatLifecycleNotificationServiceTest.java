@@ -119,6 +119,36 @@ class GroupChatLifecycleNotificationServiceTest {
   }
 
   @Test
+  void anOccurrenceWithoutIndex_isKeyedByAHashNotByItsStart() throws Exception {
+    LocalDateTime occurrenceStart = LocalDateTime.of(2026, 7, 11, 9, 0);
+
+    service.createCancelledNotifications(
+        7L, null, occurrenceStart, null, null, false, List.of("user-a"));
+
+    // ORISO-UserService#1874: the key is stored with the feed row; it must not name the time.
+    String expected =
+        "group-chat:group_chat.cancelled:7:t"
+            + java.util.HexFormat.of()
+                .formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(
+                            "7|2026-07-11T09:00"
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    verify(eventNotificationService)
+        .createEventOnce(
+            eq(expected),
+            eq("user-a"),
+            eq(EVENT_GROUP_CHAT_CANCELLED),
+            eq(EventNotificationService.CATEGORY_SYSTEM),
+            anyString(),
+            anyString(),
+            anyString(),
+            isNull(),
+            eq(7L),
+            isNull());
+  }
+
+  @Test
   void invalidSeriesOrRecipients_doesNothing() {
     service.createOpenedNotifications(
         null, 0, LocalDateTime.now(), "!room:matrix", null, null, List.of("user-a"));
