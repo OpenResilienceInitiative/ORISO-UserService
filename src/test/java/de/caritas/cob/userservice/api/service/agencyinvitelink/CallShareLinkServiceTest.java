@@ -407,7 +407,24 @@ class CallShareLinkServiceTest {
         .thenReturn(new Admission(Outcome.ALREADY_PARTICIPANT, null, null, null));
 
     assertThatThrownBy(() -> service.join("token-5", guest))
-        .isInstanceOf(CallShareLinkService.AlreadyInConversationException.class);
+        .isInstanceOf(CallShareLinkService.AlreadyInConversationException.class)
+        .hasFieldOrPropertyWithValue("sessionId", 500L);
+  }
+
+  @Test
+  void join_Should_NameTheConversation_When_AnAdmittedMemberComesBackAfterTheKnock() {
+    joinable(true);
+    temporaryAccountOf(55L);
+    session.setUser(guest);
+    when(knocks.callLinkAdmission(5L, guest))
+        .thenReturn(Optional.of(knock(GroupChatJoinRequest.Status.ADMITTED)));
+    when(callGuests.admitAs(TENANT, COUNSELLOR, SOURCE, CALL_ID, "guest-1"))
+        .thenReturn(new Admission(Outcome.ALREADY_PARTICIPANT, null, null, null));
+
+    assertThatThrownBy(() -> service.join("token-5", guest))
+        .isInstanceOf(CallShareLinkService.AlreadyInConversationException.class)
+        .hasFieldOrPropertyWithValue("sessionId", 500L);
+    verify(knocks, never()).knockOnCallLink(any(), any(), anyString());
   }
 
   @Test

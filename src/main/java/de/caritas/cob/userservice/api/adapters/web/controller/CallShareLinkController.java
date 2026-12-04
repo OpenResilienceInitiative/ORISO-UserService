@@ -101,7 +101,8 @@ public class CallShareLinkController {
   /**
    * 200 in both cases: {@code callAdmitted=false} with a knock to poll ({@code GET
    * /users/call-knocks/mine/{knockId}}), then call again; or {@code callAdmitted=true} with the
-   * call room. 409 when the guest is a member of the conversation and joins it the normal way.
+   * call room. 409 when the guest is a member of the conversation and joins it the normal way;
+   * {@code sessionId} names that conversation (absent for a group call).
    */
   @PostMapping("/{token}/join")
   public ResponseEntity<?> join(@PathVariable String token) {
@@ -109,9 +110,13 @@ public class CallShareLinkController {
       var join = service.join(token, userAccountService.retrieveValidatedUser());
       return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(toResponse(join));
     } catch (AlreadyInConversationException member) {
+      var reason = "already_conversation_member";
       return ResponseEntity.status(HttpStatus.CONFLICT)
           .cacheControl(CacheControl.noStore())
-          .body(Map.of("reason", "already_conversation_member"));
+          .body(
+              member.getSessionId() == null
+                  ? Map.of("reason", reason)
+                  : Map.of("reason", reason, "sessionId", member.getSessionId()));
     }
   }
 
