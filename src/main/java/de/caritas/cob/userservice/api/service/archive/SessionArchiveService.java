@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.archive;
 
 import de.caritas.cob.userservice.api.AccountManager;
+import de.caritas.cob.userservice.api.conversation.facade.FinishAnonymousConversationFacade;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
@@ -38,6 +39,7 @@ public class SessionArchiveService {
   private final @NonNull AccountManager accountManager;
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
   private final @NonNull TopicDuplicateService topicDuplicateService;
+  private final @NonNull FinishAnonymousConversationFacade finishAnonymousConversationFacade;
 
   /**
    * Archive a session.
@@ -55,6 +57,10 @@ public class SessionArchiveService {
             checkPermission(session);
             return;
           }
+          if (isRunningLiveChat(session)) {
+            archiveRunningLiveChat(session);
+            return;
+          }
           // FE#1876: read before the status changes — afterwards the session is no duplicate any
           // more.
           var olderSameTopic = olderSameTopicSessionsOf(session);
@@ -62,6 +68,24 @@ public class SessionArchiveService {
               sessionId, SessionStatus.IN_ARCHIVE, sessionArchiveValidator::isValidForArchiving);
           noticeDuplicateEndedAfterCommit(session, olderSameTopic);
         });
+  }
+
+  private static boolean isRunningLiveChat(Session session) {
+    return session.getStatus() == SessionStatus.IN_PROGRESS
+        && LiveChatRetention.isLiveChat(session);
+  }
+
+  /**
+   * Archiving a running Live Chat ends it for the guest as well, as "Beenden" does (product
+   * decision, Dec 2026), and then moves it to the archive: there it stays readable until the
+   * anonymous clean-up removes it, at the latest 48 hours later. IN_ARCHIVE, not DONE, keeps it out
+   * of the counsellor's active list, which still shows ended live chats.
+   */
+  private void archiveRunningLiveChat(Session session) {
+    checkPermission(session);
+    finishAnonymousConversationFacade.finishBeforeArchive(session);
+    // Ending saved the session (DONE); archive the stored row, not the stale instance.
+    executeArchiving(SessionStatus.IN_ARCHIVE, retrieveSession(session.getId()));
   }
 
   private static boolean isEndedLiveChat(Session session) {

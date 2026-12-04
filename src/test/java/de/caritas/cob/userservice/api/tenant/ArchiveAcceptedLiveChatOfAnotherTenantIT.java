@@ -2,8 +2,10 @@ package de.caritas.cob.userservice.api.tenant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -11,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.service.archive.SessionArchiveService;
+import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,6 +48,8 @@ class ArchiveAcceptedLiveChatOfAnotherTenantIT {
   @Autowired private JdbcTemplate jdbcTemplate;
 
   @MockitoBean private AuthenticatedUser caller;
+  @MockitoBean private KeycloakService keycloakService;
+  @MockitoBean private MatrixSessionSystemMessageService matrixSessionSystemMessageService;
 
   private Consultant counsellor;
 
@@ -55,22 +60,21 @@ class ArchiveAcceptedLiveChatOfAnotherTenantIT {
 
   @AfterEach
   void removeSeededRows() {
+    Tenants.acrossAll(() -> jdbcTemplate.update("DELETE FROM live_chat_account_claim"));
     fixtures.removeAll();
   }
 
   @Test
-  void theAssignedCounsellorArchivesTheLiveChatOfAnotherTenantAndBringsItBack() {
+  void theAssignedCounsellorArchivesTheLiveChatOfAnotherTenantAndEndsItForTheGuest() {
     var liveChat = acceptedSessionOfGuestTenant(RegistrationType.ANONYMOUS, counsellor);
     actAs(counsellor);
 
     archiveService.archiveSession(liveChat.getId());
 
     assertThat(statusOf(liveChat)).isEqualTo(SessionStatus.IN_ARCHIVE.getValue());
+    // Ended for the guest as "Beenden" does: the guest's access ends.
+    verify(keycloakService).deactivateUser(liveChat.getUser().getUserId());
     assertThat(Tenants.acting()).as("the caller's tenant is restored").isEqualTo(COUNSELLOR_TENANT);
-
-    archiveService.dearchiveSession(liveChat.getId());
-
-    assertThat(statusOf(liveChat)).isEqualTo(SessionStatus.IN_PROGRESS.getValue());
   }
 
   @Test

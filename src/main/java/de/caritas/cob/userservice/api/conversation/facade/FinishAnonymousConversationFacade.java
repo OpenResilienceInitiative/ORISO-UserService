@@ -73,6 +73,15 @@ public class FinishAnonymousConversationFacade {
         && session.getConsultant().getId().equals(this.authenticatedUser.getUserId());
   }
 
+  /**
+   * Ends a running Live Chat for the guest because the assigned counsellor archives it (product
+   * decision, Dec 2026): the same as "Beenden" — end notice in the room, the guest's access ends —
+   * on a session the caller already loaded and may archive. The archive sets its own status after.
+   */
+  public void finishBeforeArchive(Session session) {
+    finish(session);
+  }
+
   private void finish(Session session) {
     verifyPermissionToFinish(session);
 

@@ -57,6 +57,10 @@ public class SessionArchiveServiceTest {
   de.caritas.cob.userservice.api.service.furthercounselling.TopicDuplicateService
       topicDuplicateService;
 
+  @Mock
+  de.caritas.cob.userservice.api.conversation.facade.FinishAnonymousConversationFacade
+      finishAnonymousConversationFacade;
+
   @Test
   public void archiveSession_Should_ThrowNotFoundException_WhenSessionIsNotFound() {
     assertThrows(
@@ -192,6 +196,55 @@ public class SessionArchiveServiceTest {
     verify(session, times(0)).setStatus(any());
     verify(sessionRepository, times(0)).save(any());
     verifyNoInteractions(sessionArchiveValidator);
+  }
+
+  @Test
+  public void archiveSession_Should_EndARunningLiveChatForTheGuestAndMoveItToTheArchive() {
+    // Product decision Dec 2026: archiving a running live chat ends it for the guest as well.
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_PROGRESS);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.getId()).thenReturn(SESSION_ID);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    sessionArchiveService.archiveSession(SESSION_ID);
+
+    var order = Mockito.inOrder(finishAnonymousConversationFacade, session, sessionRepository);
+    order.verify(finishAnonymousConversationFacade).finishBeforeArchive(session);
+    order.verify(session).setStatus(SessionStatus.IN_ARCHIVE);
+    order.verify(sessionRepository).save(session);
+    verifyNoInteractions(sessionArchiveValidator);
+  }
+
+  @Test
+  public void archiveSession_Should_NotEndTheLiveChatOfSomebodyElse() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_PROGRESS);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    assertThrows(ForbiddenException.class, () -> sessionArchiveService.archiveSession(SESSION_ID));
+
+    verifyNoInteractions(finishAnonymousConversationFacade);
+    verify(session, times(0)).setStatus(any());
+  }
+
+  @Test
+  public void archiveSession_Should_NotEndAnythingForAnOrdinaryConversation() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_PROGRESS);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    sessionArchiveService.archiveSession(SESSION_ID);
+
+    verifyNoInteractions(finishAnonymousConversationFacade);
+    verify(session).setStatus(SessionStatus.IN_ARCHIVE);
   }
 
   @Test
