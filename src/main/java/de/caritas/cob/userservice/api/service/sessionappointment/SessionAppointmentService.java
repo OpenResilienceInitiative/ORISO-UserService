@@ -96,11 +96,32 @@ public class SessionAppointmentService {
         .toList();
   }
 
-  @Transactional
+  /**
+   * Schedules an appointment, once: a create that names the time of an appointment the conversation
+   * already has scheduled returns that appointment. A save whose answer got lost on the way is
+   * pressed again, and the second press must not put the same appointment into the calendar twice.
+   * A kind sent with the repeat is taken over, as a move would.
+   *
+   * <p>The conversation's row is locked first, so two creates of one conversation run one after
+   * another. READ_COMMITTED, as for {@link #book}: the conversation is read before the lock, and at
+   * REPEATABLE READ the look for the existing appointment would read a snapshot older than the
+   * create that held the lock meanwhile.
+   */
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SessionAppointmentDTO create(Long sessionId, SessionAppointmentTimeDTO time) {
     var session = sessionOfParticipant(sessionId);
     requireResponsibleCounsellor(session);
     requireNotFinished(session);
+    requireValidTime(time);
+    sessions.findByIdForUpdate(session.getId());
+    var existing =
+        appointments.findScheduledOfSessionAt(
+            session.getId(), time.getStartTime().toInstant(), time.getEndTime().toInstant());
+    if (!existing.isEmpty()) {
+      var scheduled = existing.get(0);
+      applyKind(scheduled, time);
+      return toDto(scheduled);
+    }
     var appointment = new SessionAppointment();
     appointment.setSession(session);
     appointment.setStatus(Status.SCHEDULED);
@@ -424,6 +445,12 @@ public class SessionAppointmentService {
   }
 
   private void applyTime(SessionAppointment appointment, SessionAppointmentTimeDTO time) {
+    requireValidTime(time);
+    appointment.setStartTime(time.getStartTime().toInstant());
+    appointment.setEndTime(time.getEndTime().toInstant());
+  }
+
+  private void requireValidTime(SessionAppointmentTimeDTO time) {
     var start = time.getStartTime().toInstant();
     var end = time.getEndTime().toInstant();
     if (!end.isAfter(start)) {
@@ -432,8 +459,6 @@ public class SessionAppointmentService {
     if (!start.isAfter(Instant.now())) {
       throw new BadRequestException("An appointment must start in the future.");
     }
-    appointment.setStartTime(start);
-    appointment.setEndTime(end);
   }
 
   /** A request without a kind leaves the stored one alone, so a plain move keeps it. */
