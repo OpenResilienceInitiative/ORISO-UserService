@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
 import de.caritas.cob.userservice.api.conversation.facade.FinishAnonymousConversationFacade;
+import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -93,8 +94,9 @@ class FinishAcceptedLiveChatOfAnotherTenantIT {
     var registered = acceptedSessionOfGuestTenant(RegistrationType.REGISTERED, counsellor);
     actAs(counsellor);
 
+    // Refused as "not an anonymous conversation" (403); what matters is that it stays running.
     assertThatThrownBy(() -> finishFacade.finishConversation(registered.getId()))
-        .isInstanceOf(NotFoundException.class);
+        .isInstanceOf(ForbiddenException.class);
 
     assertThat(statusOf(registered)).isEqualTo(SessionStatus.IN_PROGRESS.getValue());
   }

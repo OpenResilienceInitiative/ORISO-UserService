@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.conversation.facade;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -200,7 +201,7 @@ class FinishAnonymousConversationFacadeTest {
   }
 
   @Test
-  void finishConversation_Should_throwNotFound_When_sessionOfOtherTenantIsNotAnonymous() {
+  void finishConversation_Should_refuse_When_sessionOfOtherTenantIsNotAnonymous() {
     Session session = anonymousSession();
     session.setRegistrationType(Session.RegistrationType.REGISTERED);
     givenSessionOfAnotherTenant(session);
@@ -210,7 +211,7 @@ class FinishAnonymousConversationFacadeTest {
 
     try {
       assertThrows(
-          NotFoundException.class,
+          ForbiddenException.class,
           () -> this.finishAnonymousConversationFacade.finishConversation(session.getId()));
       org.mockito.Mockito.verifyNoInteractions(actionsRegistry, claims, finishExecutor);
     } finally {
@@ -354,5 +355,78 @@ class FinishAnonymousConversationFacadeTest {
         () -> this.finishAnonymousConversationFacade.finishConversation(session.getId()));
 
     org.mockito.Mockito.verifyNoInteractions(actionsRegistry);
+  }
+
+  @Test
+  void finishConversation_Should_finishAcrossTenants_When_assignedFromAnotherTraeger() {
+    Session session = anonymousSession();
+    when(this.authenticatedUser.getUserId()).thenReturn(session.getConsultant().getId());
+    when(this.authenticatedUser.isConsultant()).thenReturn(true);
+    var tenantsSeen = new java.util.ArrayList<Long>();
+    when(this.sessionService.getSession(session.getId()))
+        .thenAnswer(
+            invocation -> {
+              tenantsSeen.add(TenantContext.getCurrentTenant());
+              return TenantContext.TECHNICAL_TENANT_ID.equals(TenantContext.getCurrentTenant())
+                  ? Optional.of(session)
+                  : Optional.empty();
+            });
+    var tenantOfFinish = new java.util.concurrent.atomic.AtomicReference<Long>();
+    givenActionContainers();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              tenantOfFinish.set(TenantContext.getCurrentTenant());
+              return null;
+            })
+        .when(actionCommandMockProvider.getActionMock(DeactivateSessionActionCommand.class))
+        .execute(session);
+
+    TenantContext.setCurrentTenant(2L);
+    try {
+      this.finishAnonymousConversationFacade.finishConversation(session.getId());
+
+      assertEquals(java.util.List.of(2L, TenantContext.TECHNICAL_TENANT_ID), tenantsSeen);
+      assertEquals(TenantContext.TECHNICAL_TENANT_ID, tenantOfFinish.get());
+      assertEquals(2L, TenantContext.getCurrentTenant());
+      verify(this.matrixSessionSystemMessageService)
+          .postUserLeftChatMessage(session, EndedBy.CONSULTANT);
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void finishConversation_Should_hideACrossTenantSession_When_theConsultantIsNotAssigned() {
+    Session session = anonymousSession();
+    when(this.authenticatedUser.getUserId()).thenReturn("someone-else");
+    when(this.authenticatedUser.isConsultant()).thenReturn(true);
+    when(this.sessionService.getSession(session.getId()))
+        .thenAnswer(
+            invocation ->
+                TenantContext.TECHNICAL_TENANT_ID.equals(TenantContext.getCurrentTenant())
+                    ? Optional.of(session)
+                    : Optional.empty());
+
+    TenantContext.setCurrentTenant(2L);
+    try {
+      assertThrows(
+          NotFoundException.class,
+          () -> this.finishAnonymousConversationFacade.finishConversation(session.getId()));
+      assertEquals(2L, TenantContext.getCurrentTenant());
+      org.mockito.Mockito.verifyNoInteractions(actionsRegistry, matrixSessionSystemMessageService);
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void finishConversation_Should_notLookAcrossTenants_When_theCallerIsTheAdviceSeeker() {
+    when(this.authenticatedUser.isConsultant()).thenReturn(false);
+    when(this.sessionService.getSession(any())).thenReturn(Optional.empty());
+
+    assertThrows(
+        NotFoundException.class,
+        () -> this.finishAnonymousConversationFacade.finishConversation(1L));
+    verify(this.sessionService, times(1)).getSession(any());
   }
 }

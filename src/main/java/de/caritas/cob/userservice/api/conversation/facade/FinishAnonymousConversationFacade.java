@@ -49,42 +49,28 @@ public class FinishAnonymousConversationFacade {
       finish(visible.get());
       return;
     }
-    if (!acceptedAcrossTenantsByCaller(sessionId)) {
+    if (!this.authenticatedUser.isConsultant()) {
       throw new NotFoundException("Session with id %s does not exist", sessionId);
     }
-    // The guest, the claim and the session all live in the guest's tenant: finish there as a
-    // whole, the way AcceptAnonymousEnquiryFacade accepts. The caller's tenant is restored after.
-    TenantContext.runIn(
-        TenantContext.TECHNICAL_TENANT_ID,
-        () ->
-            finish(
-                this.sessionService
-                    .getSession(sessionId)
-                    .orElseThrow(
-                        () ->
-                            new NotFoundException(
-                                "Session with id %s does not exist", sessionId))));
+    // #774: a topic live chat stays in the guest's tenant when a counsellor of another Träger
+    // accepts it, so the accepting counsellor finishes it across tenants as the accept did. Only
+    // the assigned counsellor gets past this; anyone else still sees no such session.
+    TenantContext.supplyAcrossTenants(
+        () -> {
+          var session =
+              this.sessionService
+                  .getSession(sessionId)
+                  .filter(this::isAssignedToCaller)
+                  .orElseThrow(
+                      () -> new NotFoundException("Session with id %s does not exist", sessionId));
+          finish(session);
+          return null;
+        });
   }
 
-  /**
-   * #774 follow-up: the Live Chat queue is cross-tenant and an accepted chat keeps the guest's
-   * tenant, so the counsellor's own tenant does not show the session they are running and finish
-   * answered 404 for a live chat. Only the directly assigned consultant of an anonymous session
-   * reaches it this way; everyone else keeps the 404 of a session that is not theirs to see.
-   */
-  private boolean acceptedAcrossTenantsByCaller(Long sessionId) {
-    if (!this.authenticatedUser.isConsultant()) {
-      return false;
-    }
-    var userId = this.authenticatedUser.getUserId();
-    return Boolean.TRUE.equals(
-        TenantContext.supplyAcrossTenants(
-            () ->
-                this.sessionService
-                    .getSession(sessionId)
-                    .filter(session -> session.getRegistrationType() == ANONYMOUS)
-                    .filter(session -> session.isAdvisedBy(userId))
-                    .isPresent()));
+  private boolean isAssignedToCaller(Session session) {
+    return nonNull(session.getConsultant())
+        && session.getConsultant().getId().equals(this.authenticatedUser.getUserId());
   }
 
   private void finish(Session session) {
