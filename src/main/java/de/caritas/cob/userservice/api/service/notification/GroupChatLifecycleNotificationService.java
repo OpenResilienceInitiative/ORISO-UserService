@@ -99,8 +99,7 @@ public class GroupChatLifecycleNotificationService {
     }
 
     String params =
-        serializeParams(
-            buildParams(seriesId, occurrenceIndex, occurrenceStart, roomRef, callRoomId, isVideo));
+        serializeParams(buildParams(seriesId, occurrenceIndex, roomRef, callRoomId, isVideo));
     String deduplicationKey =
         buildDeduplicationKey(event, seriesId, occurrenceIndex, occurrenceStart);
     recipientUserIds.stream()
@@ -154,21 +153,16 @@ public class GroupChatLifecycleNotificationService {
     return "group-chat:" + event.eventType + ":" + seriesId + ":" + occurrenceKey;
   }
 
+  /**
+   * The feed is stored in plaintext, so it carries the occurrence's index but never its time
+   * (ORISO-UserService#1874).
+   */
   private Map<String, Object> buildParams(
-      Long seriesId,
-      Integer occurrenceIndex,
-      LocalDateTime occurrenceStart,
-      String roomRef,
-      String callRoomId,
-      Boolean isVideo) {
+      Long seriesId, Integer occurrenceIndex, String roomRef, String callRoomId, Boolean isVideo) {
     Map<String, Object> params = new LinkedHashMap<>();
     params.put("seriesId", seriesId);
     if (occurrenceIndex != null) {
       params.put("occurrenceIndex", occurrenceIndex);
-    }
-    if (occurrenceStart != null) {
-      params.put("start", occurrenceStart.toString());
-      params.put("occurrenceStart", occurrenceStart.toString());
     }
     putIfPresent(params, "roomRef", roomRef);
     putIfPresent(params, "callRoomId", callRoomId);

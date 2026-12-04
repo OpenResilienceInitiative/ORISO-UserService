@@ -27,7 +27,6 @@ import de.caritas.cob.userservice.api.service.emailsupplier.TenantTemplateSuppli
 import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.Settings;
-import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -68,7 +67,7 @@ class AbsenceCancellationMailSenderTest {
           new OrisoEmailRenderer(true));
   // 10:00 in Berlin, winter time.
   private final AbsenceCancellationMailSender.Mail mail =
-      new AbsenceCancellationMailSender.Mail(SESSION, Instant.parse("2026-12-03T09:00:00Z"));
+      new AbsenceCancellationMailSender.Mail(SESSION);
   private final RestrictedTenantDTO tenant =
       new RestrictedTenantDTO().id(TENANT).subdomain("tenant");
   private User asker;
@@ -111,7 +110,9 @@ class AbsenceCancellationMailSenderTest {
             sent.capture());
     var email = sent.getValue();
     assertThat(email.subject()).isEqualTo("Ihr Termin wurde abgesagt");
-    assertThat(email.text()).contains("03.12.2026", "10:00", LINK).doesNotContain("{{");
+    // ORISO-UserService#1874: e-mail is not end-to-end encrypted; no date or time anywhere.
+    assertThat(email.text()).contains(LINK).doesNotContain("{{", "2026", "10:00", "Uhrzeit");
+    assertThat(email.subject() + email.html()).doesNotContain("2026", "10:00");
     assertThat(email.html()).contains(LINK).doesNotContain("{{");
   }
 
@@ -139,7 +140,7 @@ class AbsenceCancellationMailSenderTest {
     assertThat(sent.getAllValues())
         .allSatisfy(
             email -> {
-              assertThat(email.text()).contains("10:00", LINK).doesNotContain("{{");
+              assertThat(email.text()).contains(LINK).doesNotContain("{{", "10:00");
               assertThat(email.html()).contains(LINK).doesNotContain("{{");
             })
         .extracting(RenderedEmail::subject)

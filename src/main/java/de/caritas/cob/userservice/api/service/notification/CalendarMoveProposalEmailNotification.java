@@ -1,6 +1,5 @@
 package de.caritas.cob.userservice.api.service.notification;
 
-import java.time.Instant;
 import java.util.UUID;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -24,15 +23,10 @@ public class CalendarMoveProposalEmailNotification {
    *
    * @param approverId the counsellor asked, who receives the mail
    * @param proposerName the name colleagues see of the counsellor who proposes
-   * @param currentStart when the appointment takes place now
-   * @param proposedStart when it would take place
+   *     <p>No times: the mail names none, because e-mail is not end-to-end encrypted
+   *     (ORISO-UserService#1874). The calendar shows them after sign-in.
    */
-  public record Mail(
-      UUID proposalId,
-      String approverId,
-      String proposerName,
-      Instant currentStart,
-      Instant proposedStart) {
+  public record Mail(UUID proposalId, String approverId, String proposerName) {
 
     @Override
     public String toString() {

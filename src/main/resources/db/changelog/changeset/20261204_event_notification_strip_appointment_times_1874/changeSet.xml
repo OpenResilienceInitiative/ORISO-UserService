@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <!-- ORISO-UserService#1874: the notification feed is stored in plaintext, so it must not carry
+       appointment times. Producers stopped writing them; this removes them from rows written
+       before. The ids stay (appointmentId, seriesId, occurrenceIndex): the Frontend loads the time
+       through the appointment endpoint when it shows the card. One key per changeset, each guarded
+       by JSON_CONTAINS_PATH, so MariaDB and MySQL behave the same on rows without that key. -->
+  <changeSet id="20261204-event-notification-strip-absence-start-1874" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="event_notification"/>
+      <columnExists tableName="event_notification" columnName="params"/>
+    </preConditions>
+    <sql>
+      UPDATE event_notification
+         SET params = JSON_REMOVE(params, '$.startTime')
+       WHERE event_type IN ('appointment.cancelled.absence')
+         AND params IS NOT NULL
+         AND JSON_VALID(params)
+         AND JSON_CONTAINS_PATH(params, 'one', '$.startTime')
+    </sql>
+    <rollback><!-- The removed times are not kept anywhere; nothing to restore. --></rollback>
+  </changeSet>
+  <changeSet id="20261204-event-notification-strip-absence-end-1874" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="event_notification"/>
+      <columnExists tableName="event_notification" columnName="params"/>
+    </preConditions>
+    <sql>
+      UPDATE event_notification
+         SET params = JSON_REMOVE(params, '$.endTime')
+       WHERE event_type IN ('appointment.cancelled.absence')
+         AND params IS NOT NULL
+         AND JSON_VALID(params)
+         AND JSON_CONTAINS_PATH(params, 'one', '$.endTime')
+    </sql>
+    <rollback><!-- The removed times are not kept anywhere; nothing to restore. --></rollback>
+  </changeSet>
+  <changeSet id="20261204-event-notification-strip-group-start-1874" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="event_notification"/>
+      <columnExists tableName="event_notification" columnName="params"/>
+    </preConditions>
+    <sql>
+      UPDATE event_notification
+         SET params = JSON_REMOVE(params, '$.start')
+       WHERE event_type IN ('group_chat.opened', 'group_chat.reminder', 'group_chat.cancelled')
+         AND params IS NOT NULL
+         AND JSON_VALID(params)
+         AND JSON_CONTAINS_PATH(params, 'one', '$.start')
+    </sql>
+    <rollback><!-- The removed times are not kept anywhere; nothing to restore. --></rollback>
+  </changeSet>
+  <changeSet id="20261204-event-notification-strip-group-occurrence-start-1874" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="event_notification"/>
+      <columnExists tableName="event_notification" columnName="params"/>
+    </preConditions>
+    <sql>
+      UPDATE event_notification
+         SET params = JSON_REMOVE(params, '$.occurrenceStart')
+       WHERE event_type IN ('group_chat.opened', 'group_chat.reminder', 'group_chat.cancelled')
+         AND params IS NOT NULL
+         AND JSON_VALID(params)
+         AND JSON_CONTAINS_PATH(params, 'one', '$.occurrenceStart')
+    </sql>
+    <rollback><!-- The removed times are not kept anywhere; nothing to restore. --></rollback>
+  </changeSet>
+</databaseChangeLog>

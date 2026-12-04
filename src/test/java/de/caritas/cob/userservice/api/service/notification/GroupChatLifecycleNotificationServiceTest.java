@@ -79,8 +79,8 @@ class GroupChatLifecycleNotificationServiceTest {
     JsonNode params = objectMapper.readTree(paramsCaptor.getValue());
     assertThat(params.get("seriesId").asLong()).isEqualTo(42L);
     assertThat(params.get("occurrenceIndex").asInt()).isEqualTo(3);
-    assertThat(params.get("start").asText()).isEqualTo(occurrenceStart.toString());
-    assertThat(params.get("occurrenceStart").asText()).isEqualTo(occurrenceStart.toString());
+    assertThat(params.has("start")).as("no appointment time in the plaintext feed").isFalse();
+    assertThat(params.has("occurrenceStart")).isFalse();
     assertThat(params.get("roomRef").asText()).isEqualTo("!room:matrix.example");
     assertThat(params.get("callRoomId").asText()).isEqualTo("!call:matrix.example");
     assertThat(params.get("isVideo").asBoolean()).isTrue();
