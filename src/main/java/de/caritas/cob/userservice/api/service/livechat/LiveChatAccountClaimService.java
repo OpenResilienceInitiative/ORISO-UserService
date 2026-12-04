@@ -4,10 +4,14 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
+import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import java.time.LocalDateTime;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -70,21 +74,55 @@ public class LiveChatAccountClaimService {
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean claimCleanup(String userId) {
+    return claimCleanup(userId, ignored -> true, true).isPresent();
+  }
+
+  /**
+   * Claims an expired waiting guest inside the deletion transaction. The inactivity, user and claim
+   * locks precede the session locks. The caller retains them through the deletion so an accept,
+   * heartbeat or conversion cannot overtake the final eligibility check.
+   */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public Optional<User> claimExpiredQueueCleanup(String userId, LocalDateTime holdCutoff) {
+    return claimCleanup(
+        userId,
+        user -> {
+          var entries = sessions.findByUserForUpdate(user);
+          return !entries.isEmpty()
+              && entries.stream()
+                  .allMatch(
+                      session ->
+                          session.getStatus() == SessionStatus.NEW
+                              && session.getRegistrationType() == RegistrationType.ANONYMOUS
+                              && session.getConsultant() == null
+                              && session.getUpdateDate() != null
+                              && session.getUpdateDate().isBefore(holdCutoff));
+        },
+        false);
+  }
+
+  private Optional<User> claimCleanup(
+      String userId, Predicate<User> stillEligible, boolean allowFinishedClaim) {
     inactivity.lockIfPresent(userId);
-    if (users.findByUserIdForUpdate(userId).isEmpty()) return false;
+    var user = users.findByUserIdForUpdate(userId).orElse(null);
+    if (user == null) return Optional.empty();
     var claim = records.findForUpdate(userId).orElse(null);
     if (claim != null
-        && (claim.getLifecycle() == LiveChatAccountLifecycle.ANONYMOUS_FINISHED
-            || claim.getLifecycle() == LiveChatAccountLifecycle.FINISH_PENDING)) {
+        && claim.getLifecycle() != LiveChatAccountLifecycle.CLEANUP_STARTED
+        && !(allowFinishedClaim
+            && (claim.getLifecycle() == LiveChatAccountLifecycle.ANONYMOUS_FINISHED
+                || claim.getLifecycle() == LiveChatAccountLifecycle.FINISH_PENDING))) {
+      return Optional.empty();
+    }
+    if (!stillEligible.test(user)) return Optional.empty();
+
+    if (claim == null) {
+      records.save(new LiveChatAccountClaim(userId, LiveChatAccountLifecycle.CLEANUP_STARTED));
+    } else if (claim.getLifecycle() != LiveChatAccountLifecycle.CLEANUP_STARTED) {
       claim.setLifecycle(LiveChatAccountLifecycle.CLEANUP_STARTED);
       records.save(claim);
-      return true;
     }
-    if (claim != null && claim.getLifecycle() != LiveChatAccountLifecycle.CLEANUP_STARTED)
-      return false;
-    if (claim == null)
-      records.save(new LiveChatAccountClaim(userId, LiveChatAccountLifecycle.CLEANUP_STARTED));
-    return true;
+    return Optional.of(user);
   }
 
   public enum FinishMode {

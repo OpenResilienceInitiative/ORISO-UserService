@@ -16,11 +16,19 @@ import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaim;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimRepository;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatInactivityFence;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 
 /**
  * Staging demo, Dec 2026: a live-chat guest inactive longer than the hold window is deleted at
@@ -30,9 +38,12 @@ class AnonymousUserDeletionUnitExpiredQueueTest {
 
   private final UserRepository users = mock(UserRepository.class);
   private final SessionRepository sessions = mock(SessionRepository.class);
+  private final LiveChatInactivityFence inactivity = mock(LiveChatInactivityFence.class);
+  private final LiveChatAccountClaimRepository records = mock(LiveChatAccountClaimRepository.class);
   private final DeleteUserAccountService deletion = mock(DeleteUserAccountService.class);
   private final AnonymousUserDeletionUnit unit =
-      new AnonymousUserDeletionUnit(users, sessions, deletion);
+      new AnonymousUserDeletionUnit(
+          users, new LiveChatAccountClaimService(inactivity, users, sessions, records), deletion);
   private final LocalDateTime cutoff = nowInUtc().minusMinutes(15);
 
   @Test
@@ -41,10 +52,15 @@ class AnonymousUserDeletionUnitExpiredQueueTest {
     when(deletion.performUserDeletion(guest)).thenReturn(List.of());
 
     assertThat(unit.deleteExpiredQueueGuest("g", cutoff)).isEmpty();
-    var locks = inOrder(users, sessions, deletion);
+    var claim = ArgumentCaptor.forClass(LiveChatAccountClaim.class);
+    var locks = inOrder(inactivity, users, records, sessions, deletion);
+    locks.verify(inactivity).lockIfPresent("g");
     locks.verify(users).findByUserIdForUpdate("g");
+    locks.verify(records).findForUpdate("g");
     locks.verify(sessions).findByUserForUpdate(guest);
+    locks.verify(records).save(claim.capture());
     locks.verify(deletion).performUserDeletion(guest);
+    assertThat(claim.getValue().getLifecycle()).isEqualTo(LiveChatAccountLifecycle.CLEANUP_STARTED);
   }
 
   @Test
@@ -57,6 +73,36 @@ class AnonymousUserDeletionUnitExpiredQueueTest {
   }
 
   @Test
+  void mixedExpiredAndRefreshedSessionsLeaveNoCleanupClaim() {
+    var expired = waiting(cutoff.minusMinutes(1));
+    var refreshed = waiting(cutoff.plusSeconds(5));
+    var guest = guestWith(expired, waiting(cutoff.minusMinutes(1)));
+    when(sessions.findByUserForUpdate(guest)).thenReturn(List.of(expired, refreshed));
+
+    unit.deleteExpiredQueueGuest("g", cutoff);
+
+    verify(records, never()).save(any());
+    verify(deletion, never()).performUserDeletion(any());
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = LiveChatAccountLifecycle.class,
+      names = {"PROMOTION_PENDING", "PROMOTED", "FINISH_PENDING", "ANONYMOUS_FINISHED"})
+  void leavesGuestWithAnIdentityTransitionEvenWhenItsOnlySessionIsExpired(
+      LiveChatAccountLifecycle lifecycle) {
+    guestWith(waiting(cutoff.minusMinutes(1)));
+    var claim = new LiveChatAccountClaim("g", lifecycle);
+    when(records.findForUpdate("g")).thenReturn(Optional.of(claim));
+
+    unit.deleteExpiredQueueGuest("g", cutoff);
+
+    assertThat(claim.getLifecycle()).isEqualTo(lifecycle);
+    verify(records, never()).save(any());
+    verify(deletion, never()).performUserDeletion(any());
+  }
+
+  @Test
   void leavesAGuestACounsellorTookMeanwhile() {
     var taken = waiting(cutoff.minusMinutes(1));
     taken.setConsultant(new Consultant());
@@ -65,6 +111,7 @@ class AnonymousUserDeletionUnitExpiredQueueTest {
 
     unit.deleteExpiredQueueGuest("g", cutoff);
 
+    verify(records, never()).save(any());
     verify(deletion, never()).performUserDeletion(any());
   }
 

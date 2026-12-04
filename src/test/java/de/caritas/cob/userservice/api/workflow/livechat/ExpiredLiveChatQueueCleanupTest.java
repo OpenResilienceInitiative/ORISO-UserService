@@ -55,6 +55,7 @@ class ExpiredLiveChatQueueCleanupTest {
 
     cleanup.deleteExpiredGuests();
 
+    verify(deletion).deleteExpiredQueueGuest(eq("a"), any());
     verify(deletion).deleteExpiredQueueGuest(eq("b"), any());
   }
 

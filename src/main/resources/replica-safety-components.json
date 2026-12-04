@@ -878,7 +878,7 @@
       "components": [
         "deleteExpiredGuests"
       ],
-      "decision": "A shared scheduled-task claim suppresses overlapping sweeps for the configured claim duration. Each candidate is rechecked in its own transaction under the user and session row locks. After successful deletion, a competing sweep finds no user to delete.",
+      "decision": "A shared scheduled-task claim suppresses overlapping sweeps for the configured claim duration. Each candidate is rechecked in its own transaction under the account lifecycle, user and session row locks before identity deletion. After successful deletion, a competing sweep finds no user to delete.",
       "signals": [
         "userservice.scheduler.executions",
         "userservice.scheduler.duration"
@@ -896,7 +896,11 @@
           },
           {
             "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/service/AnonymousUserDeletionUnit.java",
-            "contains": ["deleteExpiredQueueGuest(", ".findByUserIdForUpdate(userId)", "sessionRepository.findByUserForUpdate(user)"]
+            "contains": ["deleteExpiredQueueGuest(", ".claimExpiredQueueCleanup(userId, holdCutoff)"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/service/livechat/LiveChatAccountClaimService.java",
+            "contains": ["claimExpiredQueueCleanup(", "inactivity.lockIfPresent(userId)", "users.findByUserIdForUpdate(userId)", "records.findForUpdate(userId)", "sessions.findByUserForUpdate(user)"]
           },
           {
             "source": "src/main/java/de/caritas/cob/userservice/api/port/out/UserRepository.java",

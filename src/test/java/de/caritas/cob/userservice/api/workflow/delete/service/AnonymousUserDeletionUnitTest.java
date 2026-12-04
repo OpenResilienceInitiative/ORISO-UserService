@@ -7,8 +7,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.User;
-import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -22,7 +22,7 @@ class AnonymousUserDeletionUnitTest {
 
   @Mock private UserRepository userRepository;
   @Mock private DeleteUserAccountService deleteUserAccountService;
-  @Mock private SessionRepository sessions;
+  @Mock private LiveChatAccountClaimService claims;
   @InjectMocks private AnonymousUserDeletionUnit unit;
 
   @Test
