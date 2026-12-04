@@ -92,7 +92,6 @@ public class JourneyService {
     if (!sharedTopics.isEmpty()) {
       throw new IllegalArgumentException("topics registered by another journey: " + sharedTopics);
     }
-    checkOnlyRegistrationWhenTopicLater(journey, others);
     var shared = new HashSet<>(JourneyRules.stepIds(journey));
     shared.retainAll(takenStepIds);
     if (!shared.isEmpty()) {
@@ -109,27 +108,6 @@ public class JourneyService {
     row.setBody(write(journey));
     row.setUpdatedBy(actor);
     return stored(repository.saveAndFlush(row));
-  }
-
-  /**
-   * A journey that asks the topic later is not picked by the topic, so it must be the only
-   * registration journey (ADR-040 decision 1).
-   */
-  private static void checkOnlyRegistrationWhenTopicLater(
-      Map<String, Object> journey, List<Map<String, Object>> others) {
-    if (JourneyRules.registrationTopics(journey).isEmpty()) {
-      return;
-    }
-    var othersRegister =
-        others.stream().filter(other -> !JourneyRules.registrationTopics(other).isEmpty()).toList();
-    if (othersRegister.isEmpty()) {
-      return;
-    }
-    if (JourneyRules.asksTopicLater(journey)
-        || othersRegister.stream().anyMatch(JourneyRules::asksTopicLater)) {
-      throw new IllegalArgumentException(
-          "a journey that asks the topic later must be the only registration journey");
-    }
   }
 
   /** Deletes a platform journey and every layer put on it. */

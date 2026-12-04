@@ -50,21 +50,22 @@ class JourneyRulesTest {
   }
 
   @Test
-  void acceptsAStepBeforeTheTopicAndSaysTheTopicComesLater() {
+  void refusesAStepBeforeTheTopic() {
     var journey = mail("j1");
-    assertThat(JourneyRules.asksTopicLater(journey)).isFalse();
     phase(journey, "departure").add(0, addon("age", "age"));
-    assertThatCode(() -> JourneyRules.checkJourney("j1", journey)).doesNotThrowAnyException();
-    assertThat(JourneyRules.asksTopicLater(journey)).isTrue();
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("the topic step must be the first step of the check-in: j1:topic");
   }
 
   @Test
-  void aPreselectedStepBeforeTheTopicDoesNotAskTheTopicLater() {
+  void refusesAPreselectedStepBeforeTheTopic() {
     var journey = mail("j1");
     var preselected = addon("age", "age");
     preselected.put("preselected", true);
     phase(journey, "departure").add(0, preselected);
-    assertThat(JourneyRules.asksTopicLater(journey)).isFalse();
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("the topic step must be the first step");
   }
 
   @Test
@@ -357,11 +358,11 @@ class JourneyRulesTest {
   @Test
   void refusesSharingAScreenOnTheFirstCheckInStep() {
     var journey = CheckInFixtures.journey();
-    stepWithId(journey, "j1:age").put("withPrevious", true);
+    stepWithId(journey, "j1:topic").put("withPrevious", true);
     assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("first check-in step")
-        .hasMessageContaining("j1:age");
+        .hasMessageContaining("j1:topic");
   }
 
   @Test
@@ -381,8 +382,8 @@ class JourneyRulesTest {
   }
 
   @Test
-  void refusesSharingAScreenWithTopicCentreOrAccount() {
-    for (var id : List.of("j1:topic", "j1:postcode", "j1:agency", "j1:username")) {
+  void refusesSharingAScreenWithTheCentreOrAccount() {
+    for (var id : List.of("j1:agency", "j1:username")) {
       var journey = CheckInFixtures.journey();
       stepWithId(journey, id).put("withPrevious", true);
       assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
@@ -401,7 +402,7 @@ class JourneyRulesTest {
   void refusesSharingAScreenWithAnAddonThatHasAPageOfItsOwn() {
     var journey = CheckInFixtures.journey();
     var departure = phase(journey, "departure");
-    departure.add(2, CheckInFixtures.addon("accountCompletion", null));
+    departure.add(3, CheckInFixtures.addon("accountCompletion", null));
     stepWithId(journey, "j1:reason").put("withPrevious", true);
     assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
         .hasMessageContaining("j1:reason");

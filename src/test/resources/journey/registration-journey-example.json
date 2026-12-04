@@ -6,6 +6,16 @@
   "phases": {
     "departure": [
       {
+        "id": "standard-AGENCY_COUNSELLING:topic",
+        "kind": "core",
+        "core": "topic",
+        "title": {
+          "de": "Schritt opic",
+          "en": "Step opic"
+        },
+        "description": {}
+      },
+      {
         "id": "step-e1dzuchcf1i7",
         "kind": "addon",
         "title": {
@@ -139,16 +149,6 @@
           "counsellor": true,
           "statistics": false
         }
-      },
-      {
-        "id": "standard-AGENCY_COUNSELLING:topic",
-        "kind": "core",
-        "core": "topic",
-        "title": {
-          "de": "Schritt opic",
-          "en": "Step opic"
-        },
-        "description": {}
       },
       {
         "id": "standard-AGENCY_COUNSELLING:agency",

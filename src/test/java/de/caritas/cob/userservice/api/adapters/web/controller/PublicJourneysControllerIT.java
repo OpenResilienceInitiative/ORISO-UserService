@@ -52,12 +52,11 @@ class PublicJourneysControllerIT {
   }
 
   @Test
-  void withoutATopicAnyoneReadsTheJourneyThatAsksForItLater() throws Exception {
-    when(service.forRegistration(null, null))
-        .thenReturn(Optional.of(new PublicJourney("j2", Map.of("id", "j2"), null)));
+  void withoutATopicTheAnswerIsEmpty() throws Exception {
+    when(service.forRegistration(null, null)).thenReturn(Optional.empty());
     mvc.perform(get(BASE + "/registration"))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.journeyId").value("j2"));
+        .andExpect(jsonPath("$.journey").doesNotExist());
   }
 
   @Test

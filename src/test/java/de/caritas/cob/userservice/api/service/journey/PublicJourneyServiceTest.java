@@ -127,21 +127,9 @@ class PublicJourneyServiceTest {
   }
 
   @Test
-  void withoutATopicAnswersNothingWhileEveryJourneyAsksForItFirst() throws Exception {
+  void withoutATopicAnswersNothingAsEveryJourneyAsksForItFirst() throws Exception {
     platform(mail("j1"));
     assertThat(service.forRegistration(null, null)).isEmpty();
-  }
-
-  @Test
-  void withoutATopicAnswersTheJourneyThatAsksForItLater() throws Exception {
-    var later = mail("j2");
-    var age = step("j2:age", "addon", null);
-    age.put("addon", "age");
-    phase(later, "departure").add(0, age);
-    var other = mail("j1");
-    ((Map<String, Object>) other.get("routes")).put("registration", List.of());
-    platform(other, later);
-    assertThat(service.forRegistration(null, null).orElseThrow().journeyId()).isEqualTo("j2");
   }
 
   @Test

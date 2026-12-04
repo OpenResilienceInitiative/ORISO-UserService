@@ -249,7 +249,7 @@ class RegistrationCheckInTest {
   @Test
   void aLanguageAnswerIsAnyOrAnIsoCode() throws Exception {
     var language = CheckInFixtures.addon("language", use(true, false));
-    phase(journey, "departure").add(0, language);
+    phase(journey, "departure").add(1, language);
     store(journey);
     var tr = registration();
     tr.getProcessAnswers().put("j1:language", Map.of("language", "tr"));

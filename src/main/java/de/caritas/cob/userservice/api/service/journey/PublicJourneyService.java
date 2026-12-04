@@ -54,18 +54,16 @@ public class PublicJourneyService {
 
   /**
    * The journey whose registration runs for this topic, as the given centre's Träger sees it.
-   * Without a topic: the registration journey that asks the topic later, if there is one.
+   * Without a topic none: every check-in asks the topic first.
    */
   public Optional<PublicJourney> forRegistration(Long topicId, Long agencyId) {
+    if (topicId == null) {
+      return Optional.empty();
+    }
     var owners = owners(agencyId);
     return platformJourneys().stream()
         .filter(entry -> REGISTRATION_TYPE.equals(entry.row().getConversationType()))
-        .filter(
-            entry ->
-                topicId == null
-                    ? JourneyRules.asksTopicLater(entry.body())
-                        && !JourneyRules.registrationTopics(entry.body()).isEmpty()
-                    : JourneyView.registersTopic(entry.body(), topicId))
+        .filter(entry -> JourneyView.registersTopic(entry.body(), topicId))
         .findFirst()
         .map(entry -> view(entry, owners, null));
   }
