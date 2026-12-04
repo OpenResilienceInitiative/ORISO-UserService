@@ -4,6 +4,7 @@ package de.caritas.cob.userservice.api.service.conversationfeature;
 public enum ConversationFeature {
   /** "Supervision": attaching a colleague to a case (and with it opening the supervision room). */
   SUPERVISION,
+  MULTIPLE_SUPERVISORS,
   /** "Dateianhänge": putting a file into a conversation. */
   MEDIA_UPLOAD,
   /** "Sprachnachrichten": an audio file becomes a voice message (an {@code m.audio} event). */
@@ -15,7 +16,7 @@ public enum ConversationFeature {
   TEAM_DISCUSSION,
   /**
    * "Team-Chat nach Annahme": the team chat continues after the enquiry is accepted instead of
-   * being archived (ORISO-Frontend#2491). Unlike every other switch, <b>unset is off</b>: archiving
+   * being archived (ORISO-Frontend#2491). Like multiple supervisors, <b>unset is off</b>: archiving
    * at accept is the behaviour ADR-016 started with.
    */
   TEAM_DISCUSSION_AFTER_ACCEPT
