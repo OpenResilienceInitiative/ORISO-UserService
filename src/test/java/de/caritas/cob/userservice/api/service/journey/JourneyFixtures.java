@@ -41,7 +41,8 @@ final class JourneyFixtures {
                 step(id + ":topic", "core", "topic"),
                 step(id + ":postcode", "core", "postcode"),
                 step(id + ":agency", "core", "agency"),
-                step(id + ":consent", "core", "consent"))));
+                step(id + ":consent", "core", "consent"),
+                step(id + ":username", "core", "username"))));
     phases.put("flight", new ArrayList<>(List.of(step(id + ":enquiry", "core", "enquiry"))));
     phases.put("arrival", new ArrayList<>());
     journey.put("phases", phases);

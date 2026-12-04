@@ -14,6 +14,8 @@ public enum TaskPurpose {
   NOTIFICATION_DISPATCH(TaskActor.MAIL),
   RUNTIME_POLICY(TaskActor.RUNTIME),
   MATRIX_AGENCY(TaskActor.RUNTIME),
+  /** Asks AgencyService whether a registration's centre fits its answers (ADR-040). */
+  AGENCY_MATCHING(TaskActor.RUNTIME),
   /** Pulls finished agency purges from AgencyService into the deletion log (OBP 2.1 #130). */
   DELETION_AUDIT_PULL(TaskActor.RUNTIME),
   /** Lists Träger in deletion and removes them once nothing references them (Admin#1525). */

@@ -213,4 +213,15 @@ class JourneyServiceTest {
     verify(repository, org.mockito.Mockito.times(2))
         .lockRow(JourneyRecord.LOCK, 0L, JourneyRecord.LOCK_ID);
   }
+
+  private void storedPlatform(Map<String, Object> body) throws Exception {
+    var other = new JourneyRecord();
+    other.setScope(JourneyRecord.PLATFORM);
+    other.setScopeId(0L);
+    other.setJourneyId((String) body.get("id"));
+    other.setVersion(0L);
+    other.setBody(MAPPER.writeValueAsString(body));
+    when(repository.findByScopeAndScopeIdOrderByJourneyId(anyString(), any()))
+        .thenReturn(List.of(other));
+  }
 }

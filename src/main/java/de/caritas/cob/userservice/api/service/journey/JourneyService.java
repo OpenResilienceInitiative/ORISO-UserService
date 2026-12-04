@@ -97,6 +97,7 @@ public class JourneyService {
     if (!shared.isEmpty()) {
       throw new IllegalArgumentException("step ids used by another journey: " + shared);
     }
+    existing.ifPresent(row -> JourneyRules.checkQuestionChanges(journey, bodyOf(row)));
     JourneyRules.fixSlugs(journey, existing.map(JourneyService::bodyOf).orElse(null), takenSlugs);
 
     var row = existing.orElseGet(JourneyRecord::new);

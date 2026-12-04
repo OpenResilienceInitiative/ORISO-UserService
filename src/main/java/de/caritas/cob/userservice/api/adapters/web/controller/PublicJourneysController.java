@@ -29,10 +29,11 @@ public class PublicJourneysController {
 
   /**
    * The journey whose registration runs for a topic; with a centre, as its Träger and it adapted.
+   * Without a topic the answer is empty: every check-in asks the topic first.
    */
   @GetMapping("/registration")
   public ResponseEntity<PublicJourney> forRegistration(
-      @RequestParam long topicId, @RequestParam(required = false) Long agencyId) {
+      @RequestParam(required = false) Long topicId, @RequestParam(required = false) Long agencyId) {
     return answer(service.forRegistration(topicId, agencyId).orElse(null));
   }
 

@@ -45,6 +45,8 @@ import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkKind;
 import de.caritas.cob.userservice.api.service.consultingtype.ApplicationSettingsService;
 import de.caritas.cob.userservice.api.service.email.WelcomeEmailService;
+import de.caritas.cob.userservice.api.service.journey.RegistrationAnswersService;
+import de.caritas.cob.userservice.api.service.journey.RegistrationCheckIn;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.provisioning.CompensationResult;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningAttempt;
@@ -100,6 +102,8 @@ public class CreateUserFacade {
   private final @NonNull GroupInviteRegistration groupInviteRegistration;
   private final @NonNull AskerEmailCollectionPolicy emailCollectionPolicy;
   private final @NonNull SessionDataService sessionDataService;
+  private final @NonNull RegistrationCheckIn registrationCheckIn;
+  private final @NonNull RegistrationAnswersService registrationAnswers;
 
   private final @NonNull de.caritas.cob.userservice.api.service.agencyinvitelink
           .TemporaryAccountLinkResolver
@@ -205,6 +209,11 @@ public class CreateUserFacade {
               ? Optional.<GroupInviteRegistration.Invitation>empty()
               : groupInviteRegistration.resolveInvitation(userDTO);
       Optional<Chat> invitedGroup = invitation.map(GroupInviteRegistration.Invitation::group);
+      var checkIn =
+          guest
+              ? Optional.<RegistrationCheckIn.CheckIn>empty()
+              : registrationCheckIn.prepare(
+                  userDTO, invitedGroup.isEmpty() && directLink.isEmpty());
       var conversationType =
           guest
               ? ConversationType.LIVE_CHAT
@@ -340,6 +349,10 @@ public class CreateUserFacade {
         NewRegistrationResponseDto registration =
             createNewSessionFacade.initializeNewSession(userDTO, user, consultingTypeSettings);
         sessionId = registration.getSessionId();
+      }
+
+      if (sessionId != null && !guest && checkIn.isPresent()) {
+        registrationAnswers.keep(checkIn.get(), sessionId, identityUserId, tenantId);
       }
 
       activeAttempt.complete();

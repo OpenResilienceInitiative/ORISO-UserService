@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- ADR-040: the answers to a registration process, frozen with their questions in every
+       language. One row per registration; it goes with the session it opened. -->
+  <changeSet id="20261127-registration-answers-2333" author="oriso">
+    <createTable tableName="registration_answers">
+      <column name="session_id" type="BIGINT UNSIGNED"><constraints primaryKey="true" nullable="false"/></column>
+      <column name="user_id" type="VARCHAR(36)"><constraints nullable="false"/></column>
+      <column name="journey_id" type="VARCHAR(64)"><constraints nullable="false"/></column>
+      <column name="body" type="LONGTEXT"><constraints nullable="false"/></column>
+      <column name="create_date" type="DATETIME"><constraints nullable="false"/></column>
+    </createTable>
+    <addForeignKeyConstraint baseTableName="registration_answers" baseColumnNames="session_id"
+      referencedTableName="session" referencedColumnNames="id"
+      constraintName="fk_registration_answers_session" onDelete="CASCADE"/>
+    <createIndex tableName="registration_answers" indexName="idx_registration_answers_user">
+      <column name="user_id"/>
+    </createIndex>
+    <rollback><dropTable tableName="registration_answers"/></rollback>
+  </changeSet>
+</databaseChangeLog>

@@ -330,9 +330,11 @@
   <include file="db/changelog/changeset/20261121_support_room_creation_intent_904/changeSet.xml"/>
   <include file="db/changelog/changeset/20261121_group_roster_removal_1740/changeSet.xml"/>
   <include file="db/changelog/changeset/20261126_case_handover_explanation_level_2040/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261127_registration_answers_2333/changeSet.xml"/>
   <include file="db/changelog/changeset/20261130_display_via_sidebar_1134/changeSet.xml"/>
   <include file="db/changelog/changeset/20261130_consultant_ui_preferences_2558/changeSet.xml"/>
   <include file="db/changelog/changeset/20261201_consultant_message_stat_drop_session_ref_1027/changeSet.xml"/>
   <include file="db/changelog/changeset/20261201_consultant_absent_since_2500/changeSet.xml"/>
   <include file="db/changelog/changeset/20261202_consultant_appointment_delegation_2712/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261202_registration_statistics_answer_1789/changeSet.xml"/>
 </databaseChangeLog>
