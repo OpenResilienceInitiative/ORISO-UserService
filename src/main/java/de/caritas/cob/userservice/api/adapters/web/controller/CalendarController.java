@@ -202,6 +202,12 @@ public class CalendarController implements UsersApi {
   }
 
   @Override
+  public ResponseEntity<CalendarEntryDTO> updateCalendarColleagueAppointment(
+      UUID appointmentId, ColleagueAppointmentCreateDTO request) {
+    return ResponseEntity.ok(meetings.update(appointmentId, request));
+  }
+
+  @Override
   public ResponseEntity<Void> cancelCalendarColleagueAppointment(UUID appointmentId) {
     meetings.cancel(appointmentId);
     return ResponseEntity.noContent().build();

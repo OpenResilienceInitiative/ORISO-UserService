@@ -37,6 +37,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 @ExtendWith(MockitoExtension.class)
 public class CreateAnonymousEnquiryFacadeTest {
 
+  private static final String CHOSEN = "katze_sam_4821";
+
   private CreateAnonymousEnquiryFacade createAnonymousEnquiryFacade;
   @Mock private CreateUserFacade createUserFacade;
   @Mock private AnonymousUsernameRegistry usernameRegistry;
@@ -69,7 +71,7 @@ public class CreateAnonymousEnquiryFacadeTest {
             org.springframework.web.server.ResponseStatusException.class,
             () ->
                 createAnonymousEnquiryFacade.createAnonymousEnquiry(
-                    new CreateAnonymousEnquiryDTO(1), false));
+                    new CreateAnonymousEnquiryDTO(1), false, CHOSEN));
     org.junit.jupiter.api.Assertions.assertEquals(
         org.springframework.http.HttpStatus.FORBIDDEN, refused.getStatusCode());
     org.mockito.Mockito.verifyNoInteractions(
@@ -93,7 +95,6 @@ public class CreateAnonymousEnquiryFacadeTest {
             created.capture(), eq(RegistrationType.ANONYMOUS));
     assertEquals("enc.katze", created.getValue().getUsername());
     assertEquals("enc.katze", response.getUserName());
-    verify(usernameRegistry, org.mockito.Mockito.never()).generateUniqueUsername();
   }
 
   @Test
@@ -110,21 +111,21 @@ public class CreateAnonymousEnquiryFacadeTest {
   }
 
   @Test
-  void createAnonymousEnquiry_Should_LetTheServerRoll_When_NoHandleIsChosen() {
-    when(usernameRegistry.generateUniqueUsername()).thenReturn("enc.eule");
-    givenTheEntryCreatesAGuest();
-
-    var response =
-        createAnonymousEnquiryFacade.createAnonymousEnquiry(
-            new CreateAnonymousEnquiryDTO(CONSULTING_TYPE_ID_SUCHT), true, null);
-
-    assertEquals("enc.eule", response.getUserName());
-    verify(usernameRegistry, org.mockito.Mockito.never()).claimChosenUsername(any());
+  void createAnonymousEnquiry_Should_RefuseAndCreateNothing_When_NoHandleIsChosen() {
+    // ADR-041: only the client rolls; the server never rolls a name or falls back to anon_N.
+    for (var missing : new String[] {null, "", "  "}) {
+      assertThrows(
+          BadRequestException.class,
+          () ->
+              createAnonymousEnquiryFacade.createAnonymousEnquiry(
+                  new CreateAnonymousEnquiryDTO(CONSULTING_TYPE_ID_SUCHT), true, missing));
+    }
+    verifyNoInteractions(createUserFacade, usernameRegistry);
   }
 
   @Test
   void createAnonymousEnquiry_Should_ReturnTheTokensAndSessionOfTheCreatedGuest() {
-    when(usernameRegistry.generateUniqueUsername()).thenReturn("enc.eule");
+    when(usernameRegistry.claimChosenUsername(CHOSEN)).thenReturn("enc.eule");
     when(createUserFacade.createUserAccountWithInitializedConsultingType(
             any(), eq(RegistrationType.ANONYMOUS)))
         .thenReturn(
@@ -133,7 +134,7 @@ public class CreateAnonymousEnquiryFacadeTest {
 
     var response =
         createAnonymousEnquiryFacade.createAnonymousEnquiry(
-            new CreateAnonymousEnquiryDTO(CONSULTING_TYPE_ID_SUCHT), true);
+            new CreateAnonymousEnquiryDTO(CONSULTING_TYPE_ID_SUCHT), true, CHOSEN);
 
     assertEquals("access-token", response.getAccessToken());
     assertEquals("refresh-token", response.getRefreshToken());
@@ -156,7 +157,9 @@ public class CreateAnonymousEnquiryFacadeTest {
 
     assertThrows(
         BadRequestException.class,
-        () -> createAnonymousEnquiryFacade.createAnonymousEnquiry(anonymousEnquiryDTO, false));
+        () ->
+            createAnonymousEnquiryFacade.createAnonymousEnquiry(
+                anonymousEnquiryDTO, false, CHOSEN));
 
     verifyNoInteractions(createUserFacade);
     verifyNoInteractions(usernameRegistry);
@@ -168,7 +171,7 @@ public class CreateAnonymousEnquiryFacadeTest {
     CreateAnonymousEnquiryDTO anonymousEnquiryDTO = anonymousEnquiry();
     givenTheEntryCreatesAGuest();
 
-    createAnonymousEnquiryFacade.createAnonymousEnquiry(anonymousEnquiryDTO, false);
+    createAnonymousEnquiryFacade.createAnonymousEnquiry(anonymousEnquiryDTO, false, CHOSEN);
 
     verify(createUserFacade, times(1))
         .createUserAccountWithInitializedConsultingType(any(), eq(RegistrationType.ANONYMOUS));
@@ -188,7 +191,7 @@ public class CreateAnonymousEnquiryFacadeTest {
     TenantContext.setCurrentTenant(5L);
     var writtenIn = givenCreationRecordsItsTenant();
 
-    createAnonymousEnquiryFacade.createAnonymousEnquiry(anonymousEnquiry(), false);
+    createAnonymousEnquiryFacade.createAnonymousEnquiry(anonymousEnquiry(), false, CHOSEN);
 
     assertEquals(5L, writtenIn.get());
   }
@@ -198,7 +201,7 @@ public class CreateAnonymousEnquiryFacadeTest {
     TenantContext.clear();
     var writtenIn = givenCreationRecordsItsTenant();
 
-    createAnonymousEnquiryFacade.createAnonymousEnquiry(anonymousEnquiry(), false);
+    createAnonymousEnquiryFacade.createAnonymousEnquiry(anonymousEnquiry(), false, CHOSEN);
 
     assertNull(writtenIn.get());
     verify(createUserFacade)

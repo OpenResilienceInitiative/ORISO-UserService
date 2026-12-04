@@ -170,10 +170,48 @@ class ConsultantAgencyLateJoinerMembershipIT {
     verify(sessionRoomGateway, never()).joinRoom(eq(OTHER_AGENCY_ROOM_ID), anyString());
   }
 
+  @Autowired private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+  @Test
+  void directCaseRoomQueryListsTheRunningDirectRoomsTheLeaverDoesNotOwn() {
+    var leaver = givenConsultantWithoutAgency();
+    var colleague = givenConsultantWithoutAgency();
+    var colleaguesCase =
+        givenEnquiry(
+            agencyId, "!direct-owned:example.org", SessionStatus.IN_PROGRESS, true, colleague);
+    givenEnquiry(agencyId, "!direct-own:example.org", SessionStatus.IN_PROGRESS, true, leaver);
+    givenEnquiry(agencyId, "!accepted:example.org", SessionStatus.IN_PROGRESS, false, colleague);
+    givenEnquiry(agencyId, "!direct-done:example.org", SessionStatus.DONE, true, colleague);
+    givenEnquiry(agencyId, "!direct-unowned:example.org", SessionStatus.NEW, true, null);
+    givenEnquiry(agencyId, "  ", SessionStatus.IN_PROGRESS, true, colleague);
+    givenEnquiry(
+        otherAgencyId, "!direct-other:example.org", SessionStatus.IN_PROGRESS, true, colleague);
+
+    var bindings =
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager)
+            .execute(
+                status ->
+                    sessionRepository
+                        .findDirectCaseRoomBindings(
+                            agencyId,
+                            leaver.getId(),
+                            List.of(
+                                SessionStatus.NEW,
+                                SessionStatus.INITIAL,
+                                SessionStatus.IN_PROGRESS))
+                        .stream()
+                        .map(binding -> binding.getSessionId() + " " + binding.getRoomId())
+                        .toList());
+
+    assertThat(bindings)
+        .containsExactly(colleaguesCase.getId() + " " + colleaguesCase.getMatrixRoomId());
+  }
+
   @Test
   void candidateQueryPagesOnlyEligibleRoomsUpToTheStartingId() {
     var first = givenOpenEnquiry(agencyId, "!new:example.org");
-    givenEnquiry(agencyId, "!direct:example.org", SessionStatus.NEW, true, null);
+    // FE#2710: a directly addressed open enquiry carries the department like any other enquiry.
+    var direct = givenEnquiry(agencyId, "!direct:example.org", SessionStatus.NEW, true, null);
     givenEnquiry(
         agencyId,
         "!assigned:example.org",
@@ -208,6 +246,10 @@ class ConsultantAgencyLateJoinerMembershipIT {
     assertThat(
             sessionRepository.findLateJoinerEnquiryRooms(
                 agencyId, statuses, first.getId(), upperId, page))
+        .containsExactly(new SessionRoomRow(direct.getId(), direct.getMatrixRoomId()));
+    assertThat(
+            sessionRepository.findLateJoinerEnquiryRooms(
+                agencyId, statuses, direct.getId(), upperId, page))
         .containsExactly(new SessionRoomRow(second.getId(), second.getMatrixRoomId()));
     assertThat(
             sessionRepository.findLateJoinerEnquiryRooms(

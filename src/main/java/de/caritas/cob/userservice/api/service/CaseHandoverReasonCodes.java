@@ -16,6 +16,13 @@ public final class CaseHandoverReasonCodes {
   public static final String UNPLANNED_ABSENCE = "UNPLANNED_ABSENCE";
   public static final String ASSIGNMENT_ENDED = "ASSIGNMENT_ENDED";
 
+  /**
+   * FE#2494 *4 (Frank, 30 Nov): a Teamberatung colleague takes the case over himself. It is not a
+   * TenantService policy reason: it exists only in Teamberatung cases, where case handover policy
+   * reasons never apply, and it always needs the advice seeker's consent.
+   */
+  public static final String TEAM_TAKEOVER = "TEAM_TAKEOVER";
+
   private static final Map<String, String> RETIRED_TO_NEUTRAL =
       Map.of(
           "COUNSELLOR_ASKED_FOR_ADVICE", ADVICE_REQUESTED,
@@ -36,6 +43,10 @@ public final class CaseHandoverReasonCodes {
   public static String canonical(String reasonCode) {
     String code = reasonCode == null ? "" : reasonCode.trim().toUpperCase(Locale.ROOT);
     return RETIRED_TO_NEUTRAL.getOrDefault(code, code);
+  }
+
+  public static boolean isTeamTakeover(String reasonCode) {
+    return TEAM_TAKEOVER.equals(canonical(reasonCode));
   }
 
   public static boolean isRetired(String reasonCode) {

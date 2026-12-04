@@ -735,6 +735,28 @@ public class EventNotificationService {
       String reasonLabel,
       Long caseHandoverRequestId,
       String clientConsent) {
+    return buildCaseHandoverParams(
+        session,
+        requesterName,
+        reasonCode,
+        reasonLabel,
+        caseHandoverRequestId,
+        clientConsent,
+        null);
+  }
+
+  /**
+   * As above, plus the request's frozen {@code accessType} ({@code TAKEOVER} or {@code CO_ACCESS})
+   * so the advice seeker's card can tell a takeover from temporary access (ORISO-Frontend#2714).
+   */
+  public String buildCaseHandoverParams(
+      Session session,
+      String requesterName,
+      String reasonCode,
+      String reasonLabel,
+      Long caseHandoverRequestId,
+      String clientConsent,
+      String accessType) {
     Map<String, Object> params = baseParams(session);
     putIfPresent(params, "requesterName", requesterName);
     putIfPresent(params, "reasonCode", reasonCode);
@@ -743,6 +765,24 @@ public class EventNotificationService {
       params.put("caseHandoverRequestId", caseHandoverRequestId);
     }
     putIfPresent(params, "clientConsent", clientConsent);
+    putIfPresent(params, "accessType", accessType);
+    return serializeParams(params);
+  }
+
+  /**
+   * FE#2494 *4: a Teamberatung colleague asks to take the case over. Only the access type goes out,
+   * so the advice seeker's card can say "möchte Ihren Fall übernehmen"; the reason stays
+   * staff-only.
+   */
+  public String buildCaseHandoverTakeoverParams(
+      Session session, String requesterName, Long caseHandoverRequestId, String clientConsent) {
+    Map<String, Object> params = baseParams(session);
+    putIfPresent(params, "requesterName", requesterName);
+    if (caseHandoverRequestId != null) {
+      params.put("caseHandoverRequestId", caseHandoverRequestId);
+    }
+    putIfPresent(params, "clientConsent", clientConsent);
+    params.put("accessType", "TAKEOVER");
     return serializeParams(params);
   }
 

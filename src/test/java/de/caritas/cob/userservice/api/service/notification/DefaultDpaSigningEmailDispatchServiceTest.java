@@ -60,6 +60,25 @@ class DefaultDpaSigningEmailDispatchServiceTest {
             InviteMailOrigin.of(84L, TenantSystemEmailDelivery.Purpose.DPA_SIGNING_REQUEST));
   }
 
+  /**
+   * A reserved tenant has no settings in TenantService yet; routing by its ID made the transport
+   * lookup fail with 404 and no mail left (#1724). It must go out through the platform server.
+   */
+  @Test
+  void sendForReservedTenant_sendsThroughThePlatformTransport() {
+    when(renderer.render(42L, null, SIGN_LINK, NOW, Instant.parse("2026-12-18T03:04:17Z")))
+        .thenReturn(MAIL);
+
+    service.sendForReservedTenant(
+        42L, "legal@example.org", null, SIGN_LINK, LocalDateTime.parse("2026-12-18T03:04:17"));
+
+    verify(inviteMailDispatchService)
+        .sendRendered(
+            "legal@example.org",
+            MAIL,
+            InviteMailOrigin.platform(TenantSystemEmailDelivery.Purpose.DPA_SIGNING_REQUEST));
+  }
+
   /** The onboarding wizard degrades to manual sharing on this exception; it must not be eaten. */
   @Test
   void send_propagatesTheSmtpFailure() {

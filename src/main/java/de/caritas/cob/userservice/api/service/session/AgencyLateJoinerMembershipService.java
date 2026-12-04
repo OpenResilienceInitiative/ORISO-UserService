@@ -35,8 +35,9 @@ import org.springframework.stereotype.Service;
  * or {@link SessionStatus#INITIAL}, no counsellor assigned yet). Those are exactly the cases the
  * whole department is entitled to pick up. An accepted case belongs to one counsellor and is
  * governed by {@code AssignEnquiryFacade}, so backfilling it here would widen its audience beyond
- * what ADR-002 allows. Directly addressed enquiries are excluded for the same reason they are
- * excluded at creation.
+ * what ADR-002 allows (product simplification: a counsellor who joins later is not added to cases
+ * that were already accepted). Directly addressed open enquiries are included, because since
+ * FE#2710 they carry the department as silent members from creation like any other enquiry.
  *
  * <p>Every step is best effort: an admin assigning an agency must never see their request fail
  * because Synapse hiccuped on one room, and the relation in the database is the source of truth

@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
+import de.caritas.cob.userservice.api.service.appointmentdelegation.AppointmentDelegationService;
 import de.caritas.cob.userservice.api.service.calendar.CounsellorFreeTime;
 import de.caritas.cob.userservice.api.service.calendar.FreeSlot.BookingMode;
 import java.time.Duration;
@@ -82,6 +83,7 @@ public class SessionAppointmentService {
   private final CounsellorFreeTime freeTime;
   private final ConsultantRepository consultants;
   private final DirectInvitationMemberRepository invitationMembers;
+  private final AppointmentDelegationService delegation;
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
 
   @Transactional(readOnly = true)
@@ -94,11 +96,32 @@ public class SessionAppointmentService {
         .toList();
   }
 
-  @Transactional
+  /**
+   * Schedules an appointment, once: a create that names the time of an appointment the conversation
+   * already has scheduled returns that appointment. A save whose answer got lost on the way is
+   * pressed again, and the second press must not put the same appointment into the calendar twice.
+   * A kind sent with the repeat is taken over, as a move would.
+   *
+   * <p>The conversation's row is locked first, so two creates of one conversation run one after
+   * another. READ_COMMITTED, as for {@link #book}: the conversation is read before the lock, and at
+   * REPEATABLE READ the look for the existing appointment would read a snapshot older than the
+   * create that held the lock meanwhile.
+   */
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SessionAppointmentDTO create(Long sessionId, SessionAppointmentTimeDTO time) {
     var session = sessionOfParticipant(sessionId);
     requireResponsibleCounsellor(session);
     requireNotFinished(session);
+    requireValidTime(time);
+    sessions.findByIdForUpdate(session.getId());
+    var existing =
+        appointments.findScheduledOfSessionAt(
+            session.getId(), time.getStartTime().toInstant(), time.getEndTime().toInstant());
+    if (!existing.isEmpty()) {
+      var scheduled = existing.get(0);
+      applyKind(scheduled, time);
+      return toDto(scheduled);
+    }
     var appointment = new SessionAppointment();
     appointment.setSession(session);
     appointment.setStatus(Status.SCHEDULED);
@@ -125,7 +148,7 @@ public class SessionAppointmentService {
 
   @Transactional
   public SessionAppointmentDTO cancel(Long sessionId, UUID appointmentId) {
-    var session = sessionOfParticipant(sessionId);
+    var session = sessionOfCanceller(sessionId);
     var appointment = appointmentOf(session, appointmentId);
     if (appointment.getStatus() != Status.DECLINED) {
       appointment.setStatus(Status.CANCELLED);
@@ -302,6 +325,34 @@ public class SessionAppointmentService {
   }
 
   /**
+   * ORISO-Frontend#2712 (ADR-023): cancelling also opens to a colleague the absent counsellor of
+   * the conversation lets manage her appointments in its agency. Only cancelling: she does not
+   * become a participant of the conversation for anything else.
+   */
+  private Session sessionOfCanceller(Long sessionId) {
+    return sessions
+        .findById(sessionId)
+        .filter(this::isInCallersTenant)
+        .filter(
+            found ->
+                isResponsibleCounsellor(found) || isAsker(found) || isAppointmentDelegate(found))
+        .orElseThrow(() -> new NotFoundException(NOT_FOUND));
+  }
+
+  /**
+   * Only while the counsellor of the conversation is absent today (existing absence model,
+   * ORISO-Frontend#2303): a colleague never cancels for a counsellor who is at work. Interim rule
+   * until the product owner decides between this gate and an explicit opt-in.
+   */
+  private boolean isAppointmentDelegate(Session session) {
+    return caller.isConsultant()
+        && session.getConsultant() != null
+        && session.getConsultant().isAbsent()
+        && delegation.mayManageAppointmentsOf(
+            session.getConsultant().getId(), session.getAgencyId(), caller.getUserId());
+  }
+
+  /**
    * #1747: reading also opens to a confirmed member of the shared conversation of an appointment
    * invitation, who is not its owner. Changes keep {@link #sessionOfParticipant}.
    */
@@ -394,6 +445,12 @@ public class SessionAppointmentService {
   }
 
   private void applyTime(SessionAppointment appointment, SessionAppointmentTimeDTO time) {
+    requireValidTime(time);
+    appointment.setStartTime(time.getStartTime().toInstant());
+    appointment.setEndTime(time.getEndTime().toInstant());
+  }
+
+  private void requireValidTime(SessionAppointmentTimeDTO time) {
     var start = time.getStartTime().toInstant();
     var end = time.getEndTime().toInstant();
     if (!end.isAfter(start)) {
@@ -402,8 +459,6 @@ public class SessionAppointmentService {
     if (!start.isAfter(Instant.now())) {
       throw new BadRequestException("An appointment must start in the future.");
     }
-    appointment.setStartTime(start);
-    appointment.setEndTime(end);
   }
 
   /** A request without a kind leaves the stored one alone, so a plain move keeps it. */

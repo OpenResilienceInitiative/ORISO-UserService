@@ -665,19 +665,30 @@ class AgencyPreAssignmentRoomServiceTest {
   }
 
   @Test
-  @DisplayName("a directly addressed enquiry is not fanned out to the whole department")
-  void ensureHoldingRoom_skipsDepartment_whenConsultantDirectlySet() throws Exception {
+  @DisplayName(
+      "FE#2710: a directly addressed enquiry also gets the department as silent members, before"
+          + " the asker")
+  void ensureHoldingRoom_joinsDepartment_whenConsultantDirectlySet() throws Exception {
     stubHappyPathUntilRoomCreation();
     session.setIsConsultantDirectlySet(true);
+    var contacts =
+        List.of(new AgencySilentMembershipService.InitialRoomContact("c", "@c:example.org"));
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any()))
+        .thenReturn(new AgencySilentMembershipService.DepartmentFanOut(1, List.of(), 0L, contacts));
     when(sessionRoomGateway.loginAsUser(USER_MATRIX_ID)).thenReturn(USER_TOKEN);
     when(sessionRoomGateway.joinRoomOnce(NEW_ROOM_ID, USER_TOKEN)).thenReturn(true);
 
-    stubPublishedRoom(List.of());
+    stubPublishedRoom(contacts);
 
     underTest.ensureHoldingRoom(session, user);
 
-    verifyNoInteractions(agencySilentMembershipService);
-    // the room itself is still provisioned for the asker
+    var inOrder = org.mockito.Mockito.inOrder(sessionRoomGateway, agencySilentMembershipService);
+    inOrder
+        .verify(agencySilentMembershipService)
+        .joinAgencyConsultantsWithoutWaiting(
+            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any());
+    inOrder.verify(sessionRoomGateway).inviteUser(NEW_ROOM_ID, USER_MATRIX_ID, AGENCY_TOKEN);
     assertEquals(NEW_ROOM_ID, session.getMatrixRoomId());
   }
 

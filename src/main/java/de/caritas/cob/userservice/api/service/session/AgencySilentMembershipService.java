@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -109,12 +110,33 @@ public class AgencySilentMembershipService {
    */
   public DepartmentFanOut joinAgencyConsultantsWithoutWaiting(
       Long agencyId, String roomId, String agencyToken, Duration budget) {
+    return joinAgencyConsultantsWithoutWaiting(agencyId, roomId, agencyToken, budget, Set.of());
+  }
+
+  /**
+   * As {@link #joinAgencyConsultantsWithoutWaiting(Long, String, String, Duration)}, skipping the
+   * counsellors that are members of the room already. FE#2710: a direct room is created by its
+   * counsellor, who therefore needs no invite into it; inviting them anyway would only spend the
+   * room's invite allowance.
+   *
+   * @param agencyToken token of the account that invites: the room's creator (the agency service
+   *     account for a holding room, the owning counsellor for a direct room)
+   * @param alreadyMemberIds consultant ids that are not invited
+   */
+  public DepartmentFanOut joinAgencyConsultantsWithoutWaiting(
+      Long agencyId,
+      String roomId,
+      String agencyToken,
+      Duration budget,
+      Set<String> alreadyMemberIds) {
     if (agencyId == null || isBlank(roomId) || isBlank(agencyToken)) {
       return DepartmentFanOut.NONE;
     }
 
     var consultants =
-        consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(agencyId);
+        consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(agencyId).stream()
+            .filter(consultant -> !alreadyMemberIds.contains(consultant.getId()))
+            .toList();
     if (consultants.isEmpty()) {
       log.warn("Agency {} has no consultants to join into room {}", agencyId, roomId);
       return DepartmentFanOut.NONE;

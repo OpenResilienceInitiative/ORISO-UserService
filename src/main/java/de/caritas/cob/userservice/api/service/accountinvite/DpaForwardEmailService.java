@@ -46,6 +46,15 @@ public class DpaForwardEmailService {
     String signLink = toAbsoluteSignLink(command.signLink());
 
     var tenantName = resolveTenantName(command.tenantId());
+    if (command.reservedTenant()) {
+      dpaSigningEmailDispatchService.sendForReservedTenant(
+          command.tenantId(),
+          command.recipientEmail().trim(),
+          tenantName,
+          signLink,
+          command.expiresAt());
+      return;
+    }
     dpaSigningEmailDispatchService.send(
         command.tenantId(),
         command.recipientEmail().trim(),
@@ -170,6 +179,25 @@ public class DpaForwardEmailService {
     return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
   }
 
+  /**
+   * @param reservedTenant {@code true} for the pre-account onboarding forward: the tenant ID is
+   *     only reserved, so the mail goes through the platform mail server (ORISO-Admin#1724)
+   */
   public record DpaForwardEmailCommand(
-      Long tenantId, String recipientEmail, String signLink, LocalDateTime expiresAt) {}
+      Long tenantId,
+      String recipientEmail,
+      String signLink,
+      LocalDateTime expiresAt,
+      boolean reservedTenant) {
+
+    public DpaForwardEmailCommand(
+        Long tenantId, String recipientEmail, String signLink, LocalDateTime expiresAt) {
+      this(tenantId, recipientEmail, signLink, expiresAt, false);
+    }
+
+    public static DpaForwardEmailCommand forReservedTenant(
+        Long tenantId, String recipientEmail, String signLink, LocalDateTime expiresAt) {
+      return new DpaForwardEmailCommand(tenantId, recipientEmail, signLink, expiresAt, true);
+    }
+  }
 }

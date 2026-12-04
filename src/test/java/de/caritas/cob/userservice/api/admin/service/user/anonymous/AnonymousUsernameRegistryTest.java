@@ -6,21 +6,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.conversation.service.user.anonymous.AnonymousUsernameRegistry;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
-import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.port.out.IdentityUsernameAvailability;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.GeneratedPseudonyms;
-import de.caritas.cob.userservice.api.service.identity.GuestIdentityCatalog;
-import de.caritas.cob.userservice.api.service.identity.GuestIdentitySuggestion;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantData;
@@ -47,7 +42,6 @@ class AnonymousUsernameRegistryTest {
   @Mock private ConsultantService consultantService;
   @Mock private IdentityUsernameAvailability identityUsernameAvailability;
   @Mock private MatrixSynapseService matrixSynapseService;
-  @Mock private GuestIdentityCatalog guestIdentityCatalog;
 
   private final UsernameTranscoder transcoder = new UsernameTranscoder();
   private AnonymousUsernameRegistry registry;
@@ -60,13 +54,10 @@ class AnonymousUsernameRegistryTest {
             consultantService,
             identityUsernameAvailability,
             matrixSynapseService,
-            guestIdentityCatalog,
             new GeneratedPseudonyms());
     when(identityUsernameAvailability.isUsernameAvailable(anyString())).thenReturn(true);
     when(userService.findUserByUsername(any())).thenReturn(Optional.empty());
     when(consultantService.getConsultantByUsername(any())).thenReturn(Optional.empty());
-    when(guestIdentityCatalog.next(any()))
-        .thenReturn(suggestion("eule_robin_1111"), suggestion("biene_noa_2222"));
   }
 
   @AfterEach
@@ -75,32 +66,7 @@ class AnonymousUsernameRegistryTest {
   }
 
   @Test
-  void generateUniqueUsername_Should_ReturnAnAnimalHandle_NeverACounterName() {
-    var username = transcoder.decodeUsername(registry.generateUniqueUsername());
-
-    assertThat(username).isEqualTo("eule_robin_1111").doesNotStartWith("anon_");
-  }
-
-  @Test
-  void generateUniqueUsername_Should_SkipAHandleTakenInAnotherTenant() {
-    TenantContext.setCurrentTenant(83L);
-    // Simulates the Hibernate tenant filter: the first handle is visible only cross-tenant.
-    when(userService.findUserByUsername(any()))
-        .thenAnswer(
-            call ->
-                TenantContext.isTechnicalOrSuperAdminContext()
-                        && "eule_robin_1111".equals(call.getArgument(0))
-                    ? Optional.of(USER)
-                    : Optional.empty());
-
-    var username = transcoder.decodeUsername(registry.generateUniqueUsername());
-
-    assertThat(username).isEqualTo("biene_noa_2222");
-    assertThat(TenantContext.getCurrentTenant()).isEqualTo(83L);
-  }
-
-  @Test
-  void generateUniqueUsername_Should_CheckAcrossTenants_AndRestoreTheCallersTenantData() {
+  void claimChosenUsername_Should_CheckAcrossTenants_AndRestoreTheCallersTenantData() {
     var callers = new TenantData(null, "synthetic");
     TenantContext.setCurrentTenantData(callers);
     var lookedUpIn = new AtomicReference<Long>();
@@ -111,52 +77,41 @@ class AnonymousUsernameRegistryTest {
               return Optional.empty();
             });
 
-    registry.generateUniqueUsername();
+    registry.claimChosenUsername(CHOSEN);
 
     assertThat(lookedUpIn.get()).isEqualTo(TenantContext.TECHNICAL_TENANT_ID);
     assertThat(TenantContext.getCurrentTenantData()).isSameAs(callers);
   }
 
   @Test
-  void generateUniqueUsername_Should_SkipAHandleStillPresentInKeycloak() {
-    when(identityUsernameAvailability.isUsernameAvailable("eule_robin_1111")).thenReturn(false);
+  void claimChosenUsername_Should_ReportACollision_When_AConsultantOwnsTheHandle() {
+    when(consultantService.getConsultantByUsername(CHOSEN)).thenReturn(Optional.of(CONSULTANT));
 
-    assertThat(transcoder.decodeUsername(registry.generateUniqueUsername()))
-        .isEqualTo("biene_noa_2222");
+    assertThatThrownBy(() -> registry.claimChosenUsername(CHOSEN))
+        .isInstanceOf(ConflictException.class);
   }
 
   @Test
-  void generateUniqueUsername_Should_SkipAHandleOwnedByAConsultant() {
-    when(consultantService.getConsultantByUsername("eule_robin_1111"))
-        .thenReturn(Optional.of(CONSULTANT));
+  void claimChosenUsername_Should_ReportACollision_When_TheHandleIsOrphanedInMatrix() {
+    when(matrixSynapseService.userExists(transcoder.encodeUsername(CHOSEN))).thenReturn(true);
 
-    assertThat(transcoder.decodeUsername(registry.generateUniqueUsername()))
-        .isEqualTo("biene_noa_2222");
+    assertThatThrownBy(() -> registry.claimChosenUsername(CHOSEN))
+        .isInstanceOf(ConflictException.class);
   }
 
   @Test
-  void generateUniqueUsername_Should_SkipAHandleOrphanedInMatrix_InEitherLocalpartForm() {
-    when(matrixSynapseService.userExists(transcoder.encodeUsername("eule_robin_1111")))
-        .thenReturn(true);
-
-    assertThat(transcoder.decodeUsername(registry.generateUniqueUsername()))
-        .isEqualTo("biene_noa_2222");
-  }
-
-  @Test
-  void generateUniqueUsername_Should_FailRetryably_When_NoFreeHandleIsFound() {
-    when(identityUsernameAvailability.isUsernameAvailable(anyString())).thenReturn(false);
-
-    assertThatThrownBy(registry::generateUniqueUsername)
-        .isInstanceOf(ServiceUnavailableException.class);
+  void registry_Should_OfferNoServerRoll() {
+    // ADR-041: only the Frontend rolls guest names; the server only validates and claims them.
+    assertThat(AnonymousUsernameRegistry.class.getDeclaredMethods())
+        .extracting(java.lang.reflect.Method::getName)
+        .doesNotContain("generateUniqueUsername");
   }
 
   @Test
   void claimChosenUsername_Should_KeepTheHandleTheGuestRolled() {
     var username = transcoder.decodeUsername(registry.claimChosenUsername(CHOSEN));
 
-    assertThat(username).isEqualTo(CHOSEN);
-    verify(guestIdentityCatalog, never()).next(any());
+    assertThat(username).isEqualTo(CHOSEN).doesNotStartWith("anon_");
   }
 
   @Test
@@ -197,9 +152,5 @@ class AnonymousUsernameRegistryTest {
     registry.removeRegistryIdByUsername(transcoder.encodeUsername(CHOSEN));
     registry.removeRegistryIdByUsername(transcoder.encodeUsername("anon_12"));
     registry.removeRegistryIdByUsername(null);
-  }
-
-  private static GuestIdentitySuggestion suggestion(String username) {
-    return new GuestIdentitySuggestion(username, username, "owl.svg");
   }
 }

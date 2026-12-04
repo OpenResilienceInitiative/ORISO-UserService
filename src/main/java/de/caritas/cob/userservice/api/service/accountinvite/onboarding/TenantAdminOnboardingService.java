@@ -573,7 +573,8 @@ public class TenantAdminOnboardingService {
     if (!isBlank(recipientEmail)) {
       try {
         dpaForwardEmailService.sendSigningLink(
-            new DpaForwardEmailCommand(invite.getTenantId(), recipientEmail, signLink, expiresAt));
+            DpaForwardEmailCommand.forReservedTenant(
+                invite.getTenantId(), recipientEmail, signLink, expiresAt));
         mailSent = true;
       } catch (RuntimeException exception) {
         // Swallowed deliberately, never silently: the link is the deliverable, the mail is the

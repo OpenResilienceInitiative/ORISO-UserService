@@ -93,7 +93,7 @@ class SessionRepositoryQueueHeartbeatIT {
           workers.submit(
               () -> {
                 heartbeatStarted.countDown();
-                messenger.touchLiveChatQueueHeartbeat(sessionId);
+                messenger.touchLiveChatQueueHeartbeat(sessionId, null);
               });
       await(heartbeatStarted);
       assertThrows(TimeoutException.class, () -> heartbeat.get(250, TimeUnit.MILLISECONDS));
@@ -112,10 +112,60 @@ class SessionRepositoryQueueHeartbeatIT {
   }
 
   @Test
+  void expiryWaitsForAnInFlightAcceptanceThenReadsTheCommittedStatus() throws Exception {
+    var assignmentStarted = new CountDownLatch(1);
+    var releaseAssignment = new CountDownLatch(1);
+    var expiryStarted = new CountDownLatch(1);
+    var guestId = sessions.findUserIdBySessionId(sessionId).orElseThrow();
+    var transactions = new TransactionTemplate(transactionManager);
+    var workers = Executors.newFixedThreadPool(2);
+    try {
+      var assignment =
+          workers.submit(
+              () ->
+                  transactions.executeWithoutResult(
+                      ignored -> {
+                        users.findByUserIdForUpdate(guestId).orElseThrow();
+                        var session = sessions.findByIdForUpdate(sessionId).orElseThrow();
+                        session.setStatus(IN_PROGRESS);
+                        assignmentStarted.countDown();
+                        await(releaseAssignment);
+                      }));
+      await(assignmentStarted);
+
+      var expiry =
+          workers.submit(
+              () ->
+                  transactions.execute(
+                      ignored -> {
+                        expiryStarted.countDown();
+                        var guest = users.findByUserIdForUpdate(guestId).orElseThrow();
+                        return sessions.findByUserForUpdate(guest).stream()
+                            .filter(entry -> entry.getId().equals(sessionId))
+                            .findFirst()
+                            .orElseThrow()
+                            .getStatus();
+                      }));
+      await(expiryStarted);
+      assertThrows(TimeoutException.class, () -> expiry.get(250, TimeUnit.MILLISECONDS));
+
+      releaseAssignment.countDown();
+      assignment.get(5, TimeUnit.SECONDS);
+      assertThat(expiry.get(5, TimeUnit.SECONDS)).isEqualTo(IN_PROGRESS);
+    } finally {
+      releaseAssignment.countDown();
+      workers.shutdownNow();
+      assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test
   void concurrentAcceptanceDoesNotPassAnEarlierUncommittedAssignment() throws Exception {
     long topicId = 15003L;
     var oldest = sessions.findById(sessionId).orElseThrow();
     oldest.setMainTopicId(topicId);
+    // Awake: only an awake earlier guest holds up the next one (Staging demo, Dec 2026).
+    oldest.setUpdateDate(nowInUtc());
     sessions.save(oldest);
     var newer =
         new Session(oldest.getUser(), CONSULTING_TYPE_ID_OFFENDER, "12345", null, NEW, false);
@@ -186,7 +236,8 @@ class SessionRepositoryQueueHeartbeatIT {
           () -> {
             ready.countDown();
             await(start);
-            return sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, now.minusSeconds(30));
+            return sessions.touchLiveChatQueueHeartbeat(
+                sessionId, NEW, now, now.minusSeconds(30), now.minusMinutes(15));
           };
       var first = workers.submit(poll);
       var second = workers.submit(poll);
@@ -205,7 +256,9 @@ class SessionRepositoryQueueHeartbeatIT {
   void heartbeatRefreshesAnEntryWithoutAPreviousTimestamp() {
     changeSession(session -> session.setUpdateDate(null));
     var now = nowInUtc().withNano(0);
-    assertThat(sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, now.minusSeconds(30)))
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(
+                sessionId, NEW, now, now.minusSeconds(30), now.minusMinutes(15)))
         .isEqualTo(1);
     assertThat(sessions.findById(sessionId).orElseThrow().getUpdateDate()).isEqualTo(now);
   }
@@ -215,8 +268,49 @@ class SessionRepositoryQueueHeartbeatIT {
     var now = nowInUtc().withNano(0);
     var cutoff = now.minusSeconds(30);
     changeSession(session -> session.setUpdateDate(cutoff));
-    assertThat(sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, cutoff)).isZero();
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, cutoff, now.minusMinutes(15)))
+        .isZero();
     assertThat(sessions.findById(sessionId).orElseThrow().getUpdateDate()).isEqualTo(cutoff);
+  }
+
+  @Test
+  void delayedIdleHeartbeatCannotReplaceAnActiveHeartbeatCommittedAfterSampling() {
+    var idleSampleTime = nowInUtc().withNano(0);
+    var activeSampleTime = idleSampleTime.plusSeconds(1);
+    var idleHoldCutoff = idleSampleTime.minusMinutes(15);
+    changeSession(session -> session.setUpdateDate(idleSampleTime.minusSeconds(5)));
+    var observedHeartbeat = sessions.findWaitingLiveChatHeartbeat(sessionId, NEW).orElseThrow();
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(
+                sessionId,
+                NEW,
+                activeSampleTime,
+                activeSampleTime.minusSeconds(3),
+                activeSampleTime.minusMinutes(15)))
+        .isEqualTo(1);
+
+    assertThat(
+            sessions.backdateLiveChatQueueHeartbeat(
+                sessionId, NEW, idleHoldCutoff, idleHoldCutoff, observedHeartbeat))
+        .isZero();
+    assertThat(sessions.findById(sessionId).orElseThrow().getUpdateDate())
+        .isEqualTo(activeSampleTime);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(longs = {0, 1})
+  void queueEntryExpiresOnlyBeforeTheHoldBoundary(long secondsBeforeCutoff) {
+    var now = nowInUtc().withNano(0);
+    var holdCutoff = now.minusMinutes(15);
+    changeSession(session -> session.setUpdateDate(holdCutoff.minusSeconds(secondsBeforeCutoff)));
+
+    assertThat(sessions.countExpiredLiveChatQueueEntry(sessionId, NEW, holdCutoff))
+        .isEqualTo(secondsBeforeCutoff);
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(
+                sessionId, NEW, now, now.minusSeconds(3), holdCutoff))
+        .isEqualTo(1 - secondsBeforeCutoff);
   }
 
   @Test
@@ -240,7 +334,9 @@ class SessionRepositoryQueueHeartbeatIT {
   void heartbeatIgnoresAMissingSession() {
     sessions.deleteById(sessionId);
     var now = nowInUtc();
-    assertThat(sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, now.minusSeconds(30)))
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(
+                sessionId, NEW, now, now.minusSeconds(30), now.minusMinutes(15)))
         .isZero();
     sessionId = null;
   }
@@ -248,7 +344,9 @@ class SessionRepositoryQueueHeartbeatIT {
   private void assertHeartbeatLeavesTimestampUnchanged() {
     var before = sessions.findById(sessionId).orElseThrow().getUpdateDate();
     var now = nowInUtc();
-    assertThat(sessions.touchLiveChatQueueHeartbeat(sessionId, NEW, now, now.minusSeconds(30)))
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(
+                sessionId, NEW, now, now.minusSeconds(30), now.minusMinutes(15)))
         .isZero();
     assertThat(sessions.findById(sessionId).orElseThrow().getUpdateDate()).isEqualTo(before);
   }
