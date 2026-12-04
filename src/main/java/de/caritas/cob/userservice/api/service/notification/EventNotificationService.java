@@ -5,6 +5,7 @@ import static java.util.Objects.nonNull;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.EventNotification;
 import de.caritas.cob.userservice.api.model.Session;
@@ -45,6 +46,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class EventNotificationService {
+
+  private static final UsernameTranscoder USERNAME_TRANSCODER = new UsernameTranscoder();
 
   public static final String CATEGORY_SYSTEM = "system";
   public static final String CATEGORY_MESSAGE = "message";
@@ -1723,14 +1726,7 @@ public class EventNotificationService {
             () ->
                 userRepository
                     .findByUserIdAndDeleteDateIsNull(senderUserId)
-                    .map(
-                        user -> {
-                          String candidate = user.getUsername();
-                          if (looksEncoded(candidate)) {
-                            return "User";
-                          }
-                          return safeValue(candidate, "User");
-                        }))
+                    .map(user -> safeValue(askerUsernameOf(user.getUsername()), "Someone")))
         .or(() -> identityTombstoneService.resolveDisplayLabel(senderUserId))
         .orElse("Someone");
   }
@@ -1791,11 +1787,32 @@ public class EventNotificationService {
         : null;
   }
 
-  private boolean looksEncoded(String value) {
-    if (value == null || value.isBlank()) {
-      return false;
+  /**
+   * An advice seeker's name in a notification: their username, the User-ID handle such as {@code
+   * robbe_aven_9676} (Frank, 4 Dec 2026; ADR-039: the username is the advice seeker's only name).
+   * Stored usernames are encoded ({@code enc.<base32>}); the old rule turned every one of them into
+   * "User". Returns null when the value cannot be decoded into a readable handle, or when it is an
+   * account handle (mail address, its {@code _at_} spelling, a Matrix id) — those are never shown,
+   * as in the Frontend's {@code askerNameOf}.
+   */
+  private String askerUsernameOf(String stored) {
+    if (stored == null || stored.isBlank()) {
+      return null;
     }
-    return value.startsWith("enc.") || value.matches("^[A-Za-z0-9+/=]{25,}$");
+    try {
+      String decoded = USERNAME_TRANSCODER.decodeUsername(stored.trim()).trim();
+      return isReadableHandle(decoded) ? decoded : null;
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  private static boolean isReadableHandle(String value) {
+    return !value.isEmpty()
+        && !value.contains("@")
+        && !value.toLowerCase(java.util.Locale.ROOT).contains("_at_")
+        && !value.regionMatches(true, 0, "enc.", 0, 4)
+        && value.codePoints().noneMatch(c -> c < 0x20 || c == 0x7f || c == 0xfffd);
   }
 
   /**
