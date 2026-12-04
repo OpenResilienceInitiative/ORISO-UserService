@@ -18,6 +18,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.EventNotification;
@@ -48,6 +49,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.InjectMocks;
@@ -1847,6 +1850,79 @@ class EventNotificationServiceTest {
 
     verify(eventNotificationRepository).save(eventCaptor.capture());
     assertThat(eventCaptor.getValue().getParams()).contains("carol-user");
+  }
+
+  /*
+   * Frank, 4 Dec 2026: no "Anon"/"User" placeholder. Asker usernames are stored encoded
+   * (enc.<base32>), so the old "looks encoded → User" rule named every advice seeker "User" in
+   * the counsellor's notification. The decoded User-ID handle is the name.
+   */
+  @Test
+  void resolveSenderName_decodesAnEncodedAskerUsernameInsteadOfUser() {
+    Session session = sessionMock();
+    User user = mock(User.class);
+    when(user.getUserId()).thenReturn("asker-1");
+    when(session.getUser()).thenReturn(user);
+    when(sessionRepository.findByMatrixRoomId("!room-1:matrix.example"))
+        .thenReturn(Optional.of(session));
+    User senderUser = mock(User.class);
+    when(senderUser.getUsername())
+        .thenReturn(new UsernameTranscoder().encodeUsername("robbe_aven_9676"));
+    when(consultantRepository.findByIdAndDeleteDateIsNull("asker-sender"))
+        .thenReturn(Optional.empty());
+    when(userRepository.findByUserIdAndDeleteDateIsNull("asker-sender"))
+        .thenReturn(Optional.of(senderUser));
+
+    eventNotificationService.createMessageNotificationFromRoom(
+        "!room-1:matrix.example", "asker-sender", "msg");
+
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    assertThat(eventCaptor.getValue().getParams())
+        .contains("robbe_aven_9676")
+        .doesNotContain("\"User\"");
+  }
+
+  @ParameterizedTest
+  @MethodSource("senderUsernames")
+  void resolveSenderName_showsTheUsernameButNeverAnAccountHandle(String stored, String expected) {
+    Session session = sessionMock();
+    User user = mock(User.class);
+    when(user.getUserId()).thenReturn("asker-1");
+    when(session.getUser()).thenReturn(user);
+    when(sessionRepository.findByMatrixRoomId("!room-1:matrix.example"))
+        .thenReturn(Optional.of(session));
+    User senderUser = mock(User.class);
+    when(senderUser.getUsername()).thenReturn(stored);
+    when(consultantRepository.findByIdAndDeleteDateIsNull("asker-sender"))
+        .thenReturn(Optional.empty());
+    when(userRepository.findByUserIdAndDeleteDateIsNull("asker-sender"))
+        .thenReturn(Optional.of(senderUser));
+
+    eventNotificationService.createMessageNotificationFromRoom(
+        "!room-1:matrix.example", "asker-sender", "msg");
+
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    String params = eventCaptor.getValue().getParams();
+    assertThat(params).contains("\"senderName\":\"" + expected + "\"");
+  }
+
+  static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> senderUsernames() {
+    UsernameTranscoder transcoder = new UsernameTranscoder();
+    return java.util.stream.Stream.of(
+        org.junit.jupiter.params.provider.Arguments.of("anon_7", "anon_7"),
+        org.junit.jupiter.params.provider.Arguments.of(
+            transcoder.encodeUsername("anon_7"), "anon_7"),
+        org.junit.jupiter.params.provider.Arguments.of(
+            "Schneeeulewilhelmineausdemnorden", "Schneeeulewilhelmineausdemnorden"),
+        org.junit.jupiter.params.provider.Arguments.of(
+            transcoder.encodeUsername("kim@example.org"), "Someone"),
+        org.junit.jupiter.params.provider.Arguments.of(
+            transcoder.encodeUsername("kim_at_example.org"), "Someone"),
+        org.junit.jupiter.params.provider.Arguments.of(
+            transcoder.encodeUsername("@kim:matrix.example"), "Someone"),
+        org.junit.jupiter.params.provider.Arguments.of(
+            transcoder.encodeUsername(transcoder.encodeUsername("kim")), "kim"),
+        org.junit.jupiter.params.provider.Arguments.of("enc.!!!!", "Someone"));
   }
 
   @Test
