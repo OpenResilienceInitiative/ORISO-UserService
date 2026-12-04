@@ -79,6 +79,50 @@
               "counsellor": true,
               "statistics": true
             }
+          },
+          {
+            "id": "question-followup",
+            "type": "multiple",
+            "display": "checkbox",
+            "required": true,
+            "label": {
+              "de": "Nur bei Antwort 1",
+              "en": "Only for answer 1"
+            },
+            "options": [
+              {
+                "id": "often",
+                "label": {
+                  "de": "Oft",
+                  "en": "Often"
+                }
+              },
+              {
+                "id": "rarely",
+                "label": {
+                  "de": "Selten",
+                  "en": "Rarely"
+                }
+              }
+            ],
+            "version": 1,
+            "use": {
+              "counsellor": true,
+              "statistics": true
+            },
+            "when": {
+              "match": "all",
+              "rules": [
+                {
+                  "kind": "answer",
+                  "stepId": "step-t9j9duer3xwt",
+                  "questionId": "step-dr3g9u746jlw",
+                  "optionIds": [
+                    "option1"
+                  ]
+                }
+              ]
+            }
           }
         ]
       },
@@ -251,6 +295,45 @@
   },
   "survey": {
     "anonymous": true
+  },
+  "handover": {
+    "headline": {
+      "de": "Geschafft.",
+      "en": "All done."
+    },
+    "subline": {
+      "de": "So geht es weiter:",
+      "en": "Here is what happens next:"
+    },
+    "cta": {
+      "de": "Anfrage schreiben",
+      "en": "Write your enquiry"
+    },
+    "cards": [
+      {
+        "id": "write",
+        "title": {
+          "de": "Schreiben",
+          "en": "Write"
+        },
+        "text": {
+          "de": "Schildern Sie Ihr Anliegen.",
+          "en": "Describe your concern."
+        },
+        "artwork": "process.write"
+      },
+      {
+        "id": "reply",
+        "title": {
+          "de": "Antwort",
+          "en": "Reply"
+        },
+        "text": {
+          "de": "Sie bekommen eine Antwort.",
+          "en": "You get a reply."
+        }
+      }
+    ]
   },
   "routes": {
     "registration": [

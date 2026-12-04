@@ -204,6 +204,22 @@ class PublicJourneyServiceTest {
   }
 
   @Test
+  void theScreenAfterTheRegistrationReachesTheAdviceSeeker() throws Exception {
+    var journey = mail("j1");
+    var handover =
+        Map.of(
+            "headline",
+            Map.of("de", "Geschafft"),
+            "cards",
+            List.of(
+                Map.of("id", "c1", "title", Map.of("de", "Karte"), "artwork", "process.write")));
+    journey.put("handover", handover);
+    platform(journey);
+    var found = service.forRegistration(1L, null).orElseThrow().journey();
+    assertThat(found).containsEntry("handover", handover);
+  }
+
+  @Test
   void anOfflineCentreTakesNoRegistrations() throws Exception {
     platform(mail("j1"));
     var cached = new AgencyDTO();

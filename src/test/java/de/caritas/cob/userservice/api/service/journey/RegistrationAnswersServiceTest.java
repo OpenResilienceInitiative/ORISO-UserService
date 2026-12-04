@@ -56,6 +56,7 @@ class RegistrationAnswersServiceTest {
         JOURNEY,
         journey,
         Set.of(),
+        Set.of(),
         relativeAnswers(),
         3L,
         List.of(3L),
@@ -94,6 +95,7 @@ class RegistrationAnswersServiceTest {
             checkIn.journeyId(),
             checkIn.journey(),
             Set.of("j1:relatives"),
+            Set.of(),
             checkIn.answers(),
             3L,
             List.of(3L),
@@ -104,6 +106,56 @@ class RegistrationAnswersServiceTest {
     assertThat(answersOf(RegistrationAnswersService.frozen(hidden, Map.of())))
         .extracting(answer -> answer.get("questionId"))
         .doesNotContain("relativesText");
+  }
+
+  /** The relative's check-in where the reason step also asked a question hidden for them. */
+  @SuppressWarnings("unchecked")
+  private static CheckIn withHiddenQuestion() {
+    var journey = journey();
+    var reason =
+        (Map<String, Object>)
+            phase(journey, "departure").stream()
+                .filter(step -> "j1:reason".equals(((Map<?, ?>) step).get("id")))
+                .findFirst()
+                .orElseThrow();
+    var since =
+        CheckInFixtures.questionOf(
+            "since", "single", use(true, true), CheckInFixtures.reasonIs("self"), "long");
+    reason.put(
+        "questions", List.of(((List<Map<String, Object>>) reason.get("questions")).get(0), since));
+    var answers = new java.util.LinkedHashMap<>(relativeAnswers());
+    answers.put(
+        "j1:reason",
+        Map.of(
+            "questions",
+            Map.of(
+                "reason", Map.of("choices", List.of("relative")),
+                "since", Map.of("choices", List.of("long")))));
+    return new CheckIn(
+        JOURNEY,
+        journey,
+        Set.of(),
+        Set.of("since"),
+        answers,
+        3L,
+        List.of(3L),
+        "52",
+        "FEMALE",
+        null,
+        null);
+  }
+
+  @Test
+  void theRecordAndTheStatisticsLeaveOutHiddenQuestions() {
+    var checkIn = withHiddenQuestion();
+    assertThat(answersOf(RegistrationAnswersService.frozen(checkIn, Map.of())))
+        .extracting(answer -> answer.get("questionId"))
+        .contains("reason")
+        .doesNotContain("since");
+    assertThat(RegistrationAnswersService.statisticsRows(checkIn, 7L, LocalDateTime.now()))
+        .extracting(RegistrationStatisticsAnswer::getQuestionId)
+        .contains("reason")
+        .doesNotContain("since");
   }
 
   @Test
