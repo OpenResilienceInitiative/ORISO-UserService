@@ -96,7 +96,7 @@ class StepConditionsTest {
     var topics = step("j1:topics", "addon", null);
     topics.put("addon", "topics");
     var withAddon = branching(when("all", Map.of("kind", "topics", "topicIds", List.of(5))));
-    phase(withAddon, "departure").add(0, topics);
+    phase(withAddon, "departure").add(1, topics);
     assertThatCode(() -> JourneyRules.checkJourney("j1", withAddon)).doesNotThrowAnyException();
   }
 

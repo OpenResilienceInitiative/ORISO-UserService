@@ -130,6 +130,7 @@ public final class JourneyRules {
           registration,
           list(routes.get("links"), "routes.links"));
     }
+    checkTopicFirst(steps(phases.get("departure"), "departure"));
     checkAccountLast(steps(phases.get("departure"), "departure"));
     checkHandover(journey.get("handover"), type);
   }
@@ -140,6 +141,16 @@ public final class JourneyRules {
     }
     for (var core : REQUIRED_CORE) {
       require(indexOfCore(departure, core) >= 0, "the check-in must keep the core step " + core);
+    }
+  }
+
+  /** The registration starts with the topic (ADR-040 decision 1, T1). */
+  private static void checkTopicFirst(List<Object> departure) {
+    var topic = indexOfCore(departure, "topic");
+    if (topic > 0) {
+      throw new IllegalArgumentException(
+          "the topic step must be the first step of the check-in: "
+              + ((Map<?, ?>) departure.get(topic)).get("id"));
     }
   }
 
@@ -414,23 +425,6 @@ public final class JourneyRules {
       }
     }
     return slugs;
-  }
-
-  /**
-   * Whether the check-in asks something before the topic (ADR-040 decision 1). Such a journey
-   * cannot be picked by the topic, so it has to be the only one the registration runs. Steps
-   * skipped because a link preselects them do not count.
-   */
-  public static boolean asksTopicLater(Map<String, Object> journey) {
-    for (var step : StepConditions.departure(journey)) {
-      if ("topic".equals(step.get("core"))) {
-        return false;
-      }
-      if (!Boolean.TRUE.equals(step.get("preselected"))) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /** The topics whose registration runs this journey. */
