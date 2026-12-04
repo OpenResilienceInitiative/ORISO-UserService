@@ -84,6 +84,13 @@ class RegistrationCheckInTest {
   }
 
   @Test
+  void aRegistrationWithoutGenderIsPrepared() {
+    var user = registration();
+    user.setUserGender(null);
+    assertThat(checkIn.prepare(user, true)).isPresent();
+  }
+
+  @Test
   void aPostcodeOnlyForTheMatchingIsOptionalAndNotKeptWithTheSession() {
     var user = registration();
     checkIn.prepare(user, true);

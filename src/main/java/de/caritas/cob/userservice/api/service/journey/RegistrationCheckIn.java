@@ -98,7 +98,8 @@ public class RegistrationCheckIn {
             .orElseThrow(() -> new BadRequestException("Unknown registration journey"));
     checkGivenFields(user);
     checkTopics(user, journey);
-    var gender = SESSION_GENDERS.getOrDefault(user.getUserGender(), user.getUserGender());
+    var given = user.getUserGender();
+    var gender = given == null ? null : SESSION_GENDERS.getOrDefault(given, given);
     var departure = StepConditions.departure(journey);
     var answers = CheckInAnswers.validated(departure, user.getProcessAnswers());
     var hidden =
