@@ -435,13 +435,7 @@ class AgencyPasswordFreeSynapseIT {
     when(sessionRepository.findById(session.getId())).thenReturn(Optional.of(session));
     var readOnly =
         new de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService(
-            new MatrixTeamSessionRoomAccess(matrix),
-            consultants,
-            supervisors,
-            sessionRepository,
-            teamCentre(),
-            new de.caritas.cob.userservice.api.config.observability.TeamSessionReadOnlyMetrics(
-                new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+            new MatrixTeamSessionRoomAccess(matrix), consultants, supervisors, sessionRepository);
     var facade =
         new AssignEnquiryFacade(
             sessions,
@@ -450,9 +444,7 @@ class AgencyPasswordFreeSynapseIT {
             mock(
                 de.caritas.cob.userservice.api.facade.assignsession.SessionToConsultantVerifier
                     .class),
-            mock(de.caritas.cob.userservice.api.service.statistics.StatisticsService.class),
             mock(de.caritas.cob.userservice.api.facade.EmailNotificationFacade.class),
-            mock(jakarta.servlet.http.HttpServletRequest.class),
             consultants,
             mock(UserRepository.class),
             mock(UserHelper.class),
@@ -520,9 +512,7 @@ class AgencyPasswordFreeSynapseIT {
             mock(
                 de.caritas.cob.userservice.api.facade.assignsession.SessionToConsultantVerifier
                     .class),
-            mock(de.caritas.cob.userservice.api.service.statistics.StatisticsService.class),
             mock(de.caritas.cob.userservice.api.facade.EmailNotificationFacade.class),
-            mock(jakarta.servlet.http.HttpServletRequest.class),
             consultants,
             mock(UserRepository.class),
             mock(UserHelper.class),
@@ -653,16 +643,5 @@ class AgencyPasswordFreeSynapseIT {
     headers.setContentType(MediaType.APPLICATION_JSON);
     if (token != null) headers.setBearerAuth(token);
     return new HttpEntity<>(body, headers);
-  }
-
-  private static de.caritas.cob.userservice.api.service.agency.CaseSharingGate teamCentre() {
-    var gate =
-        org.mockito.Mockito.mock(
-            de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class);
-    org.mockito.Mockito.when(
-            gate.teamCounsellingMode(
-                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
-        .thenReturn(java.util.Optional.of(true));
-    return gate;
   }
 }

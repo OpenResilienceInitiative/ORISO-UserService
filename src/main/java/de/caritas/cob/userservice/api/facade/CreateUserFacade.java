@@ -44,7 +44,6 @@ import de.caritas.cob.userservice.api.service.SessionDataService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkKind;
 import de.caritas.cob.userservice.api.service.consultingtype.ApplicationSettingsService;
-import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.email.WelcomeEmailService;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.provisioning.CompensationResult;
@@ -52,8 +51,6 @@ import de.caritas.cob.userservice.api.service.provisioning.ProvisioningAttempt;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningCompensator;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningWorkflow;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.RegistrationStatisticsEvent;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.applicationsettingsservice.generated.web.model.ApplicationSettingsDTO;
@@ -89,8 +86,6 @@ public class CreateUserFacade {
   private final @NonNull ConsultingTypeManager consultingTypeManager;
   private final @NonNull AgencyVerifier agencyVerifier;
   private final @NonNull CreateNewSessionFacade createNewSessionFacade;
-  private final @NonNull StatisticsService statisticsService;
-  private final @NonNull TopicService topicService;
   private final @NonNull WelcomeEmailService welcomeEmailService;
   private final @NonNull MatrixSynapseService matrixSynapseService;
   private final @NonNull SessionService sessionService;
@@ -347,25 +342,6 @@ public class CreateUserFacade {
         sessionId = registration.getSessionId();
       }
 
-      // The registration event contract requires a session id; a group join opens none. A guest
-      // has not registered: the live chat is counted when a counsellor accepts it.
-      if (sessionId != null && !guest) {
-        try {
-          RegistrationStatisticsEvent registrationEvent =
-              new RegistrationStatisticsEvent(
-                  userDTO,
-                  user,
-                  sessionId,
-                  topicService.findTopicInternalIdentifier(userDTO.getMainTopicId()),
-                  topicService.findTopicsInternalAttributes(userDTO.getTopicIds()),
-                  getTenantName(),
-                  getAgencyName(userDTO));
-          statisticsService.fireEvent(registrationEvent);
-        } catch (Exception e) {
-          log.error("Could not create registration statistics event", e);
-        }
-      }
-
       activeAttempt.complete();
       announceRegistration(tenantId, user, userDTO.getRegistrationRef());
 
@@ -461,28 +437,6 @@ public class CreateUserFacade {
           "Provisioning compensation incomplete operationId={} failedResources={}",
           result.operationId(),
           result.failedResources());
-    }
-  }
-
-  private String getTenantName() {
-    Long currentTenant = TenantContext.getCurrentTenant();
-    if (currentTenant == null) {
-      // Multitenancy is disabled, return default tenant name
-      return "Default Tenant";
-    }
-    de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO tenant =
-        tenantService.getRestrictedTenantData(currentTenant);
-    return tenant != null ? tenant.getName() : "Default Tenant";
-  }
-
-  private String getAgencyName(UserDTO userDTO) {
-    if (userDTO.getAgencyId() != null) {
-      AgencyDTO agencyWithoutCaching = agencyService.getAgencyWithoutCaching(userDTO.getAgencyId());
-      return agencyWithoutCaching.getName();
-    } else {
-      log.warn(
-          "AgencyId is null for user during registration. Will not send agency name to statistics");
-      return StringUtils.EMPTY;
     }
   }
 

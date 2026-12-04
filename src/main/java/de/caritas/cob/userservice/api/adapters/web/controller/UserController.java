@@ -387,9 +387,8 @@ public class UserController implements UsersApi {
       usernameAvailable = identityManager.isUsernameAvailable(username);
     } catch (RuntimeException exception) {
       log.warn(
-          "Could not check username availability for {}. Treating it as available so registration is not blocked.",
-          username,
-          exception);
+          "Could not check username availability ({}). Treating it as available so registration is not blocked.",
+          exception.getClass().getSimpleName());
       usernameAvailable = true;
     }
     return usernameAvailable

@@ -207,6 +207,14 @@ public class User implements TenantAware, NotificationsAware {
   @Column(name = "avatar_id", length = 40)
   private String avatarId;
 
+  /**
+   * Whether the display (Anzeige) item is pinned in the navigation rail (FE#1134). Stored on the
+   * profile so it follows the advice seeker across browsers and devices. Defaults to true.
+   */
+  @Column(name = "display_via_sidebar", nullable = false, columnDefinition = "bit default true")
+  @Builder.Default
+  private Boolean displayViaSidebar = true;
+
   public User(
       @Size(max = 36) @NonNull String userId,
       Long oldId,
@@ -220,6 +228,7 @@ public class User implements TenantAware, NotificationsAware {
     this.languageFormal = languageFormal;
     setEncourage2fa(true);
     setMagicLinkLoginEnabled(false);
+    setDisplayViaSidebar(true);
     setLanguageCode(LanguageCode.de);
     this.termsAndConditionsConfirmation = LocalDateTime.now();
     this.dataPrivacyConfirmation = LocalDateTime.now();

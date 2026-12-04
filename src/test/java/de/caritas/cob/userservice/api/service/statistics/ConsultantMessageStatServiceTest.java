@@ -65,7 +65,6 @@ class ConsultantMessageStatServiceTest {
     assertThat(saved.getConsultantHmac()).isEqualTo(CONSULTANT_HMAC);
     assertThat(saved.getTenantId()).isEqualTo(3L);
     assertThat(saved.getAgencyId()).isEqualTo(9L);
-    assertThat(saved.getSourceSessionId()).isEqualTo(100L);
     assertThat(saved.getSentDate()).isNotNull();
   }
 

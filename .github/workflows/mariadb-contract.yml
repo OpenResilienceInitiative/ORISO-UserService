@@ -43,6 +43,11 @@ jobs:
           **/.mvn/extensions.xml
           scripts/ci/run-maven-with-central-retry.sh
 
+    - name: Give the test database Dev's collation
+      # Dev's database default is utf8mb4_unicode_ci, the connection's utf8mb4_general_ci; a query
+      # that mixes the two is refused there (#1803), so the contract runs on the same default.
+      run: docker exec "${{ job.services.mariadb.id }}" mariadb -uroot -proot -e 'ALTER DATABASE userservice CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'
+
     - name: Create isolated guest promotion migration database
       run: docker exec "${{ job.services.mariadb.id }}" mariadb -uroot -proot -e 'CREATE DATABASE migration_guest CHARACTER SET utf8 COLLATE utf8_unicode_ci'
 

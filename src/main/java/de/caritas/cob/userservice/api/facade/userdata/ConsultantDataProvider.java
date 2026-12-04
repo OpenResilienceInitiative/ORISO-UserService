@@ -8,6 +8,9 @@ import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.EmailToggle;
 import de.caritas.cob.userservice.api.adapters.web.dto.EmailType;
+import de.caritas.cob.userservice.api.adapters.web.dto.UiPreferencesDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.UiPreferencesDTO.CalendarViewEnum;
+import de.caritas.cob.userservice.api.adapters.web.dto.UiPreferencesDTO.CircleFormatEnum;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDataResponseDTO;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
@@ -21,6 +24,7 @@ import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -104,6 +108,8 @@ public class ConsultantDataProvider {
         .grantedAuthorities(authenticatedUser.getGrantedAuthorities())
         .isWalkThroughEnabled(Boolean.TRUE.equals(consultant.getWalkThroughEnabled()))
         .liveChatViaSidebar(Boolean.TRUE.equals(consultant.getLiveChatViaSidebar()))
+        .uiPreferences(uiPreferencesOf(consultant))
+        .displayViaSidebar(!Boolean.FALSE.equals(consultant.getDisplayViaSidebar()))
         .emailToggles(emailTogglesOf(consultant))
         .hasAnonymousConversations(hasAtLeastOneTypeWithAllowedAnonymousConversations(agencies))
         .hasArchive(hasArchive(consultant))
@@ -194,5 +200,33 @@ public class ConsultantDataProvider {
     return consultant.isAbsenceOverOn(java.time.LocalDate.now(Consultant.ABSENCE_ZONE))
         ? null
         : day;
+  }
+
+  /**
+   * Always an object for a consultant, so the frontend can read it without a null check. A stored
+   * value that is no longer a known option is dropped instead of failing the whole response.
+   */
+  static UiPreferencesDTO uiPreferencesOf(Consultant consultant) {
+    var dto = new UiPreferencesDTO();
+    var stored = consultant.getUiPreferences();
+    if (stored == null) {
+      return dto;
+    }
+    dto.setCalendarView(knownOption(stored.get("calendarView"), CalendarViewEnum::fromValue));
+    dto.setCircleFormat(knownOption(stored.get("circleFormat"), CircleFormatEnum::fromValue));
+    var listFilter = stored.get("listFilter");
+    dto.setListFilter(listFilter == null || listFilter.isEmpty() ? null : listFilter);
+    return dto;
+  }
+
+  private static <E> E knownOption(String value, Function<String, E> fromValue) {
+    if (value == null || value.isEmpty()) {
+      return null;
+    }
+    try {
+      return fromValue.apply(value);
+    } catch (IllegalArgumentException unknownOption) {
+      return null;
+    }
   }
 }

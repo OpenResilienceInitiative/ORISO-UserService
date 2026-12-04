@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.EmailType;
 import de.caritas.cob.userservice.api.adapters.web.dto.OtpType;
 import de.caritas.cob.userservice.api.adapters.web.dto.PatchUserDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.TwoFactorAuthDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.UiPreferencesDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDataResponseDTO;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -102,6 +103,8 @@ public class UserDtoMapper {
         && isNull(patchUserDTO.getTermsAndConditionsConfirmation())
         && isNull(patchUserDTO.getAvailable())
         && isNull(patchUserDTO.getLiveChatViaSidebar())
+        && isNull(patchUserDTO.getUiPreferences())
+        && isNull(patchUserDTO.getDisplayViaSidebar())
         && isNull(patchUserDTO.getEmailNotifications())
         && isNull(patchUserDTO.getAvatarKind())
         && isNull(patchUserDTO.getAvatarId())) {
@@ -144,6 +147,12 @@ public class UserDtoMapper {
     if (nonNull(patchUserDTO.getLiveChatViaSidebar())) {
       map.put("liveChatViaSidebar", patchUserDTO.getLiveChatViaSidebar());
     }
+    if (nonNull(patchUserDTO.getUiPreferences())) {
+      map.put("uiPreferences", uiPreferencesPatchOf(patchUserDTO.getUiPreferences()));
+    }
+    if (nonNull(patchUserDTO.getDisplayViaSidebar())) {
+      map.put("displayViaSidebar", patchUserDTO.getDisplayViaSidebar());
+    }
     if (nonNull(patchUserDTO.getEmailNotifications())) {
       map.put("emailNotifications", patchUserDTO.getEmailNotifications());
     }
@@ -154,6 +163,24 @@ public class UserDtoMapper {
       map.put("avatarId", patchUserDTO.getAvatarId());
     }
     return Optional.of(map);
+  }
+
+  /**
+   * Only the preferences the caller sent, by name. An empty string is kept: it means "clear this
+   * preference" and is resolved when the patch is merged into the stored preferences.
+   */
+  private Map<String, String> uiPreferencesPatchOf(UiPreferencesDTO uiPreferences) {
+    var patch = new HashMap<String, String>();
+    if (nonNull(uiPreferences.getCalendarView())) {
+      patch.put("calendarView", uiPreferences.getCalendarView().getValue());
+    }
+    if (nonNull(uiPreferences.getCircleFormat())) {
+      patch.put("circleFormat", uiPreferences.getCircleFormat().getValue());
+    }
+    if (nonNull(uiPreferences.getListFilter())) {
+      patch.put("listFilter", uiPreferences.getListFilter());
+    }
+    return patch;
   }
 
   public Map<String, Object> mapOf(String email, AuthenticatedUser user) {

@@ -61,6 +61,8 @@ class ReplicaSafetyInventoryContractTest {
           "anonymous-deactivation-scheduler",
           "group-chat-reminder-scheduler",
           "appointment-request-expiry-scheduler",
+          "absence-appointment-sweep-scheduler",
+          "absence-yearly-check-scheduler",
           "session-interaction-debounce",
           "group-appointment-mail-scheduler",
           "service-notice-mail-scheduler",
@@ -86,6 +88,7 @@ class ReplicaSafetyInventoryContractTest {
           "agency-deletion-audit-pull-scheduler",
           "team-discussion-access-repair",
           "team-session-read-only-repair",
+          "case-sharing-model-snapshot",
           "statistics-dashboard-snapshot-scheduler",
           "calendar-import-scheduler",
           "calendar-visibility-policy-cache");

@@ -47,6 +47,10 @@ public class ConsultantDataFacadeTest {
   @Mock
   private de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyChatAccess;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.sessionappointment.AbsenceAppointmentCancellation
+      absenceAppointmentCancellation;
+
   @org.junit.jupiter.api.BeforeEach
   void readsRunDirectly() {
     org.mockito.Mockito.lenient()
@@ -116,6 +120,38 @@ public class ConsultantDataFacadeTest {
     verify(consultantService).saveConsultant(captor.capture());
     assertNull(captor.getValue().getAbsenceStart());
     assertNull(captor.getValue().getAbsenceEnd());
+  }
+
+  /** ORISO-Frontend#2500: switching the absence on cancels the appointments in it. */
+  @Test
+  public void updateConsultantAbsent_Should_CancelTheAppointmentsInTheAbsence_WhenSwitchedOn() {
+    var saved = new Consultant();
+    when(consultantService.saveConsultant(Mockito.any(Consultant.class))).thenReturn(saved);
+    var absence = new de.caritas.cob.userservice.api.adapters.web.dto.AbsenceDTO().absent(true);
+
+    consultantDataFacade.updateConsultantAbsent(new Consultant(), absence);
+
+    Mockito.verify(absenceAppointmentCancellation).onAbsenceSaved(saved);
+  }
+
+  @Test
+  public void updateConsultantAbsent_Should_CancelNothing_WhenSwitchedOff() {
+    var absence = new de.caritas.cob.userservice.api.adapters.web.dto.AbsenceDTO().absent(false);
+
+    consultantDataFacade.updateConsultantAbsent(new Consultant(), absence);
+
+    Mockito.verifyNoInteractions(absenceAppointmentCancellation);
+  }
+
+  @Test
+  public void updateConsultantAbsent_Should_KeepTheAbsence_WhenCancellingFails() {
+    var saved = new Consultant();
+    when(consultantService.saveConsultant(Mockito.any(Consultant.class))).thenReturn(saved);
+    when(absenceAppointmentCancellation.onAbsenceSaved(saved))
+        .thenThrow(new IllegalStateException("db down"));
+    var absence = new de.caritas.cob.userservice.api.adapters.web.dto.AbsenceDTO().absent(true);
+
+    assertEquals(saved, consultantDataFacade.updateConsultantAbsent(new Consultant(), absence));
   }
 
   @Test
@@ -244,6 +280,79 @@ public class ConsultantDataFacadeTest {
 
     consultantDataFacade.addConsultantDisplayNameToSessionList(response);
 
+    Mockito.verifyNoInteractions(accountManager);
+  }
+
+  /**
+   * FE#2494 *4: the counsellor view of a session carries only the id; the team reader's banner
+   * needs the public name, so the username is resolved by id and the display name follows.
+   */
+  @Test
+  public void
+      addConsultantDisplayNameToSessionList_GroupSession_Should_ResolveUsernameById_When_OnlyIdIsKnown() {
+    var session = new de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionResponseDTO();
+    var consultant =
+        new de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionConsultantDTO();
+    consultant.setId("owner-1");
+    consultant.setFirstName("Real");
+    consultant.setLastName("Name");
+    session.setConsultant(consultant);
+    var response = new GroupSessionListResponseDTO().sessions(List.of(session));
+    var owner = new Consultant();
+    owner.setId("owner-1");
+    owner.setUsername("marge.public");
+    when(consultantService.getConsultant("owner-1")).thenReturn(Optional.of(owner));
+    Map<String, Object> map = Map.of("displayName", "Marge S.");
+    when(accountManager.findConsultantByUsername("marge.public")).thenReturn(Optional.of(map));
+    when(userDtoMapper.displayNameOf(map)).thenReturn("Marge S.");
+
+    consultantDataFacade.addConsultantDisplayNameToSessionList(response);
+
+    assertEquals("marge.public", consultant.getUsername());
+    assertEquals("Marge S.", consultant.getDisplayName());
+  }
+
+  /** CodeRabbit: rows of the same counsellor share one lookup. */
+  @Test
+  public void
+      addConsultantDisplayNameToSessionList_GroupSession_Should_ResolveEachCounsellorOnce() {
+    var first = new de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionConsultantDTO();
+    first.setId("owner-1");
+    var second = new de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionConsultantDTO();
+    second.setId("owner-1");
+    var one = new de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionResponseDTO();
+    one.setConsultant(first);
+    var two = new de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionResponseDTO();
+    two.setConsultant(second);
+    var owner = new Consultant();
+    owner.setUsername("marge.public");
+    when(consultantService.getConsultant("owner-1")).thenReturn(Optional.of(owner));
+    when(accountManager.findConsultantByUsername("marge.public")).thenReturn(Optional.empty());
+
+    consultantDataFacade.addConsultantDisplayNameToSessionList(
+        new GroupSessionListResponseDTO().sessions(List.of(one, two)));
+
+    verify(consultantService, Mockito.times(1)).getConsultant("owner-1");
+    assertEquals("marge.public", second.getUsername());
+  }
+
+  @Test
+  public void
+      addConsultantDisplayNameToSessionList_GroupSession_Should_LeaveNamesEmpty_When_IdIsUnknown() {
+    var session = new de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionResponseDTO();
+    var consultant =
+        new de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionConsultantDTO();
+    consultant.setId("gone");
+    consultant.setFirstName("Real");
+    consultant.setLastName("Name");
+    session.setConsultant(consultant);
+    var response = new GroupSessionListResponseDTO().sessions(List.of(session));
+    when(consultantService.getConsultant("gone")).thenReturn(Optional.empty());
+
+    consultantDataFacade.addConsultantDisplayNameToSessionList(response);
+
+    assertNull(consultant.getUsername(), "never the real name");
+    assertNull(consultant.getDisplayName(), "never the real name");
     Mockito.verifyNoInteractions(accountManager);
   }
 

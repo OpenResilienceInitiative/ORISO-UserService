@@ -6,7 +6,6 @@ import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.CalendarBlocker;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
-import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.port.out.CalendarBlockerRepository;
@@ -289,9 +288,7 @@ class CalendarEntryReader {
    * entry; a series without an anchor or interval cannot be projected.
    */
   private static boolean isScheduled(Chat chat) {
-    return chat.getConversationType() != ConversationType.INTERNAL_GROUP
-        && chat.getInitialStartDate() != null
-        && (chat.getRepeatCount() <= 1 || chat.getChatInterval() != null);
+    return chat.hasDates();
   }
 
   private CalendarEntry appointment(SessionAppointment appointment, String title) {

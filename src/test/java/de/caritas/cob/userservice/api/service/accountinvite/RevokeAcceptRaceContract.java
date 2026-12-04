@@ -29,10 +29,24 @@ import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.IdReservationReleaseTaskRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
+import de.caritas.cob.userservice.api.port.out.IdentityAccountStatusLookup;
+import de.caritas.cob.userservice.api.port.out.IdentityAuthentication;
+import de.caritas.cob.userservice.api.port.out.IdentityClient;
+import de.caritas.cob.userservice.api.port.out.IdentityDeactivator;
+import de.caritas.cob.userservice.api.port.out.IdentityDummyEmailUpdater;
+import de.caritas.cob.userservice.api.port.out.IdentityEmailAddressUpdater;
 import de.caritas.cob.userservice.api.port.out.IdentityEmailOwnerLookup;
+import de.caritas.cob.userservice.api.port.out.IdentityLocaleLookup;
+import de.caritas.cob.userservice.api.port.out.IdentityPasswordChangeRequirement;
 import de.caritas.cob.userservice.api.port.out.IdentityPasswordUpdater;
 import de.caritas.cob.userservice.api.port.out.IdentityProfileLookup;
+import de.caritas.cob.userservice.api.port.out.IdentityProfileUpdater;
+import de.caritas.cob.userservice.api.port.out.IdentityReactivator;
+import de.caritas.cob.userservice.api.port.out.IdentityRoleLookup;
+import de.caritas.cob.userservice.api.port.out.IdentityRoleUpdater;
 import de.caritas.cob.userservice.api.port.out.IdentitySecondFactor;
+import de.caritas.cob.userservice.api.port.out.IdentityTenantUpdater;
+import de.caritas.cob.userservice.api.port.out.IdentityUsernameAvailability;
 import de.caritas.cob.userservice.api.port.out.InviteEmailTemplateRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.allocation.AgencyIdAllocationClient;
 import de.caritas.cob.userservice.api.service.accountinvite.allocation.IdAllocationMode;
@@ -84,6 +98,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Import({
   AccountInviteService.class,
   AgencyAdminInviteProvisioningService.class,
+  InviteLanguage.class,
   InviteTargetResolver.class,
   ReservationLedger.class,
   UnitQueue.class,
@@ -172,10 +187,10 @@ abstract class RevokeAcceptRaceContract {
 
   @MockitoBean private CreateAdminService createAdminService;
   @MockitoBean private ExistingAccountSetupIssuer existingAccountSetupIssuer;
-  @MockitoBean private IdentityAccountRemover identityAccountRemover;
-  @MockitoBean private IdentityPasswordUpdater identityPasswordUpdater;
+  @Autowired private IdentityAccountRemover identityAccountRemover;
+  @Autowired private IdentityPasswordUpdater identityPasswordUpdater;
   @MockitoBean private AcceptTimeAgencyCheck acceptTimeAgencyCheck;
-  @MockitoBean private IdentityEmailOwnerLookup identityEmailOwnerLookup;
+  @Autowired private IdentityEmailOwnerLookup identityEmailOwnerLookup;
   @MockitoBean private de.caritas.cob.userservice.api.service.agency.AgencyService agencyService;
   @MockitoBean private TenantService tenantService;
   @MockitoBean private TenantIdAllocationClient tenantIdAllocationClient;
@@ -190,12 +205,36 @@ abstract class RevokeAcceptRaceContract {
   @MockitoBean
   private ConsultantAgencyRelationCreatorService consultantAgencyRelationCreatorService;
 
-  @MockitoBean private IdentitySecondFactor identitySecondFactor;
-  @MockitoBean private IdentityProfileLookup identityProfileLookup;
+  @Autowired private IdentitySecondFactor identitySecondFactor;
+  @Autowired private IdentityProfileLookup identityProfileLookup;
   @MockitoBean private TopicService topicService;
   @MockitoBean private ApplicationSettingsService applicationSettingsService;
   @MockitoBean private UsernameTranscoder usernameTranscoder;
   @MockitoBean private AgencyCreationClient agencyCreationClient;
+
+  /** Stands in for keycloakService: one mock carrying every identity port it implements. */
+  @MockitoBean(
+      extraInterfaces = {
+        IdentityAccountRemover.class,
+        IdentityAccountStatusLookup.class,
+        IdentityAuthentication.class,
+        IdentityDeactivator.class,
+        IdentityReactivator.class,
+        IdentityDummyEmailUpdater.class,
+        IdentityEmailAddressUpdater.class,
+        IdentityEmailOwnerLookup.class,
+        IdentityLocaleLookup.class,
+        IdentityPasswordChangeRequirement.class,
+        IdentityPasswordUpdater.class,
+        IdentityProfileLookup.class,
+        IdentityProfileUpdater.class,
+        IdentityRoleLookup.class,
+        IdentityRoleUpdater.class,
+        IdentitySecondFactor.class,
+        IdentityTenantUpdater.class,
+        IdentityUsernameAvailability.class
+      })
+  private IdentityClient identityClient;
 
   @Autowired private InviteRoleChange roleChange;
   @Autowired private AccountInviteTopicPermissionService topicPermissions;

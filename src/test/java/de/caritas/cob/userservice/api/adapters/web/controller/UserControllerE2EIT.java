@@ -1081,10 +1081,10 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     givenKeycloakRespondsOtpHasNotBeenSetup(user.getUsername());
 
     patchUserData("{\"avatarId\": \"magpie\"}");
-    expectAvatar("avatarId", is("magpie"));
+    expectUserData("avatarId", is("magpie"));
 
     patchUserData("{\"avatarId\": \"\"}");
-    expectAvatar("avatarId", is(nullValue()));
+    expectUserData("avatarId", is(nullValue()));
   }
 
   @Test
@@ -1096,12 +1096,12 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     givenKeycloakRespondsOtpHasNotBeenSetup(consultant.getUsername());
 
     patchUserData("{\"avatarKind\": \"ICON\", \"avatarId\": \"magpie\"}");
-    expectAvatar("avatarKind", is("ICON"));
-    expectAvatar("avatarId", is("magpie"));
+    expectUserData("avatarKind", is("ICON"));
+    expectUserData("avatarId", is("magpie"));
 
     patchUserData("{\"avatarKind\": \"INITIALS\", \"avatarId\": \"\"}");
-    expectAvatar("avatarKind", is("INITIALS"));
-    expectAvatar("avatarId", is(nullValue()));
+    expectUserData("avatarKind", is("INITIALS"));
+    expectUserData("avatarId", is(nullValue()));
   }
 
   @Test
@@ -1122,17 +1122,17 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     consultantRepository.save(other);
     patchUserData(
         "{\"avatarKind\":\"ICON\",\"avatarId\":\"magpie\",\"id\":\"" + other.getId() + "\"}");
-    expectAvatar("avatarId", is("magpie"));
+    expectUserData("avatarId", is("magpie"));
     assertEquals("owl", consultantRepository.findById(other.getId()).orElseThrow().getAvatarId());
     patchUserData("{\"walkThroughEnabled\":true}");
-    expectAvatar("avatarId", is("magpie"));
+    expectUserData("avatarId", is("magpie"));
     patchUserData("{\"avatarId\":\"\"}");
-    expectAvatar("avatarKind", is(nullValue()));
-    expectAvatar("avatarId", is(nullValue()));
+    expectUserData("avatarKind", is(nullValue()));
+    expectUserData("avatarId", is(nullValue()));
     patchUserData("{\"avatarKind\":\"INITIALS\",\"avatarId\":\"\"}");
-    expectAvatar("avatarKind", is("INITIALS"));
+    expectUserData("avatarKind", is("INITIALS"));
     patchUserData("{\"avatarId\":\"\"}");
-    expectAvatar("avatarKind", is(nullValue()));
+    expectUserData("avatarKind", is(nullValue()));
   }
 
   @Test
@@ -1163,7 +1163,7 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
         .andExpect(status().isNoContent());
   }
 
-  private void expectAvatar(String field, org.hamcrest.Matcher<?> matcher) throws Exception {
+  private void expectUserData(String field, org.hamcrest.Matcher<?> matcher) throws Exception {
     mockMvc
         .perform(
             get("/users/data")
@@ -1172,6 +1172,191 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
                 .accept(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk())
         .andExpect(jsonPath(field, matcher));
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void getUserDataShouldReturnEmptyUiPreferencesByDefaultForConsultant() throws Exception {
+    givenABearerToken();
+    givenAValidConsultant();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(consultant.getUsername());
+
+    expectUserData("uiPreferences", is(notNullValue()));
+    expectUserData("uiPreferences.calendarView", is(nullValue()));
+    expectUserData("uiPreferences.circleFormat", is(nullValue()));
+    expectUserData("uiPreferences.listFilter", is(nullValue()));
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void getUserDataShouldReturnDisplayViaSidebarTrueByDefaultForConsultant() throws Exception {
+    givenABearerToken();
+    givenAValidConsultant();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(consultant.getUsername());
+
+    expectDisplayViaSidebar(true);
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void patchUserDataShouldMergeUiPreferencesOnConsultantProfile() throws Exception {
+    // ORISO-Frontend#2558: a value sets, "" clears, an omitted preference stays.
+    givenABearerToken();
+    givenAValidConsultant();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(consultant.getUsername());
+
+    patchUserData(
+        "{\"uiPreferences\": {\"calendarView\": \"workWeek\", \"circleFormat\": \"VIDEO\","
+            + " \"listFilter\": \"unread\"}}");
+    // Read back through the JSON column, not the first-level cache.
+    entityManager.flush();
+    entityManager.clear();
+    expectUserData("uiPreferences.calendarView", is("workWeek"));
+    expectUserData("uiPreferences.circleFormat", is("VIDEO"));
+    expectUserData("uiPreferences.listFilter", is("unread"));
+
+    patchUserData("{\"uiPreferences\": {\"listFilter\": \"liveChat\", \"circleFormat\": \"\"}}");
+    entityManager.flush();
+    entityManager.clear();
+    assertThat(storedUiPreferences())
+        .containsExactlyInAnyOrderEntriesOf(
+            Map.of("calendarView", "workWeek", "listFilter", "liveChat"));
+    expectUserData("uiPreferences.calendarView", is("workWeek"));
+    expectUserData("uiPreferences.circleFormat", is(nullValue()));
+    expectUserData("uiPreferences.listFilter", is("liveChat"));
+
+    patchUserData("{\"walkThroughEnabled\": false}");
+    expectUserData("uiPreferences.calendarView", is("workWeek"));
+    expectUserData("uiPreferences.listFilter", is("liveChat"));
+
+    patchUserData("{\"uiPreferences\": {\"calendarView\": \"\", \"listFilter\": \"\"}}");
+    entityManager.flush();
+    entityManager.clear();
+    // Clearing the last preference stores SQL NULL, not an empty map.
+    assertThat(storedUiPreferences()).isNull();
+    expectUserData("uiPreferences.calendarView", is(nullValue()));
+    expectUserData("uiPreferences.listFilter", is(nullValue()));
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void patchUserDataShouldStoreDisplayViaSidebarOnConsultantProfile() throws Exception {
+    givenABearerToken();
+    givenAValidConsultant();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(consultant.getUsername());
+
+    patchDisplayViaSidebar(false);
+    expectDisplayViaSidebar(false);
+
+    patchDisplayViaSidebar(true);
+    expectDisplayViaSidebar(true);
+  }
+
+  private Map<String, String> storedUiPreferences() {
+    return consultantRepository.findById(consultant.getId()).orElseThrow().getUiPreferences();
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void patchUserDataShouldRejectAnUnknownCalendarView() throws Exception {
+    givenABearerToken();
+    givenAValidConsultant();
+
+    expectPatchRejected("{\"uiPreferences\": {\"calendarView\": \"year\"}}");
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void patchUserDataShouldRejectATooLongListFilter() throws Exception {
+    givenABearerToken();
+    givenAValidConsultant();
+
+    expectPatchRejected("{\"uiPreferences\": {\"listFilter\": \"" + "x".repeat(65) + "\"}}");
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void patchUserDataShouldIgnoreUiPreferencesForAdviceSeeker() throws Exception {
+    givenABearerToken();
+    givenAValidUser();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(user.getUsername());
+
+    patchUserData("{\"uiPreferences\": {\"calendarView\": \"week\"}}");
+
+    mockMvc
+        .perform(
+            get("/users/data")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("uiPreferences").doesNotHaveJsonPath());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void getUserDataShouldReturnDisplayViaSidebarTrueByDefaultForAdviceSeeker() throws Exception {
+    givenABearerToken();
+    givenAValidUser();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(user.getUsername());
+
+    expectDisplayViaSidebar(true);
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void patchUserDataShouldStoreDisplayViaSidebarOnAdviceSeekerProfile() throws Exception {
+    givenABearerToken();
+    givenAValidUser();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(user.getUsername());
+
+    patchDisplayViaSidebar(false);
+    expectDisplayViaSidebar(false);
+
+    patchDisplayViaSidebar(true);
+    expectDisplayViaSidebar(true);
+  }
+
+  private void expectDisplayViaSidebar(boolean expected) throws Exception {
+    mockMvc
+        .perform(
+            get("/users/data")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("displayViaSidebar", is(expected)));
+  }
+
+  private void expectPatchRejected(String body) throws Exception {
+    mockMvc
+        .perform(
+            patch("/users/data")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body)
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isBadRequest());
+  }
+
+  private void patchDisplayViaSidebar(boolean value) throws Exception {
+    mockMvc
+        .perform(
+            patch("/users/data")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"displayViaSidebar\": " + value + "}")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isNoContent());
   }
 
   private void expectLiveChatViaSidebar(boolean expected) throws Exception {

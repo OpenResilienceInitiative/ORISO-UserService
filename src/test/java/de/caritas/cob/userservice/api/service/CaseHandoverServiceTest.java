@@ -81,6 +81,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -901,6 +902,88 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void updateReasonPolicies_omittedExplanationLevelPreservesStoredRequiredLevel() {
+    givenExplanationLevel("COUNSELLOR_IS_ILL", "REQUIRED");
+    when(caseHandoverPolicyCacheService.updateEffective(eq(7L), any()))
+        .thenAnswer(invocation -> invocation.getArgument(1));
+    TenantContext.setCurrentTenant(7L);
+    try {
+      var labelOnlyUpdate =
+          CaseHandoverService.CaseHandoverReason.builder()
+              .code("COUNSELLOR_IS_ILL")
+              .label("Ausfall aktualisiert")
+              .enabled(true)
+              .accessAllowed(true)
+              .clientConsent(CaseHandoverConsentMode.NONE)
+              .build();
+
+      assertNull(labelOnlyUpdate.getExplanationLevel());
+      caseHandoverService.updateReasonPolicies(null, List.of(labelOnlyUpdate));
+
+      ArgumentCaptor<
+              de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                  .CaseHandoverPolicies>
+          written =
+              ArgumentCaptor.forClass(
+                  de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                      .CaseHandoverPolicies.class);
+      verify(caseHandoverPolicyCacheService).updateEffective(eq(7L), written.capture());
+      assertEquals(
+          de.caritas.cob.userservice.tenantadminservice.generated.web.model
+              .CaseHandoverExplanationLevel.REQUIRED,
+          written
+              .getValue()
+              .getReasons()
+              .get("COUNSELLOR_IS_ILL")
+              .getExplanationLevel()
+              .getValue());
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void updateReasonPolicies_explicitOffDisablesStoredRequiredExplanationLevel() {
+    givenExplanationLevel("COUNSELLOR_IS_ILL", "REQUIRED");
+    when(caseHandoverPolicyCacheService.updateEffective(eq(7L), any()))
+        .thenAnswer(invocation -> invocation.getArgument(1));
+    TenantContext.setCurrentTenant(7L);
+    try {
+      caseHandoverService.updateReasonPolicies(
+          null,
+          List.of(
+              CaseHandoverService.CaseHandoverReason.builder()
+                  .code("COUNSELLOR_IS_ILL")
+                  .label("Ausfall aktualisiert")
+                  .enabled(true)
+                  .accessAllowed(true)
+                  .clientConsent(CaseHandoverConsentMode.NONE)
+                  .explanationLevel("OFF")
+                  .build()));
+
+      ArgumentCaptor<
+              de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                  .CaseHandoverPolicies>
+          written =
+              ArgumentCaptor.forClass(
+                  de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                      .CaseHandoverPolicies.class);
+      verify(caseHandoverPolicyCacheService).updateEffective(eq(7L), written.capture());
+      assertEquals(
+          de.caritas.cob.userservice.tenantadminservice.generated.web.model
+              .CaseHandoverExplanationLevel.OFF,
+          written
+              .getValue()
+              .getReasons()
+              .get("COUNSELLOR_IS_ILL")
+              .getExplanationLevel()
+              .getValue());
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
   void updateReasonPolicies_appliesTypedConsentValueAndModeFromAdminPayload() {
     when(caseHandoverPolicyCacheService.updateEffective(eq(7L), any()))
         .thenAnswer(invocation -> invocation.getArgument(1));
@@ -1300,6 +1383,61 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void requestAccess_replayOfOffReasonAcceptsTheTextThatWasDropped() {
+    givenExplanationLevel("COUNSELLOR_IS_ILL", "REQUIRED");
+    UUID operationId = UUID.fromString("68fc1ae0-ed6d-4a28-909d-2592f6891b21");
+    CaseHandoverRequest stored = grantedRequest(requester);
+    stored.setOperationId(operationId);
+    stored.setExpectedOwnershipRevision(0L);
+    stored.setExplanation("");
+    stored.setExplanationLevel("OFF");
+    when(caseHandoverRequestRepository.findByInitiatorConsultantIdAndOperationId(
+            "requester", operationId))
+        .thenReturn(Optional.of(stored));
+
+    CaseHandoverStatus result =
+        requestAccess(123L, "UNPLANNED_ABSENCE", "typed anyway", 0L, operationId);
+
+    assertEquals("GRANTED", result.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any());
+  }
+
+  @Test
+  void requestAccess_replayOfBlankOptionalExplanationWithNewTextConflicts() {
+    UUID operationId = UUID.fromString("68fc1ae0-ed6d-4a28-909d-2592f6891b21");
+    CaseHandoverRequest stored = grantedRequest(requester);
+    stored.setOperationId(operationId);
+    stored.setExpectedOwnershipRevision(0L);
+    stored.setExplanation("");
+    stored.setExplanationLevel("OPTIONAL");
+    when(caseHandoverRequestRepository.findByInitiatorConsultantIdAndOperationId(
+            "requester", operationId))
+        .thenReturn(Optional.of(stored));
+
+    assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ConflictException.class,
+        () -> requestAccess(123L, "UNPLANNED_ABSENCE", "Added later", 0L, operationId));
+  }
+
+  @Test
+  void createOffer_replayWithTextOfOfferStoredWithoutTextConflictsUnlessReasonIsOff() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    UUID operationId = UUID.fromString("ca40d769-e617-43a8-8c89-5da47316672d");
+    CaseHandoverRequest stored = pushRequest(recipient, operationId);
+    stored.setExplanation(null);
+    stored.setExplanationLevel("OPTIONAL");
+    when(caseHandoverRequestRepository.findByInitiatorConsultantIdAndOperationId(
+            "requester", operationId))
+        .thenReturn(Optional.of(stored));
+
+    assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ConflictException.class,
+        () ->
+            caseHandoverService.createOffer(
+                123L, "recipient", "UNPLANNED_ABSENCE", "Added later", 0L, operationId));
+  }
+
+  @Test
   void requestAccess_rejectsFreshOperationFromStaleOwnershipPeriod() {
     session.setOwnershipRevision(2L);
 
@@ -1455,7 +1593,30 @@ class CaseHandoverServiceTest {
 
     verify(caseSharingGate)
         .requireCaseHandover(
-            10L, 7L, de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING);
+            10L,
+            7L,
+            de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING,
+            null);
+  }
+
+  @Test
+  void createOffer_asksTheCaseSharingGateWithTheModelTheCaseWasCreatedUnder() {
+    // FE#2494 *4: the case keeps its model; the gate decides by the stamp, not the centre today.
+    session.setConsultant(requester);
+    session.setCaseSharingModel(
+        de.caritas.cob.userservice.api.model.CaseSharingModel.CASE_HANDOVER);
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
+
+    caseHandoverService.createOffer(
+        123L, "recipient", "UNPLANNED_ABSENCE", null, 0L, UUID.randomUUID());
+
+    verify(caseSharingGate)
+        .requireCaseHandover(
+            10L,
+            7L,
+            de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING,
+            de.caritas.cob.userservice.api.model.CaseSharingModel.CASE_HANDOVER);
   }
 
   @Test
@@ -1468,7 +1629,7 @@ class CaseHandoverServiceTest {
     org.mockito.Mockito.doThrow(new ForbiddenException("Case Handover exists only in Mailberatung"))
         .when(caseSharingGate)
         .requireCaseHandover(
-            10L, 7L, de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+            10L, 7L, de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT, null);
 
     assertThrows(
         ForbiddenException.class,
@@ -1566,6 +1727,59 @@ class CaseHandoverServiceTest {
             eq("/sessions/consultant/sessionView/session/123?caseHandoverRequestId=501"),
             eq(123L),
             eq(7L));
+  }
+
+  @Test
+  void createOffer_requiredExplanationRefusesBlankBeforeSavingOrNotification() {
+    givenExplanationLevel("COUNSELLOR_IS_ILL", "REQUIRED");
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    session.setConsultant(requester);
+    when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
+
+    assertThrows(
+        BadRequestException.class,
+        () ->
+            caseHandoverService.createOffer(
+                123L, "recipient", "UNPLANNED_ABSENCE", "   ", 0L, UUID.randomUUID()));
+
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+    verifyNoInteractions(eventNotificationService);
+  }
+
+  @Test
+  void createOffer_optionalExplanationStoresTrimmedText() {
+    givenExplanationLevel("COUNSELLOR_IS_ILL", "OPTIONAL");
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    session.setConsultant(requester);
+    when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
+    ArgumentCaptor<CaseHandoverRequest> captor = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+
+    caseHandoverService.createOffer(
+        123L, "recipient", "UNPLANNED_ABSENCE", "  Planned cover.  ", 0L, UUID.randomUUID());
+
+    verify(caseHandoverRequestRepository).save(captor.capture());
+    assertEquals("Planned cover.", captor.getValue().getExplanation());
+    assertEquals("OPTIONAL", captor.getValue().getExplanationLevel());
+  }
+
+  @Test
+  void createOffer_offExplanationStoresNoText() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    session.setConsultant(requester);
+    when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
+    ArgumentCaptor<CaseHandoverRequest> captor = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+
+    caseHandoverService.createOffer(
+        123L,
+        "recipient",
+        "UNPLANNED_ABSENCE",
+        "This text must not be stored",
+        0L,
+        UUID.randomUUID());
+
+    verify(caseHandoverRequestRepository).save(captor.capture());
+    assertEquals("", captor.getValue().getExplanation());
+    assertEquals("OFF", captor.getValue().getExplanationLevel());
   }
 
   @Test
@@ -1971,7 +2185,9 @@ class CaseHandoverServiceTest {
   }
 
   @Test
-  void withdrawOffer_aRequestForAccessIsNotAnOffer() {
+  void withdrawOffer_aPullRequestCannotBeWithdrawnByItsInitiatorWhenSomeoneElseIsTheRequester() {
+    // The person asking for access is the requester consultant; a mismatched initiator gains
+    // nothing from that field on a PULL request.
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
     CaseHandoverRequest request =
         pushRequest(recipient, UUID.fromString("ca40d769-e617-43a8-8c89-5da47316672d"));
@@ -2011,6 +2227,158 @@ class CaseHandoverServiceTest {
     assertThrows(
         de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException.class,
         () -> caseHandoverService.withdrawOffer(123L, 999L));
+  }
+
+  // ---- Withdraw a pending access request (PULL): the requester takes their own request back ----
+
+  private CaseHandoverRequest pullWithdrawSetup(CaseHandoverRequest.Status status) {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(status);
+    when(caseHandoverRequestRepository.findByIdAndSessionIdForUpdate(88L, 123L))
+        .thenReturn(Optional.of(request));
+    return request;
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = CaseHandoverRequest.Status.class,
+      names = {"PENDING", "PENDING_CLIENT_CONSENT"})
+  void withdrawOffer_theRequesterWithdrawsTheirOwnPendingAccessRequest(
+      CaseHandoverRequest.Status pending) {
+    CaseHandoverRequest request = pullWithdrawSetup(pending);
+
+    CaseHandoverStatus result = caseHandoverService.withdrawOffer(123L, 88L);
+
+    assertEquals("WITHDRAWN", result.getStatus());
+    assertEquals(88L, result.getRequestId());
+    assertEquals("PULL", result.getDirection());
+    assertFalse(result.isCanViewContent());
+    assertEquals(CaseHandoverRequest.Status.WITHDRAWN, request.getStatus());
+    assertEquals("ACCESS_REQUEST_WITHDRAWN", request.getAuditOutcome());
+    assertNotNull(request.getResolvedAt());
+    assertEquals(previous, session.getConsultant());
+    verify(caseHandoverRequestRepository, times(1)).save(request);
+    verify(sessionOwnershipService, never()).updateOwner(any(), any(), any(), any());
+    verify(caseHandoverEmailNotification, never()).ownershipGranted(any(CaseHandoverRequest.class));
+    verifyNoInteractions(matrixSynapseService);
+    verifyNoInteractions(matrixSessionSystemMessageService);
+    // The offer vocabulary stays for offers; an access request is not announced as one.
+    verify(eventNotificationService, never())
+        .createEventOnce(
+            any(),
+            any(),
+            eq("case.handover.offer.withdrawn"),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
+  }
+
+  @Test
+  void withdrawOffer_aWithdrawnAccessRequestIsIdempotent() {
+    pullWithdrawSetup(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT);
+
+    CaseHandoverStatus first = caseHandoverService.withdrawOffer(123L, 88L);
+    CaseHandoverStatus replay = caseHandoverService.withdrawOffer(123L, 88L);
+
+    assertEquals("WITHDRAWN", first.getStatus());
+    assertEquals("WITHDRAWN", replay.getStatus());
+    assertEquals("ACCESS_REQUEST_WITHDRAWN", replay.getAuditOutcome());
+    verify(caseHandoverRequestRepository, times(1)).save(any(CaseHandoverRequest.class));
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = CaseHandoverRequest.Status.class,
+      names = {
+        "GRANTED",
+        "GRANTED_PENDING_CLIENT_OPTOUT",
+        "CLIENT_CONSENT_DECLINED",
+        "DENIED",
+        "EXPIRED",
+        "RECLAIMED"
+      })
+  void withdrawOffer_anAccessRequestAlreadyDecidedIsAConflictAndChangesNothing(
+      CaseHandoverRequest.Status decided) {
+    CaseHandoverRequest request = pullWithdrawSetup(decided);
+
+    assertThrows(ConflictException.class, () -> caseHandoverService.withdrawOffer(123L, 88L));
+
+    assertEquals(decided, request.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+    verifyNoInteractions(eventNotificationService);
+  }
+
+  @Test
+  void withdrawOffer_theCaseOwnerMayNotWithdrawSomeoneElsesAccessRequest() {
+    CaseHandoverRequest request =
+        pullWithdrawSetup(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT);
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(previous);
+    when(consultantService.getConsultant("previous")).thenReturn(Optional.of(previous));
+    when(authenticatedUser.getUserId()).thenReturn(previous.getId());
+
+    assertThrows(ForbiddenException.class, () -> caseHandoverService.withdrawOffer(123L, 88L));
+
+    assertEquals(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT, request.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+  }
+
+  @Test
+  void withdrawOffer_anUnrelatedCounsellorMayNotWithdrawAnAccessRequest() {
+    Consultant stranger = eligibleConsultant("stranger", "Stranger");
+    CaseHandoverRequest request =
+        pullWithdrawSetup(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT);
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(stranger);
+    when(authenticatedUser.getUserId()).thenReturn(stranger.getId());
+
+    assertThrows(ForbiddenException.class, () -> caseHandoverService.withdrawOffer(123L, 88L));
+
+    assertEquals(CaseHandoverRequest.Status.PENDING_CLIENT_CONSENT, request.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+  }
+
+  /**
+   * The advice seeker was already asked for consent when the access request was created, so their
+   * consent card must be able to settle on WITHDRAWN instead of a 404 (same rule as #1705).
+   */
+  @Test
+  void getRequestStatus_adviceSeekerReadsAnAccessRequestWithdrawnWhileTheirConsentWasPending() {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
+    request.setAuditOutcome("ACCESS_REQUEST_WITHDRAWN");
+    request.setResolvedAt(LocalDateTime.now());
+    when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+
+    CaseHandoverStatus status = caseHandoverService.getRequestStatus(123L, 88L);
+
+    assertEquals("WITHDRAWN", status.getStatus());
+    assertNull(status.getInitiatorConsultantId());
+    assertNull(status.getRecipientConsultantId());
+    assertNull(status.getReasonCode());
+    assertNull(status.getReasonLabel());
+  }
+
+  @Test
+  void resolveClientConsent_onAWithdrawnAccessRequestChangesNothing() {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
+    request.setAuditOutcome("ACCESS_REQUEST_WITHDRAWN");
+    when(caseHandoverRequestRepository.findByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+
+    CaseHandoverStatus result = caseHandoverService.resolveClientConsent(123L, 88L, true);
+
+    assertEquals("WITHDRAWN", result.getStatus());
+    assertEquals(previous, session.getConsultant());
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+    verify(sessionOwnershipService, never()).updateOwner(any(), any(), any(), any());
   }
 
   @Test
@@ -2368,6 +2736,7 @@ class CaseHandoverServiceTest {
   @Test
   void getRequestStatus_adviceSeekerReadsAnOfferWithdrawnAfterTheyWereAskedForConsent() {
     CaseHandoverRequest request = pendingConsentRequest();
+    request.setDirection(CaseHandoverRequest.Direction.PUSH);
     request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
     request.setRecipientDecisionAt(LocalDateTime.now());
     request.setResolvedAt(LocalDateTime.now());
@@ -2384,6 +2753,7 @@ class CaseHandoverServiceTest {
   @Test
   void getRequestStatus_adviceSeekerNeverSeesAnOfferWithdrawnBeforeTheColleagueAnswered() {
     CaseHandoverRequest request = pendingConsentRequest();
+    request.setDirection(CaseHandoverRequest.Direction.PUSH);
     request.setStatus(CaseHandoverRequest.Status.WITHDRAWN);
     request.setRecipientDecisionAt(null);
     when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
@@ -3340,6 +3710,18 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void hasAnyActiveCoAccessSeesALiveGrantOfAnyColleagueButNotAnExpiredOne() {
+    CaseHandoverRequest grant = grantedAdviceRequest();
+    grant.setExpiresAt(LocalDateTime.of(2026, 8, 16, 11, 0));
+    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(grant));
+
+    assertTrue(caseHandoverService.hasAnyActiveCoAccess(123L));
+
+    grant.setExpiresAt(LocalDateTime.of(2026, 8, 16, 9, 0));
+    assertFalse(caseHandoverService.hasAnyActiveCoAccess(123L));
+  }
+
+  @Test
   void expireCoAccessDoesNotRemoveMembershipRequiredByANewerActiveGrant() {
     CaseHandoverRequest expired = grantedAdviceRequest();
     expired.setExpiresAt(LocalDateTime.of(2026, 8, 16, 10, 0));
@@ -3728,17 +4110,16 @@ class CaseHandoverServiceTest {
   }
 
   @Test
-  void getStatus_endsTeamReadingOnceTheCentreLeftTeamberatung() {
-    // The team flag stays on old sessions; the centre's current choice decides.
-    session.setTeamSession(true);
-    session.setStatus(Session.SessionStatus.IN_PROGRESS);
-    session.setMatrixRoomId(TEAM_ROOM);
-    when(caseSharingGate.isTeamCounselling(any(), any())).thenReturn(false);
+  void getStatus_keepsTeamReadingAfterTheCentreLeftTeamberatung() {
+    // FE#2494 *4 (Frank, 2026-11-25): the case keeps the model it was created under; the centre's
+    // current choice is not even read.
+    givenTeamRoomMember();
 
     CaseHandoverStatus status = caseHandoverService.getStatus(123L);
 
-    assertEquals("NOT_REQUESTED", status.getStatus());
-    assertFalse(status.isCanViewContent());
+    assertEquals("TEAM_READER", status.getAuditOutcome());
+    assertTrue(status.isCanViewContent());
+    verify(caseSharingGate, never()).currentModel(any(), any());
   }
 
   @Test
@@ -3778,7 +4159,7 @@ class CaseHandoverServiceTest {
     session.setMainTopicId(99L);
 
     assertThrows(ForbiddenException.class, () -> caseHandoverService.getStatus(123L));
-    verify(caseSharingGate, never()).isTeamCounselling(any(), any());
+    verify(caseSharingGate, never()).currentModel(any(), any());
   }
 
   @Test
@@ -3800,7 +4181,6 @@ class CaseHandoverServiceTest {
     session.setMatrixRoomId(TEAM_ROOM);
     requester.setMatrixUserId("@requester:matrix");
     previous.setMatrixUserId("@previous:matrix");
-    when(caseSharingGate.isTeamCounselling(any(), any())).thenReturn(true);
     org.mockito.Mockito.lenient()
         .when(matrixRoomMembershipLookup.findJoinedRoomsForMatrixUser(any()))
         .thenReturn(Optional.of(List.of(TEAM_ROOM)));
@@ -3816,7 +4196,7 @@ class CaseHandoverServiceTest {
     CaseHandoverStatus status = caseHandoverService.getStatus(123L);
 
     assertNotEquals("TEAM_READER", status.getAuditOutcome());
-    verify(caseSharingGate, never()).isTeamCounselling(any(), any());
+    verify(caseSharingGate, never()).currentModel(any(), any());
   }
 
   @Test
@@ -4086,6 +4466,7 @@ class CaseHandoverServiceTest {
 
   @Test
   void requestAccess_persistsReasonExplanationAndAuditOutcome() {
+    givenExplanationLevel("COUNSELLOR_IS_ILL", "OPTIONAL");
     ArgumentCaptor<CaseHandoverRequest> captor = ArgumentCaptor.forClass(CaseHandoverRequest.class);
 
     requestAccess(123L, "COUNSELLOR_IS_ILL", "Illness cover.");
@@ -4095,8 +4476,105 @@ class CaseHandoverServiceTest {
     assertEquals("UNPLANNED_ABSENCE", saved.getReasonCode());
     assertEquals("Unplanned absence", saved.getReasonLabel());
     assertEquals("Illness cover.", saved.getExplanation());
+    assertEquals("OPTIONAL", saved.getExplanationLevel());
     assertEquals("ACCESS_GRANTED", saved.getAuditOutcome());
     assertEquals(previous, saved.getPreviousConsultant());
+  }
+
+  @Test
+  void requestAccess_explanationLevelOff_storesNoTextAndAcceptsBlank() {
+    ArgumentCaptor<CaseHandoverRequest> captor = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+
+    requestAccess(123L, "COUNSELLOR_IS_ILL", "typed anyway");
+
+    verify(caseHandoverRequestRepository).save(captor.capture());
+    assertEquals("", captor.getValue().getExplanation());
+    assertEquals("OFF", captor.getValue().getExplanationLevel());
+  }
+
+  @Test
+  void requestAccess_explanationLevelOptional_acceptsBlank() {
+    givenExplanationLevel("COUNSELLOR_IS_ILL", "OPTIONAL");
+    ArgumentCaptor<CaseHandoverRequest> captor = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+
+    requestAccess(123L, "COUNSELLOR_IS_ILL", "  ");
+
+    verify(caseHandoverRequestRepository).save(captor.capture());
+    assertEquals("", captor.getValue().getExplanation());
+    assertEquals("OPTIONAL", captor.getValue().getExplanationLevel());
+  }
+
+  @Test
+  void requestAccess_explanationLevelRequired_refusesBlankBeforeSaving() {
+    givenExplanationLevel("COUNSELLOR_IS_ILL", "REQUIRED");
+
+    assertThrows(BadRequestException.class, () -> requestAccess(123L, "COUNSELLOR_IS_ILL", "   "));
+
+    verify(caseHandoverRequestRepository, never()).save(any(CaseHandoverRequest.class));
+  }
+
+  @Test
+  void requestAccess_explanationLevelRequired_storesTrimmedText() {
+    givenExplanationLevel("COUNSELLOR_IS_ILL", "REQUIRED");
+    ArgumentCaptor<CaseHandoverRequest> captor = ArgumentCaptor.forClass(CaseHandoverRequest.class);
+
+    requestAccess(123L, "COUNSELLOR_IS_ILL", "  Cover for sick leave. ");
+
+    verify(caseHandoverRequestRepository).save(captor.capture());
+    assertEquals("Cover for sick leave.", captor.getValue().getExplanation());
+    assertEquals("REQUIRED", captor.getValue().getExplanationLevel());
+  }
+
+  @Test
+  void validateBatchExplanationUsesConsultantTenantWithoutLookingUpASession() {
+    givenExplanationLevel("COUNSELLOR_IS_ILL", "REQUIRED");
+
+    assertThrows(
+        BadRequestException.class,
+        () -> caseHandoverService.validateBatchExplanation("COUNSELLOR_IS_ILL", "   "));
+
+    verifyNoInteractions(sessionRepository);
+    verify(caseHandoverPolicyCacheService).getCurrent(7L);
+  }
+
+  @Test
+  void listReasons_exposesExplanationLevel_defaultOff() {
+    givenExplanationLevel("COUNSELLOR_ON_HOLIDAY", "REQUIRED");
+
+    var reasons = caseHandoverService.listReasonPolicies(7L);
+
+    assertEquals(
+        "REQUIRED",
+        reasons.stream()
+            .filter(reason -> "PLANNED_ABSENCE".equals(reason.getCode()))
+            .findFirst()
+            .orElseThrow()
+            .getExplanationLevel());
+    assertEquals(
+        "OFF",
+        reasons.stream()
+            .filter(reason -> "UNPLANNED_ABSENCE".equals(reason.getCode()))
+            .findFirst()
+            .orElseThrow()
+            .getExplanationLevel());
+  }
+
+  /** FE#2040: sets one reason's explanation level in the tenant policies every lookup returns. */
+  private void givenExplanationLevel(String tenantCode, String level) {
+    var policies = defaultTenantPolicies();
+    policies
+        .getReasons()
+        .get(tenantCode)
+        .explanationLevel(
+            new de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                    .ExplanationLevelPermissionPolicy()
+                .value(
+                    de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                        .CaseHandoverExplanationLevel.fromValue(level))
+                .mode(
+                    de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                        .PermissionPolicyMode.SUGGESTED));
+    lenient().when(caseHandoverPolicyCacheService.getEffective(any())).thenReturn(policies);
   }
 
   @Test
@@ -5019,6 +5497,14 @@ class CaseHandoverServiceTest {
         .thenReturn(rows);
   }
 
+  private static Map<String, String> usernamesByConsultantId(
+      List<CaseHandoverRecipient> recipients) {
+    return recipients.stream()
+        .collect(
+            Collectors.toMap(
+                CaseHandoverRecipient::getConsultantId, CaseHandoverRecipient::getUsername));
+  }
+
   private void givenOwnerAsksForRecipients() {
     ReflectionTestUtils.setField(caseHandoverService, "topicsEnabled", true);
     session.setConsultant(requester);
@@ -5057,6 +5543,83 @@ class CaseHandoverServiceTest {
 
     assertEquals("Patty Bouvier", recipients.get(0).getDisplayName());
     assertEquals("colleague.without.name", recipients.get(1).getDisplayName());
+  }
+
+  @Test
+  void listEligibleRecipients_carriesUsernameAndAgencySoSameNamedColleaguesDiffer() {
+    givenOwnerAsksForRecipients();
+    Consultant hugo = departmentColleague("hugo-1", "Hugo Simpson", 5L);
+    hugo.setUsername("hugo.simpson");
+    Consultant otherHugo = departmentColleague("hugo-2", "Hugo Simpson", 5L);
+    otherHugo.setUsername("hugo.simpson.trail");
+    givenAgencyRoster(requester, hugo, otherHugo);
+    when(agencyService.getAgencies(List.of(10L)))
+        .thenReturn(List.of(new AgencyDTO().id(10L).name("Beratungsstelle Nord")));
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(
+        Map.of("hugo-1", "hugo.simpson", "hugo-2", "hugo.simpson.trail"),
+        usernamesByConsultantId(recipients));
+    assertEquals("Beratungsstelle Nord", recipients.get(0).getAgencyName());
+    assertEquals("Beratungsstelle Nord", recipients.get(1).getAgencyName());
+    verify(agencyService, times(1)).getAgencies(List.of(10L));
+  }
+
+  @Test
+  void listEligibleRecipients_decodesAnEncodedUsernameAndPassesAPlainOneThrough() {
+    givenOwnerAsksForRecipients();
+    Consultant encoded = departmentColleague("encoded", "Hugo Simpson", 5L);
+    encoded.setUsername(new UsernameTranscoder().encodeUsername("hugo.simpson.trail"));
+    Consultant plain = departmentColleague("plain", "Hugo Simpson", 5L);
+    plain.setUsername("hugo.simpson");
+    givenAgencyRoster(requester, encoded, plain);
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(
+        Map.of("encoded", "hugo.simpson.trail", "plain", "hugo.simpson"),
+        usernamesByConsultantId(recipients));
+  }
+
+  @Test
+  void listEligibleRecipients_sendsNoUsernameForABlankOne() {
+    // Consultant.username is @NonNull, so blank is the only way a username can be missing.
+    givenOwnerAsksForRecipients();
+    Consultant empty = departmentColleague("empty", "Empty Username", 5L);
+    empty.setUsername("");
+    Consultant whitespace = departmentColleague("whitespace", "Whitespace Username", 5L);
+    whitespace.setUsername("   ");
+    givenAgencyRoster(requester, empty, whitespace);
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(2, recipients.size());
+    recipients.forEach(recipient -> assertNull(recipient.getUsername()));
+  }
+
+  @Test
+  void listEligibleRecipients_stillListsColleaguesWhenTheAgencyLookupFails() {
+    givenOwnerAsksForRecipients();
+    Consultant colleague = departmentColleague("same-topic", "Jonas Lehmann", 5L);
+    colleague.setUsername("jonas.lehmann");
+    givenAgencyRoster(requester, colleague);
+    when(agencyService.getAgencies(List.of(10L))).thenThrow(new IllegalStateException("down"));
+
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(1, recipients.size());
+    assertEquals("jonas.lehmann", recipients.get(0).getUsername());
+    assertNull(recipients.get(0).getAgencyName());
+  }
+
+  @Test
+  void listEligibleRecipients_skipsTheAgencyLookupWhenNobodyIsEligible() {
+    givenOwnerAsksForRecipients();
+    givenAgencyRoster(requester);
+
+    assertTrue(caseHandoverService.listEligibleRecipients(123L).isEmpty());
+    verify(agencyService, never()).getAgencies(any());
   }
 
   @Test

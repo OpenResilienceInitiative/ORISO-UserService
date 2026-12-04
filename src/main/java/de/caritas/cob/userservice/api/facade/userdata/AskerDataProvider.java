@@ -82,6 +82,7 @@ public class AskerDataProvider {
             .dataPrivacyConfirmation(user.getDataPrivacyConfirmation())
             .termsAndConditionsConfirmation(user.getTermsAndConditionsConfirmation())
             .avatarId(user.getAvatarId())
+            .displayViaSidebar(!Boolean.FALSE.equals(user.getDisplayViaSidebar()))
             .emailNotifications(emailNotificationMapper.toEmailNotificationsDTO(user));
 
     enrichWithUserSessions(sessionsByUser, userDataResponseDTOBuilder);

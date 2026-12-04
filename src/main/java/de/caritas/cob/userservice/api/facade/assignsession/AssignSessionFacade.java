@@ -8,16 +8,11 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionAssignmentChatGateway;
 import de.caritas.cob.userservice.api.service.session.SessionService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.event.AssignSessionStatisticsEvent;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
-import de.caritas.cob.userservice.statisticsservice.generated.web.model.UserRole;
-import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
 
 /**
@@ -35,8 +30,6 @@ public class AssignSessionFacade {
   private final @NonNull EmailNotificationFacade emailNotificationFacade;
   private final @NonNull SessionToConsultantVerifier sessionToConsultantVerifier;
   private final @NonNull UnauthorizedMembersProvider unauthorizedMembersProvider;
-  private final @NonNull StatisticsService statisticsService;
-  private final @NonNull HttpServletRequest httpServletRequest;
 
   /**
    * ADR-008 "Supervision (auto-assigned)": a case that changes hands must pick up the NEW
@@ -52,9 +45,6 @@ public class AssignSessionFacade {
   /**
    * Assigns the given {@link Session} session to the given {@link Consultant}. Removes consultants
    * from the Matrix room when they no longer have the right to view this session.
-   *
-   * <p>If the statistics function is enabled, the assignment of the session is processed as a
-   * statistical event.
    */
   public void assignSession(
       Session session, Consultant consultantToAssign, Consultant authConsultant) {
@@ -63,6 +53,7 @@ public class AssignSessionFacade {
     sessionToConsultantVerifier.verifyPreconditionsForAssignment(consultantSessionDTO);
 
     sessionAssignmentChatGateway.prepareAssignment(session, consultantToAssign);
+    boolean acceptsEnquiry = session.getStatus() == SessionStatus.NEW;
     updateSessionInDatabase(session, consultantToAssign);
     removeUnauthorizedMembersFromGroups(session, consultantToAssign, authConsultant);
     if (!authenticatedUser.isAdviceSeeker()) {
@@ -73,16 +64,13 @@ public class AssignSessionFacade {
     // is unsupervised", never to "the reassignment failed". This method is not transactional, so
     // the direct call is safe here — the handover paths need an after-commit hook instead.
     sessionSupervisorFacade.attachStandingSupervisorIfAssigned(session.getId(), consultantToAssign);
-    // FE#2494 *4: the team colleagues kept in the room, the former owner included, become readers.
-    teamSessionReadOnly.enforceAfterCommit(session.getId());
-
-    var event =
-        new AssignSessionStatisticsEvent(
-            consultantToAssign.getId(), UserRole.CONSULTANT, session.getId());
-    event.setRequestUri(httpServletRequest.getRequestURI());
-    event.setRequestReferer(httpServletRequest.getHeader(HttpHeaders.REFERER));
-    event.setRequestUserId(authenticatedUser.getUserId());
-    statisticsService.fireEvent(event);
+    // FE#2494 *4: accepting an enquiry makes the team colleagues readers. A reassignment keeps the
+    // case as it is: only a case that is already read-only is enforced again for the new owner.
+    if (acceptsEnquiry) {
+      teamSessionReadOnly.enforceAfterCommit(session.getId());
+    } else {
+      teamSessionReadOnly.reenforceAfterCommitIfMarked(session.getId());
+    }
   }
 
   private void updateSessionInDatabase(Session session, Consultant consultant) {

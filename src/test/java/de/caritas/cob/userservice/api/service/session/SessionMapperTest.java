@@ -33,6 +33,18 @@ import org.junit.jupiter.api.Test;
 class SessionMapperTest {
 
   @Test
+  void sessionDtoCarriesTheCaseSharingModelTheCaseWasCreatedUnder() {
+    // FE#2494 *4: the UI offers case handover by the case's own model.
+    Session session = new EasyRandom().nextObject(Session.class);
+    session.setCaseSharingModel(de.caritas.cob.userservice.api.model.CaseSharingModel.NONE);
+    org.junit.jupiter.api.Assertions.assertEquals(
+        "NONE", new SessionMapper().convertToSessionDTO(session).getCaseSharingModel());
+    session.setCaseSharingModel(null);
+    org.junit.jupiter.api.Assertions.assertNull(
+        new SessionMapper().convertToSessionDTO(session).getCaseSharingModel());
+  }
+
+  @Test
   void serializedSessionShouldCarryBothParticipantsStoredAvatarChoices() throws Exception {
     Session session = new EasyRandom().nextObject(Session.class);
     session.getUser().setAvatarId("fox");
@@ -79,6 +91,21 @@ class SessionMapperTest {
 
     // 2026-10-27T08:15:00Z, not the time the list was loaded (FE#1800)
     assertEquals(1793088900L, sessionDTO.getMessageDate());
+  }
+
+  @Test
+  void convertToSessionDTOShouldFlagAnEnquiryThatCameThroughTheAgencyLink() {
+    // ORISO-Frontend#1870: only the channel travels, never the raw referer.
+    Session session = new EasyRandom().nextObject(Session.class);
+
+    session.setReferer("aidlink");
+    assertEquals(true, new SessionMapper().convertToSessionDTO(session).getViaAgencyLink());
+
+    session.setReferer("partner1");
+    assertEquals(false, new SessionMapper().convertToSessionDTO(session).getViaAgencyLink());
+
+    session.setReferer(null);
+    assertEquals(false, new SessionMapper().convertToSessionDTO(session).getViaAgencyLink());
   }
 
   @Test

@@ -166,9 +166,9 @@ class OpenApiContractGateTest(unittest.TestCase):
             workflow,
             re.compile(
                 r"repository: OpenResilienceInitiative/ORISO-TenantService.*"
-                # TenantService #405 includes dev (proof-bound release, assignment confirmation)
-                # and featureTeamDiscussionAfterAcceptEnabled.
-                r"bd15fe30ced95362a3eeaeae1303831588d07c98",
+                # TenantService dev at the #416 merge (GET /tenant/public/platform),
+                # which includes #414's per-reason handover explanation level.
+                r"1d85abe7684c1b98c59634be3e2529fae6ef0055",
                 re.DOTALL,
             ),
         )

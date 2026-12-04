@@ -15,7 +15,9 @@ import de.caritas.cob.userservice.api.port.out.AccountInviteRepository;
 import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
+import de.caritas.cob.userservice.api.port.out.IdentityClient;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,8 @@ class AgencyAdminInviteProvisioningServiceTest {
   @Mock private AdminRepository adminRepository;
   @Mock private IdentityAccountRemover identityAccountRemover;
   @Mock private AcceptTimeAgencyCheck acceptTimeAgencyCheck;
+  @Mock private IdentityClient identityClient;
+  @Mock private InviteLanguage inviteLanguage;
 
   @InjectMocks private AgencyAdminInviteProvisioningService service;
 
@@ -133,5 +137,31 @@ class AgencyAdminInviteProvisioningServiceTest {
         .satisfies(thrown -> assertThat(thrown.getSuppressed()).containsExactly(cleanupFailure));
 
     verify(identityAccountRemover).rollbackUser(ADMIN_ID);
+  }
+
+  /**
+   * T-W5: the one-time-code e-mails speak the language the invitation was written in. The language
+   * is set as soon as the account exists, before the accept step (which fails in this fixture).
+   */
+  @Test
+  void acceptAsAgencyAdmin_Should_GiveTheAccountTheInviteLanguage() {
+    when(inviteLanguage.of(invite)).thenReturn(Optional.of("en"));
+
+    assertThatThrownBy(() -> service.acceptAsAgencyAdmin(TOKEN, "ada", "pw")).isSameAs(failure);
+
+    verify(identityClient).changeLanguage(ADMIN_ID, "en");
+  }
+
+  @Test
+  void acceptAsAgencyAdmin_Should_NotFailOnTheLanguage_When_ItCannotBeSet() {
+    when(inviteLanguage.of(invite)).thenReturn(Optional.of("en"));
+    doThrow(new IllegalStateException("keycloak unavailable"))
+        .when(identityClient)
+        .changeLanguage(ADMIN_ID, "en");
+
+    // The accept step still runs: the outcome is its failure, not the language one.
+    assertThatThrownBy(() -> service.acceptAsAgencyAdmin(TOKEN, "ada", "pw")).isSameAs(failure);
+
+    verify(accountInviteService).acceptInvite(TOKEN, ADMIN_ID);
   }
 }

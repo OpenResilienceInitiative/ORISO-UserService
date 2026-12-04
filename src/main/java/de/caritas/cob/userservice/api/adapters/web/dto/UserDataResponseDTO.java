@@ -144,6 +144,17 @@ public class UserDataResponseDTO {
   /** Consultants only: live-chat availability is controlled from the navigation rail. */
   private Boolean liveChatViaSidebar;
 
+  /**
+   * Consultants only: the counsellor's favourite defaults (ORISO-Frontend#2558). Absent for advice
+   * seekers.
+   */
+  @com.fasterxml.jackson.annotation.JsonInclude(
+      com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  private UiPreferencesDTO uiPreferences;
+
+  /** Consultants and askers: the display (Anzeige) item is pinned in the navigation rail. */
+  private Boolean displayViaSidebar;
+
   private Set<EmailToggle> emailToggles;
 
   private LanguageCode preferredLanguage;

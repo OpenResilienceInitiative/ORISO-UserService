@@ -567,12 +567,29 @@ class UserControllerIT {
     /* given */
     var username = "john@doe.com";
     when(identityManager.isUsernameAvailable(username))
-        .thenThrow(new RuntimeException("Keycloak 401"));
+        .thenThrow(new RuntimeException("Keycloak 401 for " + username));
+    var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(UserController.class);
+    var appender =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    appender.start();
+    logger.addAppender(appender);
 
-    /* when */
-    mvc.perform(get("/users/availability/{username}", username).accept(MediaType.APPLICATION_JSON))
-        /* then */
-        .andExpect(status().isNoContent());
+    try {
+      /* when */
+      mvc.perform(
+              get("/users/availability/{username}", username).accept(MediaType.APPLICATION_JSON))
+          /* then */
+          .andExpect(status().isNoContent());
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertThat(appender.list).hasSize(1);
+    var event = appender.list.get(0);
+    assertThat(event.getFormattedMessage())
+        .contains("RuntimeException")
+        .doesNotContain("john@doe.com");
+    assertThat(event.getThrowableProxy()).isNull();
   }
 
   /** Method: registerUser */

@@ -30,6 +30,7 @@ import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest.AccessType;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Direction;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Status;
+import de.caritas.cob.userservice.api.model.CaseSharingModel;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConsultantTopic;
@@ -114,6 +115,7 @@ public class CaseHandoverService {
   private static final String OUTCOME_PENDING_RECIPIENT_ACCEPTANCE = "PENDING_RECIPIENT_ACCEPTANCE";
   private static final String OUTCOME_RECIPIENT_DECLINED = "RECIPIENT_DECLINED";
   private static final String OUTCOME_OFFER_WITHDRAWN = "OFFER_WITHDRAWN";
+  private static final String OUTCOME_ACCESS_REQUEST_WITHDRAWN = "ACCESS_REQUEST_WITHDRAWN";
   private static final String OUTCOME_ACCESS_GRANTED_PENDING_CLIENT_OPTOUT =
       "ACCESS_GRANTED_PENDING_CLIENT_OPTOUT";
   private static final String OUTCOME_CLIENT_OPTOUT_CONFIRMED = "CLIENT_OPTOUT_CONFIRMED";
@@ -276,10 +278,15 @@ public class CaseHandoverService {
               "uk",
               "Ваш попередній консультант більше не працює в цьому консультаційному центрі. Відтепер ваше консультування продовжить {{newAdvisor}}."));
 
+  static final String EXPLANATION_OFF = "OFF";
+  static final String EXPLANATION_OPTIONAL = "OPTIONAL";
+  static final String EXPLANATION_REQUIRED = "REQUIRED";
+
   private static final List<CaseHandoverReason> DEFAULT_REASONS =
       List.of(
           CaseHandoverReason.builder()
               .code(CaseHandoverReasonCodes.ADVICE_REQUESTED)
+              .explanationLevel(EXPLANATION_OFF)
               .clientNotificationTemplates(
                   DEFAULT_CLIENT_NOTIFICATION_TEMPLATES.get(
                       CaseHandoverReasonCodes.ADVICE_REQUESTED))
@@ -294,6 +301,7 @@ public class CaseHandoverService {
               .build(),
           CaseHandoverReason.builder()
               .code(CaseHandoverReasonCodes.PLANNED_ABSENCE)
+              .explanationLevel(EXPLANATION_OFF)
               .clientNotificationTemplates(
                   DEFAULT_CLIENT_NOTIFICATION_TEMPLATES.get(
                       CaseHandoverReasonCodes.PLANNED_ABSENCE))
@@ -307,6 +315,7 @@ public class CaseHandoverService {
               .build(),
           CaseHandoverReason.builder()
               .code("OTHER_EMERGENCY")
+              .explanationLevel(EXPLANATION_OFF)
               .clientNotificationTemplates(
                   DEFAULT_CLIENT_NOTIFICATION_TEMPLATES.get("OTHER_EMERGENCY"))
               .label("Other emergency")
@@ -319,6 +328,7 @@ public class CaseHandoverService {
               .build(),
           CaseHandoverReason.builder()
               .code(CaseHandoverReasonCodes.UNPLANNED_ABSENCE)
+              .explanationLevel(EXPLANATION_OFF)
               .clientNotificationTemplates(
                   DEFAULT_CLIENT_NOTIFICATION_TEMPLATES.get(
                       CaseHandoverReasonCodes.UNPLANNED_ABSENCE))
@@ -332,6 +342,7 @@ public class CaseHandoverService {
               .build(),
           CaseHandoverReason.builder()
               .code(CaseHandoverReasonCodes.ASSIGNMENT_ENDED)
+              .explanationLevel(EXPLANATION_OFF)
               .clientNotificationTemplates(
                   DEFAULT_CLIENT_NOTIFICATION_TEMPLATES.get(
                       CaseHandoverReasonCodes.ASSIGNMENT_ENDED))
@@ -577,6 +588,7 @@ public class CaseHandoverService {
       policy.getLabels().setValue(labels);
     }
     policy.getEnabled().setValue(requested.isEnabled());
+    applyExplanationLevel(policy, requested.getExplanationLevel());
     policy.getAccessAllowed().setValue(isAccessAllowed(requested));
     CaseHandoverConsentMode consent =
         requested.getClientConsent() != null
@@ -683,8 +695,7 @@ public class CaseHandoverService {
     // FE#2494 *4 (decision d): in Teamberatung a room member of the department reads the case
     // without a request; writing stays with the owner (TeamSessionReadOnlyService). Only the read
     // fields change, so a pending offer, a takeover and its reclaim keep their state.
-    if (!status.isCanViewContent()
-        && isTeamReader(session, new java.util.HashMap<>(), joinedRooms(requester))) {
+    if (!status.isCanViewContent() && isTeamReader(session, joinedRooms(requester))) {
       status.setCanViewContent(true);
       if (OUTCOME_NOT_REQUESTED.equals(status.getStatus())) {
         status.setStatus(Status.GRANTED.name());
@@ -829,7 +840,9 @@ public class CaseHandoverService {
    *
    * <ul>
    *   <li>colleague offers (PENDING_RECIPIENT_ACCEPTANCE, RECIPIENT_DECLINED) are never shown;
-   *   <li>WITHDRAWN is shown only once the colleague had accepted, i.e. after the consent prompt;
+   *   <li>a withdrawn offer (PUSH) is shown only once the colleague had accepted, i.e. after the
+   *       consent prompt; a withdrawn access request (PULL) always, because it could only be
+   *       withdrawn while the advice seeker's consent prompt was open;
    *   <li>DENIED is never shown: it arises either before the advice seeker is asked or from their
    *       own just-returned decision, which the decision response already carries;
    *   <li>GRANTED, CLIENT_CONSENT_DECLINED and EXPIRED are reached only through the consent prompt
@@ -844,9 +857,10 @@ public class CaseHandoverService {
       return true;
     }
     if (status == Status.WITHDRAWN) {
-      // Withdrawn after the colleague accepted: the advice seeker was already asked and must be
-      // able to settle that prompt. Withdrawn before that, the offer stays staff-only.
-      return request.getRecipientDecisionAt() != null;
+      // A PULL request is withdrawable only while the advice seeker's consent is pending, so they
+      // were asked and must be able to settle that prompt. An offer withdrawn after the colleague
+      // accepted likewise; withdrawn before that, the offer stays staff-only.
+      return request.getDirection() == Direction.PULL || request.getRecipientDecisionAt() != null;
     }
     if (status != Status.GRANTED
         && status != Status.CLIENT_CONSENT_DECLINED
@@ -911,7 +925,6 @@ public class CaseHandoverService {
                 .collect(
                     Collectors.toMap(CandidateStatusRequest::getSessionId, Function.identity()));
     LocalDateTime now = LocalDateTime.now(clock);
-    Map<Long, Boolean> teamCentres = new java.util.HashMap<>();
     var requesterRooms = joinedRooms(requester);
     List<ConsultantSessionResponseDTO> page =
         pageSessions.stream()
@@ -919,7 +932,7 @@ public class CaseHandoverService {
                 candidate ->
                     toCandidateDto(candidate, agencyNames)
                         .caseHandoverStatus(
-                            isTeamReader(candidate, teamCentres, requesterRooms)
+                            isTeamReader(candidate, requesterRooms)
                                 ? teamReaderCandidateStatus()
                                 : candidateStatus(requestsBySession.get(candidate.getId()), now)))
             .collect(Collectors.toList());
@@ -1089,6 +1102,31 @@ public class CaseHandoverService {
                 locked));
   }
 
+  /**
+   * Validates the policy-dependent fields shared by every operation in a batch before the first
+   * operation is started. This keeps malformed batch input on the API's HTTP 400 path instead of
+   * turning the validation error into a per-operation result under HTTP 201.
+   */
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  public void validateBatchExplanation(String reasonCode, String explanation) {
+    Consultant consultant = retrieveCurrentConsultant();
+    Long tenantId = consultant.getTenantId();
+    if (tenantId == null || tenantId <= 0) {
+      throw new ServiceUnavailableException("No tenant is available for Case Handover policy");
+    }
+    var current = caseHandoverPolicyCacheService.getCurrent(tenantId);
+    current.requireEnabled();
+    String normalized = CaseHandoverReasonCodes.canonical(reasonCode);
+    CaseHandoverReason reason =
+        current.policies().getReasons().values().stream()
+            .map(policy -> toReason(policy, "de"))
+            .filter(CaseHandoverReason::isEnabled)
+            .filter(candidate -> candidate.getCode().equals(normalized))
+            .findFirst()
+            .orElseThrow(() -> new BadRequestException("Unknown handover reason"));
+    explanationFor(reason, explanation);
+  }
+
   private PreparedAction prepareRequestAccess(
       Long sessionId,
       String reasonCode,
@@ -1130,13 +1168,13 @@ public class CaseHandoverService {
       return terminalAction(getStatus(sessionId));
     }
 
-    String normalizedExplanation = normalizeExplanation(explanation);
     return preparedAction(
         session,
         null,
         true,
         current -> {
           CaseHandoverReason reason = findReason(current, session, reasonCode, false);
+          String normalizedExplanation = explanationFor(reason, explanation);
 
           Optional<CaseHandoverRequest> existing =
               guarded
@@ -1200,6 +1238,7 @@ public class CaseHandoverService {
                   .reasonCode(reason.getCode())
                   .reasonLabel(reason.getLabel())
                   .explanation(normalizedExplanation)
+                  .explanationLevel(explanationLevel(reason))
                   .status(status)
                   .clientConsent(clientConsent)
                   .clientConsentRequired(clientConsentRequired)
@@ -1273,17 +1312,32 @@ public class CaseHandoverService {
         .filter(candidate -> candidate.getId() != null)
         .forEach(candidate -> byId.putIfAbsent(candidate.getId(), candidate));
 
-    return byId.values().stream()
-        .filter(candidate -> !Objects.equals(initiator.getId(), candidate.getId()))
-        .filter(candidate -> Objects.equals(session.getTenantId(), candidate.getTenantId()))
-        .filter(candidate -> !candidate.isAbsent())
-        .filter(candidate -> isInRequesterDepartment(session, candidate))
-        .filter(candidate -> !previousOwnerIds.contains(candidate.getId()))
+    List<Consultant> eligible =
+        byId.values().stream()
+            .filter(candidate -> !Objects.equals(initiator.getId(), candidate.getId()))
+            .filter(candidate -> Objects.equals(session.getTenantId(), candidate.getTenantId()))
+            .filter(candidate -> !candidate.isAbsent())
+            .filter(candidate -> isInRequesterDepartment(session, candidate))
+            .filter(candidate -> !previousOwnerIds.contains(candidate.getId()))
+            .toList();
+    if (eligible.isEmpty()) {
+      return List.of();
+    }
+
+    // Every recipient sits in the session's agency, so one lookup names it for all rows; a
+    // failing lookup leaves the name out instead of failing the picker.
+    String agencyName = candidateAgencyNames(List.of(session)).get(session.getAgencyId());
+    return eligible.stream()
         .map(
             candidate ->
                 CaseHandoverRecipient.builder()
                     .consultantId(candidate.getId())
                     .displayName(colleagueName(candidate))
+                    .username(
+                        isBlank(candidate.getUsername())
+                            ? null
+                            : decodeUsername(candidate.getUsername()))
+                    .agencyName(agencyName)
                     .build())
         .collect(Collectors.toList());
   }
@@ -1441,7 +1495,8 @@ public class CaseHandoverService {
                       .operationId(operationId)
                       .reasonCode(reason.getCode())
                       .reasonLabel(reason.getLabel())
-                      .explanation(normalizeOptionalExplanation(explanation))
+                      .explanation(explanationFor(reason, explanation))
+                      .explanationLevel(explanationLevel(reason))
                       .status(Status.PENDING_RECIPIENT_ACCEPTANCE)
                       .clientConsent(effectiveClientConsent(session, reason))
                       .clientConsentRequired(
@@ -1568,11 +1623,16 @@ public class CaseHandoverService {
   }
 
   /**
-   * The offering counsellor takes a colleague offer back while it is still open. Idempotent: a
-   * repeated call answers with the withdrawn offer and notifies nobody again. An offer the
-   * recipient (or the advice seeker) already settled can no longer be withdrawn and answers 409.
-   * The room is deliberately left alone: a colleague offer is staff-only and never shown to the
-   * advice seeker, so both sides are told through their activity timeline instead.
+   * The counsellor who started a still-open handover takes it back: the offering counsellor an
+   * offer (PUSH), or the requesting counsellor their own access request (PULL). Idempotent: a
+   * repeated call answers with the withdrawn request and notifies nobody again. A request that was
+   * already settled can no longer be withdrawn and answers 409; anybody else gets 403.
+   *
+   * <p>The room is deliberately left alone. A colleague offer is staff-only and never shown to the
+   * advice seeker, so both counsellors are told through their activity timeline instead. An access
+   * request is withdrawn without any timeline entry (the requester did it themselves; the owner was
+   * never told about the open request); the advice seeker's open consent prompt settles on
+   * WITHDRAWN when it reads the request (see {@link #isReadableBySessionAsker}).
    */
   @Transactional
   public CaseHandoverStatus withdrawOffer(Long sessionId, Long requestId) {
@@ -1584,24 +1644,41 @@ public class CaseHandoverService {
             .findByIdAndSessionIdForUpdate(requestId, sessionId)
             .orElseThrow(() -> new NotFoundException("Case handover request not found"));
     verifyRequestTenant(request, session);
-    if (request.getDirection() != Direction.PUSH
-        || request.getInitiatorConsultant() == null
-        || !Objects.equals(request.getInitiatorConsultant().getId(), caller.getId())) {
+    boolean accessRequest = request.getDirection() == Direction.PULL;
+    if (accessRequest) {
+      if (!isSameConsultant(request.getRequesterConsultant(), caller)) {
+        throw new ForbiddenException("Only the requesting counsellor may withdraw this request");
+      }
+    } else if (request.getDirection() != Direction.PUSH
+        || !isSameConsultant(request.getInitiatorConsultant(), caller)) {
       throw new ForbiddenException("Only the offering counsellor may withdraw this offer");
     }
     if (request.getStatus() == Status.WITHDRAWN) {
       return toStatus(request);
     }
-    if (request.getStatus() != Status.PENDING_RECIPIENT_ACCEPTANCE
-        && request.getStatus() != Status.PENDING_CLIENT_CONSENT) {
-      throw new ConflictException("This case handover offer was already decided");
+    if (accessRequest
+        ? request.getStatus() != Status.PENDING
+            && request.getStatus() != Status.PENDING_CLIENT_CONSENT
+        : request.getStatus() != Status.PENDING_RECIPIENT_ACCEPTANCE
+            && request.getStatus() != Status.PENDING_CLIENT_CONSENT) {
+      throw new ConflictException(
+          accessRequest
+              ? "This case handover request was already decided"
+              : "This case handover offer was already decided");
     }
     request.setStatus(Status.WITHDRAWN);
-    request.setAuditOutcome(OUTCOME_OFFER_WITHDRAWN);
+    request.setAuditOutcome(
+        accessRequest ? OUTCOME_ACCESS_REQUEST_WITHDRAWN : OUTCOME_OFFER_WITHDRAWN);
     request.setResolvedAt(LocalDateTime.now(clock));
     CaseHandoverRequest saved = caseHandoverRequestRepository.save(request);
-    notifyOfferWithdrawn(saved);
+    if (!accessRequest) {
+      notifyOfferWithdrawn(saved);
+    }
     return toStatus(saved);
+  }
+
+  private static boolean isSameConsultant(Consultant consultant, Consultant caller) {
+    return consultant != null && Objects.equals(consultant.getId(), caller.getId());
   }
 
   @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -2060,25 +2137,18 @@ public class CaseHandoverService {
 
   /**
    * Department eligibility is checked before. The team reader needs an accepted Teamberatung 1:1
-   * case in a centre whose <em>current</em> case sharing model is Teamberatung: after a switch to
-   * case handover or "none" the old team flag no longer opens the case, and a case handover centre
-   * keeps its request, handover and reclaim flow.
+   * case: the case keeps the model it was created under, so a later switch of the centre neither
+   * opens a case handover case to colleagues nor closes a team case (FE#2494 *4, 2026-11-25).
    */
   private boolean isTeamReader(
-      Session session,
-      Map<Long, Boolean> teamCentres,
-      java.util.function.Supplier<java.util.Set<String>> requesterRooms) {
+      Session session, java.util.function.Supplier<java.util.Set<String>> requesterRooms) {
     if (!session.isTeamCounsellingCase()
         || session.getConsultant() == null
         || session.getStatus() != Session.SessionStatus.IN_PROGRESS
-        || session.getAgencyId() == null
         || session.getMatrixRoomId() == null) {
       return false;
     }
-    return teamCentres.computeIfAbsent(
-            session.getAgencyId(),
-            agencyId -> caseSharingGate.isTeamCounselling(agencyId, session.getTenantId()))
-        && requesterRooms.get().contains(session.getMatrixRoomId());
+    return requesterRooms.get().contains(session.getMatrixRoomId());
   }
 
   private void verifyEligibleForSession(Session session, Consultant requester) {
@@ -2196,10 +2266,7 @@ public class CaseHandoverService {
       String reasonCode,
       String explanation,
       Long expectedOwnershipRevision) {
-    String expectedExplanation =
-        direction == Direction.PULL
-            ? normalizeExplanation(explanation)
-            : normalizeOptionalExplanation(explanation);
+    String expectedExplanation = normalizeOptionalExplanation(explanation);
     if (stored.getSession() == null
         || !Objects.equals(stored.getSession().getId(), session.getId())
         || !Objects.equals(stored.getTenantId(), session.getTenantId())
@@ -2211,10 +2278,24 @@ public class CaseHandoverService {
         || !Objects.equals(
             CaseHandoverReasonCodes.canonical(stored.getReasonCode()),
             CaseHandoverReasonCodes.canonical(reasonCode))
-        || !Objects.equals(stored.getExplanation(), expectedExplanation)
+        || !replayedExplanationMatches(stored, expectedExplanation)
         || !Objects.equals(stored.getExpectedOwnershipRevision(), expectedOwnershipRevision)) {
       throw new ConflictException("Operation identity was already used with another payload");
     }
+  }
+
+  /**
+   * FE#2040: a reason set to OFF stores no text, so a replay may carry the text the client sent the
+   * first time. Only a creation-time OFF level permits that comparison; an empty OPTIONAL text or a
+   * legacy request without a captured level still has to be replayed unchanged.
+   */
+  private boolean replayedExplanationMatches(
+      CaseHandoverRequest stored, String expectedExplanation) {
+    String storedExplanation = stored.getExplanation() == null ? "" : stored.getExplanation();
+    if (Objects.equals(storedExplanation, expectedExplanation)) {
+      return true;
+    }
+    return storedExplanation.isEmpty() && EXPLANATION_OFF.equals(stored.getExplanationLevel());
   }
 
   private Optional<CaseHandoverRequest> latestFor(Long sessionId, Consultant requester) {
@@ -2375,7 +2456,10 @@ public class CaseHandoverService {
     if (initial.needsPolicy()) {
       // outside any lock, like the policy read: the centre must have chosen case handover
       caseSharingGate.requireCaseHandover(
-          initial.agencyId(), initial.tenantId(), initial.conversationType());
+          initial.agencyId(),
+          initial.tenantId(),
+          initial.conversationType(),
+          initial.caseSharingModel());
     }
     return inNewTransaction(
         () -> {
@@ -2383,6 +2467,8 @@ public class CaseHandoverService {
           if (current.terminal() != null) return current.terminal();
           if (!initial.stamp().equals(current.stamp())
               || initial.needsPolicy() != current.needsPolicy()
+              // the locked case must still carry the model the gate checked above
+              || !Objects.equals(initial.caseSharingModel(), current.caseSharingModel())
               || !Objects.equals(initial.tenantId(), current.tenantId())
               || !Objects.equals(initial.agencyId(), current.agencyId())) {
             throw new ConflictException("Case handover changed while its policy was checked");
@@ -2404,7 +2490,7 @@ public class CaseHandoverService {
   }
 
   private PreparedAction terminalAction(CaseHandoverStatus status) {
-    return new PreparedAction(null, null, null, null, false, status, null);
+    return new PreparedAction(null, null, null, null, null, false, status, null);
   }
 
   private PreparedAction preparedAction(
@@ -2417,6 +2503,7 @@ public class CaseHandoverService {
         needsPolicy ? policyTenant(session) : null,
         session.getAgencyId(),
         AskerNotificationChannelPolicy.conversationType(session),
+        session.getCaseSharingModel(),
         needsPolicy,
         null,
         effect);
@@ -2427,6 +2514,7 @@ public class CaseHandoverService {
       Long tenantId,
       Long agencyId,
       ConversationType conversationType,
+      CaseSharingModel caseSharingModel,
       boolean needsPolicy,
       CaseHandoverStatus terminal,
       Function<CaseHandoverPolicyCacheService.CurrentPolicy, CaseHandoverStatus> effect) {}
@@ -2499,6 +2587,7 @@ public class CaseHandoverService {
     return CaseHandoverReason.builder()
         .code(code)
         .label(policy.getLabel())
+        .explanationLevel(EXPLANATION_OFF)
         .clientConsent(consent)
         .clientConsentRequired(consent == CaseHandoverConsentMode.OPT_IN)
         .accessAllowed(!Boolean.FALSE.equals(policy.getAccessAllowed()))
@@ -2552,6 +2641,10 @@ public class CaseHandoverService {
         .approvalRoles(approvalRoles)
         .clientNotificationTemplates(valueOf(policy.getClientNotificationTemplates()))
         .maxAccessDurationMinutes(duration)
+        .explanationLevel(
+            policy.getExplanationLevel() == null || policy.getExplanationLevel().getValue() == null
+                ? EXPLANATION_OFF
+                : policy.getExplanationLevel().getValue().getValue())
         .build();
   }
 
@@ -2621,6 +2714,55 @@ public class CaseHandoverService {
 
   private String normalizeOptionalExplanation(String explanation) {
     return explanation == null ? "" : explanation.trim();
+  }
+
+  static String explanationLevel(CaseHandoverReason reason) {
+    String level = reason == null ? null : reason.getExplanationLevel();
+    return EXPLANATION_REQUIRED.equals(level) || EXPLANATION_OPTIONAL.equals(level)
+        ? level
+        : EXPLANATION_OFF;
+  }
+
+  /**
+   * The explanation stored for {@code reason} (FE#2040): REQUIRED refuses a blank text, OPTIONAL
+   * keeps what was typed, OFF stores nothing even when a text was sent.
+   */
+  private String explanationFor(CaseHandoverReason reason, String explanation) {
+    return switch (explanationLevel(reason)) {
+      case EXPLANATION_REQUIRED -> normalizeExplanation(explanation);
+      case EXPLANATION_OPTIONAL -> normalizeOptionalExplanation(explanation);
+      default -> "";
+    };
+  }
+
+  private void applyExplanationLevel(
+      de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverReasonPolicy
+          policy,
+      String requestedLevel) {
+    if (requestedLevel == null) {
+      return;
+    }
+    de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverExplanationLevel
+        value;
+    try {
+      value =
+          de.caritas.cob.userservice.tenantadminservice.generated.web.model
+              .CaseHandoverExplanationLevel.fromValue(requestedLevel);
+    } catch (IllegalArgumentException exception) {
+      throw new BadRequestException("Unknown explanation level");
+    }
+    var current = policy.getExplanationLevel();
+    if (current == null) {
+      policy.setExplanationLevel(
+          new de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                  .ExplanationLevelPermissionPolicy()
+              .value(value)
+              .mode(
+                  de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                      .PermissionPolicyMode.SUGGESTED));
+    } else {
+      current.setValue(value);
+    }
   }
 
   private boolean isAccessAllowed(CaseHandoverReason reason) {
@@ -2697,6 +2839,12 @@ public class CaseHandoverService {
     return caseHandoverRequestRepository
         .findBySessionIdAndRequesterConsultantIdOrderByCreatedAtDesc(sessionId, consultantId)
         .stream()
+        .anyMatch(this::isActiveCoAccess);
+  }
+
+  /** Whether any counsellor holds a live co-access grant on this session right now (FE#2500). */
+  public boolean hasAnyActiveCoAccess(Long sessionId) {
+    return caseHandoverRequestRepository.findBySessionId(sessionId).stream()
         .anyMatch(this::isActiveCoAccess);
   }
 
@@ -2829,6 +2977,7 @@ public class CaseHandoverService {
             .reasonCode(reason.getCode())
             .reasonLabel(reason.getLabel())
             .explanation(explanation)
+            .explanationLevel(explanationLevel(reason))
             .status(Status.DENIED)
             .clientConsent(effectiveClientConsent(reason))
             .clientConsentRequired(reason.isClientConsentRequired())
@@ -4001,6 +4150,12 @@ public class CaseHandoverService {
     private Map<String, String> clientNotificationTemplates;
     private Integer maxAccessDurationMinutes;
 
+    /**
+     * {@code OFF}, {@code OPTIONAL} or {@code REQUIRED}: whether the counsellor writes an
+     * explanation for this reason (FE#2040). Absent or unknown reads as {@code OFF}.
+     */
+    private String explanationLevel;
+
     public void setClientConsent(CaseHandoverConsentMode clientConsent) {
       this.clientConsent = clientConsent;
     }
@@ -4046,6 +4201,17 @@ public class CaseHandoverService {
   public static class CaseHandoverRecipient {
     private String consultantId;
     private String displayName;
+
+    /**
+     * The colleague's login name, decoded. Tells two colleagues with the same display name apart in
+     * the handover picker (ORISO-Frontend#2681).
+     */
+    private String username;
+
+    /**
+     * The session's agency, which every eligible recipient belongs to; null if the lookup failed.
+     */
+    private String agencyName;
   }
 
   @Data

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- UserService#1027: message counts keep no session reference. The consultant is stored only as
+       an HMAC, but the plain session id next to it let anyone with database access join against
+       session and name both the counsellor and the client. No statistic reads the column; the own
+       statistics tab and the admin dashboard aggregate by consultant HMAC, agency, tenant and date.
+       Dropping the column also removes the references already stored. Idempotent (IF EXISTS).
+       The rollback restores an empty column only; the dropped values cannot come back. -->
+  <changeSet id="20261201-consultant-message-stat-drop-source-session-id-1027" author="oriso">
+    <sql>ALTER TABLE consultant_message_stat DROP COLUMN IF EXISTS source_session_id</sql>
+    <rollback>
+      <sql>ALTER TABLE consultant_message_stat ADD COLUMN IF NOT EXISTS source_session_id BIGINT NULL</sql>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>
