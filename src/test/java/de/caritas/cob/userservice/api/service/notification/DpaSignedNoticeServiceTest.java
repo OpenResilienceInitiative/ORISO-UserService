@@ -29,6 +29,7 @@ import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.DpaSignedNoticeRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityLocaleLookup;
 import de.caritas.cob.userservice.api.port.out.InviteEmailTemplateRepository;
+import de.caritas.cob.userservice.api.service.accountinvite.AccountInviteStatus;
 import de.caritas.cob.userservice.api.service.accountinvite.AccountInviteTargetRole;
 import de.caritas.cob.userservice.api.service.accountinvite.InviteEmailTemplateKind;
 import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteMailDispatchService;
@@ -315,6 +316,64 @@ class DpaSignedNoticeServiceTest {
     verify(inviteMailDispatchService)
         .send(eq("wizard.admin@example.org"), any(), any(), any(), eq(TENANT_ID), eq("de"), any());
     verify(adminRepository, never()).findById(anyString());
+  }
+
+  /**
+   * Signed before the onboarding admin registered: tenant only reserved, platform sends (#1724).
+   */
+  @Test
+  void onSignatureHint_sendsThroughThePlatform_When_theOnboardingTenantIsOnlyReserved() {
+    givenSignatures(forwardedSignature(null));
+    when(accountInviteRepository
+            .findFirstByTenantIdAndTargetRoleAndDpaForwardedAtIsNotNullOrderByDpaForwardedAtDesc(
+                TENANT_ID, AccountInviteTargetRole.TENANT_ADMIN))
+        .thenReturn(
+            Optional.of(
+                AccountInvite.builder()
+                    .recipientEmail("wizard.admin@example.org")
+                    .status(AccountInviteStatus.EMAIL_SENT)
+                    .build()));
+
+    service.onSignatureHint(TENANT_ID);
+
+    verify(inviteMailDispatchService)
+        .send(
+            eq("wizard.admin@example.org"),
+            any(),
+            any(),
+            any(),
+            eq(TENANT_ID),
+            eq("de"),
+            eq(InviteMailOrigin.platform(TenantSystemEmailDelivery.Purpose.DPA_SIGNED_NOTICE)));
+  }
+
+  /** Once the onboarding admin registered, the tenant exists and its own mail routing applies. */
+  @Test
+  void onSignatureHint_keepsTenantRouting_When_theOnboardingInviteWasAccepted() {
+    givenSignatures(forwardedSignature(null));
+    when(accountInviteRepository
+            .findFirstByTenantIdAndTargetRoleAndDpaForwardedAtIsNotNullOrderByDpaForwardedAtDesc(
+                TENANT_ID, AccountInviteTargetRole.TENANT_ADMIN))
+        .thenReturn(
+            Optional.of(
+                AccountInvite.builder()
+                    .recipientEmail("wizard.admin@example.org")
+                    .status(AccountInviteStatus.ACCEPTED)
+                    .build()));
+
+    service.onSignatureHint(TENANT_ID);
+
+    verify(inviteMailDispatchService)
+        .send(
+            eq("wizard.admin@example.org"),
+            any(),
+            any(),
+            any(),
+            eq(TENANT_ID),
+            eq("de"),
+            eq(
+                InviteMailOrigin.of(
+                    TENANT_ID, TenantSystemEmailDelivery.Purpose.DPA_SIGNED_NOTICE)));
   }
 
   @Test
