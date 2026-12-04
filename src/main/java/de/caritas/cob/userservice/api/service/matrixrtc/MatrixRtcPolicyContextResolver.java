@@ -17,6 +17,9 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 class MatrixRtcPolicyContextResolver {
 
+  @org.springframework.beans.factory.annotation.Autowired
+  private de.caritas.cob.userservice.api.service.calendar.CalendarRoomAccess calendarAccess;
+
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull ChatRepository chatRepository;
   private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
@@ -44,6 +47,19 @@ class MatrixRtcPolicyContextResolver {
 
     var chat = chatRepository.findByMatrixRoomId(sourceRoomId);
     if (chat.isPresent()) {
+      var meeting = chat.get();
+      if (meeting.isAppointmentRoom()
+          && meeting.getConversationType() == ConversationType.SELF_HELP) {
+        if (calendarAccess == null) return Optional.empty();
+        var admitted = calendarAccess.admitted(meeting);
+        return Optional.of(
+            new MatrixRtcPolicyContext(
+                meeting.getChatOwner().getTenantId(),
+                MatrixRtcPolicyContext.ChatType.GROUP,
+                meeting.getConsultingTypeId(),
+                true,
+                java.util.Set.copyOf(admitted.values())));
+      }
       return Optional.of(contextForChat(chat.get()));
     }
 

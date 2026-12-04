@@ -59,6 +59,7 @@ class CalendarEntryReader {
   private final ChatOccurrenceExceptionRepository occurrenceExceptions;
   private final CalendarBlockerRepository blockers;
   private final ConsultantRepository consultants;
+  private final CalendarGroupReader groups;
   private final ChatOccurrenceProjector projector = new ChatOccurrenceProjector();
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
 
@@ -89,6 +90,7 @@ class CalendarEntryReader {
     appointments
         .findUnopenedInvitationsOfConsultantBetween(consultantId, from, to, page)
         .forEach(appointment -> found.add(appointment(appointment, null)));
+    found.addAll(groups.entries(consultantId, from, to, true));
     return complete(found);
   }
 
@@ -125,14 +127,19 @@ class CalendarEntryReader {
 
   /** Scheduled appointments of the asker's sessions; title = the counsellor's public name. */
   List<CalendarEntry> appointmentsOfAsker(String userId, Instant from, Instant to) {
-    return complete(
-            appointments.findScheduledOfAskerBetween(
-                userId, from, to, PageRequest.of(0, APPOINTMENT_LIMIT + 1)))
-        .stream()
-        .map(
-            appointment ->
-                appointment(appointment, publicNameOf(appointment.getSession().getConsultant())))
-        .toList();
+    var single =
+        complete(
+                appointments.findScheduledOfAskerBetween(
+                    userId, from, to, PageRequest.of(0, APPOINTMENT_LIMIT + 1)))
+            .stream()
+            .map(
+                appointment ->
+                    appointment(
+                        appointment, publicNameOf(appointment.getSession().getConsultant())))
+            .toList();
+    var all = new ArrayList<>(single);
+    all.addAll(groups.entries(userId, from, to, false));
+    return complete(all);
   }
 
   /**
