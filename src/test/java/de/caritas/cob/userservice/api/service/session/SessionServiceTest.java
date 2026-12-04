@@ -295,7 +295,30 @@ class SessionServiceTest {
         archiveCandidate(3L, SessionStatus.DONE, ConversationType.AGENCY_COUNSELLING, 1);
     when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
             consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
-        .thenReturn(List.of(archived, finishedLiveChat, finishedCase));
+        .thenReturn(List.of(finishedCase, finishedLiveChat, archived));
+
+    var ids =
+        sessionService.getArchivedSessionsForConsultant(consultant).stream()
+            .map(dto -> dto.getSession().getId())
+            .toList();
+
+    assertThat(ids).containsExactly(2L, 1L);
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_ClassifyLegacyLiveChatsByRegistration() {
+    Consultant consultant = mock(Consultant.class);
+    var anonymous = archiveCandidate(1L, SessionStatus.DONE, null, 1);
+    anonymous.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    var legacyGuest = archiveCandidate(2L, SessionStatus.DONE, null, 2);
+    legacyGuest.setPostcode("00000");
+    var registered = archiveCandidate(3L, SessionStatus.DONE, null, 3);
+    var explicitlyCounselling =
+        archiveCandidate(4L, SessionStatus.DONE, ConversationType.AGENCY_COUNSELLING, 4);
+    explicitlyCounselling.setPostcode("00000");
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenReturn(List.of(anonymous, legacyGuest, registered, explicitlyCounselling));
 
     var ids =
         sessionService.getArchivedSessionsForConsultant(consultant).stream()
