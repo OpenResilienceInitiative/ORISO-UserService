@@ -15,10 +15,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import de.caritas.cob.userservice.api.adapters.web.dto.AddonClientProfileDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO.ConsultantRef;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO.SessionRef;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.service.addon.AddonClientProfileService;
 import de.caritas.cob.userservice.api.service.addon.AddonContextService;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +47,7 @@ class AddonContextControllerAuthorizationIT {
   @Autowired private MockMvc mvc;
 
   @MockitoBean private AddonContextService addonContextService;
+  @MockitoBean private AddonClientProfileService addonClientProfileService;
 
   @Test
   void technicalServiceTokenReadsTheContext() throws Exception {
@@ -101,6 +104,63 @@ class AddonContextControllerAuthorizationIT {
     }
 
     verifyNoInteractions(addonContextService);
+  }
+
+  @Test
+  void technicalServiceTokenReadsTheClientProfile() throws Exception {
+    when(addonClientProfileService.profileOf(ASKER_ID, 16L, 1L))
+        .thenReturn(
+            new AddonClientProfileDTO(
+                16L,
+                "ratsuchend-42",
+                "Sam",
+                1,
+                new AddonClientProfileDTO.Topic(7L, "Alkohol"),
+                null,
+                "3",
+                "10"));
+
+    mvc.perform(clientProfileRequest().with(token(TECHNICAL_DEFAULT, "technical")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.sessionId").value(16))
+        .andExpect(jsonPath("$.username").value("ratsuchend-42"))
+        .andExpect(jsonPath("$.displayName").value("Sam"))
+        .andExpect(jsonPath("$.consultingType").value(1))
+        .andExpect(jsonPath("$.topic.id").value(7))
+        .andExpect(jsonPath("$.topic.name").value("Alkohol"))
+        .andExpect(jsonPath("$.age").value("3"))
+        .andExpect(jsonPath("$.state").value("10"));
+  }
+
+  @Test
+  void clientProfileOfAnotherClientsSessionIsNotFound() throws Exception {
+    when(addonClientProfileService.profileOf(any(), anyLong(), anyLong()))
+        .thenThrow(new NotFoundException("Session not found"));
+
+    mvc.perform(clientProfileRequest().with(token(TECHNICAL_DEFAULT, "technical")))
+        .andExpect(status().isNotFound());
+  }
+
+  @Test
+  void clientProfileNeedsTheTechnicalRole() throws Exception {
+    mvc.perform(clientProfileRequest()).andExpect(status().isUnauthorized());
+    for (var token :
+        List.of(
+            token(USER_DEFAULT, "user"),
+            token(CONSULTANT_DEFAULT, "consultant"),
+            token(USER_ADMIN, "user-admin"),
+            token(NOTIFICATIONS_TECHNICAL, "notifications-technical"))) {
+      mvc.perform(clientProfileRequest().with(token)).andExpect(status().isForbidden());
+    }
+
+    verifyNoInteractions(addonClientProfileService);
+  }
+
+  private static MockHttpServletRequestBuilder clientProfileRequest() {
+    return get(ENDPOINT + "/client-profile")
+        .param("userId", ASKER_ID)
+        .param("sessionId", "16")
+        .param("tenantId", "1");
   }
 
   private static MockHttpServletRequestBuilder request() {
