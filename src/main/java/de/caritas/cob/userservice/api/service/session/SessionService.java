@@ -1248,9 +1248,30 @@ public class SessionService {
     return mapSessionsToConsultantSessionDto(withoutExcluded(sessions, consultant));
   }
 
+  /**
+   * The consultant's archive: what they archived, and every live chat that ended, which goes there
+   * by itself until its clean-up deletes it (Staging demo, Dec 2026).
+   */
   private List<Session> retrieveArchivedSessions(Consultant consultant) {
-    return this.sessionRepository.findByConsultantAndStatusOrderByUpdateDateDesc(
-        consultant, SessionStatus.IN_ARCHIVE);
+    return this.sessionRepository
+        .findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE))
+        .stream()
+        .filter(
+            session ->
+                session.getStatus() == SessionStatus.IN_ARCHIVE || isFinishedLiveChat(session))
+        .toList();
+  }
+
+  private static boolean isFinishedLiveChat(Session session) {
+    if (session.getStatus() != SessionStatus.DONE) {
+      return false;
+    }
+    if (session.getConversationType() != null) {
+      return session.getConversationType() == ConversationType.LIVE_CHAT;
+    }
+    // Legacy live chats carry no modality; stored facts only (ORISO-UserService#1697).
+    return AnonymousSessionRegistration.matches(session);
   }
 
   /**

@@ -1,6 +1,8 @@
 package de.caritas.cob.userservice.api.conversation.provider;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.lenient;
@@ -17,16 +19,18 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionEnricher;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
-import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * The anonymous Live Chat queue is topic-bound and deliberately cross-agency AND cross-tenant: any
@@ -57,8 +61,8 @@ class AnonymousEnquiryConversationListProviderCrossTenantTest {
             userAccountProvider,
             sessionRepository,
             consultantSessionEnricher,
-            consultantTopicRepository);
-    ReflectionTestUtils.setField(provider, "liveChatQueueActivePeriodMinutes", 60L);
+            consultantTopicRepository,
+            new LiveChatQueuePresence(60, 15));
     return provider;
   }
 
@@ -115,6 +119,47 @@ class AnonymousEnquiryConversationListProviderCrossTenantTest {
 
     assertThat(response.getSessions()).hasSize(1);
     assertThat(response.getSessions().getFirst().getSession().getSupervision()).isNull();
+  }
+
+  @Test
+  void buildConversations_Should_holdPlacesForTheConfiguredTime_andSayWhoIsAsleep() {
+    var consultant = consultant();
+    var now = nowInUtc();
+    var asleep = waiting(92L, now.minusMinutes(10));
+    var awake = waiting(93L, now.minusSeconds(2));
+    when(userAccountProvider.retrieveValidatedConsultant()).thenReturn(consultant);
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-83"))
+        .thenReturn(List.of(11L));
+    var cutoff = ArgumentCaptor.forClass(LocalDateTime.class);
+    when(sessionRepository.findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly(
+            anySet(), any(), cutoff.capture(), any(), any(Pageable.class)))
+        .thenReturn(new PageImpl<>(List.of(asleep, awake)));
+
+    var sessions =
+        newProvider()
+            .buildConversations(PageableListRequest.builder().count(5).offset(0).build())
+            .getSessions();
+
+    // The same 60 minutes the presence counts down from, so a place never vanishes early.
+    assertThat(cutoff.getValue()).isCloseTo(now.minusMinutes(60), within(2, ChronoUnit.SECONDS));
+    assertThat(sessions.get(0).getQueuePresence().getAsleep()).isTrue();
+    assertThat(sessions.get(0).getQueuePresence().getSecondsUntilRemoved())
+        .isBetween(50 * 60 - 2, 50 * 60);
+    assertThat(sessions.get(1).getQueuePresence().getAsleep()).isFalse();
+  }
+
+  private static Session waiting(long id, LocalDateTime lastSeen) {
+    var session =
+        Session.builder()
+            .id(id)
+            .registrationType(Session.RegistrationType.ANONYMOUS)
+            .postcode("12345")
+            .languageCode(LanguageCode.de)
+            .status(Session.SessionStatus.NEW)
+            .teamSession(false)
+            .build();
+    session.setUpdateDate(lastSeen);
+    return session;
   }
 
   @Test

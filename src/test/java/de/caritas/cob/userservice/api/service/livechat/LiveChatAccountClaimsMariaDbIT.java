@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.livechat;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -117,6 +118,33 @@ class LiveChatAccountClaimsMariaDbIT {
     var anonymous = new Session();
     anonymous.setRegistrationType(Session.RegistrationType.ANONYMOUS);
     when(sessions.findByUser(any())).thenReturn(List.of(anonymous));
+  }
+
+  @Test
+  void expiredQueueCleanupClaimSurvivesALaterRollbackAndCanBeRetried() {
+    var guestId = "synthetic-claim-guest";
+    var cutoff = nowInUtc().minusMinutes(15);
+    var waiting = new Session();
+    waiting.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    waiting.setStatus(Session.SessionStatus.NEW);
+    waiting.setUpdateDate(cutoff.minusMinutes(1));
+    when(sessions.findByUserForUpdate(any())).thenReturn(List.of(waiting));
+
+    var failure = new IllegalStateException("database failed after external cleanup");
+    assertThatThrownBy(
+            () ->
+                new TransactionTemplate(transactions)
+                    .executeWithoutResult(
+                        status -> {
+                          assertThat(claims.claimExpiredQueueCleanup(guestId, cutoff)).isTrue();
+                          throw failure;
+                        }))
+        .isSameAs(failure);
+
+    assertThat(claims.hasCleanupStarted(guestId)).isTrue();
+    assertThat(claims.claimExpiredQueueCleanup(guestId, cutoff)).isTrue();
+    assertThat(records.findById(guestId).orElseThrow().getLifecycle())
+        .isEqualTo(LiveChatAccountLifecycle.CLEANUP_STARTED);
   }
 
   @Test
