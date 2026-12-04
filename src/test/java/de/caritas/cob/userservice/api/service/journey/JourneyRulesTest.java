@@ -258,6 +258,21 @@ class JourneyRulesTest {
           .doesNotThrowAnyException();
       assertThatCode(() -> JourneyRules.checkQuestionChanges(journey, journey))
           .doesNotThrowAnyException();
+      assertThat(JourneyView.forAdviceSeekers(journey)).containsKey("handover");
+      var answeredTwo =
+          Map.<String, Object>of(
+              "step-t9j9duer3xwt",
+              Map.of(
+                  "questions",
+                  Map.of(
+                      "step-dr3g9u746jlw",
+                      Map.of("choices", List.of("option2")),
+                      "question-followup",
+                      Map.of("choices", List.of("often")))));
+      assertThat(
+              StepConditions.hidden(journey, new StepConditions.Given(1L, List.of(), answeredTwo))
+                  .questions())
+          .containsExactly("question-followup");
     }
   }
 
@@ -400,6 +415,153 @@ class JourneyRulesTest {
       assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
           .hasMessageContaining("withPrevious must be true or false: j1:gender");
     }
+  }
+
+  @Test
+  void refusesAStepAfterTheAccountSteps() {
+    var journey = CheckInFixtures.journey();
+    phase(journey, "departure")
+        .add(CheckInFixtures.question("j1:late", "late", "single", null, "a"));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("follow the account steps of the check-in: j1:late");
+
+    var betweenAccountSteps = CheckInFixtures.journey();
+    var departure = phase(betweenAccountSteps, "departure");
+    departure.add(
+        departure.size() - 1, CheckInFixtures.question("j1:between", "between", "text", null));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", betweenAccountSteps))
+        .hasMessageContaining("j1:between");
+  }
+
+  @Test
+  void acceptsTheAccountStepsInAnyOrderAtTheEnd() {
+    var journey = mail("j1");
+    var departure = phase(journey, "departure");
+    departure.add(departure.size() - 1, step("j1:email", "core", "email"));
+    assertThatCode(() -> JourneyRules.checkJourney("j1", journey)).doesNotThrowAnyException();
+  }
+
+  static Map<String, Object> card(String id, Map<String, Object> title) {
+    var card = new LinkedHashMap<String, Object>();
+    card.put("id", id);
+    card.put("title", title);
+    card.put("text", Map.of("de", "Text", "en", "Text"));
+    return card;
+  }
+
+  static Map<String, Object> handover(List<Object> cards) {
+    var handover = new LinkedHashMap<String, Object>();
+    handover.put("headline", Map.of("de", "Geschafft", "en", "Done"));
+    handover.put("subline", Map.of("de", "So geht es weiter"));
+    handover.put("cta", Map.of("en", "Write now"));
+    handover.put("cards", cards);
+    return handover;
+  }
+
+  private static Map<String, Object> withHandover(Map<String, Object> handover) {
+    var journey = mail("j1");
+    journey.put("handover", handover);
+    return journey;
+  }
+
+  @Test
+  void acceptsAScreenAfterTheRegistration() {
+    var first = card("write", Map.of("de", "Schreiben"));
+    first.put("artwork", "process.write");
+    var second = card("reply-2", Map.of("de", "", "en", "Reply"));
+    assertThatCode(
+            () -> JourneyRules.checkJourney("j1", withHandover(handover(List.of(first, second)))))
+        .doesNotThrowAnyException();
+    assertThatCode(
+            () -> JourneyRules.checkJourney("j1", withHandover(Map.of("headline", Map.of()))))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void refusesHandoverCardsOutsideOneToSix() {
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(handover(List.of()))))
+        .hasMessageContaining("1 to 6 cards");
+    var seven = new ArrayList<Object>();
+    for (var index = 0; index < 7; index++) {
+      seven.add(card("c" + index, Map.of("de", "Karte")));
+    }
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(handover(seven))))
+        .hasMessageContaining("1 to 6 cards");
+  }
+
+  @Test
+  void refusesHandoverCardsWithBadIdsOrWithoutTitle() {
+    for (var id : List.of("", "a b", "x".repeat(65), "ä")) {
+      var cards = List.<Object>of(card(id, Map.of("de", "Karte")));
+      assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(handover(cards))))
+          .hasMessageContaining("handover card id invalid");
+    }
+    var twice = List.<Object>of(card("c", Map.of("de", "A")), card("c", Map.of("de", "B")));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(handover(twice))))
+        .hasMessageContaining("handover card id used twice: c");
+    for (var title : List.<Map<String, Object>>of(Map.of(), Map.of("de", " ", "en", ""))) {
+      var cards = List.<Object>of(card("c", title));
+      assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(handover(cards))))
+          .hasMessageContaining("needs a title: c");
+    }
+    var untitled = card("c", null);
+    untitled.remove("title");
+    assertThatThrownBy(
+            () -> JourneyRules.checkJourney("j1", withHandover(handover(List.of(untitled)))))
+        .hasMessageContaining("needs a title: c");
+  }
+
+  @Test
+  void refusesAnUnknownHandoverArtwork() {
+    var card = card("c", Map.of("de", "Karte"));
+    card.put("artwork", "process.dance");
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(handover(List.of(card)))))
+        .hasMessageContaining("artwork unknown: c");
+  }
+
+  @Test
+  void refusesHandoverTextsLongerThanFiveHundredOrNotPerLanguage() {
+    var longText = "x".repeat(501);
+    assertThatCode(
+            () ->
+                JourneyRules.checkJourney(
+                    "j1", withHandover(Map.of("headline", Map.of("de", "x".repeat(500))))))
+        .doesNotThrowAnyException();
+    assertThatThrownBy(
+            () ->
+                JourneyRules.checkJourney(
+                    "j1", withHandover(Map.of("subline", Map.of("de", longText)))))
+        .hasMessageContaining("longer than 500");
+    var card = card("c", Map.of("de", "Karte"));
+    card.put("text", Map.of("en", longText));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(handover(List.of(card)))))
+        .hasMessageContaining("longer than 500");
+    for (Object text : List.of("Fertig", Map.of("de", 1), List.of("de"))) {
+      assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(Map.of("cta", text))))
+          .hasMessageContaining("text per language");
+    }
+  }
+
+  @Test
+  void refusesUnknownHandoverFields() {
+    assertThatThrownBy(
+            () -> JourneyRules.checkJourney("j1", withHandover(Map.of("footer", Map.of()))))
+        .hasMessageContaining("handover has unknown fields");
+    var card = card("c", Map.of("de", "Karte"));
+    card.put("link", "https://example.org");
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(handover(List.of(card)))))
+        .hasMessageContaining("handover card has unknown fields: c");
+    assertThatCode(() -> JourneyRules.checkJourney("j1", withHandover(Map.of())))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void refusesAHandoverOutsideMailberatung() {
+    var journey = withHandover(Map.of());
+    journey.put("conversationType", "LIVE_CHAT");
+    ((Map<String, Object>) journey.get("routes")).put("registration", new ArrayList<>());
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("only Mailberatung has a screen after the registration");
   }
 
   @SuppressWarnings("unchecked")

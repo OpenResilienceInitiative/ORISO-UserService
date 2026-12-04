@@ -4,16 +4,18 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
- * When a check-in step is shown (ADR-040 decisions 2 and 3): {@code when} holds all or any of its
- * rules, each reading the main topic, the ticked topics or the answer to a question of an earlier
- * step. The Admin keeps the same rules; the server checks them on save and applies them to the
- * answers of a registration.
+ * When a check-in step or a question of it is shown (ADR-040 decisions 2 and 3, round 3 B): {@code
+ * when} holds all or any of its rules, each reading the main topic, the ticked topics or the answer
+ * to a question of an earlier step or an earlier question of the same step. The Admin keeps the
+ * same rules; the server checks them on save and applies them to the answers of a registration.
  */
 public final class StepConditions {
 
@@ -30,7 +32,6 @@ public final class StepConditions {
   private StepConditions() {}
 
   /** Refuses a condition that is malformed, sits on a step that must show or looks ahead. */
-  @SuppressWarnings("unchecked")
   static void check(Map<String, Object> journey) {
     var earlier = new ArrayList<Map<String, Object>>();
     for (var step : departure(journey)) {
@@ -38,17 +39,19 @@ public final class StepConditions {
         require(
             !(step.get("core") instanceof String core && NEVER_CONDITIONAL.contains(core)),
             "topic, centre, account and consent cannot have a condition");
-        require(step.get("when") instanceof Map<?, ?>, "step condition invalid");
-        var when = (Map<String, Object>) step.get("when");
-        require(
-            when.get("match") instanceof String match && MATCHES.contains(match),
-            "step condition must match all or any");
-        require(
-            when.get("rules") instanceof List<?> rules && !rules.isEmpty(),
-            "step condition needs rules");
-        for (var rule : (List<Object>) when.get("rules")) {
-          checkRule(rule, earlier);
+        checkCondition(step.get("when"), earlier, null, List.of(), "step " + step.get("id"));
+      }
+      var earlierQuestions = new ArrayList<Map<?, ?>>();
+      for (var question : JourneyQuestions.questions(step)) {
+        if (question.get("when") != null) {
+          checkCondition(
+              question.get("when"),
+              earlier,
+              step,
+              earlierQuestions,
+              "question " + question.get("id"));
         }
+        earlierQuestions.add(question);
       }
       earlier.add(step);
     }
@@ -57,11 +60,44 @@ public final class StepConditions {
   /** A condition belongs to the check-in only. */
   static void requireNoCondition(String phase, Map<String, Object> step) {
     require(step.get("when") == null, "only check-in steps can have a condition, not " + phase);
+    require(
+        JourneyQuestions.questions(step).stream()
+            .allMatch(question -> question.get("when") == null),
+        "only check-in questions can have a condition, not " + phase);
+  }
+
+  /**
+   * {@code own} and {@code earlierOfOwn} are the step holding a question condition and the
+   * questions before it in that step; for a step condition, {@code null} and none.
+   */
+  @SuppressWarnings("unchecked")
+  private static void checkCondition(
+      Object value,
+      List<Map<String, Object>> earlier,
+      Map<String, Object> own,
+      List<Map<?, ?>> earlierOfOwn,
+      String holder) {
+    require(value instanceof Map<?, ?>, "condition invalid: " + holder);
+    var when = (Map<String, Object>) value;
+    require(
+        when.get("match") instanceof String match && MATCHES.contains(match),
+        "condition must match all or any: " + holder);
+    require(
+        when.get("rules") instanceof List<?> rules && !rules.isEmpty(),
+        "condition needs rules: " + holder);
+    for (var rule : (List<Object>) when.get("rules")) {
+      checkRule(rule, earlier, own, earlierOfOwn, holder);
+    }
   }
 
   @SuppressWarnings("unchecked")
-  private static void checkRule(Object value, List<Map<String, Object>> earlier) {
-    require(value instanceof Map<?, ?>, "step condition rule invalid");
+  private static void checkRule(
+      Object value,
+      List<Map<String, Object>> earlier,
+      Map<String, Object> own,
+      List<Map<?, ?>> earlierOfOwn,
+      String holder) {
+    require(value instanceof Map<?, ?>, "condition rule invalid: " + holder);
     var rule = (Map<String, Object>) value;
     var kind = rule.get("kind");
     if ("topic".equals(kind) || "topics".equals(kind)) {
@@ -69,58 +105,115 @@ public final class StepConditions {
           rule.get("topicIds") instanceof List<?> ids
               && !ids.isEmpty()
               && ids.stream().allMatch(StepConditions::isTopicId),
-          "step condition topics invalid");
+          "condition topics invalid: " + holder);
       var asks =
           "topic".equals(kind)
               ? earlier.stream().anyMatch(step -> "topic".equals(step.get("core")))
               : earlier.stream().anyMatch(StepConditions::isTopicsAddon);
-      require(asks, "a step condition reads only what an earlier step asks");
+      require(asks, "a condition reads only what an earlier step asks: " + holder);
       return;
     }
-    require("answer".equals(kind), "unknown step condition");
-    var step =
-        earlier.stream()
-            .filter(entry -> Objects.equals(entry.get("id"), rule.get("stepId")))
-            .findFirst();
-    require(step.isPresent(), "a step condition reads only what an earlier step asks");
-    var question = JourneyQuestions.question(step.get(), rule.get("questionId"));
-    require(question.isPresent(), "step condition question unknown");
+    require("answer".equals(kind), "unknown condition: " + holder);
+    Optional<Map<?, ?>> question;
+    if (own != null && Objects.equals(own.get("id"), rule.get("stepId"))) {
+      question =
+          earlierOfOwn.stream()
+              .filter(entry -> Objects.equals(entry.get("id"), rule.get("questionId")))
+              .findFirst();
+      require(question.isPresent(), "a condition reads only an earlier question: " + holder);
+    } else {
+      var step =
+          earlier.stream()
+              .filter(entry -> Objects.equals(entry.get("id"), rule.get("stepId")))
+              .findFirst();
+      require(step.isPresent(), "a condition reads only what an earlier step asks: " + holder);
+      question = JourneyQuestions.question(step.get(), rule.get("questionId"));
+      require(question.isPresent(), "condition question unknown: " + holder);
+    }
     require(
         JourneyQuestions.isChoice(question.get()),
-        "a step condition reads only a question with options");
+        "a condition reads only a question with options: " + holder);
     var choosable = JourneyQuestions.choosableIds(question.get());
     require(
         rule.get("optionIds") instanceof List<?> options
             && !options.isEmpty()
             && options.stream().allMatch(choosable::contains),
-        "step condition options invalid");
+        "condition options invalid: " + holder);
   }
 
   private static boolean isTopicId(Object id) {
     return (id instanceof Integer || id instanceof Long) && ((Number) id).longValue() > 0;
   }
 
+  /** The check-in steps and the questions of shown steps whose condition does not hold. */
+  public record Hidden(Set<String> steps, Set<String> questions) {}
+
+  /** The check-in steps whose condition does not hold for what the person gave. */
+  public static Set<String> hiddenStepIds(Map<String, Object> journey, Given given) {
+    return hidden(journey, given).steps();
+  }
+
   /**
-   * The check-in steps whose condition does not hold for what the person gave. Steps are read in
-   * order, so a rule reading the answer of a hidden step does not hold either.
+   * What the check-in hides for what the person gave: a step whose condition fails, and within a
+   * shown step a question whose condition fails. Steps and questions are read in order and the
+   * answers of what is hidden are dropped on the way, so a rule reading them does not hold either.
    */
   @SuppressWarnings("unchecked")
-  public static Set<String> hiddenStepIds(Map<String, Object> journey, Given given) {
-    var hidden = new HashSet<String>();
+  public static Hidden hidden(Map<String, Object> journey, Given given) {
+    var steps = new HashSet<String>();
+    var questions = new HashSet<String>();
     var answers = new HashMap<String, Object>();
     if (given.processAnswers() != null) {
       answers.putAll(given.processAnswers());
     }
     var shown = new Given(given.mainTopicId(), given.topicIds(), answers);
     for (var step : departure(journey)) {
-      if (step.get("when") instanceof Map<?, ?> when
-          && !holds((Map<String, Object>) when, shown)
-          && step.get("id") instanceof String id) {
-        hidden.add(id);
-        answers.remove(id);
+      if (!(step.get("id") instanceof String stepId)) {
+        continue;
+      }
+      if (step.get("when") instanceof Map<?, ?> when && !holds((Map<String, Object>) when, shown)) {
+        steps.add(stepId);
+        answers.remove(stepId);
+        continue;
+      }
+      for (var question : JourneyQuestions.questions(step)) {
+        if (question.get("when") instanceof Map<?, ?> when
+            && !holds((Map<String, Object>) when, shown)
+            && question.get("id") instanceof String questionId) {
+          questions.add(questionId);
+          answers.computeIfPresent(stepId, (id, answer) -> withoutQuestion(answer, questionId));
+        }
       }
     }
-    return hidden;
+    return new Hidden(steps, questions);
+  }
+
+  /** {@code answers} per step without the answers to {@code questionIds}. */
+  static Map<String, Object> withoutQuestions(
+      Map<String, Object> answers, Collection<String> questionIds) {
+    var result = new LinkedHashMap<String, Object>();
+    answers.forEach(
+        (stepId, answer) -> {
+          var kept = answer;
+          for (var questionId : questionIds) {
+            kept = withoutQuestion(kept, questionId);
+          }
+          result.put(stepId, kept);
+        });
+    return result;
+  }
+
+  private static Object withoutQuestion(Object stepAnswer, String questionId) {
+    if (!(stepAnswer instanceof Map<?, ?> step)
+        || !(step.get("questions") instanceof Map<?, ?> byQuestion)
+        || !byQuestion.containsKey(questionId)) {
+      return stepAnswer;
+    }
+    var questions = new LinkedHashMap<Object, Object>(byQuestion);
+    questions.remove(questionId);
+    var result = new LinkedHashMap<Object, Object>(step);
+    result.put("questions", questions);
+    return result;
   }
 
   @SuppressWarnings("unchecked")

@@ -117,7 +117,7 @@ public class RegistrationAnswersService {
             caller.getUserId(), session.getAgencyId());
   }
 
-  /** The answers with the counsellor use, of the shown steps, in the order of the check-in. */
+  /** The answers with the counsellor use, of shown steps and questions, in check-in order. */
   static Map<String, Object> frozen(CheckIn checkIn, Map<Long, Map<String, String>> topicNames) {
     var result = new ArrayList<Map<String, Object>>();
     for (var step : checkIn.shownSteps()) {
@@ -127,12 +127,8 @@ public class RegistrationAnswersService {
         }
         continue;
       }
-      if (!(step.get("questions") instanceof List<?> questions)) {
-        continue;
-      }
-      for (var entry : questions) {
-        if (entry instanceof Map<?, ?> question
-            && AnswerUse.of(question).counsellor()
+      for (var question : checkIn.shownQuestions(step)) {
+        if (AnswerUse.of(question).counsellor()
             && answerTo(checkIn, step, question) instanceof Map<?, ?> answer) {
           questionAnswer(question, answer).ifPresent(result::add);
         }
@@ -162,12 +158,8 @@ public class RegistrationAnswersService {
         }
         continue;
       }
-      if (!(step.get("questions") instanceof List<?> questions)) {
-        continue;
-      }
-      for (var entry : questions) {
-        if (entry instanceof Map<?, ?> question
-            && AnswerUse.of(question).statistics()
+      for (var question : checkIn.shownQuestions(step)) {
+        if (AnswerUse.of(question).statistics()
             && answerTo(checkIn, step, question) instanceof Map<?, ?> answer) {
           var options = chosenOptionIds(question, answer);
           if (!options.isEmpty()) {

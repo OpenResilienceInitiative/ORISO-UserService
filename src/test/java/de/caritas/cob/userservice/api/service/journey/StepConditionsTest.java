@@ -219,4 +219,159 @@ class StepConditionsTest {
           .hasMessageContaining("topics invalid");
     }
   }
+
+  static Map<String, Object> rule(String stepId, String questionId, String... options) {
+    return Map.of(
+        "kind",
+        "answer",
+        "stepId",
+        stepId,
+        "questionId",
+        questionId,
+        "optionIds",
+        List.of(options));
+  }
+
+  static Map<String, Object> conditional(Map<String, Object> question, Map<String, Object> when) {
+    var copy = new java.util.LinkedHashMap<>(question);
+    copy.put("when", when);
+    return copy;
+  }
+
+  /** {@link #branching} whose first question step asks {@code questions} instead of q1 alone. */
+  @SafeVarargs
+  static Map<String, Object> asking(Map<String, Object>... questions) {
+    var journey = branching(null);
+    ((Map<String, Object>) phase(journey, "departure").get(1)).put("questions", List.of(questions));
+    return journey;
+  }
+
+  @Test
+  void acceptsQuestionConditionsOnEarlierQuestionsOfTheStepOrOfEarlierSteps() {
+    var journey =
+        asking(
+            choice("q1", "o1", "o2"),
+            conditional(
+                choice("q3", "y"),
+                when(
+                    "any",
+                    rule("j1:q", "q1", "o1"),
+                    Map.of("kind", "topic", "topicIds", List.of(1)))));
+    ((Map<String, Object>) phase(journey, "departure").get(2))
+        .put(
+            "questions",
+            List.of(conditional(choice("q2", "x"), when("all", rule("j1:q", "q3", "y")))));
+    assertThatCode(() -> JourneyRules.checkJourney("j1", journey)).doesNotThrowAnyException();
+  }
+
+  @Test
+  void refusesAQuestionConditionOnItselfOrALaterQuestion() {
+    var onLater =
+        asking(
+            conditional(choice("q1", "o1"), when("all", rule("j1:q", "q3", "y"))),
+            choice("q3", "y"));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", onLater))
+        .hasMessageContaining("reads only an earlier question: question q1");
+    var onItself = asking(conditional(choice("q1", "o1"), when("all", rule("j1:q", "q1", "o1"))));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", onItself))
+        .hasMessageContaining("reads only an earlier question: question q1");
+  }
+
+  @Test
+  void refusesAQuestionConditionOnALaterStep() {
+    var journey = asking(conditional(choice("q1", "o1"), when("all", rule("j1:extra", "q2", "x"))));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("earlier step asks: question q1");
+  }
+
+  @Test
+  void aQuestionConditionKeepsTheRulesOfAStepCondition() {
+    var onFreeText =
+        asking(
+            Map.of("id", "q1", "type", "text"),
+            conditional(choice("q3", "y"), when("all", rule("j1:q", "q1", "o1"))));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", onFreeText))
+        .hasMessageContaining("question with options: question q3");
+    var unknownOption =
+        asking(
+            choice("q1", "o1"),
+            conditional(choice("q3", "y"), when("all", rule("j1:q", "q1", "o9"))));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", unknownOption))
+        .hasMessageContaining("options invalid: question q3");
+    var badMatch =
+        asking(
+            choice("q1", "o1"),
+            conditional(choice("q3", "y"), when("some", rule("j1:q", "q1", "o1"))));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", badMatch))
+        .hasMessageContaining("all or any: question q3");
+    var noRules = asking(choice("q1", "o1"), conditional(choice("q3", "y"), when("all")));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", noRules))
+        .hasMessageContaining("needs rules: question q3");
+  }
+
+  @Test
+  void refusesAQuestionConditionOutsideTheCheckIn() {
+    var journey = mail("j1");
+    ((Map<String, Object>) phase(journey, "flight").get(0))
+        .put(
+            "questions",
+            List.of(
+                conditional(
+                    choice("q1", "o1"),
+                    when("all", Map.of("kind", "topic", "topicIds", List.of(1))))));
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", journey))
+        .hasMessageContaining("only check-in questions");
+  }
+
+  @Test
+  void hidesTheQuestionsWhoseConditionFailsAndWhatReadsThem() {
+    var journey =
+        asking(
+            choice("q1", "o1", "o2"),
+            conditional(choice("q3", "y"), when("all", rule("j1:q", "q1", "o1"))),
+            conditional(choice("q4", "z"), when("all", rule("j1:q", "q3", "y"))));
+    var extra = (Map<String, Object>) phase(journey, "departure").get(2);
+    extra.put("when", when("all", rule("j1:q", "q3", "y")));
+    var answers =
+        Map.<String, Object>of(
+            "j1:q",
+            Map.of(
+                "questions",
+                Map.of(
+                    "q1", Map.of("choices", List.of("o2")),
+                    "q3", Map.of("choices", List.of("y")),
+                    "q4", Map.of("choices", List.of("z")))));
+
+    var hidden = StepConditions.hidden(journey, new StepConditions.Given(1L, List.of(), answers));
+
+    assertThat(hidden.questions()).containsExactlyInAnyOrder("q3", "q4");
+    assertThat(hidden.steps()).containsExactly("j1:extra");
+  }
+
+  @Test
+  void showsAQuestionWhoseConditionHolds() {
+    var journey =
+        asking(
+            choice("q1", "o1", "o2"),
+            conditional(choice("q3", "y"), when("all", rule("j1:q", "q1", "o1"))));
+    var hidden =
+        StepConditions.hidden(
+            journey, new StepConditions.Given(1L, List.of(), chose("j1:q", "o1")));
+    assertThat(hidden.questions()).isEmpty();
+    assertThat(hidden.steps()).isEmpty();
+  }
+
+  @Test
+  void theQuestionsOfAHiddenStepAreNotEvaluated() {
+    var journey = branching(when("all", answerRule("j1:q", "o2")));
+    ((Map<String, Object>) phase(journey, "departure").get(2))
+        .put(
+            "questions",
+            List.of(conditional(choice("q2", "x"), when("all", rule("j1:q", "q1", "o2")))));
+    var hidden =
+        StepConditions.hidden(
+            journey, new StepConditions.Given(1L, List.of(), chose("j1:q", "o1")));
+    assertThat(hidden.steps()).containsExactly("j1:extra");
+    assertThat(hidden.questions()).isEmpty();
+  }
 }

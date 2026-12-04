@@ -51,6 +51,31 @@ public final class JourneyRules {
   /** The Admin's "Must" elements of a check-in: no registration without them. */
   private static final List<String> REQUIRED_CORE = List.of("topic", "username", "consent");
 
+  /** The cores the Frontend shows together on its last check-in screen, the account page. */
+  private static final Set<String> ACCOUNT_CORES = Set.of("username", "consent", "email");
+
+  private static final Set<String> HANDOVER_FIELDS = Set.of("headline", "subline", "cta", "cards");
+  private static final Set<String> HANDOVER_CARD_FIELDS = Set.of("id", "title", "text", "artwork");
+  private static final int MAX_HANDOVER_CARDS = 6;
+  private static final int MAX_HANDOVER_TEXT = 500;
+
+  /** The pictures of the Frontend's artwork catalogue a handover card may show. */
+  private static final Set<String> HANDOVER_ARTWORK =
+      Set.of(
+          "process.write",
+          "process.counsellor",
+          "process.reply",
+          "liveChat.wait",
+          "liveChat.consent",
+          "liveChat.anonymous",
+          "selfHelp.format",
+          "selfHelp.alias",
+          "selfHelp.dates",
+          "whyLocal.localHelp",
+          "whyLocal.stateLaw",
+          "whyLocal.anonymous",
+          "whyLocal.inPerson");
+
   private JourneyRules() {}
 
   /** Checks a whole platform journey whose id is {@code journeyId}. */
@@ -105,6 +130,8 @@ public final class JourneyRules {
           registration,
           list(routes.get("links"), "routes.links"));
     }
+    checkAccountLast(steps(phases.get("departure"), "departure"));
+    checkHandover(journey.get("handover"), type);
   }
 
   private static void checkRequiredCore(List<Object> departure) {
@@ -114,6 +141,81 @@ public final class JourneyRules {
     for (var core : REQUIRED_CORE) {
       require(indexOfCore(departure, core) >= 0, "the check-in must keep the core step " + core);
     }
+  }
+
+  /** The account page is the last check-in screen (ADR-040 round 3, A1). */
+  private static void checkAccountLast(List<Object> departure) {
+    var accountSeen = false;
+    for (var entry : departure) {
+      var step = (Map<?, ?>) entry;
+      var isAccount = "core".equals(step.get("kind")) && ACCOUNT_CORES.contains(step.get("core"));
+      require(
+          isAccount || !accountSeen,
+          "no step can follow the account steps of the check-in: " + step.get("id"));
+      accountSeen |= isAccount;
+    }
+  }
+
+  /** The screen after the registration (ADR-040 round 3, C). */
+  private static void checkHandover(Object value, Object conversationType) {
+    if (value == null) {
+      return;
+    }
+    require(
+        "AGENCY_COUNSELLING".equals(conversationType),
+        "only Mailberatung has a screen after the registration");
+    var handover = asMap(value, "handover");
+    require(
+        HANDOVER_FIELDS.containsAll(handover.keySet()),
+        "handover has unknown fields: " + handover.keySet());
+    checkHandoverText(handover.get("headline"), "handover headline");
+    checkHandoverText(handover.get("subline"), "handover subline");
+    checkHandoverText(handover.get("cta"), "handover cta");
+    if (handover.get("cards") == null) {
+      return;
+    }
+    var cards = list(handover.get("cards"), "handover cards");
+    require(
+        !cards.isEmpty() && cards.size() <= MAX_HANDOVER_CARDS,
+        "handover needs 1 to " + MAX_HANDOVER_CARDS + " cards");
+    var cardIds = new HashSet<String>();
+    for (var entry : cards) {
+      var card = asMap(entry, "handover card");
+      require(
+          card.get("id") instanceof String id && OPTION_ID.matcher(id).matches(),
+          "handover card id invalid: " + card.get("id"));
+      var id = (String) card.get("id");
+      require(cardIds.add(id), "handover card id used twice: " + id);
+      require(
+          HANDOVER_CARD_FIELDS.containsAll(card.keySet()),
+          "handover card has unknown fields: " + id);
+      require(card.get("title") != null, "handover card needs a title: " + id);
+      checkHandoverText(card.get("title"), "handover card title " + id);
+      require(
+          ((Map<?, ?>) card.get("title"))
+              .values().stream().anyMatch(text -> !((String) text).isBlank()),
+          "handover card needs a title: " + id);
+      checkHandoverText(card.get("text"), "handover card text " + id);
+      require(
+          card.get("artwork") == null || HANDOVER_ARTWORK.contains(card.get("artwork")),
+          "handover card artwork unknown: " + id);
+    }
+  }
+
+  /** A text in each language, as elsewhere in the journey; absent means the default. */
+  private static void checkHandoverText(Object value, String name) {
+    if (value == null) {
+      return;
+    }
+    require(
+        value instanceof Map<?, ?> texts
+            && texts.keySet().stream().allMatch(String.class::isInstance)
+            && texts.values().stream().allMatch(String.class::isInstance),
+        name + " must be a text per language");
+    require(
+        ((Map<?, ?>) value)
+            .values().stream().allMatch(text -> ((String) text).length() <= MAX_HANDOVER_TEXT),
+        name + " is longer than " + MAX_HANDOVER_TEXT + " characters");
   }
 
   /**

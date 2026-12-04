@@ -33,6 +33,17 @@ final class CheckInFixtures {
 
   static Map<String, Object> question(
       String stepId, String id, String type, Map<String, Object> use, String... options) {
+    var step = step(stepId, "question", null);
+    step.put("questions", List.of(questionOf(id, type, use, null, options)));
+    return step;
+  }
+
+  static Map<String, Object> questionOf(
+      String id,
+      String type,
+      Map<String, Object> use,
+      Map<String, Object> when,
+      String... options) {
     var question = new LinkedHashMap<String, Object>();
     question.put("id", id);
     question.put("type", type);
@@ -45,9 +56,26 @@ final class CheckInFixtures {
             .toList());
     question.put("other", true);
     if (use != null) question.put("use", use);
-    var step = step(stepId, "question", null);
-    step.put("questions", List.of(question));
-    return step;
+    if (when != null) question.put("when", when);
+    return question;
+  }
+
+  /** Shown when the reason question has {@code option} among its choices. */
+  static Map<String, Object> reasonIs(String option) {
+    return Map.of(
+        "match",
+        "all",
+        "rules",
+        List.of(
+            Map.of(
+                "kind",
+                "answer",
+                "stepId",
+                "j1:reason",
+                "questionId",
+                "reason",
+                "optionIds",
+                List.of(option))));
   }
 
   static Map<String, Object> journey() {
@@ -58,22 +86,7 @@ final class CheckInFixtures {
     departure.add(addon("gender", use(false, true)));
     departure.add(question("j1:reason", "reason", "multi", use(true, true), "self", "relative"));
     var relatives = question("j1:relatives", "relativesText", "text", null);
-    relatives.put(
-        "when",
-        Map.of(
-            "match",
-            "all",
-            "rules",
-            List.of(
-                Map.of(
-                    "kind",
-                    "answer",
-                    "stepId",
-                    "j1:reason",
-                    "questionId",
-                    "reason",
-                    "optionIds",
-                    List.of("relative")))));
+    relatives.put("when", reasonIs("relative"));
     departure.add(relatives);
     departure.add(question("j1:matching", "gambling", "single", use(false, false), "yes", "no"));
     departure.add(step("j1:topic", "core", "topic"));

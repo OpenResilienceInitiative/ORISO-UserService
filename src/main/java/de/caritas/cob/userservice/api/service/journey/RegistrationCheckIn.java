@@ -53,6 +53,7 @@ public class RegistrationCheckIn {
       String journeyId,
       Map<String, Object> journey,
       Set<String> hidden,
+      Set<String> hiddenQuestions,
       Map<String, Object> answers,
       Long mainTopicId,
       Collection<Long> topicIds,
@@ -64,6 +65,12 @@ public class RegistrationCheckIn {
     List<Map<String, Object>> shownSteps() {
       return StepConditions.departure(journey).stream()
           .filter(step -> !hidden.contains(step.get("id")))
+          .toList();
+    }
+
+    List<Map<?, ?>> shownQuestions(Map<String, Object> step) {
+      return JourneyQuestions.questions(step).stream()
+          .filter(question -> !hiddenQuestions.contains(question.get("id")))
           .toList();
     }
   }
@@ -95,20 +102,21 @@ public class RegistrationCheckIn {
     var departure = StepConditions.departure(journey);
     var answers = CheckInAnswers.validated(departure, user.getProcessAnswers());
     var hidden =
-        StepConditions.hiddenStepIds(
+        StepConditions.hidden(
             journey,
             new StepConditions.Given(
                 user.getMainTopicId(),
                 user.getTopicIds(),
                 CheckInAnswers.merged(
                     answers, CheckInAnswers.matchingOnly(departure, user.getMatchAnswers()))));
-    answers.keySet().removeAll(hidden);
+    answers.keySet().removeAll(hidden.steps());
     var checkIn =
         new CheckIn(
             user.getProcessJourneyId(),
             journey,
-            hidden,
-            answers,
+            hidden.steps(),
+            hidden.questions(),
+            StepConditions.withoutQuestions(answers, hidden.questions()),
             user.getMainTopicId(),
             user.getTopicIds() == null ? List.of() : List.copyOf(user.getTopicIds()),
             user.getAge(),
@@ -241,7 +249,7 @@ public class RegistrationCheckIn {
   static Map<String, List<String>> choicesByQuestion(CheckIn checkIn, Map<String, Object> answers) {
     var result = new LinkedHashMap<String, List<String>>();
     for (var step : checkIn.shownSteps()) {
-      for (var question : JourneyQuestions.questions(step)) {
+      for (var question : checkIn.shownQuestions(step)) {
         var chosen = new ArrayList<String>();
         StepConditions.choices(answers, step.get("id"), question.get("id"))
             .forEach(

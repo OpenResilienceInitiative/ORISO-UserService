@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.journey;
 
 import static de.caritas.cob.userservice.api.service.journey.CheckInFixtures.JOURNEY;
+import static de.caritas.cob.userservice.api.service.journey.CheckInFixtures.answer;
 import static de.caritas.cob.userservice.api.service.journey.CheckInFixtures.journey;
 import static de.caritas.cob.userservice.api.service.journey.CheckInFixtures.relativeAnswers;
 import static de.caritas.cob.userservice.api.service.journey.CheckInFixtures.use;
@@ -389,6 +390,127 @@ class RegistrationCheckInTest {
   void aGroupOrDirectLinkRegistrationIsNotMatched() {
     checkIn.prepare(registration(), false);
     verify(agencyMatch, never()).matchingAgencyIds(any(), any());
+  }
+
+  /**
+   * The reason step also asks since when (relatives only, for counsellor and statistics) and which
+   * game (self only, for the matching only).
+   */
+  @SuppressWarnings("unchecked")
+  private void followUpQuestions() throws Exception {
+    var reason = stepOf("j1:reason");
+    var since =
+        CheckInFixtures.questionOf(
+            "since",
+            "single",
+            use(true, true),
+            CheckInFixtures.reasonIs("relative"),
+            "short",
+            "long");
+    var game =
+        CheckInFixtures.questionOf(
+            "game",
+            "single",
+            use(false, false),
+            CheckInFixtures.reasonIs("self"),
+            "cards",
+            "slots");
+    reason.put(
+        "questions",
+        List.of(((List<Map<String, Object>>) reason.get("questions")).get(0), since, game));
+    store(journey);
+  }
+
+  @SuppressWarnings("unchecked")
+  private Map<String, Object> stepOf(String id) {
+    return (Map<String, Object>)
+        phase(journey, "departure").stream()
+            .filter(step -> id.equals(((Map<?, ?>) step).get("id")))
+            .findFirst()
+            .orElseThrow();
+  }
+
+  private static Map<String, Object> reasonAnswers(List<String> reason) {
+    return Map.of(
+        "questions",
+        Map.of(
+            "reason", Map.of("choices", reason),
+            "since", Map.of("choices", List.of("long")),
+            "game", Map.of("choices", List.of("cards"))));
+  }
+
+  @Test
+  void answersToQuestionsWhoseConditionFailsAreDropped() throws Exception {
+    followUpQuestions();
+    var user = registration();
+    user.getProcessAnswers().put("j1:reason", reasonAnswers(List.of("relative")));
+    var prepared = checkIn.prepare(user, true).orElseThrow();
+    assertThat(prepared.hiddenQuestions()).containsExactly("game");
+    assertThat(prepared.answers().get("j1:reason").toString())
+        .contains("since")
+        .doesNotContain("game");
+
+    var self = registration();
+    self.getProcessAnswers().put("j1:reason", reasonAnswers(List.of("self")));
+    var preparedSelf = checkIn.prepare(self, true).orElseThrow();
+    assertThat(preparedSelf.hiddenQuestions()).containsExactly("since");
+    assertThat(preparedSelf.answers().get("j1:reason").toString()).doesNotContain("since");
+  }
+
+  @Test
+  void theCentreCheckLeavesOutHiddenQuestionsEvenWhenSentForTheMatching() throws Exception {
+    followUpQuestions();
+    var user = registration();
+    user.getProcessAnswers().put("j1:reason", reasonAnswers(List.of("relative")));
+    user.setMatchAnswers(Map.of("game", List.of("slots")));
+    checkIn.prepare(user, true);
+    var request = ArgumentCaptor.forClass(MatchRequest.class);
+    verify(agencyMatch).matchingAgencyIds(request.capture(), any());
+    assertThat(request.getValue().answers())
+        .containsEntry("since", List.of("long"))
+        .doesNotContainKey("game");
+  }
+
+  @Test
+  void aShownMatchingOnlyQuestionReachesTheCentreCheck() throws Exception {
+    followUpQuestions();
+    var user = registration();
+    user.getProcessAnswers().put("j1:reason", answer("reason", List.of("self"), null));
+    user.setMatchAnswers(Map.of("game", List.of("slots")));
+    checkIn.prepare(user, true);
+    var request = ArgumentCaptor.forClass(MatchRequest.class);
+    verify(agencyMatch).matchingAgencyIds(request.capture(), any());
+    assertThat(request.getValue().answers())
+        .containsEntry("game", List.of("slots"))
+        .doesNotContainKey("since");
+  }
+
+  @Test
+  void aStepReadingAHiddenQuestionIsHidden() throws Exception {
+    followUpQuestions();
+    stepOf("j1:relatives")
+        .put(
+            "when",
+            Map.of(
+                "match",
+                "all",
+                "rules",
+                List.of(
+                    Map.of(
+                        "kind",
+                        "answer",
+                        "stepId",
+                        "j1:reason",
+                        "questionId",
+                        "since",
+                        "optionIds",
+                        List.of("long")))));
+    store(journey);
+    var user = registration();
+    user.getProcessAnswers().put("j1:reason", reasonAnswers(List.of("self")));
+    var prepared = checkIn.prepare(user, true).orElseThrow();
+    assertThat(prepared.hidden()).containsExactly("j1:relatives");
+    assertThat(prepared.answers()).doesNotContainKey("j1:relatives");
   }
 
   private void postcodeUse(Map<String, Object> use) throws Exception {
