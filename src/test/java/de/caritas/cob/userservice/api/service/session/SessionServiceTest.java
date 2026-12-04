@@ -1746,6 +1746,93 @@ class SessionServiceTest {
   }
 
   // ---------------------------------------------------------------------------
+  // getActiveAndDoneSessionsForConsultant — accepted Live Chat of another tenant (#774)
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void
+      getActiveAndDoneSessionsForConsultant_Should_IncludeAcceptedLiveChatOfAnotherTenant_When_ConsultantAdvisesIt() {
+    Consultant consultant = new Consultant();
+    consultant.setId(CONSULTANT_ID);
+    Session acceptedLiveChat = easyRandom.nextObject(Session.class);
+    acceptedLiveChat.setId(630L);
+    acceptedLiveChat.setTenantId(2L);
+    acceptedLiveChat.setStatus(SessionStatus.IN_PROGRESS);
+    acceptedLiveChat.setRegistrationType(ANONYMOUS);
+    acceptedLiveChat.setConsultant(consultant);
+    // The counsellor's own tenant filters the guest's session out of the ordinary list query.
+    when(sessionRepository.findByConsultantAndStatus(any(), any())).thenReturn(List.of());
+    // Like the real tenant filter: the guest's row is only visible in the technical tenant.
+    when(sessionRepository.findByConsultantAndStatusAndRegistrationType(
+            consultant, SessionStatus.IN_PROGRESS, ANONYMOUS))
+        .thenAnswer(
+            invocation ->
+                TenantContext.isTechnicalOrSuperAdminContext()
+                    ? List.of(acceptedLiveChat)
+                    : List.of());
+    TenantContext.setCurrentTenant(1L);
+
+    try {
+      var sessions = sessionService.getActiveAndDoneSessionsForConsultant(consultant);
+
+      assertThat(sessions, hasSize(1));
+      assertEquals(630L, sessions.get(0).getSession().getId());
+      // The caller's tenant is restored: nothing after the lookup runs across tenants.
+      assertEquals(1L, TenantContext.getCurrentTenant());
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void getActiveAndDoneSessionsForConsultant_Should_ListSessionOnce_When_LiveChatIsInOwnTenant() {
+    Consultant consultant = new Consultant();
+    consultant.setId(CONSULTANT_ID);
+    Session ownLiveChat = easyRandom.nextObject(Session.class);
+    ownLiveChat.setStatus(SessionStatus.IN_PROGRESS);
+    ownLiveChat.setRegistrationType(ANONYMOUS);
+    ownLiveChat.setConsultant(consultant);
+    when(sessionRepository.findByConsultantAndStatus(any(), eq(SessionStatus.IN_PROGRESS)))
+        .thenReturn(List.of(ownLiveChat));
+    when(sessionRepository.findByConsultantAndStatus(any(), eq(SessionStatus.DONE)))
+        .thenReturn(List.of());
+    when(sessionRepository.findByConsultantAndStatusAndRegistrationType(
+            consultant, SessionStatus.IN_PROGRESS, ANONYMOUS))
+        .thenReturn(List.of(ownLiveChat));
+    TenantContext.setCurrentTenant(1L);
+
+    try {
+      assertThat(sessionService.getActiveAndDoneSessionsForConsultant(consultant), hasSize(1));
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void
+      getActiveAndDoneSessionsForConsultant_Should_NotListForeignLiveChat_When_AnotherConsultantAdvisesIt() {
+    Consultant consultant = new Consultant();
+    consultant.setId(CONSULTANT_ID);
+    Consultant colleague = new Consultant();
+    colleague.setId("another-consultant");
+    Session foreignLiveChat = easyRandom.nextObject(Session.class);
+    foreignLiveChat.setStatus(SessionStatus.IN_PROGRESS);
+    foreignLiveChat.setRegistrationType(ANONYMOUS);
+    foreignLiveChat.setConsultant(colleague);
+    when(sessionRepository.findByConsultantAndStatus(any(), any())).thenReturn(List.of());
+    when(sessionRepository.findByConsultantAndStatusAndRegistrationType(
+            consultant, SessionStatus.IN_PROGRESS, ANONYMOUS))
+        .thenReturn(List.of(foreignLiveChat));
+    TenantContext.setCurrentTenant(1L);
+
+    try {
+      assertThat(sessionService.getActiveAndDoneSessionsForConsultant(consultant), hasSize(0));
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // getActiveAndDoneSessionsForConsultant — supervisor path
   // ---------------------------------------------------------------------------
 

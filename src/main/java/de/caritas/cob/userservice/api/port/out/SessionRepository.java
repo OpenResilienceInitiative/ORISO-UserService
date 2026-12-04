@@ -242,6 +242,13 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   List<Session> findByConsultantAndStatus(Consultant consultant, SessionStatus sessionStatus);
 
   /**
+   * The consultant's own sessions of one registration type and status. Run across tenants it finds
+   * the anonymous Live Chats the consultant accepted from another Träger's queue (#774).
+   */
+  List<Session> findByConsultantAndStatusAndRegistrationType(
+      Consultant consultant, SessionStatus sessionStatus, RegistrationType registrationType);
+
+  /**
    * Find a {@link Session} by a consultant id and a session statuses.
    *
    * @param consultant {@link Consultant}
