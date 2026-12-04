@@ -75,6 +75,11 @@ class ArchiveAcceptedLiveChatOfAnotherTenantIT {
     // Ended for the guest as "Beenden" does: the guest's access ends.
     verify(keycloakService).deactivateUser(liveChat.getUser().getUserId());
     assertThat(Tenants.acting()).as("the caller's tenant is restored").isEqualTo(COUNSELLOR_TENANT);
+
+    // Brought back, it is an ended chat: the clean-up still takes it.
+    archiveService.dearchiveSession(liveChat.getId());
+
+    assertThat(statusOf(liveChat)).isEqualTo(SessionStatus.DONE.getValue());
   }
 
   @Test

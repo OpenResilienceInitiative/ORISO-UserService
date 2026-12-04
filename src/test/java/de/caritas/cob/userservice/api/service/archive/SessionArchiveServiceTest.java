@@ -248,6 +248,37 @@ public class SessionArchiveServiceTest {
   }
 
   @Test
+  public void dearchiveSession_Should_BringALiveChatBackAsEnded() {
+    // Product decision Dec 2026: the guest is gone; back to "running" would stop the clean-up.
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_ARCHIVE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    sessionArchiveService.dearchiveSession(SESSION_ID);
+
+    verify(session).setStatus(SessionStatus.DONE);
+    verify(session, times(0)).setStatus(SessionStatus.IN_PROGRESS);
+    verifyNoInteractions(sessionArchiveValidator);
+  }
+
+  @Test
+  public void dearchiveSession_Should_RefuseALiveChatOfSomebodyElse() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_ARCHIVE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    assertThrows(
+        ForbiddenException.class, () -> sessionArchiveService.dearchiveSession(SESSION_ID));
+
+    verify(session, times(0)).setStatus(any());
+  }
+
+  @Test
   public void archiveSession_Should_StillRefuseAnEndedLiveChatOfSomebodyElse() {
     Session session = Mockito.mock(Session.class);
     when(session.getStatus()).thenReturn(SessionStatus.DONE);

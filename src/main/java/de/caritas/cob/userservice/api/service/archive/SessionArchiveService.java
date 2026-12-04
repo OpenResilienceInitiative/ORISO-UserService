@@ -232,11 +232,20 @@ public class SessionArchiveService {
   public void dearchiveSession(Long sessionId) {
     inReachOfCaller(
         sessionId,
-        () ->
-            changeSessionStatus(
-                sessionId,
-                SessionStatus.IN_PROGRESS,
-                sessionArchiveValidator::isValidForDearchiving));
+        () -> {
+          Session session = retrieveSession(sessionId);
+          if (session.getStatus() == SessionStatus.IN_ARCHIVE
+              && LiveChatRetention.isLiveChat(session)) {
+            // Product decision (Frank, Dec 2026): archiving ended the chat for the guest, so it
+            // comes back as an ended chat. It stays readable and the anonymous clean-up still
+            // removes it; back to "running" would stop the clean-up for a guest who is gone.
+            checkPermission(session);
+            executeArchiving(SessionStatus.DONE, session);
+            return;
+          }
+          changeSessionStatus(
+              sessionId, SessionStatus.IN_PROGRESS, sessionArchiveValidator::isValidForDearchiving);
+        });
   }
 
   private void changeSessionStatus(
