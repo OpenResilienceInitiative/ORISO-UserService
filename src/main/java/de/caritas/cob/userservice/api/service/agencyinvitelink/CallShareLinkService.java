@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
@@ -67,6 +68,7 @@ public class CallShareLinkService {
   private final @NonNull TenantService tenantService;
   private final @NonNull UserRepository users;
   private final @NonNull GroupCallCreatorAgency creatorAgency;
+  private final @NonNull DirectInvitationMemberRepository invitationMembers;
 
   /** Backstop when the end of a call is never observed: no link outlives this. */
   @Value("${call-share-links.max-lifetime-minutes:480}")
@@ -254,11 +256,14 @@ public class CallShareLinkService {
     requireUsable(link, binding);
     var medium = mediumOf(binding);
     requireSameAgency(link, agencyOf(binding));
+    // A temporary account opens its own link, or any link of a call in its own conversation
+    // (Dev, 4 Dec 2026); a deleted one opens none.
     var temporary = guest.getTemporaryAccountSnapshot();
     if (temporary != null
-        && (!Objects.equals(temporary.getInviteLinkId(), link.getId())
-            || temporary.getDeletionStartedAt() != null
-            || temporary.getDeletedAt() != null)) {
+        && (temporary.getDeletionStartedAt() != null
+            || temporary.getDeletedAt() != null
+            || (!Objects.equals(temporary.getInviteLinkId(), link.getId())
+                && !isInConversationOf(binding, guest)))) {
       throw new ForbiddenException("A temporary account only opens its own active call link");
     }
     // Removed by a counsellor: neither knocking nor joining brings the guest back into this call.
@@ -370,6 +375,31 @@ public class CallShareLinkService {
    */
   static boolean isLive(MatrixCallBinding binding, long now) {
     return binding.isLive(now);
+  }
+
+  /**
+   * Whether the person is in the call's conversation by the database: the session's own advice
+   * seeker or a confirmed member through a direct invitation. Read here, not from Matrix (where the
+   * seat path later finds ALREADY_PARTICIPANT), because the decision must come before a knock or a
+   * seat, and the session row is already locked: no remote call while the locks are held. A group
+   * call has no such record, so a temporary account stays out of it as before.
+   */
+  private boolean isInConversationOf(MatrixCallBinding binding, User guest) {
+    var sessionId = binding.getSessionId();
+    var userId = guest.getUserId();
+    if (sessionId == null || userId == null) {
+      return false;
+    }
+    return sessions
+            .findById(sessionId)
+            .map(Session::getUser)
+            .map(User::getUserId)
+            .filter(userId::equals)
+            .isPresent()
+        || invitationMembers
+            .findBySessionIdAndUserId(sessionId, userId)
+            .filter(DirectInvitationMemberships::isMember)
+            .isPresent();
   }
 
   /**

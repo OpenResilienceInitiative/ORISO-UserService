@@ -16,14 +16,17 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.model.AgencyInviteLink;
 import de.caritas.cob.userservice.api.model.ChatAgency;
+import de.caritas.cob.userservice.api.model.DirectInvitationMember;
 import de.caritas.cob.userservice.api.model.GroupChatJoinRequest;
 import de.caritas.cob.userservice.api.model.GuestAccountMode;
 import de.caritas.cob.userservice.api.model.MatrixCallBinding;
 import de.caritas.cob.userservice.api.model.MatrixCallDevice;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.TemporaryAccountSnapshot;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.matrix.MatrixCallGuestService;
@@ -73,17 +76,20 @@ class CallShareLinkServiceTest {
 
   @Mock private ChatAgencyRepository chatAgencies;
 
+  @Mock private DirectInvitationMemberRepository invitationMembers;
+
   @Mock private de.caritas.cob.userservice.api.service.matrix.GroupCallCreatorAgency creatorAgency;
 
   @InjectMocks private CallShareLinkService service;
   private MatrixCallBinding binding;
+  private Session session;
   private User guest;
 
   @BeforeEach
   void setUp() {
     org.mockito.Mockito.lenient().when(callGuests.grantsGuestAuthority(any())).thenReturn(true);
     useBinding(runningCall(500L, null, MEDIA));
-    var session = new Session();
+    session = new Session();
     session.setAgencyId(99L);
     session.setConsultingTypeId(1);
     session.setMainTopicId(11L);
@@ -388,6 +394,83 @@ class CallShareLinkServiceTest {
 
     assertThatThrownBy(() -> service.join("token-5", guest)).isInstanceOf(ForbiddenException.class);
     verify(knocks, never()).knockOnCallLink(any(), any(), anyString());
+  }
+
+  // --- Dev, 4 Dec 2026: a temporary account opens another link of its own conversation's call ---
+
+  @Test
+  void join_Should_Signal409_When_ATemporaryAccountOwnsTheCallsConversationAndOpensAnotherLink() {
+    joinable(false);
+    temporaryAccountOf(55L);
+    session.setUser(guest);
+    when(callGuests.admitAs(TENANT, COUNSELLOR, SOURCE, CALL_ID, "guest-1"))
+        .thenReturn(new Admission(Outcome.ALREADY_PARTICIPANT, null, null, null));
+
+    assertThatThrownBy(() -> service.join("token-5", guest))
+        .isInstanceOf(CallShareLinkService.AlreadyInConversationException.class);
+  }
+
+  @Test
+  void join_Should_SeatATemporaryAccount_That_IsAConfirmedInvitationMemberOfTheConversation() {
+    joinable(false);
+    temporaryAccountOf(55L);
+    when(invitationMembers.findBySessionIdAndUserId(500L, "guest-1"))
+        .thenReturn(Optional.of(invitationMember(null)));
+    when(callGuests.admitAs(TENANT, COUNSELLOR, SOURCE, CALL_ID, "guest-1"))
+        .thenReturn(new Admission(Outcome.ADMITTED, MEDIA, "@guest:example", 1L));
+
+    var join = service.join("token-5", guest);
+
+    assertThat(join.callAdmitted()).isTrue();
+    assertThat(join.callRoomId()).isEqualTo(MEDIA);
+  }
+
+  @Test
+  void join_Should_Return403_When_ATemporaryAccountIsNoMemberOfTheCallsConversation() {
+    joinable(false);
+    temporaryAccountOf(55L);
+    var owner = new User();
+    owner.setUserId("somebody-else");
+    session.setUser(owner);
+    // A removal that is due is no membership.
+    when(invitationMembers.findBySessionIdAndUserId(500L, "guest-1"))
+        .thenReturn(Optional.of(invitationMember(LocalDateTime.now())));
+    when(callGuests.admitAs(any(), any(), any(), any(), any()))
+        .thenReturn(new Admission(Outcome.ADMITTED, MEDIA, "@guest:example", 1L));
+
+    assertThatThrownBy(() -> service.join("token-5", guest)).isInstanceOf(ForbiddenException.class);
+    verify(callGuests, never()).admitAs(any(), any(), any(), any(), any());
+    verify(knocks, never()).knockOnCallLink(any(), any(), anyString());
+  }
+
+  @Test
+  void join_Should_Return403_When_ATemporaryAccountOpensAnotherLinkOfAGroupCall() {
+    useBinding(runningCall(null, 600L, MEDIA));
+    when(creatorAgency.of(binding)).thenReturn(Optional.of(99L));
+    joinable(false);
+    temporaryAccountOf(55L);
+    when(callGuests.admitAs(any(), any(), any(), any(), any()))
+        .thenReturn(new Admission(Outcome.ADMITTED, MEDIA, "@guest:example", 1L));
+
+    assertThatThrownBy(() -> service.join("token-5", guest)).isInstanceOf(ForbiddenException.class);
+    verify(callGuests, never()).admitAs(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void join_Should_Return403_When_TheTemporaryAccountIsDeletedOrBeingDeleted() {
+    joinable(false);
+    session.setUser(guest);
+    when(callGuests.admitAs(any(), any(), any(), any(), any()))
+        .thenReturn(new Admission(Outcome.ADMITTED, MEDIA, "@guest:example", 1L));
+
+    // Even its own link and its own conversation do not let a deleted account back in.
+    temporaryAccountOf(5L).setDeletionStartedAt(LocalDateTime.now());
+    assertThatThrownBy(() -> service.join("token-5", guest)).isInstanceOf(ForbiddenException.class);
+
+    temporaryAccountOf(55L).setDeletedAt(LocalDateTime.now());
+    assertThatThrownBy(() -> service.join("token-5", guest)).isInstanceOf(ForbiddenException.class);
+
+    verify(callGuests, never()).admitAs(any(), any(), any(), any(), any());
   }
 
   @Test
@@ -874,6 +957,28 @@ class CallShareLinkServiceTest {
         .knock(knock)
         .temporaryAccount(temporaryAccount)
         .callBindingId(binding.getId())
+        .build();
+  }
+
+  private TemporaryAccountSnapshot temporaryAccountOf(Long inviteLinkId) {
+    var snapshot =
+        TemporaryAccountSnapshot.builder()
+            .medium(InviteLinkChatType.VIDEO)
+            .inviteLinkId(inviteLinkId)
+            .build();
+    guest.setTemporaryAccountSnapshot(snapshot);
+    return snapshot;
+  }
+
+  private static DirectInvitationMember invitationMember(LocalDateTime revokeDueAt) {
+    return DirectInvitationMember.builder()
+        .id(9L)
+        .sessionId(500L)
+        .userId("guest-1")
+        .inviteLinkId(55L)
+        .guest(true)
+        .joinedAt(LocalDateTime.now())
+        .revokeDueAt(revokeDueAt)
         .build();
   }
 
