@@ -1,8 +1,10 @@
 package de.caritas.cob.userservice.api.workflow.delete.service;
 
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import java.time.LocalDateTime;
@@ -19,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class AnonymousUserDeletionUnit {
 
   private final @NonNull UserRepository userRepository;
+  private final @NonNull SessionRepository sessionRepository;
   private final @NonNull DeleteUserAccountService deleteUserAccountService;
 
   /**
@@ -63,17 +66,19 @@ public class AnonymousUserDeletionUnit {
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public List<DeletionWorkflowError> deleteExpiredQueueGuest(
       String userId, LocalDateTime holdCutoff) {
+    // Take locks in the same guest-then-session order as acceptance, and use the locked
+    // sessions to include any heartbeat that committed before the deletion decision.
     return userRepository
         .findByUserIdForUpdate(userId)
-        .filter(user -> onlyExpiredQueueEntries(user, holdCutoff))
+        .filter(
+            user ->
+                onlyExpiredQueueEntries(sessionRepository.findByUserForUpdate(user), holdCutoff))
         .map(this::performDeletion)
         .orElseGet(java.util.Collections::emptyList);
   }
 
-  private static boolean onlyExpiredQueueEntries(User user, LocalDateTime holdCutoff) {
-    var sessions = user.getSessions();
-    return sessions != null
-        && !sessions.isEmpty()
+  private static boolean onlyExpiredQueueEntries(List<Session> sessions, LocalDateTime holdCutoff) {
+    return !sessions.isEmpty()
         && sessions.stream()
             .allMatch(
                 session ->

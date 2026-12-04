@@ -50,6 +50,9 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   @Query("SELECT session FROM Session session WHERE session.id = :sessionId")
   Optional<Session> findByIdForUpdate(@Param("sessionId") Long sessionId);
 
+  @Query("SELECT session.user.userId FROM Session session WHERE session.id = :sessionId")
+  Optional<String> findUserIdBySessionId(@Param("sessionId") Long sessionId);
+
   /**
    * The conversation's row lock alone, without loading it (ORISO-Frontend#2252): a deletion takes
    * it before it reads the invited members, a join reservation before it writes one.
@@ -437,6 +440,10 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       List<Long> agencyIds, Consultant consultant, SessionStatus sessionStatus);
 
   List<Session> findByUser(User user);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT session FROM Session session WHERE session.user = :user ORDER BY session.id")
+  List<Session> findByUserForUpdate(@Param("user") User user);
 
   @Query("select distinct s from Session s left join fetch s.sessionData where s.user = :user")
   List<Session> findByUserWithSessionData(@Param("user") User user);

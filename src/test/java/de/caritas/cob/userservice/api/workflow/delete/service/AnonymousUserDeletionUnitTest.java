@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import java.util.List;
 import java.util.Optional;
@@ -21,6 +22,7 @@ class AnonymousUserDeletionUnitTest {
 
   @Mock private UserRepository userRepository;
   @Mock private DeleteUserAccountService deleteUserAccountService;
+  @Mock private SessionRepository sessions;
   @InjectMocks private AnonymousUserDeletionUnit unit;
 
   @Test

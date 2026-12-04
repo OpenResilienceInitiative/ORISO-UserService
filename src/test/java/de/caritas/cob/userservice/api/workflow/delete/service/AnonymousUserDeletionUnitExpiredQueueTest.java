@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -13,6 +14,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -27,8 +29,10 @@ import org.junit.jupiter.api.Test;
 class AnonymousUserDeletionUnitExpiredQueueTest {
 
   private final UserRepository users = mock(UserRepository.class);
+  private final SessionRepository sessions = mock(SessionRepository.class);
   private final DeleteUserAccountService deletion = mock(DeleteUserAccountService.class);
-  private final AnonymousUserDeletionUnit unit = new AnonymousUserDeletionUnit(users, deletion);
+  private final AnonymousUserDeletionUnit unit =
+      new AnonymousUserDeletionUnit(users, sessions, deletion);
   private final LocalDateTime cutoff = nowInUtc().minusMinutes(15);
 
   @Test
@@ -37,7 +41,10 @@ class AnonymousUserDeletionUnitExpiredQueueTest {
     when(deletion.performUserDeletion(guest)).thenReturn(List.of());
 
     assertThat(unit.deleteExpiredQueueGuest("g", cutoff)).isEmpty();
-    verify(deletion).performUserDeletion(guest);
+    var locks = inOrder(users, sessions, deletion);
+    locks.verify(users).findByUserIdForUpdate("g");
+    locks.verify(sessions).findByUserForUpdate(guest);
+    locks.verify(deletion).performUserDeletion(guest);
   }
 
   @Test
@@ -53,7 +60,8 @@ class AnonymousUserDeletionUnitExpiredQueueTest {
   void leavesAGuestACounsellorTookMeanwhile() {
     var taken = waiting(cutoff.minusMinutes(1));
     taken.setConsultant(new Consultant());
-    guestWith(taken);
+    var guest = guestWith(waiting(cutoff.minusMinutes(1)));
+    when(sessions.findByUserForUpdate(guest)).thenReturn(List.of(taken));
 
     unit.deleteExpiredQueueGuest("g", cutoff);
 
@@ -86,6 +94,7 @@ class AnonymousUserDeletionUnitExpiredQueueTest {
     var guest = new User();
     guest.setSessions(Set.of(sessions));
     when(users.findByUserIdForUpdate("g")).thenReturn(Optional.of(guest));
+    when(this.sessions.findByUserForUpdate(guest)).thenReturn(List.of(sessions));
     return guest;
   }
 

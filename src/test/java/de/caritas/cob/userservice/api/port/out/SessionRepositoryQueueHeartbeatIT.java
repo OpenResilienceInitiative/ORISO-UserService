@@ -112,6 +112,54 @@ class SessionRepositoryQueueHeartbeatIT {
   }
 
   @Test
+  void expiryWaitsForAnInFlightAcceptanceThenReadsTheCommittedStatus() throws Exception {
+    var assignmentStarted = new CountDownLatch(1);
+    var releaseAssignment = new CountDownLatch(1);
+    var expiryStarted = new CountDownLatch(1);
+    var guestId = sessions.findUserIdBySessionId(sessionId).orElseThrow();
+    var transactions = new TransactionTemplate(transactionManager);
+    var workers = Executors.newFixedThreadPool(2);
+    try {
+      var assignment =
+          workers.submit(
+              () ->
+                  transactions.executeWithoutResult(
+                      ignored -> {
+                        users.findByUserIdForUpdate(guestId).orElseThrow();
+                        var session = sessions.findByIdForUpdate(sessionId).orElseThrow();
+                        session.setStatus(IN_PROGRESS);
+                        assignmentStarted.countDown();
+                        await(releaseAssignment);
+                      }));
+      await(assignmentStarted);
+
+      var expiry =
+          workers.submit(
+              () ->
+                  transactions.execute(
+                      ignored -> {
+                        expiryStarted.countDown();
+                        var guest = users.findByUserIdForUpdate(guestId).orElseThrow();
+                        return sessions.findByUserForUpdate(guest).stream()
+                            .filter(entry -> entry.getId().equals(sessionId))
+                            .findFirst()
+                            .orElseThrow()
+                            .getStatus();
+                      }));
+      await(expiryStarted);
+      assertThrows(TimeoutException.class, () -> expiry.get(250, TimeUnit.MILLISECONDS));
+
+      releaseAssignment.countDown();
+      assignment.get(5, TimeUnit.SECONDS);
+      assertThat(expiry.get(5, TimeUnit.SECONDS)).isEqualTo(IN_PROGRESS);
+    } finally {
+      releaseAssignment.countDown();
+      workers.shutdownNow();
+      assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test
   void concurrentAcceptanceDoesNotPassAnEarlierUncommittedAssignment() throws Exception {
     long topicId = 15003L;
     var oldest = sessions.findById(sessionId).orElseThrow();

@@ -2,7 +2,8 @@ package de.caritas.cob.userservice.api.conversation.facade;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignEnquiryFacade;
-import de.caritas.cob.userservice.api.service.session.SessionService;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import lombok.NonNull;
@@ -17,7 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class AcceptAnonymousEnquiryFacade {
 
   private final @NonNull AssignEnquiryFacade assignEnquiryFacade;
-  private final @NonNull SessionService sessionService;
+  private final @NonNull SessionRepository sessionRepository;
+  private final @NonNull UserRepository userRepository;
   private final @NonNull UserAccountService userAccountProvider;
 
   /**
@@ -29,7 +31,7 @@ public class AcceptAnonymousEnquiryFacade {
    * visible across tenants). The assignment therefore runs with the Hibernate tenant filter
    * disabled (technical context), the same mechanism {@link
    * de.caritas.cob.userservice.api.conversation.provider.AnonymousEnquiryConversationListProvider}
-   * uses to list them. Without it {@code getSessionForUpdate} cannot find the cross-tenant session
+   * uses to list them. Without it {@code findByIdForUpdate} cannot find the cross-tenant session
    * and the accept fails with 404. The caller's tenant is always restored afterwards so no other
    * work in the request leaks.
    *
@@ -41,9 +43,13 @@ public class AcceptAnonymousEnquiryFacade {
     try {
       TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
 
+      // Expiry locks the guest first, then their sessions. Resolve only the guest ID first
+      // so the persistence context cannot return a session read before the locks.
       var session =
-          sessionService
-              .getSessionForUpdate(sessionId)
+          sessionRepository
+              .findUserIdBySessionId(sessionId)
+              .flatMap(userRepository::findByUserIdForUpdate)
+              .flatMap(guest -> sessionRepository.findByIdForUpdate(sessionId))
               .orElseThrow(
                   () -> new NotFoundException("Session with id %s does not exist", sessionId));
 

@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import java.util.List;
 import java.util.Optional;
@@ -21,7 +22,8 @@ class AnonymousUserDeletionUnitTemporaryTest {
 
   private final UserRepository users = mock(UserRepository.class);
   private final DeleteUserAccountService deletion = mock(DeleteUserAccountService.class);
-  private final AnonymousUserDeletionUnit unit = new AnonymousUserDeletionUnit(users, deletion);
+  private final AnonymousUserDeletionUnit unit =
+      new AnonymousUserDeletionUnit(users, mock(SessionRepository.class), deletion);
 
   @Test
   void deletesAnAccountThatIsStillTemporary() {

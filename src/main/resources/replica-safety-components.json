@@ -870,6 +870,46 @@
       "status": "safe"
     },
     {
+      "id": "expired-live-chat-queue-cleanup",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/livechat/ExpiredLiveChatQueueCleanupScheduler.java",
+      "kind": "scheduler",
+      "owner": "sessions-matrix",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "deleteExpiredGuests"
+      ],
+      "decision": "A shared scheduled-task claim suppresses overlapping sweeps for the configured claim duration. Each candidate is rechecked in its own transaction under the user and session row locks. After successful deletion, a competing sweep finds no user to delete.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": ["if (!taskClaimService.tryClaim(TASK_NAME, claimDuration))", "cleanup.deleteExpiredGuests();"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/workflow/livechat/ExpiredLiveChatQueueCleanup.java",
+            "contains": ["deletionUnit.deleteExpiredQueueGuest(userId, holdCutoff)"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/service/AnonymousUserDeletionUnit.java",
+            "contains": ["deleteExpiredQueueGuest(", ".findByUserIdForUpdate(userId)", "sessionRepository.findByUserForUpdate(user)"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/port/out/UserRepository.java",
+            "contains": ["@Lock(LockModeType.PESSIMISTIC_WRITE)", "Optional<User> findByUserIdForUpdate("]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/port/out/SessionRepository.java",
+            "contains": ["@Lock(LockModeType.PESSIMISTIC_WRITE)", "List<Session> findByUserForUpdate("]
+          }
+        ]
+      }
+    },
+    {
       "id": "case-handover-co-access-expiry",
       "source": "src/main/java/de/caritas/cob/userservice/api/service/CaseHandoverService.java",
       "kind": "scheduler",
