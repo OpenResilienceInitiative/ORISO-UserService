@@ -670,6 +670,18 @@ public class CreateUserFacadeTest {
   }
 
   @Test
+  void registrationDataTheSessionCannotStoreStopsBeforeProvisioning() {
+    doThrow(new BadRequestException(ERROR))
+        .when(userVerifier)
+        .checkIfRegistrationDataCanBeStored(any());
+    assertThrows(
+        BadRequestException.class,
+        () -> createUserFacade.createUserAccountWithInitializedConsultingType(USER_DTO_SUCHT));
+    org.mockito.Mockito.verifyNoInteractions(
+        identityClient, matrixSynapseService, userService, createNewSessionFacade);
+  }
+
+  @Test
   void unavailableRecoveryPolicyStopsBeforeProvisioning() {
     org.mockito.Mockito.doThrow(
             new org.springframework.web.server.ResponseStatusException(
