@@ -21,6 +21,18 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   List<SessionAppointment> findNewestOfSession(
       @Param("sessionId") Long sessionId, Pageable pageable);
 
+  /**
+   * The conversation's scheduled appointments at exactly this time: a repeated create finds the one
+   * the first create stored. A list, because rows stored twice before that check existed may still
+   * be there; the lowest id first, so every repeat gets the same one.
+   */
+  @Query(
+      "SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId "
+          + "AND a.status = 'SCHEDULED' AND a.startTime = :start AND a.endTime = :end "
+          + "ORDER BY a.id")
+  List<SessionAppointment> findScheduledOfSessionAt(
+      @Param("sessionId") Long sessionId, @Param("start") Instant start, @Param("end") Instant end);
+
   /** Locked, so that a cancellation and a reschedule of one appointment cannot overwrite. */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT a FROM SessionAppointment a WHERE a.id = :id AND a.session.id = :sessionId")
