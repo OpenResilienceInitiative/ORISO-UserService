@@ -138,6 +138,98 @@ class FinishAnonymousConversationFacadeTest {
         () -> this.finishAnonymousConversationFacade.finishConversation(1L));
   }
 
+  // --- an accepted Live Chat of another tenant (#774) ---------------------------------------
+
+  /** Like the real tenant filter: the guest's session only shows in the technical tenant. */
+  private void givenSessionOfAnotherTenant(Session session) {
+    when(this.sessionService.getSession(session.getId()))
+        .thenAnswer(
+            invocation ->
+                TenantContext.isTechnicalOrSuperAdminContext()
+                    ? Optional.of(session)
+                    : Optional.empty());
+  }
+
+  @Test
+  void finishConversation_Should_finishInTechnicalTenant_When_assignedConsultantOfAnotherTenant() {
+    Session session = anonymousSession();
+    givenSessionOfAnotherTenant(session);
+    when(this.authenticatedUser.getUserId()).thenReturn(session.getConsultant().getId());
+    when(this.authenticatedUser.isConsultant()).thenReturn(true);
+    givenActionContainers();
+    var tenantOfFinish = new java.util.concurrent.atomic.AtomicReference<Long>();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              tenantOfFinish.set(TenantContext.getCurrentTenant());
+              return null;
+            })
+        .when(this.actionCommandMockProvider.getActionMock(DeactivateSessionActionCommand.class))
+        .execute(session);
+    TenantContext.setCurrentTenant(1L);
+
+    try {
+      this.finishAnonymousConversationFacade.finishConversation(session.getId());
+
+      org.junit.jupiter.api.Assertions.assertEquals(
+          TenantContext.TECHNICAL_TENANT_ID, tenantOfFinish.get());
+      org.junit.jupiter.api.Assertions.assertEquals(1L, TenantContext.getCurrentTenant());
+      verify(finishExecutor).disableAndMarkFinished(session.getUser().getUserId());
+      verify(this.matrixSessionSystemMessageService)
+          .postUserLeftChatMessage(session, EndedBy.CONSULTANT);
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void finishConversation_Should_throwNotFound_When_anotherConsultantAdvisesSessionOfOtherTenant() {
+    Session session = anonymousSession();
+    givenSessionOfAnotherTenant(session);
+    when(this.authenticatedUser.getUserId()).thenReturn("another-consultant");
+    when(this.authenticatedUser.isConsultant()).thenReturn(true);
+    TenantContext.setCurrentTenant(1L);
+
+    try {
+      assertThrows(
+          NotFoundException.class,
+          () -> this.finishAnonymousConversationFacade.finishConversation(session.getId()));
+      org.mockito.Mockito.verifyNoInteractions(actionsRegistry, claims, finishExecutor);
+      org.junit.jupiter.api.Assertions.assertEquals(1L, TenantContext.getCurrentTenant());
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void finishConversation_Should_refuse_When_sessionOfOtherTenantIsNotAnonymous() {
+    Session session = anonymousSession();
+    session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    givenSessionOfAnotherTenant(session);
+    when(this.authenticatedUser.getUserId()).thenReturn(session.getConsultant().getId());
+    when(this.authenticatedUser.isConsultant()).thenReturn(true);
+    TenantContext.setCurrentTenant(1L);
+
+    try {
+      assertThrows(
+          ForbiddenException.class,
+          () -> this.finishAnonymousConversationFacade.finishConversation(session.getId()));
+      org.mockito.Mockito.verifyNoInteractions(actionsRegistry, claims, finishExecutor);
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void finishConversation_Should_notLookAcrossTenants_When_callerIsNoConsultant() {
+    when(this.sessionService.getSession(any())).thenReturn(Optional.empty());
+    when(this.authenticatedUser.isConsultant()).thenReturn(false);
+
+    assertThrows(
+        NotFoundException.class,
+        () -> this.finishAnonymousConversationFacade.finishConversation(1L));
+    verify(this.sessionService, times(1)).getSession(any());
+  }
+
   @Test
   void finishConversation_Should_triggerExpectedActions_When_sessionExists() {
     Session session = anonymousSession();
