@@ -2,9 +2,7 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
-import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
-import java.time.LocalDateTime;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -18,7 +16,6 @@ import org.springframework.transaction.annotation.Transactional;
 public class AnonymousUserDeletionUnit {
 
   private final @NonNull UserRepository userRepository;
-  private final @NonNull LiveChatAccountClaimService claims;
   private final @NonNull DeleteUserAccountService deleteUserAccountService;
 
   /**
@@ -51,20 +48,6 @@ public class AnonymousUserDeletionUnit {
     return userRepository
         .findByUserIdForUpdate(userId)
         .filter(User::isTemporaryAccount)
-        .map(this::performDeletion)
-        .orElseGet(java.util.Collections::emptyList);
-  }
-
-  /**
-   * Deletes a live-chat guest who was inactive in the queue longer than the hold window (Staging
-   * demo, Dec 2026), read under the row lock: a guest accepted, back, or holding any other
-   * conversation in the meantime is left alone.
-   */
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public List<DeletionWorkflowError> deleteExpiredQueueGuest(
-      String userId, LocalDateTime holdCutoff) {
-    return claims
-        .claimExpiredQueueCleanup(userId, holdCutoff)
         .map(this::performDeletion)
         .orElseGet(java.util.Collections::emptyList);
   }

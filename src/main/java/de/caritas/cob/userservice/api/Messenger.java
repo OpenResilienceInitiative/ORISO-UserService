@@ -266,11 +266,15 @@ public class Messenger implements Messaging {
     if (sessionId == null) {
       return false;
     }
+    var now = nowInUtc();
+    var holdCutoff = now.minusMinutes(liveChatQueueActivePeriodMinutes);
+    if (sessionRepository.countExpiredLiveChatQueueEntry(sessionId, SessionStatus.NEW, holdCutoff)
+        > 0) {
+      return true;
+    }
     if (idleSeconds != null && idleSeconds >= liveChatQueueIdleAfterSeconds) {
       var observedHeartbeat =
           sessionRepository.findWaitingLiveChatHeartbeat(sessionId, SessionStatus.NEW).orElse(null);
-      var now = nowInUtc();
-      var holdCutoff = now.minusMinutes(liveChatQueueActivePeriodMinutes);
       if (observedHeartbeat != null && observedHeartbeat.isBefore(holdCutoff)) {
         return true;
       }
@@ -285,19 +289,13 @@ public class Messenger implements Messaging {
           observedHeartbeat);
       return false;
     }
-    var now = nowInUtc();
-    var holdCutoff = now.minusMinutes(liveChatQueueActivePeriodMinutes);
-    // An expired entry stays expired and the guest returns to the start.
-    boolean placeRanOut =
-        sessionRepository.countExpiredLiveChatQueueEntry(sessionId, SessionStatus.NEW, holdCutoff)
-            > 0;
     sessionRepository.touchLiveChatQueueHeartbeat(
         sessionId,
         SessionStatus.NEW,
         now,
         now.minusSeconds(liveChatQueueHeartbeatThrottleSeconds),
         holdCutoff);
-    return placeRanOut;
+    return false;
   }
 
   @Override

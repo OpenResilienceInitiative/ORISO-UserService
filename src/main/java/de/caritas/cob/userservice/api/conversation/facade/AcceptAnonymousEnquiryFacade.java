@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignEnquiryFacade;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import lombok.NonNull;
@@ -20,6 +21,7 @@ public class AcceptAnonymousEnquiryFacade {
   private final @NonNull AssignEnquiryFacade assignEnquiryFacade;
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull UserRepository userRepository;
+  private final @NonNull LiveChatAccountClaimService claims;
   private final @NonNull UserAccountService userAccountProvider;
 
   /**
@@ -43,12 +45,13 @@ public class AcceptAnonymousEnquiryFacade {
     try {
       TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
 
-      // Expiry locks the guest first, then their sessions. Resolve only the guest ID first
-      // so the persistence context cannot return a session read before the locks.
+      // Share the guest lock with expiry, and check its committed claim before accepting.
+      // Resolve only the guest ID first so there is no stale Session in the persistence context.
       var session =
           sessionRepository
               .findUserIdBySessionId(sessionId)
               .flatMap(userRepository::findByUserIdForUpdate)
+              .filter(guest -> !claims.hasCleanupStarted(guest.getUserId()))
               .flatMap(guest -> sessionRepository.findByIdForUpdate(sessionId))
               .orElseThrow(
                   () -> new NotFoundException("Session with id %s does not exist", sessionId));

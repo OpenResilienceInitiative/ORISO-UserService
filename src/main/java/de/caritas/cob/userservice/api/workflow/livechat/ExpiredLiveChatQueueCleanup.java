@@ -5,6 +5,7 @@ import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import de.caritas.cob.userservice.api.workflow.delete.service.AnonymousUserDeletionUnit;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,14 +21,17 @@ import org.springframework.stereotype.Service;
 public class ExpiredLiveChatQueueCleanup {
 
   private final SessionRepository sessionRepository;
+  private final LiveChatAccountClaimService claims;
   private final AnonymousUserDeletionUnit deletionUnit;
   private final long holdMinutes;
 
   public ExpiredLiveChatQueueCleanup(
       SessionRepository sessionRepository,
+      LiveChatAccountClaimService claims,
       AnonymousUserDeletionUnit deletionUnit,
       @Value("${live.chat.queue.activePeriodMinutes:15}") long holdMinutes) {
     this.sessionRepository = sessionRepository;
+    this.claims = claims;
     this.deletionUnit = deletionUnit;
     this.holdMinutes = holdMinutes;
   }
@@ -40,7 +44,10 @@ public class ExpiredLiveChatQueueCleanup {
         sessionRepository.findUserIdsOfExpiredLiveChatQueueEntries(
             SessionStatus.NEW, RegistrationType.ANONYMOUS, holdCutoff)) {
       try {
-        var errors = deletionUnit.deleteExpiredQueueGuest(userId, holdCutoff);
+        if (!claims.claimExpiredQueueCleanup(userId, holdCutoff)) {
+          continue;
+        }
+        var errors = deletionUnit.deleteUser(userId);
         if (!errors.isEmpty()) {
           log.warn("Expired live-chat guest deleted with {} workflow errors", errors.size());
         }

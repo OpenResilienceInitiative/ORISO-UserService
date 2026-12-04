@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.Optional;
@@ -38,6 +39,7 @@ class AcceptAnonymousEnquiryFacadeTest {
   @Mock private SessionRepository sessionRepository;
 
   @Mock private UserRepository userRepository;
+  @Mock private LiveChatAccountClaimService claims;
 
   @Mock private UserAccountService userAccountService;
 
@@ -76,9 +78,10 @@ class AcceptAnonymousEnquiryFacadeTest {
 
     this.acceptAnonymousEnquiryFacade.acceptAnonymousEnquiry(session.getId());
 
-    var locks = inOrder(sessionRepository, userRepository, assignEnquiryFacade);
+    var locks = inOrder(sessionRepository, userRepository, claims, assignEnquiryFacade);
     locks.verify(sessionRepository).findUserIdBySessionId(session.getId());
     locks.verify(userRepository).findByUserIdForUpdate("guest");
+    locks.verify(claims).hasCleanupStarted("guest");
     locks.verify(sessionRepository).findByIdForUpdate(session.getId());
     locks.verify(assignEnquiryFacade).assignAnonymousEnquiry(eq(session), any());
     verify(userAccountService, times(1)).retrieveValidatedConsultant();
@@ -95,9 +98,25 @@ class AcceptAnonymousEnquiryFacadeTest {
     verify(assignEnquiryFacade, never()).assignAnonymousEnquiry(any(), any());
   }
 
+  @Test
+  void doesNotStartAssignmentWhenCommittedCleanupStillHasAWaitingSession() {
+    var guest = new User();
+    guest.setUserId("guest");
+    when(sessionRepository.findUserIdBySessionId(1L)).thenReturn(Optional.of("guest"));
+    when(userRepository.findByUserIdForUpdate("guest")).thenReturn(Optional.of(guest));
+    when(claims.hasCleanupStarted("guest")).thenReturn(true);
+
+    assertThrows(
+        NotFoundException.class, () -> acceptAnonymousEnquiryFacade.acceptAnonymousEnquiry(1L));
+    verify(sessionRepository, never()).findByIdForUpdate(1L);
+    verify(assignEnquiryFacade, never()).assignAnonymousEnquiry(any(), any());
+  }
+
   private void resolveGuest(Session session) {
     when(sessionRepository.findUserIdBySessionId(session.getId())).thenReturn(Optional.of("guest"));
-    when(userRepository.findByUserIdForUpdate("guest")).thenReturn(Optional.of(new User()));
+    var guest = new User();
+    guest.setUserId("guest");
+    when(userRepository.findByUserIdForUpdate("guest")).thenReturn(Optional.of(guest));
   }
 
   @Test

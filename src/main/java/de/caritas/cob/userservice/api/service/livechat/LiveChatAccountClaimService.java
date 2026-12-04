@@ -78,27 +78,32 @@ public class LiveChatAccountClaimService {
   }
 
   /**
-   * Claims an expired waiting guest inside the deletion transaction. The inactivity, user and claim
-   * locks precede the session locks. The caller retains them through the deletion so an accept,
-   * heartbeat or conversion cannot overtake the final eligibility check.
+   * Checks eligibility under the guest and session locks, then commits the claim before external
+   * identity deletion starts. Waiting and accepting must respect the claim even when the later
+   * deletion transaction rolls back.
    */
-  @Transactional(propagation = Propagation.MANDATORY)
-  public Optional<User> claimExpiredQueueCleanup(String userId, LocalDateTime holdCutoff) {
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean claimExpiredQueueCleanup(String userId, LocalDateTime holdCutoff) {
     return claimCleanup(
-        userId,
-        user -> {
-          var entries = sessions.findByUserForUpdate(user);
-          return !entries.isEmpty()
-              && entries.stream()
-                  .allMatch(
-                      session ->
-                          session.getStatus() == SessionStatus.NEW
-                              && session.getRegistrationType() == RegistrationType.ANONYMOUS
-                              && session.getConsultant() == null
-                              && session.getUpdateDate() != null
-                              && session.getUpdateDate().isBefore(holdCutoff));
-        },
-        false);
+            userId,
+            user -> {
+              var entries = sessions.findByUserForUpdate(user);
+              return !entries.isEmpty()
+                  && entries.stream()
+                      .allMatch(
+                          session ->
+                              session.getStatus() == SessionStatus.NEW
+                                  && session.getRegistrationType() == RegistrationType.ANONYMOUS
+                                  && session.getConsultant() == null
+                                  && session.getUpdateDate() != null
+                                  && session.getUpdateDate().isBefore(holdCutoff));
+            },
+            false)
+        .isPresent();
+  }
+
+  public boolean hasCleanupStarted(String userId) {
+    return records.existsByUserIdAndLifecycle(userId, LiveChatAccountLifecycle.CLEANUP_STARTED);
   }
 
   private Optional<User> claimCleanup(

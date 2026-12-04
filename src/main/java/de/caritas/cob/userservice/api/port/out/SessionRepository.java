@@ -116,20 +116,28 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   void updateAdditionalAccessPreference(
       @Param("sessionId") Long sessionId, @Param("alwaysAsk") boolean alwaysAsk);
 
+  String CLEANUP_STARTED_FOR_SESSION =
+      """
+       EXISTS (SELECT 1 FROM LiveChatAccountClaim claim WHERE claim.userId = s.user.userId
+         AND claim.lifecycle = de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle.CLEANUP_STARTED)
+      """;
+
   /**
-   * Is this a waiting enquiry whose guest was silent longer than the hold window? Such a guest is
-   * sent back to the start and their access deleted (Staging demo, Dec 2026).
+   * Is this a waiting enquiry whose hold expired or whose guest is already being deleted? Such
+   * guests are sent back to the start.
    *
    * @return one if so, otherwise zero
    */
   @Query(
       """
-      SELECT COUNT(session) FROM Session session
-      WHERE session.id = :sessionId
-        AND session.status = :waitingStatus
-        AND session.consultant IS NULL
-        AND session.updateDate < :holdCutoff
-      """)
+      SELECT COUNT(s) FROM Session s
+      WHERE s.id = :sessionId
+        AND s.status = :waitingStatus
+        AND s.consultant IS NULL
+        AND (s.updateDate < :holdCutoff OR
+      """
+          + CLEANUP_STARTED_FOR_SESSION
+          + ")")
   long countExpiredLiveChatQueueEntry(
       @Param("sessionId") Long sessionId,
       @Param("waitingStatus") SessionStatus waitingStatus,
@@ -167,13 +175,15 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query(
       """
-      UPDATE Session session SET session.updateDate = :now
-      WHERE session.id = :sessionId
-        AND session.status = :waitingStatus
-        AND session.consultant IS NULL
-        AND (session.updateDate IS NULL OR session.updateDate < :cutoff)
-        AND (session.updateDate IS NULL OR session.updateDate >= :holdCutoff)
-      """)
+      UPDATE Session s SET s.updateDate = :now
+      WHERE s.id = :sessionId
+        AND s.status = :waitingStatus
+        AND s.consultant IS NULL
+        AND (s.updateDate IS NULL OR s.updateDate < :cutoff)
+        AND (s.updateDate IS NULL OR s.updateDate >= :holdCutoff)
+        AND NOT
+      """
+          + CLEANUP_STARTED_FOR_SESSION)
   int touchLiveChatQueueHeartbeat(
       @Param("sessionId") Long sessionId,
       @Param("waitingStatus") SessionStatus waitingStatus,
@@ -204,15 +214,17 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query(
       """
-      UPDATE Session session SET session.updateDate = :lastActivity
-      WHERE session.id = :sessionId
-        AND session.status = :waitingStatus
-        AND session.consultant IS NULL
-        AND (session.updateDate = :observedHeartbeat
-             OR (session.updateDate IS NULL AND :observedHeartbeat IS NULL))
-        AND (session.updateDate IS NULL OR session.updateDate > :lastActivity)
-        AND (session.updateDate IS NULL OR session.updateDate >= :holdCutoff)
-      """)
+      UPDATE Session s SET s.updateDate = :lastActivity
+      WHERE s.id = :sessionId
+        AND s.status = :waitingStatus
+        AND s.consultant IS NULL
+        AND (s.updateDate = :observedHeartbeat
+             OR (s.updateDate IS NULL AND :observedHeartbeat IS NULL))
+        AND (s.updateDate IS NULL OR s.updateDate > :lastActivity)
+        AND (s.updateDate IS NULL OR s.updateDate >= :holdCutoff)
+        AND NOT
+      """
+          + CLEANUP_STARTED_FOR_SESSION)
   int backdateLiveChatQueueHeartbeat(
       @Param("sessionId") Long sessionId,
       @Param("waitingStatus") SessionStatus waitingStatus,
@@ -782,6 +794,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
           + "AND s.consultant IS NULL "
           + "AND s.updateDate >= :minUpdateDate "
           + LIVE_CHAT_MODALITY
+          + " AND NOT "
+          + CLEANUP_STARTED_FOR_SESSION
           + " ORDER BY s.createDate ASC, s.id ASC")
   Page<Session> findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly(
       @Param("topicIds") Set<Long> topicIds,
@@ -808,7 +822,9 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
           + "AND s.mainTopicId IN :topicIds "
           + "AND s.status = :sessionStatus "
           + "AND s.consultant IS NULL "
-          + LIVE_CHAT_MODALITY)
+          + LIVE_CHAT_MODALITY
+          + " AND NOT "
+          + CLEANUP_STARTED_FOR_SESSION)
   List<Session> findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
       @Param("sessionIds") Set<Long> sessionIds,
       @Param("topicIds") Set<Long> topicIds,
@@ -825,6 +841,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
           + " AND s.consultingTypeId = :consultingTypeId) OR s.mainTopicId = :mainTopicId)"
           + " AND s.updateDate >= :minUpdateDate"
           + LIVE_CHAT_MODALITY
+          + " AND NOT "
+          + CLEANUP_STARTED_FOR_SESSION
           + " AND (:agencyId IS NULL OR s.agencyId = :agencyId)";
 
   @Query("SELECT COUNT(s)" + EARLIER_LIVE_CHAT)

@@ -14,6 +14,9 @@ import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHt
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.in.Messaging;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaim;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimRepository;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle;
 import de.caritas.cob.userservice.api.testConfig.ConsultingTypeManagerTestConfig;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
@@ -48,6 +51,7 @@ class LiveChatQueuePresenceIT {
   @Autowired private SessionRepository sessionRepository;
   @Autowired private UserRepository userRepository;
   @Autowired private Messaging messenger;
+  @Autowired private LiveChatAccountClaimRepository claims;
 
   @Value("${live.chat.queue.activePeriodMinutes}")
   private long holdMinutes;
@@ -135,6 +139,31 @@ class LiveChatQueuePresenceIT {
     assertThat(placeRanOut, is(true));
     assertThat(
         sessionRepository.findById(expired.getId()).orElseThrow().getUpdateDate(), is(lastSeen));
+    assertThat(queue(topic), is(List.of()));
+  }
+
+  @Test
+  void aGuestWithADurableCleanupClaimCannotRefreshTheirQueuePlace() {
+    var now = nowInUtc().truncatedTo(ChronoUnit.SECONDS);
+    var lastSeen = now.minusMinutes(1);
+    var cutoff = now.minusMinutes(15);
+    long topic = 16014L;
+    var waiting = save(topic, session -> session.setUpdateDate(lastSeen));
+    claims.save(
+        new LiveChatAccountClaim(user.getUserId(), LiveChatAccountLifecycle.CLEANUP_STARTED));
+
+    assertThat(messenger.touchLiveChatQueueHeartbeat(waiting.getId(), null), is(true));
+    assertThat(messenger.touchLiveChatQueueHeartbeat(waiting.getId(), 200), is(true));
+    assertThat(
+        sessionRepository.touchLiveChatQueueHeartbeat(
+            waiting.getId(), NEW, now, now.minusSeconds(3), cutoff),
+        is(0));
+    assertThat(
+        sessionRepository.backdateLiveChatQueueHeartbeat(
+            waiting.getId(), NEW, now.minusSeconds(200), cutoff, lastSeen),
+        is(0));
+    assertThat(
+        sessionRepository.findById(waiting.getId()).orElseThrow().getUpdateDate(), is(lastSeen));
     assertThat(queue(topic), is(List.of()));
   }
 

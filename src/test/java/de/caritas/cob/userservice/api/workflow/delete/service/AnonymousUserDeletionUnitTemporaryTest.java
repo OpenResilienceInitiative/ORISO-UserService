@@ -9,7 +9,6 @@ import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
-import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -22,8 +21,7 @@ class AnonymousUserDeletionUnitTemporaryTest {
 
   private final UserRepository users = mock(UserRepository.class);
   private final DeleteUserAccountService deletion = mock(DeleteUserAccountService.class);
-  private final AnonymousUserDeletionUnit unit =
-      new AnonymousUserDeletionUnit(users, mock(LiveChatAccountClaimService.class), deletion);
+  private final AnonymousUserDeletionUnit unit = new AnonymousUserDeletionUnit(users, deletion);
 
   @Test
   void deletesAnAccountThatIsStillTemporary() {
