@@ -28,6 +28,12 @@ class LiveChatQueuePresenceTest {
   }
 
   @Test
+  void onlyGuestsSilentForMoreThanTheExactThresholdAreAsleep() {
+    assertThat(presence.of(NOW.minusSeconds(15), NOW).getAsleep(), is(false));
+    assertThat(presence.of(NOW.minusSeconds(15).minusNanos(1), NOW).getAsleep(), is(true));
+  }
+
+  @Test
   void theCountdownNeverGoesBelowZero() {
     assertThat(presence.of(NOW.minusMinutes(20), NOW).getSecondsUntilRemoved(), is(0));
   }

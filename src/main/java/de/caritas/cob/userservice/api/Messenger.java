@@ -266,25 +266,31 @@ public class Messenger implements Messaging {
     if (sessionId == null) {
       return false;
     }
-    var now = nowInUtc();
-    var holdCutoff = now.minusMinutes(liveChatQueueActivePeriodMinutes);
-    // Inactive longer than the hold window: the place ran out, as the warning said. The guest is
-    // sent back to the start and their access deleted; the entry is not revived (Staging demo,
-    // Dec 2026).
-    boolean placeRanOut =
-        sessionRepository.countExpiredLiveChatQueueEntry(sessionId, SessionStatus.NEW, holdCutoff)
-            > 0;
-    // Idle on the visible page: inactive since the last activity, never later than that, and
-    // never further back than the hold window (Staging demo, Dec 2026).
     if (idleSeconds != null && idleSeconds >= liveChatQueueIdleAfterSeconds) {
+      var observedHeartbeat =
+          sessionRepository.findWaitingLiveChatHeartbeat(sessionId, SessionStatus.NEW).orElse(null);
+      var now = nowInUtc();
+      var holdCutoff = now.minusMinutes(liveChatQueueActivePeriodMinutes);
+      if (observedHeartbeat != null && observedHeartbeat.isBefore(holdCutoff)) {
+        return true;
+      }
+      // Backdate only the heartbeat we read. A newer active poll takes precedence, even when
+      // the database stores timestamps at whole-second precision.
       var lastActivity = now.minusSeconds(idleSeconds);
       sessionRepository.backdateLiveChatQueueHeartbeat(
           sessionId,
           SessionStatus.NEW,
           lastActivity.isBefore(holdCutoff) ? holdCutoff : lastActivity,
-          holdCutoff);
-      return placeRanOut;
+          holdCutoff,
+          observedHeartbeat);
+      return false;
     }
+    var now = nowInUtc();
+    var holdCutoff = now.minusMinutes(liveChatQueueActivePeriodMinutes);
+    // An expired entry stays expired and the guest returns to the start.
+    boolean placeRanOut =
+        sessionRepository.countExpiredLiveChatQueueEntry(sessionId, SessionStatus.NEW, holdCutoff)
+            > 0;
     sessionRepository.touchLiveChatQueueHeartbeat(
         sessionId,
         SessionStatus.NEW,

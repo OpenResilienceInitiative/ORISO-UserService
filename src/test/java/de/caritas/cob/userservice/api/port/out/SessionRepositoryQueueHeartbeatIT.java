@@ -275,6 +275,45 @@ class SessionRepositoryQueueHeartbeatIT {
   }
 
   @Test
+  void delayedIdleHeartbeatCannotReplaceAnActiveHeartbeatCommittedAfterSampling() {
+    var idleSampleTime = nowInUtc().withNano(0);
+    var activeSampleTime = idleSampleTime.plusSeconds(1);
+    var idleHoldCutoff = idleSampleTime.minusMinutes(15);
+    changeSession(session -> session.setUpdateDate(idleSampleTime.minusSeconds(5)));
+    var observedHeartbeat = sessions.findWaitingLiveChatHeartbeat(sessionId, NEW).orElseThrow();
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(
+                sessionId,
+                NEW,
+                activeSampleTime,
+                activeSampleTime.minusSeconds(3),
+                activeSampleTime.minusMinutes(15)))
+        .isEqualTo(1);
+
+    assertThat(
+            sessions.backdateLiveChatQueueHeartbeat(
+                sessionId, NEW, idleHoldCutoff, idleHoldCutoff, observedHeartbeat))
+        .isZero();
+    assertThat(sessions.findById(sessionId).orElseThrow().getUpdateDate())
+        .isEqualTo(activeSampleTime);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(longs = {0, 1})
+  void queueEntryExpiresOnlyBeforeTheHoldBoundary(long secondsBeforeCutoff) {
+    var now = nowInUtc().withNano(0);
+    var holdCutoff = now.minusMinutes(15);
+    changeSession(session -> session.setUpdateDate(holdCutoff.minusSeconds(secondsBeforeCutoff)));
+
+    assertThat(sessions.countExpiredLiveChatQueueEntry(sessionId, NEW, holdCutoff))
+        .isEqualTo(secondsBeforeCutoff);
+    assertThat(
+            sessions.touchLiveChatQueueHeartbeat(
+                sessionId, NEW, now, now.minusSeconds(3), holdCutoff))
+        .isEqualTo(1 - secondsBeforeCutoff);
+  }
+
+  @Test
   void heartbeatDoesNotRefreshAnAssignedWaitingSession() {
     changeSession(
         session -> session.setConsultant(consultants.findById(consultantId).orElseThrow()));

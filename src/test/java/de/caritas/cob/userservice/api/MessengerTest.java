@@ -222,7 +222,7 @@ class MessengerTest {
 
     verify(sessionRepository)
         .backdateLiveChatQueueHeartbeat(
-            eq(1L), eq(Session.SessionStatus.NEW), since.capture(), holdCutoff.capture());
+            eq(1L), eq(Session.SessionStatus.NEW), since.capture(), holdCutoff.capture(), isNull());
     verify(sessionRepository, org.mockito.Mockito.never())
         .touchLiveChatQueueHeartbeat(any(), any(), any(), any(), any());
     assertThat(since.getValue())
@@ -239,7 +239,7 @@ class MessengerTest {
 
     verify(sessionRepository).touchLiveChatQueueHeartbeat(eq(1L), any(), any(), any(), any());
     verify(sessionRepository, org.mockito.Mockito.never())
-        .backdateLiveChatQueueHeartbeat(any(), any(), any(), any());
+        .backdateLiveChatQueueHeartbeat(any(), any(), any(), any(), any());
   }
 
   @Test
@@ -252,7 +252,7 @@ class MessengerTest {
 
     verify(sessionRepository)
         .backdateLiveChatQueueHeartbeat(
-            eq(1L), eq(Session.SessionStatus.NEW), since.capture(), holdCutoff.capture());
+            eq(1L), eq(Session.SessionStatus.NEW), since.capture(), holdCutoff.capture(), isNull());
     assertThat(since.getValue()).isEqualTo(holdCutoff.getValue());
   }
 

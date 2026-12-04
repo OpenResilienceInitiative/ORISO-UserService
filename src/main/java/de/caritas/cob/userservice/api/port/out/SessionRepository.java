@@ -181,11 +181,22 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("cutoff") LocalDateTime cutoff,
       @Param("holdCutoff") LocalDateTime holdCutoff);
 
+  @Query(
+      """
+      SELECT session.updateDate FROM Session session
+      WHERE session.id = :sessionId
+        AND session.status = :waitingStatus
+        AND session.consultant IS NULL
+      """)
+  Optional<LocalDateTime> findWaitingLiveChatHeartbeat(
+      @Param("sessionId") Long sessionId, @Param("waitingStatus") SessionStatus waitingStatus);
+
   /**
    * Date a still-waiting enquiry back to the guest's last activity on the visible page.
    *
    * <p>Only backwards: an entry already older than {@code lastActivity} keeps its date, so a report
-   * cannot make a guest younger. An entry whose place ran out is not touched.
+   * cannot make a guest younger. Keep any heartbeat stored after the idle request read the entry.
+   * An entry whose place ran out is not touched.
    *
    * @return one if dated back, otherwise zero
    */
@@ -197,6 +208,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       WHERE session.id = :sessionId
         AND session.status = :waitingStatus
         AND session.consultant IS NULL
+        AND (session.updateDate = :observedHeartbeat
+             OR (session.updateDate IS NULL AND :observedHeartbeat IS NULL))
         AND (session.updateDate IS NULL OR session.updateDate > :lastActivity)
         AND (session.updateDate IS NULL OR session.updateDate >= :holdCutoff)
       """)
@@ -204,7 +217,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("sessionId") Long sessionId,
       @Param("waitingStatus") SessionStatus waitingStatus,
       @Param("lastActivity") LocalDateTime lastActivity,
-      @Param("holdCutoff") LocalDateTime holdCutoff);
+      @Param("holdCutoff") LocalDateTime holdCutoff,
+      @Param("observedHeartbeat") LocalDateTime observedHeartbeat);
 
   /**
    * Find a {@link Session} by a consultant id and a session status.

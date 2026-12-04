@@ -41,7 +41,7 @@ public class LiveChatQueuePresence {
     long silentSeconds = Math.max(0, Duration.between(lastSeen, now).getSeconds());
     long left = Math.max(0, holdSeconds - silentSeconds);
     return new LiveChatQueuePresenceDTO()
-        .asleep(silentSeconds > asleepAfterSeconds)
+        .asleep(lastSeen.isBefore(now.minusSeconds(asleepAfterSeconds)))
         .secondsUntilRemoved((int) left);
   }
 }
