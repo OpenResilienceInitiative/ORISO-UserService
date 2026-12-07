@@ -19,9 +19,10 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>A scheduled appointment is counted as realised once it has ended, a cancelled one as cancelled
  * at once, each on the Berlin day of its start, under the counsellor its conversation has at that
- * moment. The row is marked as counted in the same transaction, so a counter and its mark commit
- * together. Until then the statistics count the row itself, so the numbers never jump. The first
- * run counts every appointment stored before the counters existed: that is the one-off backfill.
+ * moment; that counsellor is kept on the row, so a later retraction takes it from the same counter.
+ * The row is marked as counted in the same transaction, so a counter and its mark commit together.
+ * Until then the statistics count the row itself, so the numbers never jump. The first run counts
+ * every appointment stored before the counters existed: that is the one-off backfill.
  *
  * <p>Safe with replicas: each row is locked and checked again before it is counted, so two
  * instances never count one appointment twice.
@@ -65,6 +66,7 @@ public class AppointmentStatisticsRecorder {
     }
     add(appointment, -1);
     appointment.setStatRecorded(false);
+    appointment.setStatConsultantHmac(null);
   }
 
   private static boolean isSettled(SessionAppointment appointment, Instant now) {
@@ -76,22 +78,27 @@ public class AppointmentStatisticsRecorder {
   }
 
   private void record(SessionAppointment appointment) {
+    var session = appointment.getSession();
+    if (session.getConsultant() != null && session.getTenantId() != null) {
+      appointment.setStatConsultantHmac(hasher.hash(session.getConsultant().getId()));
+    }
     add(appointment, 1);
     appointment.setStatRecorded(true);
   }
 
   /**
-   * Adds the appointment to its counter. One without a counsellor or tenant is never in any
-   * counsellor's statistics, so it only gets its mark.
+   * Adds the appointment to the counter of the counsellor it was counted for. One without a
+   * counsellor or tenant is never in any counsellor's statistics, so it only gets its mark.
    */
   private void add(SessionAppointment appointment, int delta) {
     var session = appointment.getSession();
-    if (session == null || session.getConsultant() == null || session.getTenantId() == null) {
+    var counsellor = appointment.getStatConsultantHmac();
+    if (session == null || counsellor == null || session.getTenantId() == null) {
       return;
     }
     var cancelled = appointment.getStatus() == Status.CANCELLED;
     counters.add(
-        hasher.hash(session.getConsultant().getId()),
+        counsellor,
         session.getTenantId(),
         dayOf(appointment.getStartTime()),
         appointment.getKind() == null
