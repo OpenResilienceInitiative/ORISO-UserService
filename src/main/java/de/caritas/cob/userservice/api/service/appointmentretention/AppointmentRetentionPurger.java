@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.appointmentretention;
 
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -40,7 +41,23 @@ public class AppointmentRetentionPurger {
     for (var rule : rules(now, periods)) {
       counts.put(rule.name(), dryRun ? count(rule) : delete(rule, batchSize));
     }
-    return new AppointmentRetentionResult(dryRun, counts);
+    return new AppointmentRetentionResult(dryRun, counts, heldForStatistics(now, periods));
+  }
+
+  /** Past appointments that would be due but wait for the statistics recorder (checkpoint 1). */
+  private long heldForStatistics(Instant now, AppointmentRetentionPeriods periods) {
+    return count(
+        new Rule(
+            "held",
+            "SessionAppointment",
+            "e.statRecorded = false AND e.session IS NOT NULL AND ("
+                + "(e.status = 'SCHEDULED' AND e.endTime < :tookPlace) OR "
+                + "(e.status = 'CANCELLED' AND e.endTime < :cancelled))",
+            Map.of(
+                "tookPlace",
+                now.minus(periods.tookPlace()),
+                "cancelled",
+                now.minus(periods.cancelledOrDeclined()))));
   }
 
   private List<Rule> rules(Instant now, AppointmentRetentionPeriods periods) {
@@ -81,9 +98,15 @@ public class AppointmentRetentionPurger {
         new Rule(
             "group_appointment_mail_outbox",
             "GroupAppointmentMailOutbox",
-            "e.status IN ('SENT', 'SUPPRESSED', 'UNCERTAIN') "
-                + "AND COALESCE(e.sentAt, e.claimedAt, e.createdAt) < :cutoff",
-            Map.of("cutoff", utc(now.minus(periods.mailOutbox())))),
+            "(e.status IN ('SENT', 'SUPPRESSED', 'UNCERTAIN') "
+                + "AND COALESCE(e.sentAt, e.claimedAt, e.createdAt) < :cutoff) "
+                // never reached a final status (crash while sending, deferred for good)
+                + "OR (e.status IN ('PENDING', 'SENDING') AND e.createdAt < :staleCutoff)",
+            Map.of(
+                "cutoff",
+                utc(now.minus(periods.mailOutbox())),
+                "staleCutoff",
+                utc(now.minus(periods.mailOutbox()).minus(periods.mailOutbox())))),
         new Rule(
             "group_appointment_occurrence_state",
             "GroupAppointmentOccurrenceState",
@@ -117,17 +140,13 @@ public class AppointmentRetentionPurger {
             "SELECT e.id FROM " + rule.entity() + " e WHERE " + rule.due() + " ORDER BY e.id",
             Object.class);
     rule.parameters().forEach(select::setParameter);
-    var ids = select.setMaxResults(batchSize).getResultList();
+    // Locked, so a row moved to a later time by a concurrent edit is not deleted from under it.
+    var ids =
+        select.setLockMode(LockModeType.PESSIMISTIC_WRITE).setMaxResults(batchSize).getResultList();
     if (ids.isEmpty()) {
       return 0;
     }
-    if ("CalendarColleagueAppointment".equals(rule.entity())) {
-      // The attendees are an element collection; a bulk delete does not reach them by itself.
-      entityManager
-          .createNativeQuery("DELETE FROM calendar_attendee WHERE appointment_id IN (:ids)")
-          .setParameter("ids", ids.stream().map(Object::toString).toList())
-          .executeUpdate();
-    }
+    // Attendees of a colleague appointment go by the foreign key's ON DELETE CASCADE.
     var delete =
         entityManager.createQuery(
             "DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND " + rule.due());

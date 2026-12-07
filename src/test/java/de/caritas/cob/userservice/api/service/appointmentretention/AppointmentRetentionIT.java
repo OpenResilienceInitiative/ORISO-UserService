@@ -45,8 +45,9 @@ class AppointmentRetentionIT {
     seed();
 
     var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
-    assertThat(dry.total()).isEqualTo(8);
-    assertThat(countAll()).isEqualTo(19);
+    assertThat(dry.total()).isEqualTo(9);
+    assertThat(dry.heldForStatistics()).as("not counted yet, reported").isEqualTo(1);
+    assertThat(countAll()).isEqualTo(20);
 
     var real = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
     entityManager.clear();
@@ -58,9 +59,10 @@ class AppointmentRetentionIT {
         .containsEntry("calendar_move_proposal.decided", 1L)
         .containsEntry("calendar_colleague_appointment", 1L)
         .containsEntry("calendar_blocker", 1L)
-        .containsEntry("group_appointment_mail_outbox", 1L)
+        .containsEntry("group_appointment_mail_outbox", 2L)
         .containsEntry("group_appointment_occurrence_state", 1L);
-    assertThat(countAll()).isEqualTo(19 - 8 - 1); // + the proposal of a deleted appointment
+    assertThat(countAll()).isEqualTo(20 - 9 - 1); // + the proposal of a deleted appointment
+    assertThat(attendees()).as("attendees go with their colleague appointment").isEqualTo(1);
     assertThat(purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500).total())
         .as("idempotent")
         .isZero();
@@ -72,7 +74,7 @@ class AppointmentRetentionIT {
 
     var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 1);
 
-    assertThat(result.total()).isEqualTo(8);
+    assertThat(result.total()).isEqualTo(9);
   }
 
   private void seed() {
@@ -98,6 +100,8 @@ class AppointmentRetentionIT {
     blocker(NOW.minus(days(29)));
     outbox(GroupAppointmentMailOutbox.Status.SENT, NOW.minus(days(31)));
     outbox(GroupAppointmentMailOutbox.Status.PENDING, NOW.minus(days(60)));
+    // never reached a final status (crash while sending): goes after twice the period
+    outbox(GroupAppointmentMailOutbox.Status.SENDING, NOW.minus(days(61)));
     occurrence(NOW.minus(days(91)));
     occurrence(NOW.minus(days(89)));
     entityManager.flush();
@@ -121,6 +125,14 @@ class AppointmentRetentionIT {
               .getSingleResult();
     }
     return total;
+  }
+
+  private long attendees() {
+    return ((Number)
+            entityManager
+                .createNativeQuery("SELECT COUNT(*) FROM calendar_attendee")
+                .getSingleResult())
+        .longValue();
   }
 
   private static Duration days(long days) {
