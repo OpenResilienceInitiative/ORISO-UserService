@@ -53,7 +53,7 @@ public class AppointmentStatisticsScheduler {
         rows += recorder.record(due.subList(from, Math.min(limit, from + BATCH_SIZE)), now);
       }
       if (rows > 0) {
-        log.info("Appointment statistics: {} settled appointments counted", rows);
+        log.info("Appointment statistics: {} settled appointments checked and counted", rows);
       }
     } finally {
       TenantContext.clear();

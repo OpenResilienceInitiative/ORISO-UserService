@@ -21,6 +21,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.archive.SessionArchiveService;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -72,6 +73,7 @@ public class DirectInvitationService {
   private final @NonNull SessionArchiveService archive;
   private final @NonNull Clock clock;
   private final @NonNull DirectInvitationMemberships memberships;
+  private final @NonNull AppointmentStatisticsRecorder statistics;
 
   @Value("${app.base.url:}")
   String appBaseUrl;
@@ -195,6 +197,8 @@ public class DirectInvitationService {
     if (moves) {
       requireFuture(schedule);
       requireMovable(link, appointment);
+      // UserService#1880: a counted appointment leaves the counters before its day changes.
+      statistics.retract(appointment);
       appointment.setStartTime(schedule.start().toInstant(ZoneOffset.UTC));
       appointment.setEndTime(schedule.end().toInstant(ZoneOffset.UTC));
       appointments.save(appointment);
