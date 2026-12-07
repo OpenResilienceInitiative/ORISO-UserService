@@ -32,4 +32,17 @@ public interface AppointmentDataKeyRepository
   @Transactional
   @Query("DELETE FROM AppointmentDataKey k WHERE k.tenantId = :tenantId AND k.version = :version")
   int delete(@Param("tenantId") Long tenantId, @Param("version") Integer version);
+
+  @Query("SELECT k FROM AppointmentDataKey k WHERE k.masterKeyId <> :masterKeyId")
+  List<AppointmentDataKey> wrappedByOtherThan(@Param("masterKeyId") String masterKeyId);
+
+  @Modifying
+  @Query(
+      "UPDATE AppointmentDataKey k SET k.wrappedKey = :wrappedKey, k.masterKeyId = :masterKeyId"
+          + " WHERE k.tenantId = :tenantId AND k.version = :version")
+  int replaceWrapping(
+      @Param("tenantId") Long tenantId,
+      @Param("version") Integer version,
+      @Param("wrappedKey") byte[] wrappedKey,
+      @Param("masterKeyId") String masterKeyId);
 }

@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.port.out.AppointmentDataKeyRepository;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -34,8 +35,26 @@ public class AppointmentEncryptionConfig {
   }
 
   @Bean
-  AppointmentKeyring appointmentKeyring(MasterKey masterKey, DataKeyStore store, Clock clock) {
-    return new AppointmentKeyring(masterKey, store, clock);
+  AppointmentKeyring appointmentKeyring(
+      MasterKey masterKey,
+      @Value("${appointment.encryption.previous-master-key:}") String previousMasterKey,
+      @Value("${appointment.encryption.previous-master-key-id:}") String previousMasterKeyId,
+      DataKeyStore store,
+      Clock clock) {
+    var keyOnly = previousMasterKey.isBlank() != previousMasterKeyId.isBlank();
+    if (keyOnly) {
+      throw new IllegalStateException(
+          "appointment.encryption.previous-master-key and previous-master-key-id go together");
+    }
+    var previous =
+        previousMasterKey.isBlank() ? null : MasterKey.of(previousMasterKey, previousMasterKeyId);
+    return new AppointmentKeyring(masterKey, previous, store, clock);
+  }
+
+  /** Stops the start when the stored data keys do not open with the configured master keys. */
+  @Bean
+  ApplicationRunner appointmentMasterKeyCheck(AppointmentKeyring keyring) {
+    return arguments -> keyring.checkMasterKeys();
   }
 
   @Bean

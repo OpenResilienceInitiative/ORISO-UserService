@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.appointmentcrypto;
 import de.caritas.cob.userservice.api.model.AppointmentDataKey;
 import de.caritas.cob.userservice.api.port.out.AppointmentDataKeyRepository;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceException;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -68,7 +69,8 @@ public class JpaDataKeyStore implements DataKeyStore {
                 entityManager.flush();
                 return true;
               }));
-    } catch (DataIntegrityViolationException lostRace) {
+    } catch (DataIntegrityViolationException | PersistenceException lostRace) {
+      // This class is no @Repository, so Hibernate's constraint violation arrives untranslated.
       return false;
     }
   }
@@ -86,6 +88,24 @@ public class JpaDataKeyStore implements DataKeyStore {
   @Override
   public void delete(long tenantId, int version) {
     repository.delete(tenantId, version);
+  }
+
+  @Override
+  public List<StoredDataKey> wrappedByOtherThan(String masterKeyId) {
+    return repository.wrappedByOtherThan(masterKeyId).stream()
+        .map(JpaDataKeyStore::toStored)
+        .toList();
+  }
+
+  @Override
+  public void replaceWrapping(StoredDataKey rewrapped) {
+    ownTransaction.executeWithoutResult(
+        status ->
+            repository.replaceWrapping(
+                rewrapped.tenantId(),
+                rewrapped.version(),
+                rewrapped.wrappedKey(),
+                rewrapped.masterKeyId()));
   }
 
   private static StoredDataKey toStored(AppointmentDataKey row) {

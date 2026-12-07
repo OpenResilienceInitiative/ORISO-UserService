@@ -51,7 +51,8 @@ class AppointmentFieldEncryptionIT {
       return new AppointmentFieldCipher(
           new AppointmentKeyring(
               MasterKey.of(Base64.getEncoder().encodeToString(bytes), "it"),
-              new InMemoryDataKeyStore()));
+              new InMemoryDataKeyStore(),
+              java.time.Clock.systemUTC()));
     }
   }
 

@@ -1750,7 +1750,7 @@
       "components": [
         "unwrapped"
       ],
-      "decision": "Retain locally: a cache of unwrapped, immutable data-key versions (ADR-042, US#1880). The newest version is read from the database on every write, so a rotation on another replica is picked up at once; cached versions never change.",
+      "decision": "Retain locally: a cache of unwrapped, immutable data-key versions (ADR-042, US#1880). The newest version is read from the database on every write, so a rotation on another replica reaches every transaction that starts after it; a transaction already running finishes with the version it read, and the maintenance job re-seals such rows. Cached versions never change; a master-key change re-wraps the stored key, not the key itself.",
       "signals": [
         "userservice.replica.local_state"
       ],

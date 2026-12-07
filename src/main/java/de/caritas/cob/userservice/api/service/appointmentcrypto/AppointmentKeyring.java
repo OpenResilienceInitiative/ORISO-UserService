@@ -4,10 +4,12 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.spec.SecretKeySpec;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * The tenants' data keys of ADR-042 §4 (UserService#1880 checkpoint 3): one key per tenant, in
@@ -15,23 +17,37 @@ import javax.crypto.spec.SecretKeySpec;
  * value names the version it was written with, so older versions keep opening older values.
  *
  * <p>The newest version is read from the store on every write, so a rotation on one instance
- * reaches every replica at once. Unwrapped keys are kept in memory only, never logged.
+ * reaches every transaction that starts after it, on every replica. Unwrapped keys are kept in
+ * memory only, never logged.
+ *
+ * <p>Changing the master key: the new one becomes current, the old one {@code previous}. Data keys
+ * still wrapped by the previous key keep opening, and {@link #rewrapUnderCurrentMasterKey()} wraps
+ * them anew; once it reports nothing left, the previous key can go.
  */
+@Slf4j
 public class AppointmentKeyring {
 
   private static final SecureRandom RANDOM = new SecureRandom();
 
   private final MasterKey masterKey;
+  private final MasterKey previousMasterKey;
   private final DataKeyStore store;
   private final Clock clock;
   private final Map<String, DataKey> unwrapped = new ConcurrentHashMap<>();
 
-  public AppointmentKeyring(MasterKey masterKey, DataKeyStore store) {
-    this(masterKey, store, Clock.systemUTC());
+  public AppointmentKeyring(MasterKey masterKey, DataKeyStore store, Clock clock) {
+    this(masterKey, null, store, clock);
   }
 
-  public AppointmentKeyring(MasterKey masterKey, DataKeyStore store, Clock clock) {
+  /** {@code previousMasterKey} may be null: no master key change in progress. */
+  public AppointmentKeyring(
+      MasterKey masterKey, MasterKey previousMasterKey, DataKeyStore store, Clock clock) {
+    if (previousMasterKey != null && previousMasterKey.id().equals(masterKey.id())) {
+      throw new IllegalStateException(
+          "appointment.encryption.previous-master-key-id must differ from master-key-id");
+    }
     this.masterKey = masterKey;
+    this.previousMasterKey = previousMasterKey;
     this.store = store;
     this.clock = clock;
   }
@@ -71,46 +87,120 @@ public class AppointmentKeyring {
 
   /**
    * Rotates every tenant whose newest key is older than {@code period}, or was made before {@code
-   * rotateBefore} (set on suspicion of a leak); returns how many tenants got a new key.
+   * rotateBefore} (set on suspicion of a leak); returns how many tenants got a new key. A tenant
+   * that fails is retried at the next run and does not stop the others.
    */
   public int rotateDue(Instant now, Duration period, Instant rotateBefore) {
     var rotated = 0;
+    var failed = 0;
     for (var tenantId : store.tenantsWithKeys()) {
-      var newest = store.newest(tenantId).orElseThrow();
-      var created = newest.createdAt();
-      var expired = created.isBefore(now.minus(period));
-      var suspected = rotateBefore != null && created.isBefore(rotateBefore);
-      if (expired || suspected) {
-        rotate(tenantId);
-        rotated++;
+      try {
+        var created = store.newest(tenantId).orElseThrow().createdAt();
+        var expired = created.isBefore(now.minus(period));
+        var suspected = rotateBefore != null && created.isBefore(rotateBefore);
+        if (expired || suspected) {
+          rotate(tenantId);
+          rotated++;
+        }
+      } catch (RuntimeException e) {
+        failed++;
       }
     }
+    if (failed > 0) {
+      log.warn(
+          "Appointment data key rotation failed for {} tenants; retried at the next run", failed);
+    }
     return rotated;
+  }
+
+  /**
+   * Wraps every data key still wrapped by the previous master key under the current one; returns
+   * how many. The data keys themselves do not change, so no value needs re-encrypting.
+   */
+  public int rewrapUnderCurrentMasterKey() {
+    if (previousMasterKey == null) {
+      return 0;
+    }
+    var rewrapped = 0;
+    for (var stored : store.wrappedByOtherThan(masterKey.id())) {
+      if (!previousMasterKey.id().equals(stored.masterKeyId())) {
+        continue;
+      }
+      var bytes =
+          previousMasterKey.unwrap(stored.tenantId(), stored.version(), stored.wrappedKey());
+      try {
+        store.replaceWrapping(
+            new StoredDataKey(
+                stored.tenantId(),
+                stored.version(),
+                masterKey.wrap(stored.tenantId(), stored.version(), bytes),
+                masterKey.id(),
+                stored.createdAt()));
+        rewrapped++;
+      } finally {
+        Arrays.fill(bytes, (byte) 0);
+      }
+    }
+    return rewrapped;
+  }
+
+  /**
+   * Run at start: every stored data key must be wrapped by a configured master key, and the newest
+   * key of each tenant must open. A changed id or a wrong key stops the start instead of failing
+   * every appointment write later.
+   */
+  public void checkMasterKeys() {
+    for (var stored : store.wrappedByOtherThan(masterKey.id())) {
+      if (previousMasterKey == null || !previousMasterKey.id().equals(stored.masterKeyId())) {
+        throw new IllegalStateException(
+            "Appointment data keys are wrapped by a master key that is not configured; set"
+                + " appointment.encryption.previous-master-key and previous-master-key-id to the"
+                + " old key while changing it");
+      }
+    }
+    for (var tenantId : store.tenantsWithKeys()) {
+      try {
+        open(store.newest(tenantId).orElseThrow());
+      } catch (AppointmentCryptoException e) {
+        throw new IllegalStateException(
+            "Appointment data keys do not open with the configured master key; wrong key for"
+                + " this environment?",
+            e);
+      }
+    }
   }
 
   private void create(long tenantId, int version) {
     var dataKey = new byte[MasterKey.KEY_BYTES];
     RANDOM.nextBytes(dataKey);
-    // false: another instance stored this version first; theirs is used.
-    store.insert(
-        new StoredDataKey(
-            tenantId,
-            version,
-            masterKey.wrap(tenantId, version, dataKey),
-            masterKey.id(),
-            Instant.now(clock)));
+    try {
+      // Returns false when another instance stored this version first; the caller then reads
+      // and uses the winner's key.
+      store.insert(
+          new StoredDataKey(
+              tenantId,
+              version,
+              masterKey.wrap(tenantId, version, dataKey),
+              masterKey.id(),
+              Instant.now(clock)));
+    } finally {
+      Arrays.fill(dataKey, (byte) 0);
+    }
   }
 
   private DataKey open(StoredDataKey stored) {
     return unwrapped.computeIfAbsent(
         cacheKey(stored.tenantId(), stored.version()),
         ignored -> {
-          if (!masterKey.id().equals(stored.masterKeyId())) {
-            throw new AppointmentCryptoException(
-                "A data key is wrapped by another master key than the configured one");
+          var bytes =
+              wrappingKeyOf(stored)
+                  .unwrap(stored.tenantId(), stored.version(), stored.wrappedKey());
+          try {
+            return new DataKey(
+                stored.version(), new SecretKeySpec(bytes, "AES"), stored.createdAt());
+          } finally {
+            Arrays.fill(bytes, (byte) 0);
           }
-          var bytes = masterKey.unwrap(stored.tenantId(), stored.version(), stored.wrappedKey());
-          return new DataKey(stored.version(), new SecretKeySpec(bytes, "AES"), stored.createdAt());
         });
   }
 
@@ -143,6 +233,17 @@ public class AppointmentKeyring {
     }
     store.delete(tenantId, version);
     unwrapped.remove(cacheKey(tenantId, version));
+  }
+
+  private MasterKey wrappingKeyOf(StoredDataKey stored) {
+    if (masterKey.id().equals(stored.masterKeyId())) {
+      return masterKey;
+    }
+    if (previousMasterKey != null && previousMasterKey.id().equals(stored.masterKeyId())) {
+      return previousMasterKey;
+    }
+    throw new AppointmentCryptoException(
+        "A data key is wrapped by another master key than the configured ones");
   }
 
   private static String cacheKey(long tenantId, int version) {
