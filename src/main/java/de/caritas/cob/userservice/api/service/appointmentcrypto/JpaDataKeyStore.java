@@ -1,0 +1,84 @@
+package de.caritas.cob.userservice.api.service.appointmentcrypto;
+
+import de.caritas.cob.userservice.api.model.AppointmentDataKey;
+import de.caritas.cob.userservice.api.port.out.AppointmentDataKeyRepository;
+import jakarta.persistence.EntityManager;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * The {@code appointment_data_key} table as {@link DataKeyStore}. A new version is stored in its
+ * own transaction: when two instances make the same version at once, the primary key lets one win
+ * and the other reads the winner's key, without spoiling the caller's transaction.
+ */
+public class JpaDataKeyStore implements DataKeyStore {
+
+  private final AppointmentDataKeyRepository repository;
+  private final EntityManager entityManager;
+  private final TransactionTemplate ownTransaction;
+
+  public JpaDataKeyStore(
+      AppointmentDataKeyRepository repository,
+      EntityManager entityManager,
+      PlatformTransactionManager transactionManager) {
+    this.repository = repository;
+    this.entityManager = entityManager;
+    this.ownTransaction = new TransactionTemplate(transactionManager);
+    this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+  }
+
+  @Override
+  public Optional<StoredDataKey> find(long tenantId, int version) {
+    return repository.find(tenantId, version).map(JpaDataKeyStore::toStored);
+  }
+
+  @Override
+  public Optional<StoredDataKey> newest(long tenantId) {
+    return repository.newestFirst(tenantId, PageRequest.of(0, 1)).stream()
+        .findFirst()
+        .map(JpaDataKeyStore::toStored);
+  }
+
+  @Override
+  public boolean insert(StoredDataKey key) {
+    try {
+      return Boolean.TRUE.equals(
+          ownTransaction.execute(
+              status -> {
+                if (repository.find(key.tenantId(), key.version()).isPresent()) {
+                  return false;
+                }
+                entityManager.persist(
+                    new AppointmentDataKey(
+                        key.tenantId(),
+                        key.version(),
+                        key.wrappedKey(),
+                        key.masterKeyId(),
+                        key.createdAt()));
+                entityManager.flush();
+                return true;
+              }));
+    } catch (DataIntegrityViolationException lostRace) {
+      return false;
+    }
+  }
+
+  @Override
+  public List<Long> tenantsWithKeys() {
+    return repository.tenantIds();
+  }
+
+  private static StoredDataKey toStored(AppointmentDataKey row) {
+    return new StoredDataKey(
+        row.getTenantId(),
+        row.getVersion(),
+        row.getWrappedKey(),
+        row.getMasterKeyId(),
+        row.getCreatedAt());
+  }
+}

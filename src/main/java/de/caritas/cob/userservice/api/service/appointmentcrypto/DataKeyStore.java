@@ -1,0 +1,17 @@
+package de.caritas.cob.userservice.api.service.appointmentcrypto;
+
+import java.util.List;
+import java.util.Optional;
+
+/** Where the wrapped data keys live: the {@code appointment_data_key} table. */
+public interface DataKeyStore {
+
+  Optional<StoredDataKey> find(long tenantId, int version);
+
+  Optional<StoredDataKey> newest(long tenantId);
+
+  /** Stores a new version; false when that version exists already (another instance won). */
+  boolean insert(StoredDataKey key);
+
+  List<Long> tenantsWithKeys();
+}

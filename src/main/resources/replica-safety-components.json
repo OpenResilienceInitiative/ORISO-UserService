@@ -1714,6 +1714,47 @@
           }
         ]
       }
+    },
+    {
+      "id": "appointment-key-rotation-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentkeyrotation/scheduler/AppointmentKeyRotationScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "rotateDueKeys"
+      ],
+      "decision": "One replica rotates per run through ScheduledTaskClaimService (ADR-042, US#1880); a key version is a unique row, so a racing second insert is rejected and the newest version is re-read.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "taskClaimService.tryClaim(TASK_NAME, Duration.ofHours(1))"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "appointment-data-key-cache",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/appointmentcrypto/AppointmentKeyring.java",
+      "kind": "local-state",
+      "owner": "appointments",
+      "risk": "correctness",
+      "components": [
+        "unwrapped"
+      ],
+      "decision": "Retain locally: a cache of unwrapped, immutable data-key versions (ADR-042, US#1880). The newest version is read from the database on every write, so a rotation on another replica is picked up at once; cached versions never change.",
+      "signals": [
+        "userservice.replica.local_state"
+      ],
+      "status": "safe"
     }
   ]
 }
