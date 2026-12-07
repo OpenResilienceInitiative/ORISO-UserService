@@ -340,7 +340,8 @@ class OrisoEmailRendererTest {
       values.put("appointmentUrl", "https://example.org/appointments/42?view=detail&from=mail");
       values.put("mapUrl", "https://example.org/map?q=mainz&zoom=12");
 
-      var email = renderer.render("termin", tone, values);
+      // Unreviewed tones would fall back to German; render each tone as written.
+      var email = new OrisoEmailRenderer(true).render("termin", tone, values);
 
       // ORISO-UserService#1874: the mail names no date, time, type or place, even when a caller
       // still hands them over; the appointment link leads to sign-in.

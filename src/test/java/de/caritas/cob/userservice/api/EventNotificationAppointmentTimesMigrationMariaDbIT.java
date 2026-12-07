@@ -55,6 +55,18 @@ class EventNotificationAppointmentTimesMigrationMariaDbIT {
           "{\"start\":\"keep\",\"maintenanceDate\":\"2026-12-24\"}");
       row(c, 5, "appointment.cancelled.absence", "not json");
       row(c, 6, "group_chat.cancelled", null);
+      row(
+          c,
+          11,
+          "group_chat.opened",
+          "{\"seriesId\":43,\"start\":\"2026-08-01T10:00\","
+              + "\"occurrenceStart\":\"2026-08-01T10:00\"}");
+      row(
+          c,
+          12,
+          "group_chat.cancelled",
+          "{\"seriesId\":44,\"start\":\"2026-09-02T11:15\","
+              + "\"occurrenceStart\":\"2026-09-02T11:15\",\"occurrenceIndex\":1}");
       key(c, 2, "group-chat:group_chat.reminder:42:3");
       key(c, 7, "group_chat.cancelled", "group-chat:group_chat.cancelled:42:2026-07-10T18:30");
       key(c, 8, "message.new", "message.new:$event-1:2026-07-10T18:30");
@@ -71,6 +83,14 @@ class EventNotificationAppointmentTimesMigrationMariaDbIT {
       assertThat(params(c, 4)).as("other events keep their params").contains("\"start\":\"keep\"");
       assertThat(params(c, 5)).isEqualTo("not json");
       assertThat(params(c, 6)).isNull();
+      assertThat(params(c, 11))
+          .as("opened loses both times")
+          .doesNotContain("start", "2026-08-01")
+          .contains("\"seriesId\": 43");
+      assertThat(params(c, 12))
+          .as("cancelled loses both times")
+          .doesNotContain("start", "2026-09-02")
+          .contains("\"seriesId\": 44", "\"occurrenceIndex\": 1");
       assertThat(key(c, 2))
           .as("an indexed key stays")
           .isEqualTo("group-chat:group_chat.reminder:42:3");

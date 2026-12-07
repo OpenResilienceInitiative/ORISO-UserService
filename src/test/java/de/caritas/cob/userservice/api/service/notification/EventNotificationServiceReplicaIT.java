@@ -6,6 +6,8 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.neovisionaries.i18n.LanguageCode;
 import com.zaxxer.hikari.HikariDataSource;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
@@ -66,6 +68,18 @@ import org.springframework.transaction.support.TransactionTemplate;
     })
 @AutoConfigureTestDatabase(replace = Replace.NONE)
 class EventNotificationServiceReplicaIT {
+
+  private static final ObjectMapper PARAM_READER = new ObjectMapper();
+
+  private static List<String> paramKeys(String params) {
+    try {
+      List<String> keys = new ArrayList<>();
+      PARAM_READER.readTree(params).fieldNames().forEachRemaining(keys::add);
+      return keys;
+    } catch (JsonProcessingException ex) {
+      throw new IllegalStateException(ex);
+    }
+  }
 
   private static final String RECIPIENT = "replica-proof-recipient";
   private static final String DEDUPLICATION_KEY = "group-chat:group_chat.reminder:42:0";
@@ -407,6 +421,10 @@ class EventNotificationServiceReplicaIT {
                 assertThat(item.getParams())
                     .contains("\"occurrenceIndex\":0")
                     .doesNotContain(start.toString());
+                // ORISO-UserService#1874: only these keys may reach the plaintext feed.
+                assertThat(paramKeys(item.getParams()))
+                    .isSubsetOf("seriesId", "occurrenceIndex", "roomRef", "callRoomId", "isVideo")
+                    .contains("seriesId", "occurrenceIndex");
               });
     }
     assertThat(notifications.getFeed(suspended.getUserId(), 0, 100).getItems()).isEmpty();
