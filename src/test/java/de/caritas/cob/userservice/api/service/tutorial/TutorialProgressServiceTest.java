@@ -121,20 +121,21 @@ class TutorialProgressServiceTest {
     }
   }
 
-  @Test
-  void frontendTours_springDefaultMatchesTheField() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"frontendTours", "adminTours"})
+  void springTourDefaultsMatchTheFields(String fieldName) throws Exception {
     // Deployments without an override get the @Value default, not the field initializer:
     // resolve it the way Spring does and compare both. An empty MockEnvironment, so a JVM
     // property or environment variable on the runner cannot stand in for the default.
     var placeholder =
         TutorialProgressService.class
-            .getDeclaredField("frontendTours")
+            .getDeclaredField(fieldName)
             .getAnnotation(Value.class)
             .value();
     var resolved = new MockEnvironment().resolvePlaceholders(placeholder);
     var springDefault =
         DefaultConversionService.getSharedInstance().convert(resolved, String[].class);
-    var field = (String[]) ReflectionTestUtils.getField(service, "frontendTours");
+    var field = (String[]) ReflectionTestUtils.getField(service, fieldName);
 
     assertThat(springDefault).containsExactly(field);
   }
@@ -175,7 +176,9 @@ class TutorialProgressServiceTest {
         "agency-legal-texts",
         "tenant-appearance",
         "feature-access",
-        "agency-go-live"
+        "agency-go-live",
+        "contract-signature",
+        "registration-journeys"
       })
   void upsertOwnProgress_acceptsTheTenantAdminWalkthroughsOnlyOnTheAdminSurface(String tourId) {
     when(tutorialProgressStore.upsert(any(), anyInt())).thenAnswer(inv -> inv.getArgument(0));
