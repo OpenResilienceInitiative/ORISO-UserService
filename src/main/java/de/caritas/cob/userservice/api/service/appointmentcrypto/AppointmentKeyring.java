@@ -116,10 +116,21 @@ public class AppointmentKeyring {
     return store.tenantsWithKeys();
   }
 
-  /** The tenant's versions older than the current one; a candidate for removal once unused. */
-  public List<Integer> olderVersions(long tenantId) {
-    var newest = store.newest(tenantId).map(StoredDataKey::version).orElse(0);
-    return store.versions(tenantId).stream().filter(v -> v < newest).toList();
+  /**
+   * The tenant's versions that a newer version replaced before {@code supersededBefore}: candidates
+   * for removal once no row uses them. The grace period outlasts any write that read the old
+   * version as current just before the rotation and seals with it a moment later.
+   */
+  public List<Integer> retiredVersions(long tenantId, Instant supersededBefore) {
+    var versions = store.versions(tenantId);
+    var retired = new java.util.ArrayList<Integer>();
+    for (int i = 0; i + 1 < versions.size(); i++) {
+      var successor = store.find(tenantId, versions.get(i + 1));
+      if (successor.isPresent() && successor.get().createdAt().isBefore(supersededBefore)) {
+        retired.add(versions.get(i));
+      }
+    }
+    return retired;
   }
 
   /** Removes an old version; the caller has made sure no row is sealed with it. */

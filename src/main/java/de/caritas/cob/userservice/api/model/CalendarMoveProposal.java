@@ -212,7 +212,12 @@ public class CalendarMoveProposal implements FieldEncrypted {
 
   @Override
   public Long cryptoTenantId() {
-    return TenantContext.getCurrentTenant();
+    if (appointment != null && appointment.getKeyTenantId() != null) {
+      return appointment.getKeyTenantId();
+    }
+    return appointment != null && appointment.cryptoTenantId() != null
+        ? appointment.cryptoTenantId()
+        : TenantContext.getCurrentTenant();
   }
 
   @Override

@@ -68,12 +68,13 @@ public class CalendarColleagueAppointment implements FieldEncrypted {
               CalendarColleagueAppointment::getEndTime,
               (e, v) -> e.endTime = v),
           EncryptedColumn.<CalendarColleagueAppointment, SessionAppointment.Kind>enumerated(
-              "kind",
-              "storedKind",
-              "kindEncrypted",
-              SessionAppointment.Kind.class,
-              CalendarColleagueAppointment::getKind,
-              (e, v) -> e.kind = v));
+                  "kind",
+                  "storedKind",
+                  "kindEncrypted",
+                  SessionAppointment.Kind.class,
+                  CalendarColleagueAppointment::getKind,
+                  (e, v) -> e.kind = v)
+              .required());
 
   @Id
   @GeneratedValue(strategy = GenerationType.UUID)

@@ -1,0 +1,169 @@
+package de.caritas.cob.userservice.api.service.appointmentcrypto;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import de.caritas.cob.userservice.api.model.SessionAppointment;
+import jakarta.persistence.EntityManager;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Base64;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * ADR-042 §4 (UserService#1880): the maintenance job seals plaintext rows with their own tenant's
+ * key, re-seals them after a rotation and removes the old key version only after its grace period.
+ */
+@DataJpaTest
+@TestPropertySource(properties = "spring.profiles.active=testing")
+@AutoConfigureTestDatabase(replace = Replace.NONE)
+@Transactional(propagation = Propagation.NOT_SUPPORTED)
+@Import({AppointmentEncryptionListener.class, AppointmentEncryptionMaintenanceIT.Keys.class})
+class AppointmentEncryptionMaintenanceIT {
+
+  private static final long TENANT = 5L;
+
+  static final class MovableClock extends Clock {
+    private Instant now = Instant.parse("2026-12-07T10:00:00Z");
+
+    void advance(Duration duration) {
+      now = now.plus(duration);
+    }
+
+    @Override
+    public java.time.ZoneId getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(java.time.ZoneId zone) {
+      return this;
+    }
+
+    @Override
+    public Instant instant() {
+      return now;
+    }
+  }
+
+  @TestConfiguration
+  static class Keys {
+    @Bean
+    MovableClock movableClock() {
+      return new MovableClock();
+    }
+
+    @Bean
+    InMemoryDataKeyStore dataKeyStore() {
+      return new InMemoryDataKeyStore();
+    }
+
+    @Bean
+    AppointmentKeyring appointmentKeyring(InMemoryDataKeyStore store, MovableClock clock) {
+      var bytes = new byte[32];
+      new SecureRandom().nextBytes(bytes);
+      return new AppointmentKeyring(
+          MasterKey.of(Base64.getEncoder().encodeToString(bytes), "it"), store, clock);
+    }
+
+    @Bean
+    AppointmentFieldCipher appointmentFieldCipher(AppointmentKeyring keyring) {
+      return new AppointmentFieldCipher(keyring);
+    }
+  }
+
+  @Autowired private EntityManager entityManager;
+  @Autowired private PlatformTransactionManager transactionManager;
+  @Autowired private AppointmentKeyring keyring;
+  @Autowired private InMemoryDataKeyStore store;
+  @Autowired private MovableClock clock;
+
+  @Test
+  void plaintextRowsShouldBeSealedWithTheirTenantReSealedAfterARotationAndOldKeysRemovedLate() {
+    var id = UUID.randomUUID();
+    inTransaction(
+        () -> {
+          entityManager
+              .createNativeQuery("UPDATE session SET tenant_id = :tenant WHERE id = 1")
+              .setParameter("tenant", TENANT)
+              .executeUpdate();
+          entityManager
+              .createNativeQuery(
+                  "INSERT INTO session_appointment (id, session_id, start_time, end_time, "
+                      + "status, kind, auto_declined, notice_pending, stat_recorded) VALUES "
+                      + "(:id, 1, '2026-12-08 10:00:00', '2026-12-08 11:00:00', 'SCHEDULED', "
+                      + "'VIDEO', false, false, false)")
+              .setParameter("id", id.toString())
+              .executeUpdate();
+        });
+    var plaintextStart = startOf(id);
+    var maintenance =
+        new AppointmentEncryptionMaintenance(
+            entityManager, transactionManager, keyring, clock, Duration.ofDays(2));
+
+    assertThat(maintenance.run(1000).sealed()).isGreaterThanOrEqualTo(1);
+    assertThat(keyOf(id)).containsExactly(TENANT, 1);
+    assertThat(startOf(id)).isEqualTo(plaintextStart);
+
+    keyring.rotate(TENANT);
+    var afterRotation = maintenance.run(1000);
+    assertThat(keyOf(id)).containsExactly(TENANT, 2);
+    assertThat(afterRotation.removedKeyVersions()).isZero();
+    assertThat(store.versions(TENANT)).containsExactly(1, 2);
+
+    clock.advance(Duration.ofDays(3));
+    assertThat(maintenance.run(1000).removedKeyVersions()).isEqualTo(1);
+    assertThat(store.versions(TENANT)).containsExactly(2);
+    assertThat(startOf(id)).isEqualTo(plaintextStart);
+
+    inTransaction(
+        () ->
+            entityManager
+                .createNativeQuery("DELETE FROM session_appointment WHERE id = :id")
+                .setParameter("id", id.toString())
+                .executeUpdate());
+  }
+
+  private Object[] keyOf(UUID id) {
+    var row =
+        (Object[])
+            entityManager
+                .createNativeQuery(
+                    "SELECT key_tenant_id, key_version FROM session_appointment WHERE id = :id")
+                .setParameter("id", id.toString())
+                .getSingleResult();
+    return new Object[] {((Number) row[0]).longValue(), ((Number) row[1]).intValue()};
+  }
+
+  private Instant startOf(UUID id) {
+    return new TransactionTemplate(transactionManager)
+        .execute(
+            status -> {
+              entityManager.clear();
+              return entityManager.find(SessionAppointment.class, id).getStartTime();
+            });
+  }
+
+  private void inTransaction(Runnable work) {
+    new TransactionTemplate(transactionManager)
+        .executeWithoutResult(
+            status -> {
+              work.run();
+            });
+  }
+}

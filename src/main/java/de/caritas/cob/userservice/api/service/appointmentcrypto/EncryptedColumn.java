@@ -17,6 +17,8 @@ import java.util.function.Function;
  * @param write puts a loaded value back for the code
  * @param encode turns the value into the encrypted text
  * @param decode turns the decrypted text into the value
+ * @param mandatory the value must be set: the plaintext column was NOT NULL before, and the
+ *     database cannot check a sealed value any more
  */
 public record EncryptedColumn<E>(
     String column,
@@ -25,7 +27,8 @@ public record EncryptedColumn<E>(
     Function<E, Object> read,
     BiConsumer<E, Object> write,
     Function<Object, String> encode,
-    Function<String, Object> decode) {
+    Function<String, Object> decode,
+    boolean mandatory) {
 
   public static <E> EncryptedColumn<E> instant(
       String column,
@@ -40,7 +43,8 @@ public record EncryptedColumn<E>(
         read::apply,
         (entity, value) -> write.accept(entity, (Instant) value),
         Object::toString,
-        Instant::parse);
+        Instant::parse,
+        true);
   }
 
   public static <E> EncryptedColumn<E> text(
@@ -56,7 +60,8 @@ public record EncryptedColumn<E>(
         read::apply,
         (entity, value) -> write.accept(entity, (String) value),
         String.class::cast,
-        text -> text);
+        text -> text,
+        false);
   }
 
   public static <E, T extends Enum<T>> EncryptedColumn<E> enumerated(
@@ -73,7 +78,14 @@ public record EncryptedColumn<E>(
         read::apply,
         (entity, value) -> write.accept(entity, type.cast(value)),
         value -> ((Enum<?>) value).name(),
-        name -> Enum.valueOf(type, name));
+        name -> Enum.valueOf(type, name),
+        false);
+  }
+
+  /** The same column, but its value must be set. */
+  public EncryptedColumn<E> required() {
+    return new EncryptedColumn<>(
+        column, storedProperty, encryptedProperty, read, write, encode, decode, true);
   }
 
   @SuppressWarnings("unchecked")

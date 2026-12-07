@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.appointmentcrypto;
 
 import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.PersistenceException;
 import java.nio.charset.StandardCharsets;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.engine.spi.SessionImplementor;
@@ -80,6 +81,10 @@ public class AppointmentEncryptionListener
     Integer version = null;
     for (var column : entity.encryptedColumns()) {
       var value = column.readFrom(entity);
+      if (value == null && column.mandatory()) {
+        throw new PersistenceException(
+            persister.getEntityName() + "." + column.column() + " must not be empty");
+      }
       byte[] sealed = null;
       Object stored = value;
       if (fieldCipher != null) {
@@ -127,9 +132,12 @@ public class AppointmentEncryptionListener
    * Marks a loaded row as changed, so the next flush seals it again with the current key: the
    * backfill of plaintext rows and the re-encryption after a rotation.
    */
-  public static void markForResealing(SessionImplementor session, Object entity) {
+  public static void markForResealing(SessionImplementor session, Object entity, Long tenant) {
     var persister = session.getEntityPersister(null, entity);
     persister.setValue(entity, index(persister, FieldEncrypted.KEY_VERSION), -1);
+    if (tenant != null) {
+      persister.setValue(entity, index(persister, FieldEncrypted.KEY_TENANT), tenant);
+    }
   }
 
   private static long tenantOf(FieldEncrypted entity) {

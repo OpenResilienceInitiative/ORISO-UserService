@@ -7,10 +7,14 @@ import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.hibernate.engine.spi.SessionImplementor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -23,7 +27,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li><b>Backfill:</b> rows written before encryption was switched on are sealed.
  *   <li><b>Re-encryption:</b> rows sealed with an older key version of their tenant are sealed
  *       again with the newest one.
- *   <li><b>Clean-up:</b> an old key version that no row uses any more is removed.
+ *   <li><b>Clean-up:</b> an old key version that no row uses any more is removed, two days (by
+ *       default) after a newer version replaced it.
  * </ul>
  *
  * Each row is locked and written in a short transaction of its batch; the encryption listener does
@@ -36,8 +41,12 @@ public class AppointmentEncryptionMaintenance {
 
   static final int BATCH_SIZE = 100;
 
-  /** An encrypted entity, its id attribute and a stored plaintext attribute every row has. */
-  private record Target(Class<?> type, String id, String storedPlaintext) {
+  /**
+   * An encrypted entity, its id attribute, a stored plaintext attribute every row has, and the JPQL
+   * that finds its tenant in stored data: a row is sealed with its own tenant's key also when the
+   * job runs without a tenant context.
+   */
+  private record Target(Class<?> type, String id, String storedPlaintext, String tenant) {
     String entity() {
       return type.getSimpleName();
     }
@@ -45,25 +54,48 @@ public class AppointmentEncryptionMaintenance {
 
   private static final List<Target> TARGETS =
       List.of(
-          new Target(SessionAppointment.class, "id", "storedStartTime"),
-          new Target(CalendarMoveProposal.class, "id", "storedProposedStart"),
-          new Target(CalendarColleagueAppointment.class, "id", "storedStartTime"),
-          new Target(CalendarBlocker.class, "id", "storedStartTime"),
-          new Target(SessionAppointmentSummary.class, "sessionId", "storedLastDate"));
+          new Target(
+              SessionAppointment.class,
+              "id",
+              "storedStartTime",
+              "(SELECT s.tenantId FROM Session s WHERE s = e.session)"),
+          new Target(
+              CalendarMoveProposal.class,
+              "id",
+              "storedProposedStart",
+              "(SELECT s.tenantId FROM SessionAppointment a JOIN a.session s "
+                  + "WHERE a = e.appointment)"),
+          new Target(
+              CalendarColleagueAppointment.class,
+              "id",
+              "storedStartTime",
+              "(SELECT c.tenantId FROM Consultant c WHERE c.id = e.organizerId)"),
+          new Target(CalendarBlocker.class, "id", "storedStartTime", "e.tenantId"),
+          new Target(
+              SessionAppointmentSummary.class,
+              "sessionId",
+              "storedLastDate",
+              "(SELECT s.tenantId FROM Session s WHERE s.id = e.sessionId)"));
 
   public record Result(int sealed, int removedKeyVersions) {}
 
   private final EntityManager entityManager;
   private final TransactionTemplate transaction;
   private final AppointmentKeyring keyring;
+  private final Clock clock;
+  private final Duration retiredGrace;
 
   public AppointmentEncryptionMaintenance(
       EntityManager entityManager,
       PlatformTransactionManager transactionManager,
-      AppointmentKeyring keyring) {
+      AppointmentKeyring keyring,
+      Clock clock,
+      @Value("${appointment.encryption.retired-key-grace:P2D}") Duration retiredGrace) {
     this.entityManager = entityManager;
     this.transaction = new TransactionTemplate(transactionManager);
     this.keyring = keyring;
+    this.clock = clock;
+    this.retiredGrace = retiredGrace;
   }
 
   /** Seals up to {@code maxRows} rows, then removes unused old key versions. */
@@ -87,53 +119,58 @@ public class AppointmentEncryptionMaintenance {
     return new Result(sealed, removed);
   }
 
-  /** Rows still in plaintext, then rows on an older key version of their tenant. */
-  private List<Object> dueIds(Target target, int limit) {
+  /** A row to seal and the tenant to seal it for; null keeps the tenant the row has. */
+  private record Due(Object id, Long tenant) {}
+
+  /** Rows still in plaintext, with their tenant, then rows on an older key version. */
+  private List<Due> dueIds(Target target, int limit) {
     if (limit <= 0) {
       return List.of();
     }
-    var ids =
-        new ArrayList<Object>(
-            entityManager
-                .createQuery(
-                    "SELECT e."
-                        + target.id()
-                        + " FROM "
-                        + target.entity()
-                        + " e WHERE e.keyVersion IS NULL AND e."
-                        + target.storedPlaintext()
-                        + " IS NOT NULL",
-                    Object.class)
-                .setMaxResults(limit)
-                .getResultList());
+    var due = new ArrayList<Due>();
+    entityManager
+        .createQuery(
+            "SELECT e."
+                + target.id()
+                + ", "
+                + target.tenant()
+                + " FROM "
+                + target.entity()
+                + " e WHERE e.keyVersion IS NULL AND e."
+                + target.storedPlaintext()
+                + " IS NOT NULL",
+            Object[].class)
+        .setMaxResults(limit)
+        .getResultList()
+        .forEach(row -> due.add(new Due(row[0], row[1] == null ? 0L : (Long) row[1])));
     for (var tenant : keyring.tenants()) {
-      if (ids.size() >= limit) {
+      if (due.size() >= limit) {
         break;
       }
-      ids.addAll(
-          entityManager
-              .createQuery(
-                  "SELECT e."
-                      + target.id()
-                      + " FROM "
-                      + target.entity()
-                      + " e WHERE e.keyTenantId = :tenant AND e.keyVersion < :version",
-                  Object.class)
-              .setParameter("tenant", tenant)
-              .setParameter("version", keyring.current(tenant).version())
-              .setMaxResults(limit - ids.size())
-              .getResultList());
+      entityManager
+          .createQuery(
+              "SELECT e."
+                  + target.id()
+                  + " FROM "
+                  + target.entity()
+                  + " e WHERE e.keyTenantId = :tenant AND e.keyVersion < :version",
+              Object.class)
+          .setParameter("tenant", tenant)
+          .setParameter("version", keyring.current(tenant).version())
+          .setMaxResults(limit - due.size())
+          .getResultList()
+          .forEach(id -> due.add(new Due(id, null)));
     }
-    return ids;
+    return due;
   }
 
-  private int reseal(Target target, List<Object> ids) {
+  private int reseal(Target target, List<Due> rows) {
     var session = entityManager.unwrap(SessionImplementor.class);
     var count = 0;
-    for (var id : ids) {
-      var entity = entityManager.find(target.type(), id, LockModeType.PESSIMISTIC_WRITE);
+    for (var row : rows) {
+      var entity = entityManager.find(target.type(), row.id(), LockModeType.PESSIMISTIC_WRITE);
       if (entity != null) {
-        AppointmentEncryptionListener.markForResealing(session, entity);
+        AppointmentEncryptionListener.markForResealing(session, entity, row.tenant());
         count++;
       }
     }
@@ -143,7 +180,7 @@ public class AppointmentEncryptionMaintenance {
   private int removeUnusedVersions() {
     var removed = 0;
     for (var tenant : keyring.tenants()) {
-      for (var version : keyring.olderVersions(tenant)) {
+      for (var version : keyring.retiredVersions(tenant, Instant.now(clock).minus(retiredGrace))) {
         if (!inUse(tenant, version)) {
           keyring.remove(tenant, version);
           removed++;
