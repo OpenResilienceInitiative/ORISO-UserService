@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.appointmentretention;
 import de.caritas.cob.userservice.api.model.CalendarBlocker;
 import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
@@ -35,6 +36,7 @@ public class AppointmentRetentionPurger {
 
   private final EntityManager entityManager;
   private final PlatformTransactionManager transactionManager;
+  private final SessionAppointmentSummaryWriter summaries;
 
   /**
    * One retention rule: the entity, a due condition over alias {@code e} with its parameters, and
@@ -174,11 +176,16 @@ public class AppointmentRetentionPurger {
             .setLockMode(LockModeType.PESSIMISTIC_WRITE)
             .setParameter("ids", candidates);
     rule.parameters().forEach(select::setParameter);
-    var ids = select.getResultList().stream().filter(rule.dueInMemory()).map(this::idOf).toList();
-    if (ids.isEmpty()) {
+    var due = select.getResultList().stream().filter(rule.dueInMemory()).toList();
+    if (due.isEmpty()) {
       return 0;
     }
-    return deleteIds(rule, ids);
+    // ADR-042 §5: the conversation summary keeps the date of a deleted appointment.
+    due.stream()
+        .filter(SessionAppointment.class::isInstance)
+        .map(SessionAppointment.class::cast)
+        .forEach(summaries::beforePurge);
+    return deleteIds(rule, due.stream().map(this::idOf).toList());
   }
 
   private Object idOf(Object entity) {

@@ -34,7 +34,13 @@ public class SessionAppointmentSummary implements FieldEncrypted {
               "storedLastDate",
               "lastDateEncrypted",
               SessionAppointmentSummary::getLastDate,
-              (e, v) -> e.lastDate = v));
+              (e, v) -> e.lastDate = v),
+          EncryptedColumn.<SessionAppointmentSummary>text(
+              "purged_last_date",
+              "storedPurgedLastDate",
+              "purgedLastDateEncrypted",
+              SessionAppointmentSummary::getPurgedLastDate,
+              (e, v) -> e.purgedLastDate = v));
 
   @Id
   @Column(name = "session_id")
@@ -56,6 +62,22 @@ public class SessionAppointmentSummary implements FieldEncrypted {
   @Column(name = "last_date_enc", length = 96)
   private byte[] lastDateEncrypted;
 
+  /**
+   * ISO date of the newest counted appointment the retention job deleted: the fallback for {@link
+   * #lastDate} when the latest stored one is retracted.
+   */
+  @Transient private String purgedLastDate;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "purged_last_date", length = 10)
+  private String storedPurgedLastDate;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "purged_last_date_enc", length = 96)
+  private byte[] purgedLastDateEncrypted;
+
   @Setter(AccessLevel.NONE)
   @Column(name = "key_tenant_id")
   private Long keyTenantId;
@@ -72,9 +94,15 @@ public class SessionAppointmentSummary implements FieldEncrypted {
     this.storedLastDate = lastDate;
   }
 
+  public void setPurgedLastDate(String purgedLastDate) {
+    this.purgedLastDate = purgedLastDate;
+    this.storedPurgedLastDate = purgedLastDate;
+  }
+
   @PostLoad
   void loadStoredValues() {
     lastDate = storedLastDate;
+    purgedLastDate = storedPurgedLastDate;
   }
 
   @Override

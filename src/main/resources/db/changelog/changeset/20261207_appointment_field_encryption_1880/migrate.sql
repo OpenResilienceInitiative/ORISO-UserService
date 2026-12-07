@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS session_appointment_summary (
   appointment_count INT NOT NULL DEFAULT 0,
   last_date VARCHAR(10) NULL,
   last_date_enc VARBINARY(96) NULL,
+  purged_last_date VARCHAR(10) NULL,
+  purged_last_date_enc VARBINARY(96) NULL,
   key_tenant_id BIGINT NULL,
   key_version INT NULL,
   PRIMARY KEY (session_id),

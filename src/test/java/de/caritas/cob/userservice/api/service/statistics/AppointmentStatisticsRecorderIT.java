@@ -12,6 +12,8 @@ import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatReposito
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository.KindTotals;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository.AppointmentKindCount;
+import de.caritas.cob.userservice.api.service.appointmentretention.AppointmentRetentionPeriods;
+import de.caritas.cob.userservice.api.service.appointmentretention.AppointmentRetentionPurger;
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
@@ -37,6 +39,7 @@ import org.springframework.test.context.TestPropertySource;
 @AutoConfigureTestDatabase(replace = Replace.NONE)
 @Import({
   AppointmentStatisticsRecorder.class,
+  AppointmentRetentionPurger.class,
   ConsultantIdentityHasher.class,
   SessionAppointmentSummaryWriter.class
 })
@@ -55,6 +58,7 @@ class AppointmentStatisticsRecorderIT {
   @Autowired private ConsultantStatisticsRepository liveCounts;
   @Autowired private ConsultantIdentityHasher hasher;
   @Autowired private EntityManager entityManager;
+  @Autowired private AppointmentRetentionPurger purger;
 
   private Session own;
   private String consultantId;
@@ -191,6 +195,29 @@ class AppointmentStatisticsRecorderIT {
     summary = entityManager.find(SessionAppointmentSummary.class, own.getId());
     assertThat(summary.getAppointmentCount()).isEqualTo(1);
     assertThat(summary.getLastDate()).isEqualTo("2026-07-02");
+  }
+
+  /**
+   * Retention deleted the older appointment; when the latest is then retracted, the summary falls
+   * back to the deleted one's date instead of losing it (Codex review on #1884).
+   */
+  @Test
+  void theSummaryShouldKeepTheDateOfADeletedAppointmentWhenTheLatestIsRetracted() {
+    appointment("2026-03-10T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    var latest = appointment("2026-07-10T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    flushAndClear();
+    recordAll();
+    purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+    flushAndClear();
+
+    var loaded = entityManager.find(SessionAppointment.class, latest.getId());
+    recorder.retract(loaded);
+    loaded.setStatus(Status.CANCELLED);
+    flushAndClear();
+
+    var summary = entityManager.find(SessionAppointmentSummary.class, own.getId());
+    assertThat(summary.getAppointmentCount()).isEqualTo(1);
+    assertThat(summary.getLastDate()).isEqualTo("2026-03-10");
   }
 
   /** The statistics as {@code ConsultantStatisticsService} reads them for July, by kind. */

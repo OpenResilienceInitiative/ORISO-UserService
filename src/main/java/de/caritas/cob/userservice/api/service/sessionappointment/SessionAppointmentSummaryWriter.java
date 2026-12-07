@@ -42,8 +42,33 @@ public class SessionAppointmentSummaryWriter {
         summary.setLastDate(date);
       }
     } else if (Objects.equals(summary.getLastDate(), date)) {
-      summary.setLastDate(lastCountedBesides(appointment));
+      summary.setLastDate(later(lastCountedBesides(appointment), summary.getPurgedLastDate()));
     }
+  }
+
+  /**
+   * The retention job is about to delete this appointment: its date is kept as the fallback for the
+   * last date, so retracting a later appointment cannot lose it. Runs in the job's transaction.
+   */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void beforePurge(SessionAppointment appointment) {
+    var session = appointment.getSession();
+    if (session == null
+        || appointment.getStatus() != Status.SCHEDULED
+        || !appointment.isStatRecorded()) {
+      return;
+    }
+    summaries.createIfMissing(session.getId());
+    var summary = summaries.findForUpdate(session.getId()).orElseThrow();
+    summary.setTenantId(session.getTenantId());
+    summary.setPurgedLastDate(later(summary.getPurgedLastDate(), dayOf(appointment).toString()));
+  }
+
+  private static String later(String one, String other) {
+    if (one == null) {
+      return other;
+    }
+    return other == null || one.compareTo(other) >= 0 ? one : other;
   }
 
   /** The newest other counted appointment of the conversation that is still stored, if any. */

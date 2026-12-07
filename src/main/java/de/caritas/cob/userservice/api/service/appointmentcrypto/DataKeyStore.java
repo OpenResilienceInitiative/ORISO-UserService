@@ -10,6 +10,14 @@ public interface DataKeyStore {
 
   Optional<StoredDataKey> newest(long tenantId);
 
+  /**
+   * The newest version as committed now, outside the caller's transaction snapshot: under MariaDB
+   * REPEATABLE READ a key another transaction just stored is otherwise invisible to the caller.
+   */
+  default Optional<StoredDataKey> newestCommitted(long tenantId) {
+    return newest(tenantId);
+  }
+
   /** Stores a new version; false when that version exists already (another instance won). */
   boolean insert(StoredDataKey key);
 

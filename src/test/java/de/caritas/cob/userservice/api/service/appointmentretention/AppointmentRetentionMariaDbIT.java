@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
 import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,7 +31,7 @@ import org.springframework.test.context.DynamicPropertySource;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
-@Import(AppointmentRetentionPurger.class)
+@Import({AppointmentRetentionPurger.class, SessionAppointmentSummaryWriter.class})
 class AppointmentRetentionMariaDbIT {
 
   private static final Instant NOW = Instant.parse("2026-12-07T03:40:00Z");

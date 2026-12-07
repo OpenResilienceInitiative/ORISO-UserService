@@ -43,7 +43,9 @@ public class AppointmentKeyring {
       return open(newest.get());
     }
     create(tenantId, 1);
-    return open(store.newest(tenantId).orElseThrow());
+    // A fresh read: the caller's snapshot may predate the key just stored (or another
+    // instance's winning key).
+    return open(store.newestCommitted(tenantId).orElseThrow());
   }
 
   /** The version a stored value names. */
@@ -62,9 +64,9 @@ public class AppointmentKeyring {
 
   /** Makes a new newest version for the tenant; returns it. */
   public DataKey rotate(long tenantId) {
-    var next = store.newest(tenantId).map(key -> key.version() + 1).orElse(1);
+    var next = store.newestCommitted(tenantId).map(key -> key.version() + 1).orElse(1);
     create(tenantId, next);
-    return current(tenantId);
+    return open(store.newestCommitted(tenantId).orElseThrow());
   }
 
   /**

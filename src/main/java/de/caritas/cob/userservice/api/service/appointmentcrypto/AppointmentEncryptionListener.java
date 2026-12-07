@@ -78,6 +78,8 @@ public class AppointmentEncryptionListener
   private void seal(FieldEncrypted entity, EntityPersister persister, Object[] state) {
     var fieldCipher = cipher.getIfAvailable();
     var tenant = fieldCipher == null ? null : tenantOf(entity);
+    // One key for the whole row: key_version names every field of it.
+    DataKey rowKey = null;
     Integer version = null;
     for (var column : entity.encryptedColumns()) {
       var value = column.readFrom(entity);
@@ -90,13 +92,17 @@ public class AppointmentEncryptionListener
       if (fieldCipher != null) {
         stored = null;
         if (value != null) {
+          if (rowKey == null) {
+            rowKey = fieldCipher.currentKey(tenant);
+          }
           sealed =
               fieldCipher.encrypt(
+                  rowKey,
                   tenant,
                   entity.cryptoRowId(),
                   column.column(),
                   column.encode().apply(value).getBytes(StandardCharsets.UTF_8));
-          version = AppointmentFieldCipher.keyVersionOf(sealed);
+          version = rowKey.version();
         }
       }
       set(persister, entity, state, column.storedProperty(), stored);
@@ -127,7 +133,6 @@ public class AppointmentEncryptionListener
     }
   }
 
-  /** A row keeps its tenant once sealed, so an update loads no relation to find it. */
   /**
    * Marks a loaded row as changed, so the next flush seals it again with the current key: the
    * backfill of plaintext rows and the re-encryption after a rotation.
