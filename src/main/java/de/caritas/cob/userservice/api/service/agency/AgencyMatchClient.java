@@ -40,6 +40,7 @@ public class AgencyMatchClient {
       Long topicId,
       String postcode,
       Map<String, List<String>> answers,
+      Map<String, Integer> questionVersions,
       Collection<Long> topicIds) {}
 
   private final @NonNull RestTemplate restTemplate;
@@ -86,6 +87,9 @@ public class AgencyMatchClient {
       body.put("postcode", request.postcode());
     }
     body.put("answers", request.answers() == null ? Map.of() : request.answers());
+    body.put(
+        "questionVersions",
+        request.questionVersions() == null ? Map.of() : request.questionVersions());
     body.put("topicIds", request.topicIds() == null ? List.of() : request.topicIds());
     return body;
   }

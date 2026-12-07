@@ -46,7 +46,8 @@ class AgencyMatchClientTest {
   @InjectMocks private AgencyMatchClient client;
 
   private final MatchRequest request =
-      new MatchRequest(3L, "", Map.of("reason", List.of("relative")), List.of(3L));
+      new MatchRequest(
+          3L, "", Map.of("reason", List.of("relative")), Map.of("reason", 2), List.of(3L));
 
   @BeforeEach
   void setUp() {
@@ -71,7 +72,8 @@ class AgencyMatchClientTest {
     assertThat((Map<String, Object>) entity.getValue().getBody())
         .containsEntry("topicId", 3L)
         .doesNotContainKey("postcode")
-        .containsEntry("answers", Map.of("reason", List.of("relative")));
+        .containsEntry("answers", Map.of("reason", List.of("relative")))
+        .containsEntry("questionVersions", Map.of("reason", 2));
   }
 
   @Test

@@ -260,16 +260,19 @@ public class RegistrationCheckIn {
       log.warn("Registration without a topic: the chosen centre is not matched");
       return;
     }
+    var choices =
+        choicesByQuestion(
+            checkIn,
+            CheckInAnswers.merged(
+                checkIn.answers(),
+                CheckInAnswers.matchingOnly(checkIn.shownSteps(), user.getMatchAnswers())));
     agencyMatch
         .matchingAgencyIds(
             new MatchRequest(
                 checkIn.mainTopicId(),
                 checkIn.postcode(),
-                choicesByQuestion(
-                    checkIn,
-                    CheckInAnswers.merged(
-                        checkIn.answers(),
-                        CheckInAnswers.matchingOnly(checkIn.shownSteps(), user.getMatchAnswers()))),
+                choices,
+                questionVersions(checkIn, choices.keySet()),
                 checkIn.topicIds()),
             TenantContext.getCurrentTenant())
         .ifPresent(fitting -> requireCentre(fitting.contains(agencyId)));
@@ -299,6 +302,20 @@ public class RegistrationCheckIn {
                 });
         if (!chosen.isEmpty()) {
           result.put(String.valueOf(question.get("id")), chosen);
+        }
+      }
+    }
+    return result;
+  }
+
+  /** A rule keeps the version of the question it was written for (ADR-040 decision 13). */
+  static Map<String, Integer> questionVersions(CheckIn checkIn, Set<String> questionIds) {
+    var result = new LinkedHashMap<String, Integer>();
+    for (var step : checkIn.shownSteps()) {
+      for (var question : checkIn.shownQuestions(step)) {
+        var id = String.valueOf(question.get("id"));
+        if (questionIds.contains(id)) {
+          result.put(id, question.get("version") instanceof Number number ? number.intValue() : 1);
         }
       }
     }

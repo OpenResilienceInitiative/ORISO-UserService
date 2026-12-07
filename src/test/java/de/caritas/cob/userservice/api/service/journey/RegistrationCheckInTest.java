@@ -271,6 +271,17 @@ class RegistrationCheckInTest {
   }
 
   @Test
+  void theCentreCheckSendsTheVersionOfEveryAnsweredQuestion() throws Exception {
+    ((Map<String, Object>) ((List<?>) stepOf("j1:matching").get("questions")).get(0))
+        .put("version", 5);
+    store(journey);
+    checkIn.prepare(registration(), true);
+    var request = ArgumentCaptor.forClass(MatchRequest.class);
+    verify(agencyMatch).matchingAgencyIds(request.capture(), any());
+    assertThat(request.getValue().questionVersions()).isEqualTo(Map.of("reason", 2, "gambling", 5));
+  }
+
+  @Test
   void theMatchingReadsMatchAnswersOnlyForMatchingOnlyQuestionsAndOnlyTheirOptions() {
     var user = registration();
     user.getProcessAnswers().remove("j1:matching");
