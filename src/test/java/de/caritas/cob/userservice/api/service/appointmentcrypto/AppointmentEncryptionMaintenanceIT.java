@@ -16,7 +16,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
@@ -61,20 +60,20 @@ class AppointmentEncryptionMaintenanceIT {
     }
   }
 
-  @TestConfiguration
+  /** Imported only by this test; deliberately not a scanned configuration. */
   static class Keys {
     @Bean
-    MovableClock movableClock() {
+    MovableClock maintenanceItClock() {
       return new MovableClock();
     }
 
     @Bean
-    InMemoryDataKeyStore dataKeyStore() {
+    InMemoryDataKeyStore maintenanceItKeyStore() {
       return new InMemoryDataKeyStore();
     }
 
     @Bean
-    AppointmentKeyring appointmentKeyring(InMemoryDataKeyStore store, MovableClock clock) {
+    AppointmentKeyring maintenanceItKeyring(InMemoryDataKeyStore store, MovableClock clock) {
       var bytes = new byte[32];
       new SecureRandom().nextBytes(bytes);
       return new AppointmentKeyring(
@@ -82,7 +81,7 @@ class AppointmentEncryptionMaintenanceIT {
     }
 
     @Bean
-    AppointmentFieldCipher appointmentFieldCipher(AppointmentKeyring keyring) {
+    AppointmentFieldCipher maintenanceItCipher(AppointmentKeyring keyring) {
       return new AppointmentFieldCipher(keyring);
     }
   }

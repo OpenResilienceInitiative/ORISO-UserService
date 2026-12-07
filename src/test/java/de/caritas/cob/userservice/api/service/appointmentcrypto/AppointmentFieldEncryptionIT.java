@@ -24,7 +24,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
@@ -43,10 +42,10 @@ class AppointmentFieldEncryptionIT {
   private static final Instant START = Instant.parse("2026-07-02T10:00:00Z");
   private static final Instant END = Instant.parse("2026-07-02T11:00:00Z");
 
-  @TestConfiguration
+  /** Imported only by this test; deliberately not a scanned configuration. */
   static class Keys {
     @Bean
-    AppointmentFieldCipher appointmentFieldCipher() {
+    AppointmentFieldCipher fieldEncryptionItCipher() {
       var bytes = new byte[32];
       new SecureRandom().nextBytes(bytes);
       return new AppointmentFieldCipher(
