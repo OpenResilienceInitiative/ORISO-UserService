@@ -45,6 +45,11 @@ public class JpaDataKeyStore implements DataKeyStore {
   }
 
   @Override
+  public Optional<StoredDataKey> newestCommitted(long tenantId) {
+    return ownTransaction.execute(status -> newest(tenantId));
+  }
+
+  @Override
   public boolean insert(StoredDataKey key) {
     try {
       return Boolean.TRUE.equals(

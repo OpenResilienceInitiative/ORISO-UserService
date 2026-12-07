@@ -60,6 +60,37 @@ class AppointmentKeyRotationTest {
   }
 
   @Test
+  void theFirstKeyShouldBeFoundAlthoughTheCallersSnapshotPredatesIt() {
+    // MariaDB REPEATABLE READ: the caller's first read fixes a snapshot without a key; the key
+    // made in its own transaction is visible only to a fresh read (Codex review on #1884).
+    var snapshot = new SnapshotDataKeyStore();
+    var onSnapshot = new AppointmentKeyring(masterKey, snapshot);
+
+    var key = onSnapshot.current(7L);
+
+    assertThat(key.version()).isEqualTo(1);
+    assertThat(onSnapshot.rotate(7L).version()).isEqualTo(2);
+  }
+
+  /** {@link #newest} answers from the snapshot taken at the first read, like REPEATABLE READ. */
+  private static final class SnapshotDataKeyStore extends InMemoryDataKeyStore {
+    private java.util.Optional<StoredDataKey> frozen;
+
+    @Override
+    public synchronized java.util.Optional<StoredDataKey> newest(long tenantId) {
+      if (frozen == null) {
+        frozen = super.newest(tenantId);
+      }
+      return frozen;
+    }
+
+    @Override
+    public synchronized java.util.Optional<StoredDataKey> newestCommitted(long tenantId) {
+      return super.newest(tenantId);
+    }
+  }
+
+  @Test
   void twoInstancesCreatingTheFirstKeyAtOnceShouldEndWithOneKey() {
     var other = new AppointmentKeyring(masterKey, store);
 
