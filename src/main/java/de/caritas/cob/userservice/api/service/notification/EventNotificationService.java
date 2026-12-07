@@ -23,6 +23,7 @@ import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -47,8 +48,6 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class EventNotificationService {
 
-  private static final UsernameTranscoder USERNAME_TRANSCODER = new UsernameTranscoder();
-
   public static final String CATEGORY_SYSTEM = "system";
   public static final String CATEGORY_MESSAGE = "message";
   public static final String ADDON_NOTIFICATION_EVENT = "ADDON_NOTIFICATION";
@@ -58,6 +57,11 @@ public class EventNotificationService {
 
   private static final String SYSTEM_NOTIFICATION_PREFIX = "[SYSTEM_NOTIFICATION]";
   private static final long ACTIVE_VIEW_TTL_NANOS = Duration.ofSeconds(30).toNanos();
+
+  /** The sender name when nobody readable can be named (ADR-002 §2, #1201). */
+  private static final String UNKNOWN_SENDER_NAME = "Someone";
+
+  private static final UsernameTranscoder USERNAME_TRANSCODER = new UsernameTranscoder();
 
   private final @NonNull EventNotificationRepository eventNotificationRepository;
   private final @NonNull SessionRepository sessionRepository;
@@ -1717,7 +1721,7 @@ public class EventNotificationService {
    */
   private String resolveSenderName(String senderUserId) {
     if (senderUserId == null || senderUserId.isBlank()) {
-      return "Someone";
+      return UNKNOWN_SENDER_NAME;
     }
     return consultantRepository
         .findByIdAndDeleteDateIsNull(senderUserId)
@@ -1726,9 +1730,9 @@ public class EventNotificationService {
             () ->
                 userRepository
                     .findByUserIdAndDeleteDateIsNull(senderUserId)
-                    .map(user -> safeValue(askerUsernameOf(user.getUsername()), "Someone")))
+                    .flatMap(user -> askerUsernameOf(user.getUsername())))
         .or(() -> identityTombstoneService.resolveDisplayLabel(senderUserId))
-        .orElse("Someone");
+        .orElse(UNKNOWN_SENDER_NAME);
   }
 
   /**
@@ -1791,26 +1795,26 @@ public class EventNotificationService {
    * An advice seeker's name in a notification: their username, the User-ID handle such as {@code
    * robbe_aven_9676} (Frank, 4 Dec 2026; ADR-039: the username is the advice seeker's only name).
    * Stored usernames are encoded ({@code enc.<base32>}); the old rule turned every one of them into
-   * "User". Returns null when the value cannot be decoded into a readable handle, or when it is an
-   * account handle (mail address, its {@code _at_} spelling, a Matrix id) — those are never shown,
-   * as in the Frontend's {@code askerNameOf}.
+   * "User". Empty when the value cannot be decoded into a readable handle, or when it is an account
+   * handle (mail address, its {@code _at_} spelling, a Matrix id) — those are never shown, as in
+   * the Frontend's {@code askerNameOf}.
    */
-  private String askerUsernameOf(String stored) {
+  private Optional<String> askerUsernameOf(String stored) {
     if (stored == null || stored.isBlank()) {
-      return null;
+      return Optional.empty();
     }
     try {
       String decoded = USERNAME_TRANSCODER.decodeUsername(stored.trim()).trim();
-      return isReadableHandle(decoded) ? decoded : null;
-    } catch (RuntimeException e) {
-      return null;
+      return Optional.of(decoded).filter(EventNotificationService::isReadableHandle);
+    } catch (IllegalArgumentException e) {
+      return Optional.empty();
     }
   }
 
   private static boolean isReadableHandle(String value) {
     return !value.isEmpty()
         && !value.contains("@")
-        && !value.toLowerCase(java.util.Locale.ROOT).contains("_at_")
+        && !value.toLowerCase(Locale.ROOT).contains("_at_")
         && !value.regionMatches(true, 0, "enc.", 0, 4)
         && value.codePoints().noneMatch(c -> c < 0x20 || c == 0x7f || c == 0xfffd);
   }
