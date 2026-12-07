@@ -6,6 +6,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.service.appointmentcrypto.AppointmentKeyring;
@@ -59,6 +61,26 @@ class AppointmentKeyRotationSchedulerTest {
             eq(Instant.parse("2026-12-07T04:00:00Z")),
             eq(Duration.ofDays(365)),
             eq(Instant.parse("2026-12-06T12:00:00Z")));
+  }
+
+  @Test
+  void aRunWithoutTheClaimShouldTouchNoKey() {
+    when(claims.tryClaim(any(), any())).thenReturn(false);
+
+    scheduler("").rotateDueKeys();
+
+    verifyNoInteractions(keyring);
+  }
+
+  @Test
+  void aFailingRewrapShouldNotStopTheRotation() {
+    when(claims.tryClaim(any(), any())).thenReturn(true);
+    when(keyring.rewrapUnderCurrentMasterKey()).thenThrow(new IllegalStateException("db gone"));
+
+    assertThatCode(() -> scheduler("").rotateDueKeys()).doesNotThrowAnyException();
+
+    verify(keyring)
+        .rotateDue(eq(Instant.parse("2026-12-07T04:00:00Z")), eq(Duration.ofDays(365)), eq(null));
   }
 
   private AppointmentKeyRotationScheduler scheduler(String rotateBefore) {

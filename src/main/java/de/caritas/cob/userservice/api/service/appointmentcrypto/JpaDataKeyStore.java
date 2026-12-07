@@ -4,6 +4,8 @@ import de.caritas.cob.userservice.api.model.AppointmentDataKey;
 import de.caritas.cob.userservice.api.port.out.AppointmentDataKeyRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceException;
+import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -69,10 +71,31 @@ public class JpaDataKeyStore implements DataKeyStore {
                 entityManager.flush();
                 return true;
               }));
-    } catch (DataIntegrityViolationException | PersistenceException lostRace) {
+    } catch (DataIntegrityViolationException | PersistenceException e) {
       // This class is no @Repository, so Hibernate's constraint violation arrives untranslated.
-      return false;
+      // Only the primary key refusing the version means another instance won; any other failure
+      // must surface, or a failed rotation would read back the old key as if it were new.
+      if (isIntegrityViolation(e)) {
+        return false;
+      }
+      throw e;
     }
+  }
+
+  static boolean isIntegrityViolation(Throwable failure) {
+    for (var cause = failure; cause != null; cause = cause.getCause()) {
+      if (cause instanceof DataIntegrityViolationException
+          || cause instanceof org.hibernate.exception.ConstraintViolationException
+          || cause instanceof SQLIntegrityConstraintViolationException) {
+        return true;
+      }
+      if (cause instanceof SQLException sql
+          && sql.getSQLState() != null
+          && sql.getSQLState().startsWith("23")) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Override
@@ -88,6 +111,11 @@ public class JpaDataKeyStore implements DataKeyStore {
   @Override
   public void delete(long tenantId, int version) {
     repository.delete(tenantId, version);
+  }
+
+  @Override
+  public List<StoredDataKey> all() {
+    return repository.all().stream().map(JpaDataKeyStore::toStored).toList();
   }
 
   @Override

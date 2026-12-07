@@ -29,10 +29,27 @@ at a time.
 | `STATISTICS_MESSAGE_COUNT_HMAC_SECRET` | `ConsultantIdentityHasher` | `IllegalStateException` naming the variable |
 | `MATRIXRTC_CALL_POLICY_HMAC_SECRET` | `MatrixRtcCorrelationIdHasher` | `IllegalStateException` naming the variable |
 | `APPOINTMENT_ENCRYPTION_MASTER_KEY` (only with `APPOINTMENT_ENCRYPTION_ENABLED=true`) | `MasterKey` | `IllegalStateException` naming the variable; also when not base64 or not 256 bits |
-| `APPOINTMENT_ENCRYPTION_MASTER_KEY_ID`, `APPOINTMENT_ENCRYPTION_PREVIOUS_MASTER_KEY(_ID)` (same condition) | `AppointmentKeyring.checkMasterKeys` at start | `IllegalStateException` when stored data keys are wrapped by a master key that is neither current nor previous, or do not open with it |
+| `APPOINTMENT_ENCRYPTION_MASTER_KEY_ID`, `APPOINTMENT_ENCRYPTION_PREVIOUS_MASTER_KEY(_ID)` (same condition) | `AppointmentKeyring.checkMasterKeys` at start | `IllegalStateException` when a stored data key, any version, is wrapped by a master key that is neither current nor previous, or does not open with the configured key |
 | `APPOINTMENT_ENCRYPTION_ROTATE_BEFORE` (optional, same condition) | `AppointmentKeyRotationScheduler` | `IllegalStateException` when not an ISO-8601 instant or in the future |
 | `SPRING_LIQUIBASE_ENABLED` / `ORISO_MIGRATIONS_EXTERNALLY_MANAGED` | `SchemaMigrationGuard` | `IllegalStateException`: changesets in the image would never be applied |
 | `SPRING_JPA_HIBERNATE_DDL_AUTO` | `SchemaMigrationGuard` | `IllegalStateException` unless the value is `validate` |
+
+### Changing the appointment master key
+
+Every replica writes new data keys under its current master key, and the
+nightly run re-wraps old ones under it. A replica that does not know the
+new key cannot open those keys. Change the key in three rollouts and let
+each finish on every replica before the next:
+
+1. Add the new key as `APPOINTMENT_ENCRYPTION_PREVIOUS_MASTER_KEY(_ID)`.
+   The old key stays current, so nothing is written under the new one yet.
+2. Swap them: the new key becomes current, the old one previous. Every
+   replica, old or new, can now open keys under both, so the re-wrap and new
+   keys are safe during this rollout.
+3. Once the nightly run logs nothing left to re-wrap, remove the previous key.
+
+A replica that starts without a key it needs stops at start
+(`AppointmentKeyring.checkMasterKeys`) instead of failing reads later.
 
 ### Public mail-link origins
 

@@ -27,6 +27,9 @@ public interface DataKeyStore {
   /** Removes a version no row uses any more (ADR-042 §4). */
   void delete(long tenantId, int version);
 
+  /** Every stored version of every tenant; read once at start to check the master keys. */
+  List<StoredDataKey> all();
+
   /** Every version wrapped by another master key than the given one. */
   List<StoredDataKey> wrappedByOtherThan(String masterKeyId);
 

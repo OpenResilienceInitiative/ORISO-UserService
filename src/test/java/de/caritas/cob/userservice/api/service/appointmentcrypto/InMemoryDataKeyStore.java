@@ -67,6 +67,11 @@ class InMemoryDataKeyStore implements DataKeyStore {
     keys.removeIf(k -> k.tenantId() == tenantId && k.version() == version);
   }
 
+  @Override
+  public synchronized List<StoredDataKey> all() {
+    return List.copyOf(keys);
+  }
+
   StoredDataKey age(long tenantId, int version, Instant createdAt) {
     var old = find(tenantId, version).orElseThrow();
     keys.remove(old);

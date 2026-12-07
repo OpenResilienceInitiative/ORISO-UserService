@@ -50,9 +50,16 @@ public class AppointmentKeyRotationScheduler {
     if (!taskClaimService.tryClaim(TASK_NAME, Duration.ofHours(1))) {
       return;
     }
-    var rewrapped = keyring.rewrapUnderCurrentMasterKey();
-    if (rewrapped > 0) {
-      log.info("Appointment data keys re-wrapped under the current master key: {}", rewrapped);
+    // A failing re-wrap must not cost the night's rotation, least of all a suspected-leak one.
+    try {
+      var rewrapped = keyring.rewrapUnderCurrentMasterKey();
+      if (rewrapped > 0) {
+        log.info("Appointment data keys re-wrapped under the current master key: {}", rewrapped);
+      }
+    } catch (RuntimeException e) {
+      log.warn(
+          "Re-wrapping appointment data keys failed ({}); rotating anyway",
+          e.getClass().getSimpleName());
     }
     var rotated = keyring.rotateDue(Instant.now(clock), rotationPeriod, rotateBefore);
     if (rotated > 0) {

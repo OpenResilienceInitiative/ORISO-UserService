@@ -46,6 +46,15 @@ class JpaDataKeyStoreIT {
     assertThat(store.newest(41L).orElseThrow().version()).isEqualTo(2);
     assertThat(store.tenantsWithKeys()).contains(41L);
     assertThat(cipher.decrypt(41L, "row", "kind", stored)).containsExactly(1, 2, 3);
+    var cold =
+        new AppointmentFieldCipher(
+            new AppointmentKeyring(
+                MasterKey.of(Base64.getEncoder().encodeToString(bytes), "m1"),
+                store,
+                java.time.Clock.systemUTC()));
+    assertThat(cold.decrypt(41L, "row", "kind", stored))
+        .as("a fresh keyring reads version 1 from the table")
+        .containsExactly(1, 2, 3);
     assertThat(
             store.insert(
                 new StoredDataKey(
@@ -68,6 +77,11 @@ class JpaDataKeyStoreIT {
           public java.util.List<de.caritas.cob.userservice.api.model.AppointmentDataKey>
               newestFirst(Long tenantId, org.springframework.data.domain.Pageable pageable) {
             return repository.newestFirst(tenantId, pageable);
+          }
+
+          @Override
+          public java.util.List<de.caritas.cob.userservice.api.model.AppointmentDataKey> all() {
+            return repository.all();
           }
 
           @Override
@@ -111,11 +125,14 @@ class JpaDataKeyStoreIT {
         new StoredDataKey(44L, 1, new byte[60], "old", Instant.parse("2026-12-07T00:00:00Z")));
 
     assertThat(store.wrappedByOtherThan("new")).extracting(StoredDataKey::tenantId).contains(44L);
+    var replacement = new byte[61];
+    new SecureRandom().nextBytes(replacement);
+    replacement[0] = 1;
     store.replaceWrapping(
-        new StoredDataKey(44L, 1, new byte[61], "new", Instant.parse("2026-12-07T00:00:00Z")));
+        new StoredDataKey(44L, 1, replacement, "new", Instant.parse("2026-12-07T00:00:00Z")));
 
     var stored = store.find(44L, 1).orElseThrow();
     assertThat(stored.masterKeyId()).isEqualTo("new");
-    assertThat(stored.wrappedKey()).hasSize(61);
+    assertThat(stored.wrappedKey()).containsExactly(replacement);
   }
 }

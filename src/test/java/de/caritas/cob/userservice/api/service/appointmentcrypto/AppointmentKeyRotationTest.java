@@ -7,6 +7,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.Test;
 class AppointmentKeyRotationTest {
 
   private static final Instant NOW = Instant.parse("2026-12-07T04:00:00Z");
+  private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
 
   private InMemoryDataKeyStore store;
   private MasterKey masterKey;
@@ -27,7 +29,7 @@ class AppointmentKeyRotationTest {
   void setUp() {
     masterKey = randomMasterKey("m1");
     store = new InMemoryDataKeyStore();
-    keyring = new AppointmentKeyring(masterKey, store, Clock.systemUTC());
+    keyring = new AppointmentKeyring(masterKey, store, CLOCK);
   }
 
   @Test
@@ -64,7 +66,7 @@ class AppointmentKeyRotationTest {
     // MariaDB REPEATABLE READ: the caller's first read fixes a snapshot without a key; the key
     // made in its own transaction is visible only to a fresh read (Codex review on #1884).
     var snapshot = new SnapshotDataKeyStore();
-    var onSnapshot = new AppointmentKeyring(masterKey, snapshot, Clock.systemUTC());
+    var onSnapshot = new AppointmentKeyring(masterKey, snapshot, CLOCK);
 
     var key = onSnapshot.current(7L);
 
@@ -92,7 +94,7 @@ class AppointmentKeyRotationTest {
 
   @Test
   void twoInstancesCreatingTheFirstKeyAtOnceShouldEndWithOneKey() {
-    var other = new AppointmentKeyring(masterKey, store, Clock.systemUTC());
+    var other = new AppointmentKeyring(masterKey, store, CLOCK);
 
     var first = keyring.current(5L);
     var second = other.current(5L);
@@ -102,17 +104,95 @@ class AppointmentKeyRotationTest {
   }
 
   @Test
+  void twoInstancesThatBothSawNoKeyShouldBothUseTheWinnersKey() {
+    // Both callers read "no key" before either insert; the second insert loses.
+    var racing =
+        new InMemoryDataKeyStore() {
+          private int blindReads = 2;
+          private int lostInserts;
+
+          @Override
+          public synchronized java.util.Optional<StoredDataKey> newest(long tenantId) {
+            if (blindReads > 0) {
+              blindReads--;
+              return java.util.Optional.empty();
+            }
+            return super.newest(tenantId);
+          }
+
+          @Override
+          public synchronized java.util.Optional<StoredDataKey> newestCommitted(long tenantId) {
+            return super.newest(tenantId);
+          }
+
+          @Override
+          public synchronized boolean insert(StoredDataKey key) {
+            var won = super.insert(key);
+            if (!won) {
+              lostInserts++;
+            }
+            return won;
+          }
+        };
+    var first = new AppointmentKeyring(masterKey, racing, CLOCK).current(5L);
+    var second = new AppointmentKeyring(masterKey, racing, CLOCK).current(5L);
+
+    assertThat(racing.lostInserts).as("the second insert lost").isEqualTo(1);
+    assertThat(second.version()).isEqualTo(1);
+    assertThat(second.key().getEncoded()).isEqualTo(first.key().getEncoded());
+    assertThat(racing.find(5L, 2)).isEmpty();
+  }
+
+  @Test
+  void theStartupCheckShouldOpenOlderVersionsWrappedByThePreviousMasterKey() {
+    keyring.current(3L);
+    var newMaster = randomMasterKey("m2");
+    new AppointmentKeyring(newMaster, masterKey, store, CLOCK).rotate(3L);
+    // Version 2 is wrapped by m2 and opens; version 1 is still wrapped by m1.
+    var wrongPreviousSameId =
+        new AppointmentKeyring(newMaster, randomMasterKey("m1"), store, CLOCK);
+
+    assertThatThrownBy(wrongPreviousSameId::checkMasterKeys)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("do not open");
+    new AppointmentKeyring(newMaster, masterKey, store, CLOCK).checkMasterKeys();
+  }
+
+  @Test
+  void oneDataKeyThatFailsToRewrapShouldNotStopTheOthers() {
+    var failing =
+        new InMemoryDataKeyStore() {
+          @Override
+          public synchronized void replaceWrapping(StoredDataKey rewrapped) {
+            if (rewrapped.tenantId() == 1L) {
+              throw new IllegalStateException("database gone for this key");
+            }
+            super.replaceWrapping(rewrapped);
+          }
+        };
+    var before = new AppointmentKeyring(masterKey, failing, CLOCK);
+    before.current(1L);
+    before.current(2L);
+    var newMaster = randomMasterKey("m2");
+    var during = new AppointmentKeyring(newMaster, masterKey, failing, CLOCK);
+
+    assertThat(during.rewrapUnderCurrentMasterKey()).isEqualTo(1);
+    assertThat(failing.find(2L, 1).orElseThrow().masterKeyId()).isEqualTo("m2");
+    assertThat(failing.find(1L, 1).orElseThrow().masterKeyId()).isEqualTo("m1");
+  }
+
+  @Test
   void afterAMasterKeyChangeOldDataKeysShouldOpenWithThePreviousKeyAndBeRewrapped() {
     var written = new AppointmentFieldCipher(keyring).encrypt(3L, "row", "kind", new byte[] {9});
     var newMaster = randomMasterKey("m2");
-    var during = new AppointmentKeyring(newMaster, masterKey, store, Clock.systemUTC());
+    var during = new AppointmentKeyring(newMaster, masterKey, store, CLOCK);
 
     assertThat(new AppointmentFieldCipher(during).decrypt(3L, "row", "kind", written))
         .containsExactly(9);
     assertThat(during.rewrapUnderCurrentMasterKey()).isEqualTo(1);
     assertThat(during.rewrapUnderCurrentMasterKey()).as("nothing left to re-wrap").isZero();
 
-    var after = new AppointmentKeyring(newMaster, store, Clock.systemUTC());
+    var after = new AppointmentKeyring(newMaster, store, CLOCK);
     after.checkMasterKeys();
     assertThat(new AppointmentFieldCipher(after).decrypt(3L, "row", "kind", written))
         .containsExactly(9);
@@ -121,8 +201,7 @@ class AppointmentKeyRotationTest {
   @Test
   void theStartupCheckShouldRefuseDataKeysOfAMasterKeyThatIsNotConfigured() {
     keyring.current(3L);
-    var changedWithoutPrevious =
-        new AppointmentKeyring(randomMasterKey("m2"), store, Clock.systemUTC());
+    var changedWithoutPrevious = new AppointmentKeyring(randomMasterKey("m2"), store, CLOCK);
 
     assertThatThrownBy(changedWithoutPrevious::checkMasterKeys)
         .isInstanceOf(IllegalStateException.class)
@@ -132,7 +211,7 @@ class AppointmentKeyRotationTest {
   @Test
   void theStartupCheckShouldRefuseAWrongKeyUnderTheRightId() {
     keyring.current(3L);
-    var wrongKeySameId = new AppointmentKeyring(randomMasterKey("m1"), store, Clock.systemUTC());
+    var wrongKeySameId = new AppointmentKeyring(randomMasterKey("m1"), store, CLOCK);
 
     assertThatThrownBy(wrongKeySameId::checkMasterKeys).isInstanceOf(IllegalStateException.class);
   }
@@ -149,7 +228,7 @@ class AppointmentKeyRotationTest {
             return super.insert(key);
           }
         };
-    var onFailing = new AppointmentKeyring(masterKey, failing, Clock.systemUTC());
+    var onFailing = new AppointmentKeyring(masterKey, failing, CLOCK);
     onFailing.current(1L);
     onFailing.current(2L);
     failing.age(1L, 1, NOW.minus(Duration.ofDays(400)));
@@ -157,6 +236,30 @@ class AppointmentKeyRotationTest {
 
     assertThat(onFailing.rotateDue(NOW, Duration.ofDays(365), null)).isEqualTo(1);
     assertThat(failing.newest(2L).orElseThrow().version()).isEqualTo(2);
+  }
+
+  @Test
+  void aStoredDataKeyShouldKeepItsOwnCopyOfTheWrappedBytes() {
+    var bytes = new byte[] {1, 2};
+    var stored = new StoredDataKey(1L, 1, bytes, "m1", NOW);
+
+    bytes[0] = 9;
+    stored.wrappedKey()[1] = 9;
+
+    assertThat(stored.wrappedKey()).containsExactly(1, 2);
+  }
+
+  @Test
+  void onlyAnIntegrityViolationShouldCountAsALostInsertRace() {
+    var duplicate =
+        new jakarta.persistence.PersistenceException(
+            new java.sql.SQLException("Duplicate entry", "23000"));
+    var other =
+        new jakarta.persistence.PersistenceException(
+            new java.sql.SQLException("Lock wait timeout", "HY000"));
+
+    assertThat(JpaDataKeyStore.isIntegrityViolation(duplicate)).isTrue();
+    assertThat(JpaDataKeyStore.isIntegrityViolation(other)).isFalse();
   }
 
   private static MasterKey randomMasterKey(String id) {
