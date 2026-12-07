@@ -82,6 +82,10 @@ class DirectInvitationMoveIT {
   @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private javax.sql.DataSource dataSource;
 
+  @MockitoBean
+  private de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder
+      statistics;
+
   @MockitoBean private AgencyService agencyService;
   @MockitoBean private TopicService topicService;
   @MockitoBean private DirectInvitePolicy directInvitePolicy;

@@ -51,7 +51,7 @@ public class AppointmentStatisticsScheduler {
         }
       }
       if (rows > 0) {
-        log.info("Appointment statistics: {} settled appointments counted", rows);
+        log.info("Appointment statistics: {} settled appointments checked and counted", rows);
       }
     } finally {
       TenantContext.clear();
