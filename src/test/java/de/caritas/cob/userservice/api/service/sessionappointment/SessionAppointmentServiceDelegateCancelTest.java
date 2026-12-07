@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.sessionappointment;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -90,13 +91,36 @@ class SessionAppointmentServiceDelegateCancelTest {
   @Test
   void cancel_ShouldCancel_WhenTheOwnerLetsTheColleagueManageHerAppointments() {
     when(delegation.mayManageAppointmentsOf(MARGE, AGENCY_ID, HERB)).thenReturn(true);
+    var statusAtRetraction = new Status[1];
+    doAnswer(
+            invocation -> {
+              statusAtRetraction[0] = invocation.<SessionAppointment>getArgument(0).getStatus();
+              return null;
+            })
+        .when(statistics)
+        .retract(appointment);
 
     var cancelled = service.cancel(SESSION_ID, APPOINTMENT_ID);
 
     assertThat(cancelled.getStatus().getValue()).isEqualTo("CANCELLED");
     assertThat(appointment.getStatus()).isEqualTo(Status.CANCELLED);
-    // UserService#1880: an appointment already counted as realised leaves that counter first.
-    org.mockito.Mockito.verify(statistics).retract(appointment);
+    // UserService#1880: an appointment already counted as realised leaves that counter while it is
+    // still scheduled, so the realised counter goes down, not the cancelled one.
+    assertThat(statusAtRetraction[0]).isEqualTo(Status.SCHEDULED);
+  }
+
+  /**
+   * UserService#1880: cancelling again changes nothing. A second retraction would move the counted
+   * cancellation to the conversation's current counsellor.
+   */
+  @Test
+  void cancel_ShouldNotRetractAgain_WhenTheAppointmentIsAlreadyCancelled() {
+    when(delegation.mayManageAppointmentsOf(MARGE, AGENCY_ID, HERB)).thenReturn(true);
+    appointment.setStatus(Status.CANCELLED);
+
+    service.cancel(SESSION_ID, APPOINTMENT_ID);
+
+    verify(statistics, never()).retract(any());
   }
 
   @Test

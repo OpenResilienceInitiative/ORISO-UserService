@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.notification.AbsenceCancellationMailSender;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Instant;
@@ -45,6 +46,7 @@ public class AbsenceAppointmentCancellation {
   private final @NonNull TransactionOperations transactions;
   private final @NonNull ApplicationEventPublisher events;
   private final @NonNull AbsenceGroupDateCancellation groupDates;
+  private final @NonNull AppointmentStatisticsRecorder statistics;
 
   /** When the absence is saved. */
   public int onAbsenceSaved(Consultant consultant) {
@@ -136,6 +138,9 @@ public class AbsenceAppointmentCancellation {
         || caseHandovers.hasAnyActiveCoAccess(appointment.getSession().getId())) {
       return false;
     }
+    // UserService#1880: a long sweep can reach an appointment the statistics already counted as
+    // realised; it leaves the counters before its outcome changes.
+    statistics.retract(appointment);
     appointment.setStatus(
         appointment.getStatus() == Status.REQUESTED ? Status.DECLINED : Status.CANCELLED);
     notifications.createAppointmentCancelledForAbsenceNotification(appointment);
