@@ -13,6 +13,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface SessionAppointmentRepository extends CrudRepository<SessionAppointment, UUID> {
 
@@ -235,4 +236,15 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
           + "ORDER BY a.id")
   List<UUID> findIdsToRecordInStatistics(@Param("now") Instant now, Pageable pageable);
+
+  /**
+   * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay
+   * marked as counted; a later retraction finds no counter to take them from.
+   */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statConsultantId = NULL "
+          + "WHERE a.statConsultantId = :consultantId")
+  int clearStatisticsCounsellor(@Param("consultantId") String consultantId);
 }

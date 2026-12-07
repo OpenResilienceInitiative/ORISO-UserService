@@ -53,13 +53,33 @@ class ConsultantAppointmentStatMariaDbIT {
     counters.add("a", 1L, DAY, "VIDEO", 1, 0);
     counters.add("a", 1L, DAY, "VIDEO", 1, 0);
     counters.add("a", 1L, DAY, "VIDEO", 0, 1);
-    counters.add("a", 1L, DAY, "PHONE", -1, 0);
     counters.add("a", 1L, DAY.plusDays(40), "VIDEO", 1, 0);
     counters.add("b", 1L, DAY, "VIDEO", 1, 0);
+    counters.add("a", 2L, DAY, "VIDEO", 5, 5);
 
     assertThat(counters.sumInPeriod("a", 1L, DAY, DAY.plusDays(1)))
         .extracting(KindTotals::getKind, KindTotals::getRealised, KindTotals::getCancelled)
-        .containsExactlyInAnyOrder(tuple("VIDEO", 2L, 1L), tuple("PHONE", 0L, 0L));
+        .containsExactly(tuple("VIDEO", 2L, 1L));
+    // The same pseudonym in another tenant has its own totals.
+    assertThat(counters.sumInPeriod("a", 2L, DAY, DAY.plusDays(1)))
+        .extracting(KindTotals::getKind, KindTotals::getRealised, KindTotals::getCancelled)
+        .containsExactly(tuple("VIDEO", 5L, 5L));
     assertThat(counters.deleteByConsultantHmac("a")).isEqualTo(3);
+  }
+
+  @Test
+  void subtractShouldStopAtZeroAndNeverCreateACounter() {
+    counters.add("a", 1L, DAY, "VIDEO", 2, 0);
+    counters.add("a", 1L, DAY, "VIDEO", 0, 2);
+
+    counters.subtract("a", 1L, DAY, "VIDEO", 2, 0); // realised reaches zero
+    counters.subtract("a", 1L, DAY, "VIDEO", 1, 0); // ... and stays there
+    counters.subtract("a", 1L, DAY, "VIDEO", 0, 2); // cancelled reaches zero
+    counters.subtract("a", 1L, DAY, "VIDEO", 0, 1); // ... and stays there
+    assertThat(counters.subtract("a", 1L, DAY, "PHONE", 1, 0)).isZero();
+
+    assertThat(counters.findAll())
+        .extracting(c -> c.getKind(), c -> c.getRealisedCount(), c -> c.getCancelledCount())
+        .containsExactly(tuple("VIDEO", 0, 0));
   }
 }
