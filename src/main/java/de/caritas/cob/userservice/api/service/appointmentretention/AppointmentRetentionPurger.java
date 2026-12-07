@@ -70,18 +70,21 @@ public class AppointmentRetentionPurger {
 
   /** Past appointments that would be due but wait for the statistics recorder (checkpoint 1). */
   private long heldForStatistics(Instant now, AppointmentRetentionPeriods periods) {
+    var tookPlaceCutoff = now.minus(periods.tookPlace());
+    var cancelledCutoff = now.minus(periods.cancelledOrDeclined());
     return count(
-        new Rule(
+        Rule.encrypted(
             "held",
             "SessionAppointment",
-            "e.statRecorded = false AND e.session IS NOT NULL AND ("
-                + "(e.status = 'SCHEDULED' AND e.endTime < :tookPlace) OR "
-                + "(e.status = 'CANCELLED' AND e.endTime < :cancelled))",
-            Map.of(
-                "tookPlace",
-                now.minus(periods.tookPlace()),
-                "cancelled",
-                now.minus(periods.cancelledOrDeclined()))));
+            "e.statRecorded = false AND e.session IS NOT NULL "
+                + "AND e.status IN ('SCHEDULED', 'CANCELLED')",
+            SessionAppointment.class,
+            a ->
+                a.getEndTime()
+                    .isBefore(
+                        a.getStatus() == SessionAppointment.Status.SCHEDULED
+                            ? tookPlaceCutoff
+                            : cancelledCutoff)));
   }
 
   private List<Rule> rules(Instant now, AppointmentRetentionPeriods periods) {
@@ -215,13 +218,7 @@ public class AppointmentRetentionPurger {
   }
 
   private int deleteIds(Rule rule, List<Object> ids) {
-    if ("CalendarColleagueAppointment".equals(rule.entity())) {
-      // The attendees are an element collection; a bulk delete does not reach them by itself.
-      entityManager
-          .createNativeQuery("DELETE FROM calendar_attendee WHERE appointment_id IN (:ids)")
-          .setParameter("ids", ids.stream().map(Object::toString).toList())
-          .executeUpdate();
-    }
+    // Attendees of a colleague appointment go by the foreign key's ON DELETE CASCADE.
     return entityManager
         .createQuery("DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids)")
         .setParameter("ids", ids)
