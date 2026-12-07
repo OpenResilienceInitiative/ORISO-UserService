@@ -70,3 +70,11 @@ CREATE TABLE IF NOT EXISTS session_appointment_summary (
   CONSTRAINT fk_session_appointment_summary_session FOREIGN KEY (session_id)
     REFERENCES session (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ADR-042 §4: the blockers a one-off Sprechstunde was released over keep no times in plaintext.
+-- A keyed fingerprint (HMAC-SHA256 of blocker id, start and end, key derived from the master key)
+-- tells whether the blocker is unchanged; the time columns are emptied by the maintenance run.
+ALTER TABLE calendar_consultation_once_blocker
+  MODIFY start_time DATETIME(6) NULL,
+  MODIFY end_time DATETIME(6) NULL,
+  ADD COLUMN IF NOT EXISTS fingerprint VARBINARY(32) NULL;

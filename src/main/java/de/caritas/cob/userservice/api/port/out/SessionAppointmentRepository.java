@@ -31,6 +31,17 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   @Query("SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId")
   List<SessionAppointment> findAllOfSession(@Param("sessionId") Long sessionId);
 
+  /**
+   * Conversations whose stored summary counts fewer appointments than the statistics hold for them
+   * (ADR-042 §5): those counted before the summary existed, or without a summary row at all.
+   */
+  @Query(
+      "SELECT a.session.id FROM SessionAppointment a WHERE a.statRecorded = true "
+          + "AND a.status = 'SCHEDULED' AND a.session IS NOT NULL GROUP BY a.session.id "
+          + "HAVING COUNT(a) > COALESCE((SELECT s.appointmentCount FROM SessionAppointmentSummary s "
+          + "WHERE s.sessionId = a.session.id), 0) ORDER BY a.session.id")
+  List<Long> findSessionsCountedBeyondTheirSummary(Pageable pageable);
+
   default List<SessionAppointment> findNewestOfSession(Long sessionId, Pageable pageable) {
     return AppointmentTimeFilter.page(
         findAllOfSession(sessionId).stream()

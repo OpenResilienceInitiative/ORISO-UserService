@@ -29,6 +29,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       again with the newest one.
  *   <li><b>Clean-up:</b> an old key version that no row uses any more is removed, two days (by
  *       default) after a newer version replaced it.
+ *   <li><b>Once-blockers:</b> a blocker a one-off Sprechstunde was released over, still stored with
+ *       its plaintext times, gets its keyed fingerprint instead ({@link BlockerFingerprint}).
  * </ul>
  *
  * Each row is locked and written in a short transaction of its batch; the encryption listener does
@@ -91,18 +93,29 @@ public class AppointmentEncryptionMaintenance {
 
   public record Result(int sealed, int removedKeyVersions) {}
 
+  /** A once-blocker row still in plaintext: its key and the times to fingerprint. */
+  private record PlaintextOnceBlocker(
+      String onceId, String blockerId, Instant start, Instant end) {}
+
   private final EntityManager entityManager;
   private final TransactionTemplate transaction;
   private final AppointmentKeyring keyring;
   private final Clock clock;
   private final Duration retiredGrace;
+  private final BlockerFingerprint blockerFingerprint;
 
   public AppointmentEncryptionMaintenance(
       EntityManager entityManager,
       PlatformTransactionManager transactionManager,
       AppointmentKeyring keyring,
       Clock clock,
-      @Value("${appointment.encryption.retired-key-grace:P2D}") Duration retiredGrace) {
+      @Value("${appointment.encryption.retired-key-grace:P2D}") Duration retiredGrace,
+      BlockerFingerprint blockerFingerprint) {
+    if (retiredGrace.isNegative() || retiredGrace.isZero()) {
+      throw new IllegalStateException(
+          "appointment.encryption.retired-key-grace must be positive, was " + retiredGrace);
+    }
+    this.blockerFingerprint = blockerFingerprint;
     this.entityManager = entityManager;
     this.transaction = new TransactionTemplate(transactionManager);
     this.keyring = keyring;
@@ -121,6 +134,7 @@ public class AppointmentEncryptionMaintenance {
         sealed += done == null ? 0 : done;
       }
     }
+    sealed += fingerprintOnceBlockers(maxRows - sealed);
     var removed = removeUnusedVersions();
     if (sealed > 0 || removed > 0) {
       log.info(
@@ -186,6 +200,64 @@ public class AppointmentEncryptionMaintenance {
       }
     }
     return count;
+  }
+
+  /**
+   * Replaces the plaintext times of once-blockers by their fingerprint. The update is conditional
+   * on the row still holding these times, so a concurrent run or edit is never overwritten.
+   */
+  private int fingerprintOnceBlockers(int limit) {
+    if (limit <= 0) {
+      return 0;
+    }
+    // Read through the mapping, so the times come back as the Instants that were stored.
+    List<PlaintextOnceBlocker> rows =
+        transaction.execute(
+            status ->
+                entityManager
+                    .createQuery(
+                        "SELECT o.id, b.blockerId, b.startTime, b.endTime "
+                            + "FROM CalendarConsultationOnce o JOIN o.releasedOver b "
+                            + "WHERE b.fingerprint IS NULL AND b.startTime IS NOT NULL "
+                            + "ORDER BY o.id, b.blockerId",
+                        Object[].class)
+                    .setMaxResults(limit)
+                    .getResultList()
+                    .stream()
+                    .map(
+                        row ->
+                            new PlaintextOnceBlocker(
+                                row[0].toString(),
+                                row[1].toString(),
+                                (Instant) row[2],
+                                (Instant) row[3]))
+                    .toList());
+    var done = 0;
+    for (int from = 0; rows != null && from < rows.size(); from += BATCH_SIZE) {
+      var batch = rows.subList(from, Math.min(rows.size(), from + BATCH_SIZE));
+      Integer updated =
+          transaction.execute(
+              status ->
+                  batch.stream()
+                      .mapToInt(
+                          row ->
+                              entityManager
+                                  .createNativeQuery(
+                                      "UPDATE calendar_consultation_once_blocker "
+                                          + "SET fingerprint = :fingerprint, start_time = NULL, "
+                                          + "end_time = NULL WHERE once_id = :once "
+                                          + "AND blocker_id = :blocker AND fingerprint IS NULL")
+                                  .setParameter(
+                                      "fingerprint",
+                                      blockerFingerprint.of(
+                                          row.blockerId(), row.start(), row.end()))
+                                  .setParameter("once", row.onceId())
+                                  .setParameter("blocker", row.blockerId())
+                                  .executeUpdate())
+                      .sum());
+      done += updated == null ? 0 : updated;
+    }
+    return done;
   }
 
   private int removeUnusedVersions() {

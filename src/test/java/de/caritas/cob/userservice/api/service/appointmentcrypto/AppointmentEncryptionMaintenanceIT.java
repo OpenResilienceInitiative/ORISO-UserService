@@ -1,7 +1,10 @@
 package de.caritas.cob.userservice.api.service.appointmentcrypto;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import de.caritas.cob.userservice.api.model.CalendarConsultationOnce;
+import de.caritas.cob.userservice.api.model.CalendarConsultationOnceBlocker;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import jakarta.persistence.EntityManager;
 import java.security.SecureRandom;
@@ -36,6 +39,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class AppointmentEncryptionMaintenanceIT {
 
   private static final long TENANT = 5L;
+  private static final BlockerFingerprint FINGERPRINT = BlockerFingerprint.withKey(new byte[32]);
 
   static final class MovableClock extends Clock {
     private Instant now = Instant.parse("2026-12-07T10:00:00Z");
@@ -113,7 +117,7 @@ class AppointmentEncryptionMaintenanceIT {
     var plaintextStart = startOf(id);
     var maintenance =
         new AppointmentEncryptionMaintenance(
-            entityManager, transactionManager, keyring, clock, Duration.ofDays(2));
+            entityManager, transactionManager, keyring, clock, Duration.ofDays(2), FINGERPRINT);
 
     assertThat(maintenance.run(1000).sealed()).isGreaterThanOrEqualTo(1);
     assertThat(keyOf(id)).containsExactly(TENANT, 1);
@@ -150,7 +154,7 @@ class AppointmentEncryptionMaintenanceIT {
                 .executeUpdate());
     var maintenance =
         new AppointmentEncryptionMaintenance(
-            entityManager, transactionManager, keyring, clock, Duration.ofDays(2));
+            entityManager, transactionManager, keyring, clock, Duration.ofDays(2), FINGERPRINT);
 
     maintenance.run(1000);
 
@@ -168,6 +172,65 @@ class AppointmentEncryptionMaintenanceIT {
             entityManager
                 .createNativeQuery("DELETE FROM session_appointment_summary WHERE session_id = 1")
                 .executeUpdate());
+  }
+
+  /** A one-off's released-over blocker stored with plaintext times gets its fingerprint instead. */
+  @Test
+  void aOnceBlockerInPlaintextShouldGetItsFingerprintAndLoseItsTimes() {
+    var blockerId = UUID.randomUUID();
+    var start = Instant.parse("2026-12-08T09:30:00Z");
+    var end = Instant.parse("2026-12-08T10:30:00Z");
+    var once = new CalendarConsultationOnce();
+    once.setConsultantId(UUID.randomUUID().toString());
+    once.setStartAt(Instant.parse("2026-12-08T09:00:00Z"));
+    once.setEndAt(Instant.parse("2026-12-08T11:00:00Z"));
+    once.setOverBlocker(true);
+    once.getReleasedOver().add(new CalendarConsultationOnceBlocker(blockerId, start, end, null));
+    inTransaction(() -> entityManager.persist(once));
+
+    var maintenance =
+        new AppointmentEncryptionMaintenance(
+            entityManager, transactionManager, keyring, clock, Duration.ofDays(2), FINGERPRINT);
+    assertThat(maintenance.run(1000).sealed()).isGreaterThanOrEqualTo(1);
+    assertThat(maintenance.run(1000).sealed()).as("nothing left").isZero();
+
+    var row =
+        (Object[])
+            entityManager
+                .createNativeQuery(
+                    "SELECT start_time, end_time, fingerprint FROM "
+                        + "calendar_consultation_once_blocker WHERE blocker_id = :id")
+                .setParameter("id", blockerId.toString())
+                .getSingleResult();
+    assertThat(row[0]).isNull();
+    assertThat(row[1]).isNull();
+    assertThat(row[2]).isNotNull();
+    var reloaded =
+        new TransactionTemplate(transactionManager)
+            .execute(
+                status -> {
+                  entityManager.clear();
+                  return entityManager.find(CalendarConsultationOnce.class, once.getId());
+                });
+    assertThat(reloaded.isReleasedOver(blockerId.toString(), start, end, FINGERPRINT)).isTrue();
+    assertThat(
+            reloaded.isReleasedOver(
+                blockerId.toString(), start, end.plus(Duration.ofMinutes(15)), FINGERPRINT))
+        .as("moved since")
+        .isFalse();
+    inTransaction(
+        () ->
+            entityManager.remove(entityManager.find(CalendarConsultationOnce.class, once.getId())));
+  }
+
+  @Test
+  void aRetiredKeyGraceOfZeroShouldStopTheStart() {
+    assertThatThrownBy(
+            () ->
+                new AppointmentEncryptionMaintenance(
+                    entityManager, transactionManager, keyring, clock, Duration.ZERO, FINGERPRINT))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("retired-key-grace");
   }
 
   private Object[] keyOf(UUID id) {

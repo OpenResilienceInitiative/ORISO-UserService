@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.appointmentencryption.scheduler;
 
 import de.caritas.cob.userservice.api.service.appointmentcrypto.AppointmentEncryptionMaintenance;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
+import jakarta.annotation.PostConstruct;
 import java.time.Duration;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -26,6 +27,15 @@ public class AppointmentEncryptionMaintenanceScheduler {
 
   @Value("${appointment.encryption.maintenance-rows-per-run:20000}")
   private int rowsPerRun;
+
+  /** A run of zero rows would never seal anything; stop the start instead. */
+  @PostConstruct
+  void checkRowsPerRun() {
+    if (rowsPerRun <= 0) {
+      throw new IllegalStateException(
+          "appointment.encryption.maintenance-rows-per-run must be positive, was " + rowsPerRun);
+    }
+  }
 
   @Scheduled(cron = "${appointment.encryption.maintenance-cron:0 */15 * * * ?}")
   public void sealOutstandingRows() {

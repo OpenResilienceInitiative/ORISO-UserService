@@ -60,6 +60,7 @@ class AppointmentStatisticsRecorderIT {
   @Autowired private ConsultantIdentityHasher hasher;
   @Autowired private EntityManager entityManager;
   @Autowired private AppointmentRetentionPurger purger;
+  @Autowired private SessionAppointmentSummaryWriter summaryWriter;
 
   private Session own;
   private String consultantId;
@@ -247,6 +248,30 @@ class AppointmentStatisticsRecorderIT {
     var summary = entityManager.find(SessionAppointmentSummary.class, own.getId());
     assertThat(summary.getAppointmentCount()).isEqualTo(1);
     assertThat(summary.getLastDate()).isEqualTo("2026-03-10");
+  }
+
+  /**
+   * Appointments counted before the summary existed (before this release) are added to it once by
+   * the statistics run; a summary already in step is left alone (review on #1884).
+   */
+  @Test
+  void aConversationCountedBeforeItsSummaryExistedShouldGetItsSummary() {
+    appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    appointment("2026-07-10T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    flushAndClear();
+    recordAll();
+    entityManager
+        .createNativeQuery("DELETE FROM session_appointment_summary WHERE session_id = :id")
+        .setParameter("id", own.getId())
+        .executeUpdate();
+    flushAndClear();
+
+    assertThat(summaryWriter.repairBehindStatistics(200)).isEqualTo(1);
+    flushAndClear();
+    var summary = entityManager.find(SessionAppointmentSummary.class, own.getId());
+    assertThat(summary.getAppointmentCount()).isEqualTo(2);
+    assertThat(summary.getLastDate()).isEqualTo("2026-07-10");
+    assertThat(summaryWriter.repairBehindStatistics(200)).as("in step now").isZero();
   }
 
   /** The statistics as {@code ConsultantStatisticsService} reads them for July, by kind. */

@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.appointmentstatistics.scheduler;
 
 import static org.apache.commons.lang3.BooleanUtils.isTrue;
 
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
@@ -30,6 +31,7 @@ public class AppointmentStatisticsScheduler {
   private static final int BATCH_SIZE = 200;
 
   private final AppointmentStatisticsRecorder recorder;
+  private final SessionAppointmentSummaryWriter summaries;
   private final TenantContextProvider tenantContextProvider;
   private final Clock clock;
 
@@ -54,6 +56,11 @@ public class AppointmentStatisticsScheduler {
       }
       if (rows > 0) {
         log.info("Appointment statistics: {} settled appointments checked and counted", rows);
+      }
+      // ADR-042 §5: conversations counted before their summary existed get it now.
+      var repaired = summaries.repairBehindStatistics(BATCH_SIZE);
+      if (repaired > 0) {
+        log.info("Appointment statistics: {} conversation summaries brought up to date", repaired);
       }
     } finally {
       TenantContext.clear();

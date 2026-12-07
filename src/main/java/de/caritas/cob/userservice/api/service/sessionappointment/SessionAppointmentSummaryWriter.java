@@ -7,10 +7,12 @@ import de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryReposito
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Objects;
-import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Keeps the conversation's appointment summary (ADR-042 §5, UserService#1880) in step with the
@@ -18,13 +20,22 @@ import org.springframework.transaction.annotation.Transactional;
  * taken out again when it is retracted. Runs in the recorder's transaction.
  */
 @Service
-@RequiredArgsConstructor
 public class SessionAppointmentSummaryWriter {
 
   static final ZoneId ZONE = ZoneId.of("Europe/Berlin");
 
   private final SessionAppointmentSummaryRepository summaries;
   private final SessionAppointmentRepository appointments;
+  private final TransactionTemplate transaction;
+
+  public SessionAppointmentSummaryWriter(
+      SessionAppointmentSummaryRepository summaries,
+      SessionAppointmentRepository appointments,
+      PlatformTransactionManager transactionManager) {
+    this.summaries = summaries;
+    this.appointments = appointments;
+    this.transaction = new TransactionTemplate(transactionManager);
+  }
 
   @Transactional(propagation = Propagation.MANDATORY)
   public void add(SessionAppointment appointment, int delta) {
@@ -62,6 +73,40 @@ public class SessionAppointmentSummaryWriter {
     var summary = summaries.findForUpdate(session.getId()).orElseThrow();
     summary.setTenantId(session.getTenantId());
     summary.setPurgedLastDate(later(summary.getPurgedLastDate(), dayOf(appointment).toString()));
+  }
+
+  /**
+   * Brings summaries up to what the statistics counted (ADR-042 §5): appointments counted before
+   * the summary existed, before this release, are added once. Each conversation in its own
+   * transaction, under the summary's row lock, which the recorder takes too. Returns how many
+   * summaries were repaired.
+   */
+  public int repairBehindStatistics(int limit) {
+    var repaired = 0;
+    for (var sessionId :
+        appointments.findSessionsCountedBeyondTheirSummary(PageRequest.of(0, limit))) {
+      if (Boolean.TRUE.equals(transaction.execute(status -> repair(sessionId)))) {
+        repaired++;
+      }
+    }
+    return repaired;
+  }
+
+  private boolean repair(Long sessionId) {
+    summaries.createIfMissing(sessionId);
+    var summary = summaries.findForUpdate(sessionId).orElseThrow();
+    var counted =
+        appointments.findAllOfSession(sessionId).stream()
+            .filter(a -> a.isStatRecorded() && a.getStatus() == Status.SCHEDULED)
+            .toList();
+    if (counted.size() <= summary.getAppointmentCount()) {
+      return false;
+    }
+    summary.setTenantId(counted.get(0).getSession().getTenantId());
+    summary.setAppointmentCount(counted.size());
+    var newest = counted.stream().map(a -> dayOf(a).toString()).max(String::compareTo).orElse(null);
+    summary.setLastDate(later(summary.getLastDate(), newest));
+    return true;
   }
 
   private static String later(String one, String other) {

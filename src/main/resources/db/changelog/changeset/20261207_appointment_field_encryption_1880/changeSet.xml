@@ -17,6 +17,7 @@
           DROP COLUMN key_tenant_id, DROP COLUMN key_version;
         ALTER TABLE session_appointment DROP COLUMN start_time_enc, DROP COLUMN end_time_enc,
           DROP COLUMN kind_enc, DROP COLUMN key_tenant_id, DROP COLUMN key_version;
+        ALTER TABLE calendar_consultation_once_blocker DROP COLUMN fingerprint;
       </sql>
     </rollback>
   </changeSet>
