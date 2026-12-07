@@ -42,13 +42,29 @@ public class AppointmentEncryptionMaintenance {
   static final int BATCH_SIZE = 100;
 
   /**
-   * An encrypted entity, its id attribute, a stored plaintext attribute every row has, and the JPQL
-   * that finds its tenant in stored data: a row is sealed with its own tenant's key also when the
-   * job runs without a tenant context.
+   * An encrypted entity, its id attribute and the JPQL that finds its tenant in stored data: a row
+   * is sealed with its own tenant's key also when the job runs without a tenant context.
    */
-  private record Target(Class<?> type, String id, String storedPlaintext, String tenant) {
+  private record Target(Class<? extends FieldEncrypted> type, String id, String tenant) {
     String entity() {
       return type.getSimpleName();
+    }
+
+    /** A row still holds plaintext in any of the entity's encrypted columns. */
+    String hasPlaintext() {
+      return columnsOf(type).stream()
+          .map(column -> "e." + column.storedProperty() + " IS NOT NULL")
+          .collect(java.util.stream.Collectors.joining(" OR ", "(", ")"));
+    }
+  }
+
+  private static List<EncryptedColumn<?>> columnsOf(Class<? extends FieldEncrypted> type) {
+    try {
+      var constructor = type.getDeclaredConstructor();
+      constructor.setAccessible(true);
+      return constructor.newInstance().encryptedColumns();
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException("No encrypted columns for " + type.getSimpleName(), e);
     }
   }
 
@@ -57,24 +73,20 @@ public class AppointmentEncryptionMaintenance {
           new Target(
               SessionAppointment.class,
               "id",
-              "storedStartTime",
               "(SELECT s.tenantId FROM Session s WHERE s = e.session)"),
           new Target(
               CalendarMoveProposal.class,
               "id",
-              "storedProposedStart",
               "(SELECT s.tenantId FROM SessionAppointment a JOIN a.session s "
                   + "WHERE a = e.appointment)"),
           new Target(
               CalendarColleagueAppointment.class,
               "id",
-              "storedStartTime",
               "(SELECT c.tenantId FROM Consultant c WHERE c.id = e.organizerId)"),
-          new Target(CalendarBlocker.class, "id", "storedStartTime", "e.tenantId"),
+          new Target(CalendarBlocker.class, "id", "e.tenantId"),
           new Target(
               SessionAppointmentSummary.class,
               "sessionId",
-              "storedLastDate",
               "(SELECT s.tenantId FROM Session s WHERE s.id = e.sessionId)"));
 
   public record Result(int sealed, int removedKeyVersions) {}
@@ -136,9 +148,8 @@ public class AppointmentEncryptionMaintenance {
                 + target.tenant()
                 + " FROM "
                 + target.entity()
-                + " e WHERE e.keyVersion IS NULL AND e."
-                + target.storedPlaintext()
-                + " IS NOT NULL",
+                + " e WHERE e.keyVersion IS NULL AND "
+                + target.hasPlaintext(),
             Object[].class)
         .setMaxResults(limit)
         .getResultList()

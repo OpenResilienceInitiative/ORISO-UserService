@@ -138,6 +138,38 @@ class AppointmentEncryptionMaintenanceIT {
                 .executeUpdate());
   }
 
+  /** A summary whose only plaintext is the deleted appointment's date is sealed too. */
+  @Test
+  void aSummaryWithOnlyAPurgedDateInPlaintextShouldBeSealed() {
+    inTransaction(
+        () ->
+            entityManager
+                .createNativeQuery(
+                    "INSERT INTO session_appointment_summary (session_id, appointment_count, "
+                        + "purged_last_date) VALUES (1, 1, '2026-03-10')")
+                .executeUpdate());
+    var maintenance =
+        new AppointmentEncryptionMaintenance(
+            entityManager, transactionManager, keyring, clock, Duration.ofDays(2));
+
+    maintenance.run(1000);
+
+    var row =
+        (Object[])
+            entityManager
+                .createNativeQuery(
+                    "SELECT purged_last_date, key_version FROM session_appointment_summary "
+                        + "WHERE session_id = 1")
+                .getSingleResult();
+    assertThat(row[0]).isNull();
+    assertThat(row[1]).isNotNull();
+    inTransaction(
+        () ->
+            entityManager
+                .createNativeQuery("DELETE FROM session_appointment_summary WHERE session_id = 1")
+                .executeUpdate());
+  }
+
   private Object[] keyOf(UUID id) {
     var row =
         (Object[])
