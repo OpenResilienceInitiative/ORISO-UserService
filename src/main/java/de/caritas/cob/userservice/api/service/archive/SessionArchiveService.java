@@ -86,7 +86,11 @@ public class SessionArchiveService {
     // Ending saved the session (DONE) and told Matrix and Keycloak; there is no rollback across
     // them. If this save fails the chat stays ended (DONE), which is in the archive as well, and
     // the call answers 5xx: archiving again then takes the ended-chat path above.
-    executeArchiving(SessionStatus.IN_ARCHIVE, retrieveSession(session.getId()));
+    // The stored row may have changed hands since the first check (a handover): the caller must
+    // still reach the row it writes. A handover after this reload fails the save (version).
+    var ended = retrieveSession(session.getId());
+    checkPermission(ended);
+    executeArchiving(SessionStatus.IN_ARCHIVE, ended);
   }
 
   /**

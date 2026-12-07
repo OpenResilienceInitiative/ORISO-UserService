@@ -222,6 +222,28 @@ public class SessionArchiveServiceTest {
   }
 
   @Test
+  public void archiveSession_Should_NotArchiveARunningLiveChatThatChangedHandsWhileItEnded() {
+    // A handover committed between the first check and the reload: the stored row belongs to
+    // another counsellor now, and the caller must not archive it.
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_PROGRESS);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.getId()).thenReturn(SESSION_ID);
+    when(session.isAdvised(any())).thenReturn(true);
+    Session handedOver = Mockito.mock(Session.class);
+    when(sessionRepository.findById(SESSION_ID))
+        .thenReturn(Optional.of(session))
+        .thenReturn(Optional.of(session))
+        .thenReturn(Optional.of(handedOver));
+
+    assertThrows(ForbiddenException.class, () -> sessionArchiveService.archiveSession(SESSION_ID));
+
+    verify(handedOver, times(0)).setStatus(any());
+    verify(sessionRepository, times(0)).save(any());
+  }
+
+  @Test
   public void archiveSession_Should_NotEndTheLiveChatOfSomebodyElse() {
     Session session = Mockito.mock(Session.class);
     when(session.getStatus()).thenReturn(SessionStatus.IN_PROGRESS);
