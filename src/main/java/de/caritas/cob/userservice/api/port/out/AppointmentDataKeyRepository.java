@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.model.AppointmentDataKey;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 import org.springframework.data.repository.query.Param;
@@ -21,4 +22,17 @@ public interface AppointmentDataKeyRepository
 
   @Query("SELECT DISTINCT k.tenantId FROM AppointmentDataKey k ORDER BY k.tenantId")
   List<Long> tenantIds();
+
+  @Query("SELECT k FROM AppointmentDataKey k WHERE k.masterKeyId <> :masterKeyId")
+  List<AppointmentDataKey> wrappedByOtherThan(@Param("masterKeyId") String masterKeyId);
+
+  @Modifying
+  @Query(
+      "UPDATE AppointmentDataKey k SET k.wrappedKey = :wrappedKey, k.masterKeyId = :masterKeyId"
+          + " WHERE k.tenantId = :tenantId AND k.version = :version")
+  int replaceWrapping(
+      @Param("tenantId") Long tenantId,
+      @Param("version") Integer version,
+      @Param("wrappedKey") byte[] wrappedKey,
+      @Param("masterKeyId") String masterKeyId);
 }

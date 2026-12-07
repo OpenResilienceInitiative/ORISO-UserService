@@ -70,6 +70,10 @@ public class AppointmentFieldCipher {
   }
 
   private static byte[] associatedData(long tenantId, String rowId, String column) {
+    if (rowId == null || rowId.contains("|") || column.contains("|")) {
+      // The separator inside a part would let two different rows share associated data.
+      throw new AppointmentCryptoException("A row id or column must not contain '|'");
+    }
     return ("oriso-appointment|" + tenantId + "|" + rowId + "|" + column)
         .getBytes(StandardCharsets.UTF_8);
   }

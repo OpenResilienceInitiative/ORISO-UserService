@@ -24,6 +24,22 @@ class InMemoryDataKeyStore implements DataKeyStore {
   }
 
   @Override
+  public synchronized Optional<StoredDataKey> newestCommitted(long tenantId) {
+    return newest(tenantId);
+  }
+
+  @Override
+  public synchronized List<StoredDataKey> wrappedByOtherThan(String masterKeyId) {
+    return keys.stream().filter(k -> !k.masterKeyId().equals(masterKeyId)).toList();
+  }
+
+  @Override
+  public synchronized void replaceWrapping(StoredDataKey rewrapped) {
+    var old = find(rewrapped.tenantId(), rewrapped.version()).orElseThrow();
+    keys.set(keys.indexOf(old), rewrapped);
+  }
+
+  @Override
   public synchronized boolean insert(StoredDataKey key) {
     if (find(key.tenantId(), key.version()).isPresent()) {
       return false;

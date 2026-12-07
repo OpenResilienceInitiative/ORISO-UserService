@@ -35,7 +35,9 @@ class JpaDataKeyStoreIT {
     new SecureRandom().nextBytes(bytes);
     var keyring =
         new AppointmentKeyring(
-            MasterKey.of(Base64.getEncoder().encodeToString(bytes), "m1"), store);
+            MasterKey.of(Base64.getEncoder().encodeToString(bytes), "m1"),
+            store,
+            java.time.Clock.systemUTC());
     var cipher = new AppointmentFieldCipher(keyring);
 
     var stored = cipher.encrypt(41L, "row", "kind", new byte[] {1, 2, 3});
@@ -49,5 +51,61 @@ class JpaDataKeyStoreIT {
                 new StoredDataKey(
                     41L, 2, new byte[60], "m1", Instant.parse("2026-12-07T00:00:00Z"))))
         .isFalse();
+  }
+
+  @Test
+  void aVersionAnotherInstanceStoredBetweenCheckAndInsertShouldLoseQuietly() {
+    // The losing replica's own check saw nothing; the primary key then refuses its insert.
+    var blind =
+        new AppointmentDataKeyRepository() {
+          @Override
+          public java.util.Optional<de.caritas.cob.userservice.api.model.AppointmentDataKey> find(
+              Long tenantId, Integer version) {
+            return java.util.Optional.empty();
+          }
+
+          @Override
+          public java.util.List<de.caritas.cob.userservice.api.model.AppointmentDataKey>
+              newestFirst(Long tenantId, org.springframework.data.domain.Pageable pageable) {
+            return repository.newestFirst(tenantId, pageable);
+          }
+
+          @Override
+          public java.util.List<Long> tenantIds() {
+            return repository.tenantIds();
+          }
+
+          @Override
+          public java.util.List<de.caritas.cob.userservice.api.model.AppointmentDataKey>
+              wrappedByOtherThan(String masterKeyId) {
+            return repository.wrappedByOtherThan(masterKeyId);
+          }
+
+          @Override
+          public int replaceWrapping(
+              Long tenantId, Integer version, byte[] wrappedKey, String masterKeyId) {
+            return repository.replaceWrapping(tenantId, version, wrappedKey, masterKeyId);
+          }
+        };
+    var key = new StoredDataKey(43L, 1, new byte[60], "m1", Instant.parse("2026-12-07T00:00:00Z"));
+    assertThat(new JpaDataKeyStore(repository, entityManager, transactionManager).insert(key))
+        .isTrue();
+
+    assertThat(new JpaDataKeyStore(blind, entityManager, transactionManager).insert(key)).isFalse();
+  }
+
+  @Test
+  void aKeyShouldBeRewrappedInPlace() {
+    var store = new JpaDataKeyStore(repository, entityManager, transactionManager);
+    store.insert(
+        new StoredDataKey(44L, 1, new byte[60], "old", Instant.parse("2026-12-07T00:00:00Z")));
+
+    assertThat(store.wrappedByOtherThan("new")).extracting(StoredDataKey::tenantId).contains(44L);
+    store.replaceWrapping(
+        new StoredDataKey(44L, 1, new byte[61], "new", Instant.parse("2026-12-07T00:00:00Z")));
+
+    var stored = store.find(44L, 1).orElseThrow();
+    assertThat(stored.masterKeyId()).isEqualTo("new");
+    assertThat(stored.wrappedKey()).hasSize(61);
   }
 }

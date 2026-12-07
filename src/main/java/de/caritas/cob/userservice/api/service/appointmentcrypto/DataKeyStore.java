@@ -14,12 +14,18 @@ public interface DataKeyStore {
    * The newest version as committed now, outside the caller's transaction snapshot: under MariaDB
    * REPEATABLE READ a key another transaction just stored is otherwise invisible to the caller.
    */
-  default Optional<StoredDataKey> newestCommitted(long tenantId) {
-    return newest(tenantId);
-  }
+  Optional<StoredDataKey> newestCommitted(long tenantId);
 
   /** Stores a new version; false when that version exists already (another instance won). */
   boolean insert(StoredDataKey key);
 
   List<Long> tenantsWithKeys();
+
+  /** Every version wrapped by another master key than the given one. */
+  List<StoredDataKey> wrappedByOtherThan(String masterKeyId);
+
+  /**
+   * Replaces the wrapped key and master key id of a stored version; the key itself is unchanged.
+   */
+  void replaceWrapping(StoredDataKey rewrapped);
 }

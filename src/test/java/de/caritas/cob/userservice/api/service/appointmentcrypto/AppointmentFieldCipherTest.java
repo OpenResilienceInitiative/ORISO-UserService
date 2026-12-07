@@ -28,7 +28,9 @@ class AppointmentFieldCipherTest {
     store = new InMemoryDataKeyStore();
     keyring =
         new AppointmentKeyring(
-            MasterKey.of(Base64.getEncoder().encodeToString(masterKey), "m1"), store);
+            MasterKey.of(Base64.getEncoder().encodeToString(masterKey), "m1"),
+            store,
+            java.time.Clock.systemUTC());
     cipher = new AppointmentFieldCipher(keyring);
   }
 
@@ -88,7 +90,9 @@ class AppointmentFieldCipherTest {
     new SecureRandom().nextBytes(otherMaster);
     var otherKeyring =
         new AppointmentKeyring(
-            MasterKey.of(Base64.getEncoder().encodeToString(otherMaster), "m1"), store);
+            MasterKey.of(Base64.getEncoder().encodeToString(otherMaster), "m1"),
+            store,
+            java.time.Clock.systemUTC());
 
     assertThatThrownBy(
             () -> new AppointmentFieldCipher(otherKeyring).decrypt(TENANT, "row-1", "kind", stored))
@@ -119,5 +123,11 @@ class AppointmentFieldCipherTest {
 
   private static String text(byte[] value) {
     return new String(value, StandardCharsets.UTF_8);
+  }
+
+  @Test
+  void aRowIdWithTheSeparatorShouldBeRefusedSoAssociatedDataStaysUnambiguous() {
+    assertThatThrownBy(() -> cipher.encrypt(TENANT, "row|kind", "start_time", bytes("x")))
+        .isInstanceOf(AppointmentCryptoException.class);
   }
 }
