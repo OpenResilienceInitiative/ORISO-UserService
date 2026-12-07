@@ -84,6 +84,83 @@ class RegistrationCheckInTest {
   }
 
   @Test
+  void withoutAJourneyARegistrationForARoutedTopicIsRefused() throws Exception {
+    var row = new JourneyRecord();
+    row.setJourneyId(JOURNEY);
+    row.setConversationType("AGENCY_COUNSELLING");
+    row.setBody(new ObjectMapper().writeValueAsString(journey));
+    when(journeys.findByScopeAndScopeIdOrderByJourneyId(any(), any())).thenReturn(List.of(row));
+    var user = new UserDTO();
+    user.setPostcode("12345");
+    user.setMainTopicId(1L);
+    assertThatThrownBy(() -> checkIn.prepare(user, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("journey");
+
+    user.setMainTopicId(99L);
+    assertThat(checkIn.prepare(user, true)).isEmpty();
+    user.setMainTopicId(1L);
+    assertThat(checkIn.prepare(user, false)).isEmpty();
+    user.setConsultantId("c1");
+    assertThat(checkIn.prepare(user, true)).isEmpty();
+  }
+
+  @Test
+  void aRequiredQuestionWithoutAKnownAnswerIsRefused() throws Exception {
+    require("j1:reason");
+    var missing = registration();
+    missing.getProcessAnswers().remove("j1:reason");
+    assertThatThrownBy(() -> checkIn.prepare(missing, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("reason");
+
+    var unknownOption = registration();
+    unknownOption.getProcessAnswers().put("j1:reason", answer("reason", List.of("nope"), null));
+    assertThatThrownBy(() -> checkIn.prepare(unknownOption, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("reason");
+
+    assertThat(checkIn.prepare(registration(), true)).isPresent();
+  }
+
+  @Test
+  void aRequiredQuestionHiddenByItsConditionIsNotRequired() throws Exception {
+    var relatives = require("j1:relatives");
+    relatives.put("use", use(true, false));
+    store(journey);
+    var user = registration();
+    user.getProcessAnswers().put("j1:reason", answer("reason", List.of("self"), null));
+    user.getProcessAnswers().remove("j1:relatives");
+    assertThat(checkIn.prepare(user, true)).isPresent();
+  }
+
+  @Test
+  void aRequiredQuestionOnlyForTheMatchingCountsItsMatchingAnswer() throws Exception {
+    require("j1:matching");
+    var user = registration();
+    user.getProcessAnswers().remove("j1:matching");
+    assertThatThrownBy(() -> checkIn.prepare(user, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("gambling");
+    user.setMatchAnswers(Map.of("gambling", List.of("yes")));
+    assertThat(checkIn.prepare(user, true)).isPresent();
+  }
+
+  @SuppressWarnings("unchecked")
+  private Map<String, Object> require(String stepId) throws Exception {
+    var step =
+        phase(journey, "departure").stream()
+            .map(entry -> (Map<String, Object>) entry)
+            .filter(entry -> stepId.equals(entry.get("id")))
+            .findFirst()
+            .orElseThrow();
+    var question = (Map<String, Object>) ((List<?>) step.get("questions")).get(0);
+    question.put("required", true);
+    store(journey);
+    return question;
+  }
+
+  @Test
   void aRegistrationWithoutGenderIsPrepared() {
     var user = registration();
     user.setUserGender(null);

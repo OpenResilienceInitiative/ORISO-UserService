@@ -2512,6 +2512,12 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     userDTO.setDirectLinkToken(null);
     // EasyRandom would otherwise ask for a temporary account at random.
     userDTO.setTemporary(false);
+    // A registration without a check-in; random answers cannot even be serialised.
+    userDTO.setProcessJourneyId(null);
+    userDTO.setProcessAnswers(null);
+    userDTO.setMatchAnswers(null);
+    userDTO.setAgeInYears(null);
+    userDTO.setEntry(null);
   }
 
   private static final String GROUP_INVITE_TOKEN = "q2Vx8mK4TzJ1bR7nW0cY5sLh9dFg3aPe";

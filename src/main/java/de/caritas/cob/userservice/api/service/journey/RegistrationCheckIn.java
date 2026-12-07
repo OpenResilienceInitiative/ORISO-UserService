@@ -86,6 +86,9 @@ public class RegistrationCheckIn {
    */
   public Optional<CheckIn> prepare(UserDTO user, boolean opensEnquiry) {
     if (StringUtils.isBlank(user.getProcessJourneyId())) {
+      if (opensEnquiry && !user.isConsultantSet() && journeyRoutes(user.getMainTopicId())) {
+        throw new BadRequestException("The registration must run the journey of its topic");
+      }
       requirePostcode(user);
       return Optional.empty();
     }
@@ -102,14 +105,13 @@ public class RegistrationCheckIn {
     var gender = given == null ? null : SESSION_GENDERS.getOrDefault(given, given);
     var departure = StepConditions.departure(journey);
     var answers = CheckInAnswers.validated(departure, user.getProcessAnswers());
+    var givenAnswers =
+        CheckInAnswers.merged(
+            answers, CheckInAnswers.matchingOnly(departure, user.getMatchAnswers()));
     var hidden =
         StepConditions.hidden(
             journey,
-            new StepConditions.Given(
-                user.getMainTopicId(),
-                user.getTopicIds(),
-                CheckInAnswers.merged(
-                    answers, CheckInAnswers.matchingOnly(departure, user.getMatchAnswers()))));
+            new StepConditions.Given(user.getMainTopicId(), user.getTopicIds(), givenAnswers));
     answers.keySet().removeAll(hidden.steps());
     var checkIn =
         new CheckIn(
@@ -124,6 +126,7 @@ public class RegistrationCheckIn {
             gender,
             user.getState(),
             StringUtils.trimToNull(user.getPostcode()));
+    checkRequiredAnswered(checkIn, givenAnswers);
     var postcodeStep = shownCore(checkIn, "postcode");
     if (postcodeStep.map(AnswerUse::of).filter(AnswerUse::stored).isPresent()) {
       requirePostcode(user);
@@ -134,6 +137,41 @@ public class RegistrationCheckIn {
     keepForSession(user, checkIn, postcodeStep);
     user.setUserGender(user.getUserGender() == null ? null : gender);
     return Optional.of(checkIn);
+  }
+
+  private boolean journeyRoutes(Long topicId) {
+    return topicId != null
+        && journeys.findByScopeAndScopeIdOrderByJourneyId(PLATFORM, PLATFORM_SCOPE_ID).stream()
+            .filter(row -> REGISTRATION_TYPE.equals(row.getConversationType()))
+            .map(JourneyService::bodyOf)
+            .anyMatch(journey -> JourneyRules.registrationTopics(journey).contains(topicId));
+  }
+
+  /** A required question the person saw must carry an answer; a hidden one is not required. */
+  private static void checkRequiredAnswered(CheckIn checkIn, Map<String, Object> given) {
+    for (var step : checkIn.shownSteps()) {
+      if (!"question".equals(step.get("kind"))) {
+        continue;
+      }
+      var answered =
+          given.get(step.get("id")) instanceof Map<?, ?> stepAnswer
+                  && stepAnswer.get("questions") instanceof Map<?, ?> questions
+              ? questions
+              : Map.of();
+      for (var question : checkIn.shownQuestions(step)) {
+        // A free text used for nothing never travels, so the server cannot see its answer.
+        var checkable =
+            JourneyQuestions.isChoice(question)
+                || (JourneyQuestions.isFreeText(question) && AnswerUse.of(question).stored());
+        if (checkable
+            && Boolean.TRUE.equals(question.get("required"))
+            && !(answered.get(question.get("id")) instanceof Map<?, ?> answer
+                && !answer.isEmpty())) {
+          throw new BadRequestException(
+              "The required question %s is not answered".formatted(question.get("id")));
+        }
+      }
+    }
   }
 
   private static void checkGivenFields(UserDTO user) {
