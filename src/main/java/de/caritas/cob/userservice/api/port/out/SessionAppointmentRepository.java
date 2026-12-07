@@ -223,4 +223,16 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
       @Param("consultantId") String consultantId,
       @Param("from") Instant from,
       @Param("to") Instant to);
+
+  /**
+   * UserService#1880: appointments whose outcome is settled and not yet in the statistics counters,
+   * scheduled ones that have ended and cancelled ones. Only appointments of a conversation count,
+   * as the statistics always did.
+   */
+  @Query(
+      "SELECT a.id FROM SessionAppointment a WHERE a.statRecorded = false "
+          + "AND a.session IS NOT NULL "
+          + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
+          + "ORDER BY a.id")
+  List<UUID> findIdsToRecordInStatistics(@Param("now") Instant now, Pageable pageable);
 }

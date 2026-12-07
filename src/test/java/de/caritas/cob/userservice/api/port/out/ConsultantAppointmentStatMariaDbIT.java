@@ -1,0 +1,65 @@
+package de.caritas.cob.userservice.api.port.out;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.groups.Tuple.tuple;
+
+import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository.KindTotals;
+import java.time.LocalDate;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/**
+ * Runs the appointment counter statements (UserService#1880) against a real MariaDB with the
+ * Liquibase-built schema: the native {@code INSERT ... ON DUPLICATE KEY UPDATE}, the clamp at zero
+ * and the period sums. Same env-var pattern as {@link StatisticsRetentionMariaDbIT}.
+ *
+ * <pre>
+ *   LIQUIBASE_IT_DB_URL=jdbc:mariadb://127.0.0.1:3314/userservice \
+ *     ./mvnw test -Dtest=ConsultantAppointmentStatMariaDbIT -DfailIfNoTests=true
+ * </pre>
+ */
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
+class ConsultantAppointmentStatMariaDbIT {
+
+  private static final LocalDate DAY = LocalDate.parse("2026-07-02");
+
+  @DynamicPropertySource
+  private static void databaseProperties(DynamicPropertyRegistry registry) {
+    registry.add("spring.datasource.url", () -> System.getenv("LIQUIBASE_IT_DB_URL"));
+    registry.add(
+        "spring.datasource.username",
+        () -> System.getenv().getOrDefault("LIQUIBASE_IT_DB_USERNAME", "root"));
+    registry.add(
+        "spring.datasource.password",
+        () -> System.getenv().getOrDefault("LIQUIBASE_IT_DB_PASSWORD", "root"));
+    registry.add("spring.liquibase.enabled", () -> "true");
+    registry.add(
+        "spring.liquibase.change-log", () -> "classpath:db/changelog/userservice-master.xml");
+    registry.add("spring.liquibase.contexts", () -> "dev,seed");
+    registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
+  }
+
+  @Autowired private ConsultantAppointmentStatRepository counters;
+
+  @Test
+  void addShouldCreateThenIncrementAndNeverGoBelowZero() {
+    counters.add("a", 1L, DAY, "VIDEO", 1, 0);
+    counters.add("a", 1L, DAY, "VIDEO", 1, 0);
+    counters.add("a", 1L, DAY, "VIDEO", 0, 1);
+    counters.add("a", 1L, DAY, "PHONE", -1, 0);
+    counters.add("a", 1L, DAY.plusDays(40), "VIDEO", 1, 0);
+    counters.add("b", 1L, DAY, "VIDEO", 1, 0);
+
+    assertThat(counters.sumInPeriod("a", 1L, DAY, DAY.plusDays(1)))
+        .extracting(KindTotals::getKind, KindTotals::getRealised, KindTotals::getCancelled)
+        .containsExactlyInAnyOrder(tuple("VIDEO", 2L, 1L), tuple("PHONE", 0L, 0L));
+    assertThat(counters.deleteByConsultantHmac("a")).isEqualTo(3);
+  }
+}

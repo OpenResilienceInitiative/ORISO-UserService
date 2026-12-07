@@ -23,6 +23,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.appointmentdelegation.AppointmentDelegationService;
 import de.caritas.cob.userservice.api.service.calendar.CounsellorFreeTime;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -55,6 +56,7 @@ class SessionAppointmentServiceDelegateCancelTest {
   @Mock private ConsultantRepository consultants;
   @Mock private DirectInvitationMemberRepository invitationMembers;
   @Mock private AppointmentDelegationService delegation;
+  @Mock private AppointmentStatisticsRecorder statistics;
   @InjectMocks private SessionAppointmentService service;
 
   private SessionAppointment appointment;
@@ -93,6 +95,8 @@ class SessionAppointmentServiceDelegateCancelTest {
 
     assertThat(cancelled.getStatus().getValue()).isEqualTo("CANCELLED");
     assertThat(appointment.getStatus()).isEqualTo(Status.CANCELLED);
+    // UserService#1880: an appointment already counted as realised leaves that counter first.
+    org.mockito.Mockito.verify(statistics).retract(appointment);
   }
 
   @Test

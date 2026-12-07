@@ -62,14 +62,16 @@ public interface ConsultantStatisticsRepository extends Repository<Session, Long
   /**
    * Scheduled (not cancelled) 1:1 appointments of the consultant's own sessions whose start lies in
    * {@code [from, to)}, counted per kind (ORISO-Frontend#2299). Callers cap {@code to} at now to
-   * count only realised appointments.
+   * count only realised appointments. Only rows not yet in the counters (UserService#1880): the
+   * rest is read from {@link ConsultantAppointmentStatRepository}.
    */
   @Query(
       "SELECT a.kind AS kind, COUNT(a) AS total FROM SessionAppointment a JOIN a.session s "
           + "WHERE s.consultant.id = :consultantId AND s.tenantId = :tenantId "
-          + "AND a.status = 'SCHEDULED' AND a.startTime >= :from AND a.startTime < :to "
+          + "AND a.status = 'SCHEDULED' AND a.statRecorded = false "
+          + "AND a.startTime >= :from AND a.startTime < :to "
           + "GROUP BY a.kind")
-  List<AppointmentKindCount> countScheduledAppointmentsByKindStartingIn(
+  List<AppointmentKindCount> countUnrecordedRealisedByKindStartingIn(
       @Param("consultantId") String consultantId,
       @Param("tenantId") Long tenantId,
       @Param("from") Instant from,
@@ -77,13 +79,14 @@ public interface ConsultantStatisticsRepository extends Repository<Session, Long
 
   /**
    * Cancelled 1:1 appointments of the consultant's own sessions that would have started in the
-   * period.
+   * period and are not yet in the counters (UserService#1880).
    */
   @Query(
       "SELECT COUNT(a) FROM SessionAppointment a JOIN a.session s "
           + "WHERE s.consultant.id = :consultantId AND s.tenantId = :tenantId "
-          + "AND a.status = 'CANCELLED' AND a.startTime >= :from AND a.startTime < :to")
-  long countCancelledAppointmentsStartingIn(
+          + "AND a.status = 'CANCELLED' AND a.statRecorded = false "
+          + "AND a.startTime >= :from AND a.startTime < :to")
+  long countUnrecordedCancelledStartingIn(
       @Param("consultantId") String consultantId,
       @Param("tenantId") Long tenantId,
       @Param("from") Instant from,

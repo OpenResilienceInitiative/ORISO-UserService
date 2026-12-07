@@ -6,6 +6,8 @@ import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourc
 import de.caritas.cob.userservice.api.actions.ActionCommand;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantMessageStat;
+import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
+import de.caritas.cob.userservice.api.service.statistics.ConsultantIdentityHasher;
 import de.caritas.cob.userservice.api.service.statistics.ConsultantMessageStatService;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
@@ -18,7 +20,8 @@ import org.springframework.stereotype.Component;
 /**
  * Deletes the {@link ConsultantMessageStat} rows of a consultant. They are keyed by a pseudonym of
  * the consultant id and used only for the consultant's own statistics tab, so they have no purpose
- * once the account is gone; before this action they stayed behind indefinitely.
+ * once the account is gone; before this action they stayed behind indefinitely. The appointment
+ * counters (UserService#1880) are keyed by the same pseudonym and go with them.
  */
 @Slf4j
 @Component
@@ -27,6 +30,8 @@ public class DeleteConsultantMessageStatsAction
     implements ActionCommand<ConsultantDeletionWorkflowDTO> {
 
   private final @NonNull ConsultantMessageStatService consultantMessageStatService;
+  private final @NonNull ConsultantAppointmentStatRepository appointmentCounters;
+  private final @NonNull ConsultantIdentityHasher consultantIdentityHasher;
 
   /**
    * Deletes the message counts of the {@link Consultant} being deleted.
@@ -36,7 +41,9 @@ public class DeleteConsultantMessageStatsAction
   @Override
   public void execute(ConsultantDeletionWorkflowDTO actionTarget) {
     try {
-      this.consultantMessageStatService.deleteForConsultant(actionTarget.getConsultant().getId());
+      var consultantId = actionTarget.getConsultant().getId();
+      this.consultantMessageStatService.deleteForConsultant(consultantId);
+      this.appointmentCounters.deleteByConsultantHmac(consultantIdentityHasher.hash(consultantId));
     } catch (Exception e) {
       log.error("UserService delete workflow error: ", e);
       actionTarget

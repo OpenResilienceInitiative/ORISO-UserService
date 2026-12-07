@@ -95,4 +95,12 @@ public class SessionAppointment {
    */
   @Column(name = "notice_pending", nullable = false)
   private boolean noticePending;
+
+  /**
+   * The appointment is counted in the counsellor statistics' counters (ADR-042 §3,
+   * UserService#1880): a scheduled one once it has ended, a cancelled one at once. Until then the
+   * statistics count the row itself.
+   */
+  @Column(name = "stat_recorded", nullable = false)
+  private boolean statRecorded;
 }

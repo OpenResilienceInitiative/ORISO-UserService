@@ -66,15 +66,15 @@ class ConsultantStatisticsRepositoryIT {
     entityManager.flush();
 
     var byKind =
-        underTest.countScheduledAppointmentsByKindStartingIn(ownConsultantId, TENANT_ID, from, to);
+        underTest.countUnrecordedRealisedByKindStartingIn(ownConsultantId, TENANT_ID, from, to);
 
     assertThat(byKind)
         .extracting(AppointmentKindCount::getKind, AppointmentKindCount::getTotal)
         .containsExactlyInAnyOrder(tuple(Kind.VIDEO, 2L), tuple(Kind.PHONE, 1L));
-    assertThat(underTest.countCancelledAppointmentsStartingIn(ownConsultantId, TENANT_ID, from, to))
+    assertThat(underTest.countUnrecordedCancelledStartingIn(ownConsultantId, TENANT_ID, from, to))
         .isEqualTo(1L);
     assertThat(
-            underTest.countScheduledAppointmentsByKindStartingIn(
+            underTest.countUnrecordedRealisedByKindStartingIn(
                 "another-consultant", TENANT_ID, from, to))
         .isEmpty();
   }
