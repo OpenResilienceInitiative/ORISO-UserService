@@ -1,5 +1,7 @@
 package de.caritas.cob.userservice.api.service.statistics;
 
+import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.groups.Tuple.tuple;
 
@@ -33,7 +35,11 @@ import org.springframework.test.context.TestPropertySource;
 @DataJpaTest
 @TestPropertySource(properties = "spring.profiles.active=testing")
 @AutoConfigureTestDatabase(replace = Replace.NONE)
-@Import({AppointmentStatisticsRecorder.class, ConsultantIdentityHasher.class})
+@Import({
+  AppointmentStatisticsRecorder.class,
+  ConsultantIdentityHasher.class,
+  SessionAppointmentSummaryWriter.class
+})
 class AppointmentStatisticsRecorderIT {
 
   private static final Long TENANT_ID = 1L;
@@ -158,6 +164,33 @@ class AppointmentStatisticsRecorderIT {
         .singleElement()
         .extracting(c -> c.getRealisedCount(), c -> c.getCancelledCount())
         .containsExactly(0, 1);
+  }
+
+  /**
+   * ADR-042 §5: the conversation keeps how many appointments took place and the date of the last
+   * one; a retracted appointment leaves it again.
+   */
+  @Test
+  void theConversationSummaryShouldFollowTheCountedAppointments() {
+    appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    var last = appointment("2026-07-10T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    appointment("2026-07-12T10:00:00Z", Status.CANCELLED, Kind.PHONE);
+    appointment("2026-07-20T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    flushAndClear();
+    recordAll();
+
+    var summary = entityManager.find(SessionAppointmentSummary.class, own.getId());
+    assertThat(summary.getAppointmentCount()).isEqualTo(2);
+    assertThat(summary.getLastDate()).isEqualTo("2026-07-10");
+
+    var loaded = entityManager.find(SessionAppointment.class, last.getId());
+    recorder.retract(loaded);
+    loaded.setStatus(Status.CANCELLED);
+    flushAndClear();
+
+    summary = entityManager.find(SessionAppointmentSummary.class, own.getId());
+    assertThat(summary.getAppointmentCount()).isEqualTo(1);
+    assertThat(summary.getLastDate()).isEqualTo("2026-07-02");
   }
 
   /** The statistics as {@code ConsultantStatisticsService} reads them for July, by kind. */

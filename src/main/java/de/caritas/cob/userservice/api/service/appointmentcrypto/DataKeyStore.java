@@ -14,4 +14,10 @@ public interface DataKeyStore {
   boolean insert(StoredDataKey key);
 
   List<Long> tenantsWithKeys();
+
+  /** The tenant's stored versions, oldest first. */
+  List<Integer> versions(long tenantId);
+
+  /** Removes a version no row uses any more (ADR-042 §4). */
+  void delete(long tenantId, int version);
 }

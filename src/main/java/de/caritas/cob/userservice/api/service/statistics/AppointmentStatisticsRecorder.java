@@ -5,11 +5,13 @@ import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,14 +38,20 @@ public class AppointmentStatisticsRecorder {
   private final SessionAppointmentRepository appointments;
   private final ConsultantAppointmentStatRepository counters;
   private final ConsultantIdentityHasher hasher;
+  private final SessionAppointmentSummaryWriter summaries;
 
   /**
-   * Counts one batch of settled appointments; returns how many rows it looked at. Callers repeat it
-   * until it returns 0.
+   * The settled appointments not yet counted. Their times are encrypted (ADR-042 §4), so the
+   * candidates are loaded and checked in memory once per run.
    */
+  @Transactional(readOnly = true)
+  public List<UUID> dueIds(Instant now) {
+    return appointments.findIdsToRecordInStatistics(now);
+  }
+
+  /** Counts these appointments, each locked and checked again; returns how many it looked at. */
   @Transactional
-  public int recordBatch(Instant now) {
-    var ids = appointments.findIdsToRecordInStatistics(now, PageRequest.of(0, BATCH_SIZE));
+  public int record(List<UUID> ids, Instant now) {
     for (var id : ids) {
       appointments
           .findByIdForUpdate(id)
@@ -51,6 +59,13 @@ public class AppointmentStatisticsRecorder {
           .ifPresent(this::record);
     }
     return ids.size();
+  }
+
+  /** Counts up to {@value #BATCH_SIZE} settled appointments; returns how many it looked at. */
+  @Transactional
+  public int recordBatch(Instant now) {
+    var due = dueIds(now);
+    return record(due.subList(0, Math.min(BATCH_SIZE, due.size())), now);
   }
 
   /**
@@ -64,6 +79,7 @@ public class AppointmentStatisticsRecorder {
       return;
     }
     add(appointment, -1);
+    summaries.add(appointment, -1);
     appointment.setStatRecorded(false);
   }
 
@@ -77,6 +93,7 @@ public class AppointmentStatisticsRecorder {
 
   private void record(SessionAppointment appointment) {
     add(appointment, 1);
+    summaries.add(appointment, 1);
     appointment.setStatRecorded(true);
   }
 

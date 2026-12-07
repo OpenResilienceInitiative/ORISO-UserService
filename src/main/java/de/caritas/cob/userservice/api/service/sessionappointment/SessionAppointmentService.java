@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AppointmentKind;
 import de.caritas.cob.userservice.api.adapters.web.dto.AppointmentSlotDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentCounterpartDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentSummaryDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentTimeDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SlotBookingMode;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
@@ -17,9 +18,11 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
+import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.appointmentdelegation.AppointmentDelegationService;
@@ -28,6 +31,7 @@ import de.caritas.cob.userservice.api.service.calendar.FreeSlot.BookingMode;
 import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -86,6 +90,7 @@ public class SessionAppointmentService {
   private final DirectInvitationMemberRepository invitationMembers;
   private final AppointmentDelegationService delegation;
   private final AppointmentStatisticsRecorder statistics;
+  private final SessionAppointmentSummaryRepository summaries;
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
 
   @Transactional(readOnly = true)
@@ -96,6 +101,33 @@ public class SessionAppointmentService {
         .stream()
         .map(this::toDto)
         .toList();
+  }
+
+  /**
+   * What the conversation keeps of its appointments (ADR-042 §5, UserService#1880): the stored
+   * summary of those counted so far, plus those that ended in the last minutes and are not yet
+   * counted, so the number never lags behind the list.
+   */
+  @Transactional(readOnly = true)
+  public SessionAppointmentSummaryDTO summary(Long sessionId) {
+    var session = sessionOfReader(sessionId);
+    var stored = summaries.findById(session.getId());
+    var count = stored.map(SessionAppointmentSummary::getAppointmentCount).orElse(0);
+    var last =
+        stored.map(SessionAppointmentSummary::getLastDate).map(LocalDate::parse).orElse(null);
+    var now = Instant.now();
+    for (var appointment : appointments.findAllOfSession(session.getId())) {
+      if (appointment.getStatus() == Status.SCHEDULED
+          && !appointment.isStatRecorded()
+          && !appointment.getEndTime().isAfter(now)) {
+        count++;
+        var day = SessionAppointmentSummaryWriter.dayOf(appointment);
+        if (last == null || day.isAfter(last)) {
+          last = day;
+        }
+      }
+    }
+    return new SessionAppointmentSummaryDTO().appointmentCount(count).lastAppointmentDate(last);
   }
 
   /**

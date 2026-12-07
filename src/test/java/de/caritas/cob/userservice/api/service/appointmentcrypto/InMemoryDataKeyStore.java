@@ -37,6 +37,20 @@ class InMemoryDataKeyStore implements DataKeyStore {
     return keys.stream().map(StoredDataKey::tenantId).distinct().toList();
   }
 
+  @Override
+  public synchronized List<Integer> versions(long tenantId) {
+    return keys.stream()
+        .filter(k -> k.tenantId() == tenantId)
+        .map(StoredDataKey::version)
+        .sorted()
+        .toList();
+  }
+
+  @Override
+  public synchronized void delete(long tenantId, int version) {
+    keys.removeIf(k -> k.tenantId() == tenantId && k.version() == version);
+  }
+
   StoredDataKey age(long tenantId, int version, Instant createdAt) {
     var old = find(tenantId, version).orElseThrow();
     keys.remove(old);

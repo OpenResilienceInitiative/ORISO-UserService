@@ -27,6 +27,8 @@ public class AppointmentStatisticsScheduler {
   /** Ends one run on a backlog that keeps growing; the next run carries on. */
   private static final int MAX_BATCHES_PER_RUN = 500;
 
+  private static final int BATCH_SIZE = 200;
+
   private final AppointmentStatisticsRecorder recorder;
   private final TenantContextProvider tenantContextProvider;
   private final Clock clock;
@@ -42,13 +44,13 @@ public class AppointmentStatisticsScheduler {
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
     try {
       var now = Instant.now(clock);
+      // Times are encrypted (ADR-042 §4): the due rows are found once in memory, then counted
+      // in batches, each row locked and checked again.
+      var due = recorder.dueIds(now);
+      var limit = Math.min(due.size(), MAX_BATCHES_PER_RUN * BATCH_SIZE);
       var rows = 0;
-      for (var batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
-        var looked = recorder.recordBatch(now);
-        rows += looked;
-        if (looked == 0) {
-          break;
-        }
+      for (var from = 0; from < limit; from += BATCH_SIZE) {
+        rows += recorder.record(due.subList(from, Math.min(limit, from + BATCH_SIZE)), now);
       }
       if (rows > 0) {
         log.info("Appointment statistics: {} settled appointments counted", rows);

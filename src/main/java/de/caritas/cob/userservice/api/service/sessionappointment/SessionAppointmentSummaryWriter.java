@@ -1,0 +1,62 @@
+package de.caritas.cob.userservice.api.service.sessionappointment;
+
+import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryRepository;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.Objects;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Keeps the conversation's appointment summary (ADR-042 §5, UserService#1880) in step with the
+ * statistics counters: an appointment that took place is added when the recorder counts it and
+ * taken out again when it is retracted. Runs in the recorder's transaction.
+ */
+@Service
+@RequiredArgsConstructor
+public class SessionAppointmentSummaryWriter {
+
+  static final ZoneId ZONE = ZoneId.of("Europe/Berlin");
+
+  private final SessionAppointmentSummaryRepository summaries;
+  private final SessionAppointmentRepository appointments;
+
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void add(SessionAppointment appointment, int delta) {
+    var session = appointment.getSession();
+    if (session == null || appointment.getStatus() != Status.SCHEDULED) {
+      return;
+    }
+    summaries.createIfMissing(session.getId());
+    var summary = summaries.findForUpdate(session.getId()).orElseThrow();
+    summary.setTenantId(session.getTenantId());
+    summary.setAppointmentCount(Math.max(0, summary.getAppointmentCount() + delta));
+    var date = dayOf(appointment).toString();
+    if (delta > 0) {
+      if (summary.getLastDate() == null || summary.getLastDate().compareTo(date) < 0) {
+        summary.setLastDate(date);
+      }
+    } else if (Objects.equals(summary.getLastDate(), date)) {
+      summary.setLastDate(lastCountedBesides(appointment));
+    }
+  }
+
+  /** The newest other counted appointment of the conversation that is still stored, if any. */
+  private String lastCountedBesides(SessionAppointment appointment) {
+    return appointments.findAllOfSession(appointment.getSession().getId()).stream()
+        .filter(other -> !other.getId().equals(appointment.getId()))
+        .filter(other -> other.isStatRecorded() && other.getStatus() == Status.SCHEDULED)
+        .map(other -> dayOf(other).toString())
+        .max(String::compareTo)
+        .orElse(null);
+  }
+
+  static LocalDate dayOf(SessionAppointment appointment) {
+    return appointment.getStartTime().atZone(ZONE).toLocalDate();
+  }
+}

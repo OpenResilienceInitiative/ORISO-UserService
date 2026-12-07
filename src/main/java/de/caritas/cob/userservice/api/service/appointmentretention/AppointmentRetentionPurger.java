@@ -1,12 +1,17 @@
 package de.caritas.cob.userservice.api.service.appointmentretention;
 
+import de.caritas.cob.userservice.api.model.CalendarBlocker;
+import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
+import de.caritas.cob.userservice.api.model.SessionAppointment;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -31,8 +36,26 @@ public class AppointmentRetentionPurger {
   private final EntityManager entityManager;
   private final PlatformTransactionManager transactionManager;
 
-  /** One retention rule: the entity, a due condition over alias {@code e}, its cutoff parameter. */
-  private record Rule(String name, String entity, String due, Map<String, Object> parameters) {}
+  /**
+   * One retention rule: the entity, a due condition over alias {@code e} with its parameters, and
+   * for encrypted times (ADR-042 §4) a check in memory on the loaded rows.
+   */
+  private record Rule(
+      String name,
+      String entity,
+      String due,
+      Map<String, Object> parameters,
+      Predicate<Object> dueInMemory) {
+
+    Rule(String name, String entity, String due, Map<String, Object> parameters) {
+      this(name, entity, due, parameters, null);
+    }
+
+    static <T> Rule encrypted(
+        String name, String entity, String due, Class<T> type, Predicate<T> dueInMemory) {
+      return new Rule(name, entity, due, Map.of(), row -> dueInMemory.test(type.cast(row)));
+    }
+  }
 
   public AppointmentRetentionResult purge(
       Instant now, AppointmentRetentionPeriods periods, boolean dryRun, int batchSize) {
@@ -44,40 +67,44 @@ public class AppointmentRetentionPurger {
   }
 
   private List<Rule> rules(Instant now, AppointmentRetentionPeriods periods) {
+    var tookPlaceCutoff = now.minus(periods.tookPlace());
     var cancelledCutoff = now.minus(periods.cancelledOrDeclined());
+    var pendingCutoff = cancelledCutoff.minus(periods.noticePendingExtra());
+    var colleagueCutoff = now.minus(periods.colleagueAppointment());
+    var blockerCutoff = now.minus(periods.blocker());
     return List.of(
-        new Rule(
+        Rule.encrypted(
             "session_appointment.took_place",
             "SessionAppointment",
-            "e.status = 'SCHEDULED' AND e.endTime < :cutoff "
-                + "AND (e.statRecorded = true OR e.session IS NULL)",
-            Map.of("cutoff", now.minus(periods.tookPlace()))),
-        new Rule(
+            "e.status = 'SCHEDULED' AND (e.statRecorded = true OR e.session IS NULL)",
+            SessionAppointment.class,
+            a -> a.getEndTime().isBefore(tookPlaceCutoff)),
+        Rule.encrypted(
             "session_appointment.cancelled_or_declined",
             "SessionAppointment",
-            "e.status IN ('CANCELLED', 'DECLINED') AND e.endTime < :cutoff "
-                + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL) "
-                + "AND (e.noticePending = false OR e.endTime < :pendingCutoff)",
-            Map.of(
-                "cutoff",
-                cancelledCutoff,
-                "pendingCutoff",
-                cancelledCutoff.minus(periods.noticePendingExtra()))),
+            "e.status IN ('CANCELLED', 'DECLINED') "
+                + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL)",
+            SessionAppointment.class,
+            a ->
+                a.getEndTime().isBefore(cancelledCutoff)
+                    && (!a.isNoticePending() || a.getEndTime().isBefore(pendingCutoff))),
         new Rule(
             "calendar_move_proposal.decided",
             "CalendarMoveProposal",
             "e.decidedAt IS NOT NULL AND e.decidedAt < :cutoff",
             Map.of("cutoff", now.minus(periods.moveProposalDecided()))),
-        new Rule(
+        Rule.encrypted(
             "calendar_colleague_appointment",
             "CalendarColleagueAppointment",
-            "e.endTime < :cutoff",
-            Map.of("cutoff", now.minus(periods.colleagueAppointment()))),
-        new Rule(
+            "1 = 1",
+            CalendarColleagueAppointment.class,
+            a -> a.getEndTime().isBefore(colleagueCutoff)),
+        Rule.encrypted(
             "calendar_blocker",
             "CalendarBlocker",
-            "e.endTime < :cutoff",
-            Map.of("cutoff", now.minus(periods.blocker()))),
+            "1 = 1",
+            CalendarBlocker.class,
+            b -> b.getEndTime().isBefore(blockerCutoff)),
         new Rule(
             "group_appointment_mail_outbox",
             "GroupAppointmentMailOutbox",
@@ -92,6 +119,9 @@ public class AppointmentRetentionPurger {
   }
 
   private long count(Rule rule) {
+    if (rule.dueInMemory() != null) {
+      return dueIdsInMemory(rule).size();
+    }
     var query =
         entityManager.createQuery(
             "SELECT COUNT(e) FROM " + rule.entity() + " e WHERE " + rule.due(), Long.class);
@@ -101,6 +131,16 @@ public class AppointmentRetentionPurger {
 
   private long delete(Rule rule, int batchSize) {
     var transaction = new TransactionTemplate(transactionManager);
+    if (rule.dueInMemory() != null) {
+      var due = transaction.execute(status -> dueIdsInMemory(rule));
+      long deleted = 0;
+      for (int from = 0; due != null && from < due.size(); from += batchSize) {
+        var ids = due.subList(from, Math.min(due.size(), from + batchSize));
+        Integer batch = transaction.execute(status -> deleteChecked(rule, ids));
+        deleted += batch == null ? 0 : batch;
+      }
+      return deleted;
+    }
     long deleted = 0;
     while (true) {
       Integer batch = transaction.execute(status -> deleteBatch(rule, batchSize));
@@ -109,6 +149,54 @@ public class AppointmentRetentionPurger {
       }
       deleted += batch;
     }
+  }
+
+  /** The ids due by a rule on encrypted times: the candidates are loaded and checked in memory. */
+  private List<Object> dueIdsInMemory(Rule rule) {
+    var select =
+        entityManager.createQuery(
+            "SELECT e FROM " + rule.entity() + " e WHERE " + rule.due() + " ORDER BY e.id",
+            Object.class);
+    rule.parameters().forEach(select::setParameter);
+    return select.getResultList().stream().filter(rule.dueInMemory()).map(this::idOf).toList();
+  }
+
+  /**
+   * Locks the rows, checks them again and deletes those still due, so a change made since the
+   * candidates were read (a reschedule, a retraction from the statistics) is respected.
+   */
+  private int deleteChecked(Rule rule, List<Object> candidates) {
+    var select =
+        entityManager
+            .createQuery(
+                "SELECT e FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND " + rule.due(),
+                Object.class)
+            .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+            .setParameter("ids", candidates);
+    rule.parameters().forEach(select::setParameter);
+    var ids = select.getResultList().stream().filter(rule.dueInMemory()).map(this::idOf).toList();
+    if (ids.isEmpty()) {
+      return 0;
+    }
+    return deleteIds(rule, ids);
+  }
+
+  private Object idOf(Object entity) {
+    return entityManager.getEntityManagerFactory().getPersistenceUnitUtil().getIdentifier(entity);
+  }
+
+  private int deleteIds(Rule rule, List<Object> ids) {
+    if ("CalendarColleagueAppointment".equals(rule.entity())) {
+      // The attendees are an element collection; a bulk delete does not reach them by itself.
+      entityManager
+          .createNativeQuery("DELETE FROM calendar_attendee WHERE appointment_id IN (:ids)")
+          .setParameter("ids", ids.stream().map(Object::toString).toList())
+          .executeUpdate();
+    }
+    return entityManager
+        .createQuery("DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids)")
+        .setParameter("ids", ids)
+        .executeUpdate();
   }
 
   private int deleteBatch(Rule rule, int batchSize) {

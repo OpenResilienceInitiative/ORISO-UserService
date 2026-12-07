@@ -157,6 +157,22 @@ class SessionAppointmentControllerIT {
         .containsExactly(afterCancel, other);
   }
 
+  /** ADR-042 §5: an appointment that ended counts at once, before the recorder ran. */
+  @Test
+  void summary_Should_CountEndedAppointmentsForParticipantsOnly() throws Exception {
+    actAsCounsellor(counsellor);
+    mockMvc
+        .perform(get("/users/sessions/" + session.getId() + "/appointments/summary"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.appointmentCount").value(0))
+        .andExpect(jsonPath("$.lastAppointmentDate").doesNotExist());
+
+    actAsCounsellor(otherCounsellor);
+    mockMvc
+        .perform(get("/users/sessions/" + session.getId() + "/appointments/summary"))
+        .andExpect(status().isNotFound());
+  }
+
   @Test
   void create_Should_Refuse_When_EndIsNotAfterStart() throws Exception {
     actAsCounsellor(counsellor);

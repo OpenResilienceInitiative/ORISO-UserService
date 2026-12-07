@@ -4,9 +4,11 @@ import de.caritas.cob.userservice.api.model.AppointmentDataKey;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 /** The wrapped appointment data keys (ADR-042 §4, UserService#1880). */
 public interface AppointmentDataKeyRepository
@@ -21,4 +23,13 @@ public interface AppointmentDataKeyRepository
 
   @Query("SELECT DISTINCT k.tenantId FROM AppointmentDataKey k ORDER BY k.tenantId")
   List<Long> tenantIds();
+
+  @Query(
+      "SELECT k.version FROM AppointmentDataKey k WHERE k.tenantId = :tenantId ORDER BY k.version")
+  List<Integer> versions(@Param("tenantId") Long tenantId);
+
+  @Modifying
+  @Transactional
+  @Query("DELETE FROM AppointmentDataKey k WHERE k.tenantId = :tenantId AND k.version = :version")
+  int delete(@Param("tenantId") Long tenantId, @Param("version") Integer version);
 }

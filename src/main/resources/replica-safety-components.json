@@ -1671,7 +1671,7 @@
         "evidence": [
           {
             "contains": [
-              "recorder.recordBatch(now)"
+              "recorder.record(due.subList(from, Math.min(limit, from + BATCH_SIZE)), now)"
             ]
           },
           {
@@ -1755,6 +1755,32 @@
         "userservice.replica.local_state"
       ],
       "status": "safe"
+    },
+    {
+      "id": "appointment-encryption-maintenance-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentencryption/scheduler/AppointmentEncryptionMaintenanceScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "sealOutstandingRows"
+      ],
+      "decision": "One replica seals per run through ScheduledTaskClaimService (ADR-042, US#1880); each row is locked before it is sealed again, and sealing twice only stores a fresh nonce under the current key.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "taskClaimService.tryClaim(TASK_NAME, Duration.ofMinutes(30))"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

@@ -73,6 +73,16 @@ public class JpaDataKeyStore implements DataKeyStore {
     return repository.tenantIds();
   }
 
+  @Override
+  public List<Integer> versions(long tenantId) {
+    return repository.versions(tenantId);
+  }
+
+  @Override
+  public void delete(long tenantId, int version) {
+    repository.delete(tenantId, version);
+  }
+
   private static StoredDataKey toStored(AppointmentDataKey row) {
     return new StoredDataKey(
         row.getTenantId(),

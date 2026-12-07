@@ -4,6 +4,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.spec.SecretKeySpec;
@@ -109,6 +110,26 @@ public class AppointmentKeyring {
           var bytes = masterKey.unwrap(stored.tenantId(), stored.version(), stored.wrappedKey());
           return new DataKey(stored.version(), new SecretKeySpec(bytes, "AES"), stored.createdAt());
         });
+  }
+
+  public List<Long> tenants() {
+    return store.tenantsWithKeys();
+  }
+
+  /** The tenant's versions older than the current one; a candidate for removal once unused. */
+  public List<Integer> olderVersions(long tenantId) {
+    var newest = store.newest(tenantId).map(StoredDataKey::version).orElse(0);
+    return store.versions(tenantId).stream().filter(v -> v < newest).toList();
+  }
+
+  /** Removes an old version; the caller has made sure no row is sealed with it. */
+  public void remove(long tenantId, int version) {
+    var newest = store.newest(tenantId).map(StoredDataKey::version).orElse(0);
+    if (version >= newest) {
+      throw new AppointmentCryptoException("The current data key version is never removed");
+    }
+    store.delete(tenantId, version);
+    unwrapped.remove(cacheKey(tenantId, version));
   }
 
   private static String cacheKey(long tenantId, int version) {
