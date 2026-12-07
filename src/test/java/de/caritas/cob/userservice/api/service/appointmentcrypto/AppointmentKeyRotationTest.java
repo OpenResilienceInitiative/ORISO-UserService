@@ -249,6 +249,19 @@ class AppointmentKeyRotationTest {
     assertThat(stored.wrappedKey()).containsExactly(1, 2);
   }
 
+  @Test
+  void onlyAnIntegrityViolationShouldCountAsALostInsertRace() {
+    var duplicate =
+        new jakarta.persistence.PersistenceException(
+            new java.sql.SQLException("Duplicate entry", "23000"));
+    var other =
+        new jakarta.persistence.PersistenceException(
+            new java.sql.SQLException("Lock wait timeout", "HY000"));
+
+    assertThat(JpaDataKeyStore.isIntegrityViolation(duplicate)).isTrue();
+    assertThat(JpaDataKeyStore.isIntegrityViolation(other)).isFalse();
+  }
+
   private static MasterKey randomMasterKey(String id) {
     var bytes = new byte[32];
     new SecureRandom().nextBytes(bytes);
