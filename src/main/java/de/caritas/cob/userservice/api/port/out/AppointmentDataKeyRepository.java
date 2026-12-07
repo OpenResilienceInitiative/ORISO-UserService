@@ -1,0 +1,24 @@
+package de.caritas.cob.userservice.api.port.out;
+
+import de.caritas.cob.userservice.api.model.AppointmentDataKey;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.Repository;
+import org.springframework.data.repository.query.Param;
+
+/** The wrapped appointment data keys (ADR-042 §4, UserService#1880). */
+public interface AppointmentDataKeyRepository
+    extends Repository<AppointmentDataKey, AppointmentDataKey.Key> {
+
+  @Query("SELECT k FROM AppointmentDataKey k WHERE k.tenantId = :tenantId AND k.version = :version")
+  Optional<AppointmentDataKey> find(
+      @Param("tenantId") Long tenantId, @Param("version") Integer version);
+
+  @Query("SELECT k FROM AppointmentDataKey k WHERE k.tenantId = :tenantId ORDER BY k.version DESC")
+  List<AppointmentDataKey> newestFirst(@Param("tenantId") Long tenantId, Pageable pageable);
+
+  @Query("SELECT DISTINCT k.tenantId FROM AppointmentDataKey k ORDER BY k.tenantId")
+  List<Long> tenantIds();
+}
