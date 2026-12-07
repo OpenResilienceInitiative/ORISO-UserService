@@ -1650,6 +1650,38 @@
         "userservice.replica.local_state"
       ],
       "status": "bounded"
+    },
+    {
+      "id": "appointment-statistics-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentstatistics/scheduler/AppointmentStatisticsScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "recordSettledAppointments"
+      ],
+      "decision": "Every replica may run it (ADR-042, US#1880). Each appointment is locked, checked again and marked stat_recorded in the same transaction as the atomic counter upsert, so a second replica skips it and never counts it twice.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "row-lock",
+        "evidence": [
+          {
+            "contains": [
+              "recorder.recordBatch(now)"
+            ]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/service/statistics/AppointmentStatisticsRecorder.java",
+            "contains": [
+              ".findByIdForUpdate(id)"
+            ]
+          }
+        ]
+      }
     }
   ]
 }
