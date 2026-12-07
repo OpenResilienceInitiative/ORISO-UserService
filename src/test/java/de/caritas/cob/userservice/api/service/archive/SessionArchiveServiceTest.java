@@ -61,6 +61,9 @@ public class SessionArchiveServiceTest {
   de.caritas.cob.userservice.api.conversation.facade.FinishAnonymousConversationFacade
       finishAnonymousConversationFacade;
 
+  @Mock
+  de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService liveChatAccountClaims;
+
   @Test
   public void archiveSession_Should_ThrowNotFoundException_WhenSessionIsNotFound() {
     assertThrows(
@@ -259,9 +262,43 @@ public class SessionArchiveServiceTest {
 
     sessionArchiveService.dearchiveSession(SESSION_ID);
 
-    verify(session).setStatus(SessionStatus.DONE);
+    verify(liveChatAccountClaims).restoreArchivedLiveChat(SESSION_ID);
     verify(session, times(0)).setStatus(SessionStatus.IN_PROGRESS);
     verifyNoInteractions(sessionArchiveValidator);
+  }
+
+  @Test
+  public void dearchiveSession_Should_LeaveAnEndedLiveChatAsItIs() {
+    // An ended Live Chat shows in the archive by itself; restoring it has nothing to do (no 409).
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.DONE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    sessionArchiveService.dearchiveSession(SESSION_ID);
+
+    verify(session, times(0)).setStatus(any());
+    verifyNoInteractions(sessionArchiveValidator, liveChatAccountClaims);
+  }
+
+  @Test
+  public void dearchiveSession_Should_RefuseTheTechnicalSessionOfAMembersOnlyChat() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_ARCHIVE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(membersOnlyChatAccess.concerns(session)).thenReturn(true);
+
+    assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException
+            .class,
+        () -> sessionArchiveService.dearchiveSession(SESSION_ID));
+
+    verifyNoInteractions(liveChatAccountClaims);
   }
 
   @Test

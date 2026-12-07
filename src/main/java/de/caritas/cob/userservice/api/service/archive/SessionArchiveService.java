@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.furthercounselling.TopicDuplicateService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.List;
@@ -40,6 +41,7 @@ public class SessionArchiveService {
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
   private final @NonNull TopicDuplicateService topicDuplicateService;
   private final @NonNull FinishAnonymousConversationFacade finishAnonymousConversationFacade;
+  private final @NonNull LiveChatAccountClaimService liveChatAccountClaims;
 
   /**
    * Archive a session.
@@ -51,13 +53,13 @@ public class SessionArchiveService {
         sessionId,
         () -> {
           Session session = retrieveSession(sessionId);
-          if (isEndedLiveChat(session)) {
+          if (LiveChatRetention.isEndedLiveChat(session)) {
             // The guest ended (or deleted) the chat first: it is in the archive already and
             // waits there for its clean-up. Archiving it again is no error.
             checkPermission(session);
             return;
           }
-          if (isRunningLiveChat(session)) {
+          if (LiveChatRetention.isRunningLiveChat(session)) {
             archiveRunningLiveChat(session);
             return;
           }
@@ -70,11 +72,6 @@ public class SessionArchiveService {
         });
   }
 
-  private static boolean isRunningLiveChat(Session session) {
-    return session.getStatus() == SessionStatus.IN_PROGRESS
-        && LiveChatRetention.isLiveChat(session);
-  }
-
   /**
    * Archiving a running Live Chat ends it for the guest as well, as "Beenden" does (product
    * decision, Dec 2026), and then moves it to the archive: there it stays readable until the
@@ -83,13 +80,13 @@ public class SessionArchiveService {
    */
   private void archiveRunningLiveChat(Session session) {
     checkPermission(session);
+    // Ending checks its own rule, the one "Beenden" has: only the assigned counsellor (or the
+    // guest) ends a Live Chat. A team colleague gets 403 here before anything changed.
     finishAnonymousConversationFacade.finishBeforeArchive(session);
-    // Ending saved the session (DONE); archive the stored row, not the stale instance.
+    // Ending saved the session (DONE) and told Matrix and Keycloak; there is no rollback across
+    // them. If this save fails the chat stays ended (DONE), which is in the archive as well, and
+    // the call answers 5xx: archiving again then takes the ended-chat path above.
     executeArchiving(SessionStatus.IN_ARCHIVE, retrieveSession(session.getId()));
-  }
-
-  private static boolean isEndedLiveChat(Session session) {
-    return session.getStatus() == SessionStatus.DONE && LiveChatRetention.isLiveChat(session);
   }
 
   /**
@@ -234,13 +231,18 @@ public class SessionArchiveService {
         sessionId,
         () -> {
           Session session = retrieveSession(sessionId);
-          if (session.getStatus() == SessionStatus.IN_ARCHIVE
-              && LiveChatRetention.isLiveChat(session)) {
+          if (LiveChatRetention.isEndedLiveChat(session)) {
+            // Ended already, which is where a restored Live Chat goes: nothing to do.
+            checkPermission(session);
+            return;
+          }
+          if (LiveChatRetention.isArchivedLiveChat(session)) {
             // Product decision (Frank, Dec 2026): archiving ended the chat for the guest, so it
             // comes back as an ended chat. It stays readable and the anonymous clean-up still
             // removes it; back to "running" would stop the clean-up for a guest who is gone.
             checkPermission(session);
-            executeArchiving(SessionStatus.DONE, session);
+            refuseMembersOnlyChatSession(session);
+            liveChatAccountClaims.restoreArchivedLiveChat(sessionId);
             return;
           }
           changeSessionStatus(
@@ -256,12 +258,16 @@ public class SessionArchiveService {
     // The technical session of a members-only chat lives and ends with the chat: archiving it, or
     // bringing it back, under a chat that stays open is refused. Whoever is no participant was
     // already refused with 403 above.
+    refuseMembersOnlyChatSession(session);
+    sessionValidateMethod.accept(session);
+    executeArchiving(sessionStatusTo, session);
+  }
+
+  private void refuseMembersOnlyChatSession(Session session) {
     if (membersOnlyChatAccess.concerns(session)) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.MEMBERS_ONLY_CHAT_STOP_REQUIRED, HttpStatus.CONFLICT);
     }
-    sessionValidateMethod.accept(session);
-    executeArchiving(sessionStatusTo, session);
   }
 
   public void checkPermission(Session session) {

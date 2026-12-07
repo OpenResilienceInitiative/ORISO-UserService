@@ -28,12 +28,14 @@ class LiveChatRetentionTest {
   }
 
   @Test
-  void aDueTimeOnTheFullHourStaysThere() {
+  void aDueTimeOnTheFullHourGoesToTheNextRun() {
+    // The run at 15:00 deletes rows strictly older than its cut-off: a row due at exactly 15:00
+    // goes at 16:00, and the promised date must not be earlier than that.
     var session = liveChat(SessionStatus.IN_ARCHIVE);
     session.setUpdateDate(LocalDateTime.of(2026, 12, 4, 14, 0));
 
     assertThat(LiveChatRetention.deletionDateOf(session, 60))
-        .contains(LocalDateTime.of(2026, 12, 4, 15, 0));
+        .contains(LocalDateTime.of(2026, 12, 4, 16, 0));
   }
 
   @ParameterizedTest

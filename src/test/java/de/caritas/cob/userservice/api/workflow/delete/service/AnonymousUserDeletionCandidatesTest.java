@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -77,6 +78,36 @@ class AnonymousUserDeletionCandidatesTest {
     user.setSessions(userSessions);
     when(sessionRepository.findByStatusInAndRegistrationType(any(), any()))
         .thenReturn(new ArrayList<>(userSessions));
+
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
+  }
+
+  @Test
+  void findOverdueAnonymousUserIds_Should_keepAUserWhoseArchivedChatHasABlockingSibling() {
+    // An overdue archived chat must not qualify a guest whose other session blocks the clean-up.
+    var overdue = LocalDateTime.now().minusMinutes(DELETION_PERIOD_MINUTES + 5);
+    var recent = LocalDateTime.now();
+    assertKept(overdue, SessionStatus.IN_ARCHIVE, overdue, SessionStatus.IN_PROGRESS);
+    assertKept(overdue, SessionStatus.IN_ARCHIVE, recent, SessionStatus.DONE);
+    assertKept(recent, SessionStatus.IN_ARCHIVE, overdue, SessionStatus.DONE);
+  }
+
+  private void assertKept(
+      LocalDateTime firstDate,
+      SessionStatus firstStatus,
+      LocalDateTime secondDate,
+      SessionStatus secondStatus) {
+    User user = anonymousUser();
+    var first = createSessionForUser(user, firstDate, firstStatus);
+    var second = createSessionForUser(user, secondDate, secondStatus);
+    second.setId(first.getId() + 1);
+    user.setSessions(Set.of(first, second));
+    when(sessionRepository.findByStatusInAndRegistrationType(any(), any()))
+        .thenReturn(
+            new ArrayList<>(
+                List.of(first, second).stream()
+                    .filter(s -> LiveChatRetention.RETAINED_STATES.contains(s.getStatus()))
+                    .toList()));
 
     assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
   }

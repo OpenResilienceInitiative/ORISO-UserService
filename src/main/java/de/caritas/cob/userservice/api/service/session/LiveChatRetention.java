@@ -34,6 +34,25 @@ public final class LiveChatRetention {
     return AnonymousSessionRegistration.matches(session);
   }
 
+  /** A running Live Chat: archiving it ends it for the guest first. */
+  public static boolean isRunningLiveChat(Session session) {
+    return session != null
+        && session.getStatus() == SessionStatus.IN_PROGRESS
+        && isLiveChat(session);
+  }
+
+  /** A Live Chat the guest or the counsellor ended: it shows in the archive already. */
+  public static boolean isEndedLiveChat(Session session) {
+    return session != null && session.getStatus() == SessionStatus.DONE && isLiveChat(session);
+  }
+
+  /** A Live Chat the counsellor archived. */
+  public static boolean isArchivedLiveChat(Session session) {
+    return session != null
+        && session.getStatus() == SessionStatus.IN_ARCHIVE
+        && isLiveChat(session);
+  }
+
   /**
    * When the clean-up removes this chat at the latest. Only the guest accounts the clean-up selects
    * (registration type ANONYMOUS) get a date: other rows are never removed by it.
@@ -47,8 +66,9 @@ public final class LiveChatRetention {
         || !isLiveChat(session)) {
       return Optional.empty();
     }
+    // The hourly run deletes rows strictly older than its cut-off, so a row due exactly on the
+    // hour goes one run later: the next full hour after the due time is the promise that holds.
     var due = session.getUpdateDate().plusMinutes(periodMinutes);
-    var hour = due.truncatedTo(ChronoUnit.HOURS);
-    return Optional.of(hour.equals(due) ? hour : hour.plusHours(1));
+    return Optional.of(due.truncatedTo(ChronoUnit.HOURS).plusHours(1));
   }
 }

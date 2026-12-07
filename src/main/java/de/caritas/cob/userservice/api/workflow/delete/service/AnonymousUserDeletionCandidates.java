@@ -46,7 +46,17 @@ public class AnonymousUserDeletionCandidates {
    */
   @Transactional(readOnly = true)
   public List<String> findOverdueAnonymousUserIds() {
-    LocalDateTime deletionTime = LocalDateTime.now().minusMinutes(deletionPeriodMinutes);
+    return findOverdueAnonymousUserIds(deletionCutoff());
+  }
+
+  /** Sessions whose last status change is older than this are due. */
+  public LocalDateTime deletionCutoff() {
+    return LocalDateTime.now().minusMinutes(deletionPeriodMinutes);
+  }
+
+  /** The users due at {@code deletionTime}; the claim re-checks them under locks. */
+  @Transactional(readOnly = true)
+  public List<String> findOverdueAnonymousUserIds(LocalDateTime deletionTime) {
 
     return sessionRepository
         .findByStatusInAndRegistrationType(
