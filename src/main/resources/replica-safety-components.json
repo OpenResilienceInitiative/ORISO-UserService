@@ -1682,6 +1682,38 @@
           }
         ]
       }
+    },
+    {
+      "id": "appointment-retention-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentretention/scheduler/AppointmentRetentionScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "purgeDaily"
+      ],
+      "decision": "One replica purges per run through ScheduledTaskClaimService (ADR-042, US#1880); deletes are idempotent, so a repeated run only finds nothing left to delete.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "purgeDaily()"
+            ]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/service/appointmentretention/AppointmentRetentionService.java",
+            "contains": [
+              "taskClaimService.tryClaim(TASK_NAME, claimDuration)"
+            ]
+          }
+        ]
+      }
     }
   ]
 }
