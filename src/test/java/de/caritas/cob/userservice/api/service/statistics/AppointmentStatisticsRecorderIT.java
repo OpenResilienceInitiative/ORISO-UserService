@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.statistics;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.groups.Tuple.tuple;
 
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
@@ -149,6 +150,34 @@ class AppointmentStatisticsRecorderIT {
         .containsEntry("CANCELLED", 2L);
     assertThat(afterRecording).isEqualTo(before);
     assertThat(afterDeletion).isEqualTo(before);
+  }
+
+  /**
+   * The conversation moved to another counsellor after the appointment was counted: retracting it
+   * takes it from the counsellor it was counted for (Codex review on #1884).
+   */
+  @Test
+  void retractShouldTakeTheAppointmentFromTheCounsellorItWasCountedFor() {
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    flushAndClear();
+    recordAll();
+    var other =
+        entityManager
+            .createQuery("SELECT c FROM Consultant c WHERE c.id <> :id", Consultant.class)
+            .setParameter("id", consultantId)
+            .setMaxResults(1)
+            .getSingleResult();
+    entityManager.find(Session.class, own.getId()).setConsultant(other);
+    flushAndClear();
+
+    var loaded = entityManager.find(SessionAppointment.class, past.getId());
+    recorder.retract(loaded);
+    flushAndClear();
+
+    assertThat(counters.findAll())
+        .singleElement()
+        .extracting(c -> c.getConsultantHmac(), c -> c.getRealisedCount())
+        .containsExactly(hash(), 0);
   }
 
   /** A counsellor cancels an appointment that already took place: it moves to cancelled. */
