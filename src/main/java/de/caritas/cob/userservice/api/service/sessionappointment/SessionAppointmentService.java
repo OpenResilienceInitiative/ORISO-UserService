@@ -153,7 +153,9 @@ public class SessionAppointmentService {
   public SessionAppointmentDTO cancel(Long sessionId, UUID appointmentId) {
     var session = sessionOfCanceller(sessionId);
     var appointment = appointmentOf(session, appointmentId);
-    if (appointment.getStatus() != Status.DECLINED) {
+    // A repeated cancel changes nothing: retracting again would move the counted cancellation to
+    // the conversation's current counsellor.
+    if (appointment.getStatus() != Status.DECLINED && appointment.getStatus() != Status.CANCELLED) {
       statistics.retract(appointment);
       appointment.setStatus(Status.CANCELLED);
     }

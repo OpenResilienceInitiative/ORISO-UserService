@@ -105,10 +105,12 @@ public class SessionAppointment {
   private boolean statRecorded;
 
   /**
-   * The counsellor pseudonym (HMAC) the appointment was counted for; null when it is in no
-   * counsellor's counters. A retraction takes it from this counter, also after the conversation
-   * moved to another counsellor.
+   * The id of the counsellor the appointment was counted for; null when it is in no counsellor's
+   * counters. A retraction takes it from this counsellor's counter, also after the conversation
+   * moved to another counsellor. The id, not the statistics pseudonym: beside the session the
+   * pseudonym would map to its counsellor (UserService#1027), the id reveals nothing the session
+   * does not already show. Cleared when the counsellor is deleted.
    */
-  @Column(name = "stat_consultant_hmac", length = 64)
-  private String statConsultantHmac;
+  @Column(name = "stat_consultant_id", length = 36)
+  private String statConsultantId;
 }

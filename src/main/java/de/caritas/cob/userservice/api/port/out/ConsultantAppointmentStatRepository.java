@@ -15,8 +15,7 @@ public interface ConsultantAppointmentStatRepository
 
   /**
    * Adds to one counter, creating it on first use. Atomic in the database, so two instances
-   * recording at once both count. A negative delta takes back what was counted; no counter goes
-   * below zero.
+   * recording at once both count. Takes back with {@link #subtract}, never with a negative value.
    */
   @Modifying
   @Query(
@@ -30,6 +29,27 @@ public interface ConsultantAppointmentStatRepository
               + "realised_count = GREATEST(realised_count + :realised, 0), "
               + "cancelled_count = GREATEST(cancelled_count + :cancelled, 0)")
   void add(
+      @Param("consultantHmac") String consultantHmac,
+      @Param("tenantId") Long tenantId,
+      @Param("statDay") LocalDate statDay,
+      @Param("kind") String kind,
+      @Param("realised") int realised,
+      @Param("cancelled") int cancelled);
+
+  /**
+   * Takes back what was counted from an existing counter; no counter goes below zero. A missing
+   * counter stays missing: after its counsellor was deleted, a retraction must not create it again.
+   */
+  @Modifying
+  @Query(
+      nativeQuery = true,
+      value =
+          "UPDATE consultant_appointment_stat SET "
+              + "realised_count = GREATEST(realised_count - :realised, 0), "
+              + "cancelled_count = GREATEST(cancelled_count - :cancelled, 0) "
+              + "WHERE consultant_hmac = :consultantHmac AND tenant_id = :tenantId "
+              + "AND stat_day = :statDay AND kind = :kind")
+  int subtract(
       @Param("consultantHmac") String consultantHmac,
       @Param("tenantId") Long tenantId,
       @Param("statDay") LocalDate statDay,
