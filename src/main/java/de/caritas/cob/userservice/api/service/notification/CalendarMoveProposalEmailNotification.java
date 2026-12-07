@@ -21,10 +21,11 @@ public class CalendarMoveProposalEmailNotification {
   /**
    * What the mail says, taken when the proposal is made.
    *
+   * <p>No times: the mail names none, because e-mail is not end-to-end encrypted
+   * (ORISO-UserService#1874). The calendar shows them after sign-in.
+   *
    * @param approverId the counsellor asked, who receives the mail
    * @param proposerName the name colleagues see of the counsellor who proposes
-   *     <p>No times: the mail names none, because e-mail is not end-to-end encrypted
-   *     (ORISO-UserService#1874). The calendar shows them after sign-in.
    */
   public record Mail(UUID proposalId, String approverId, String proposerName) {
 

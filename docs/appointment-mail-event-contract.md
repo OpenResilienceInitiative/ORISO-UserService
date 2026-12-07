@@ -22,7 +22,7 @@ not infer them from a browser request, email address, or a missing-field fallbac
 | `sourceRevision` | Monotonic positive revision for this appointment, including changes and cancellation. A replay of the same revision has the same meaning. The current entity does not provide this yet. |
 | `kind` | `CONFIRMED`, `RESCHEDULED`, or `CANCELLED`. The 24-hour `REMINDER` is derived from a current confirmed occurrence, not accepted as an unauthenticated producer command. |
 | `scheduledStartUtc` | Exact UTC instant for the new date; for cancellation, the last known scheduled instant so the recipient knows which date was cancelled. |
-| `timezone` | IANA zone used for recipient-facing local date and time. A numeric offset alone is insufficient across daylight-saving changes. |
+| `timezone` | IANA zone for scheduling the 24-hour reminder in local time. A numeric offset alone is insufficient across daylight-saving changes. The mail itself names no date or time (ORISO-UserService#1874). |
 | `ownerTenantId` | Tenant whose booking owns sender, brand, SMTP route, and configured public app origin. A cross-tenant consultant does not silently change the sender. This ownership rule must be confirmed before activation. |
 | `recipientRefs` | Authoritatively resolved advice seeker and consultant IDs with explicit roles. Never accept recipient addresses or SMTP settings from the browser/event payload. Recheck identity, participation, email address, preference and tenant policy at delivery time. |
 | `recordedAtUtc` | Source event time for audit and ordering; not a substitute for `sourceRevision`. |
@@ -42,7 +42,8 @@ existing `group_appointment_mail_outbox` directly: that table's unique key is ba
 3. Use the recipient's supported language and appointment-mail preference. A missing address or
    missing required sender/public URL suppresses or fails visibly; it never falls back to a
    guessed host or tenant. Preserve the distinction between email and in-app preference.
-4. Keep subject, preview, log and correlation data free of counselling topic, case text, names,
+4. Keep the whole mail free of appointment date, time and type (ORISO-UserService#1874).
+   Keep subject, preview, log and correlation data free of counselling topic, case text, names,
    recipient address and sensitive category. The action link must require authentication and
    open the booking in the recipient's authorized role; it must never act as a group invite.
 
