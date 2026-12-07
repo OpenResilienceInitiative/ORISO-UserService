@@ -1,0 +1,219 @@
+package de.caritas.cob.userservice.api.service.appointmentretention;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import de.caritas.cob.userservice.api.model.CalendarBlocker;
+import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
+import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
+import de.caritas.cob.userservice.api.model.GroupAppointmentMailOutbox;
+import de.caritas.cob.userservice.api.model.GroupAppointmentOccurrenceState;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
+import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
+import jakarta.persistence.EntityManager;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.TestPropertySource;
+
+/**
+ * UserService#1880 checkpoint 2, ADR-042 §2: old appointment data is deleted after its period; a
+ * dry run only counts. Every rule gets a row just past its period and one just inside it.
+ */
+@DataJpaTest
+@TestPropertySource(properties = "spring.profiles.active=testing")
+@AutoConfigureTestDatabase(replace = Replace.NONE)
+@Import(AppointmentRetentionPurger.class)
+class AppointmentRetentionIT {
+
+  private static final Instant NOW = Instant.parse("2026-12-07T03:40:00Z");
+
+  @Autowired private AppointmentRetentionPurger purger;
+  @Autowired private EntityManager entityManager;
+
+  @Test
+  void aDryRunShouldCountWhatARealRunDeletesAndDeleteNothing() {
+    seed();
+
+    var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
+    assertThat(dry.total()).isEqualTo(8);
+    assertThat(countAll()).isEqualTo(19);
+
+    var real = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+    entityManager.clear();
+
+    assertThat(real.counts()).isEqualTo(dry.counts());
+    assertThat(real.counts())
+        .containsEntry("session_appointment.took_place", 1L)
+        .containsEntry("session_appointment.cancelled_or_declined", 2L)
+        .containsEntry("calendar_move_proposal.decided", 1L)
+        .containsEntry("calendar_colleague_appointment", 1L)
+        .containsEntry("calendar_blocker", 1L)
+        .containsEntry("group_appointment_mail_outbox", 1L)
+        .containsEntry("group_appointment_occurrence_state", 1L);
+    assertThat(countAll()).isEqualTo(19 - 8 - 1); // + the proposal of a deleted appointment
+    assertThat(purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500).total())
+        .as("idempotent")
+        .isZero();
+  }
+
+  @Test
+  void smallBatchesShouldDeleteEverythingDueAsWell() {
+    seed();
+
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 1);
+
+    assertThat(result.total()).isEqualTo(8);
+  }
+
+  private void seed() {
+    var session = entityManager.find(Session.class, 1L);
+    // took place: 90 days after the end; only once counted in the statistics (#1880 cp 1)
+    appointment(session, NOW.minus(days(91)), Status.SCHEDULED, true, false);
+    appointment(session, NOW.minus(days(89)), Status.SCHEDULED, true, false);
+    appointment(session, NOW.minus(days(200)), Status.SCHEDULED, false, false); // not counted yet
+    // cancelled or declined: 30 days after the end
+    var cancelled = appointment(session, NOW.minus(days(31)), Status.CANCELLED, true, false);
+    appointment(session, NOW.minus(days(31)), Status.DECLINED, false, false);
+    appointment(session, NOW.minus(days(29)), Status.CANCELLED, true, false);
+    // a pending auto-decline notice keeps the row up to 30 more days
+    appointment(session, NOW.minus(days(45)), Status.DECLINED, false, true);
+    // move proposals: with their appointment (cascade), or 30 days after the decision
+    var kept = appointment(session, NOW.plus(days(5)), Status.SCHEDULED, false, false);
+    proposal(cancelled, null);
+    proposal(kept, NOW.minus(days(31)));
+    proposal(kept, NOW.minus(days(29)));
+    colleague(NOW.minus(days(91)));
+    colleague(NOW.minus(days(89)));
+    blocker(NOW.minus(days(31)));
+    blocker(NOW.minus(days(29)));
+    outbox(GroupAppointmentMailOutbox.Status.SENT, NOW.minus(days(31)));
+    outbox(GroupAppointmentMailOutbox.Status.PENDING, NOW.minus(days(60)));
+    occurrence(NOW.minus(days(91)));
+    occurrence(NOW.minus(days(89)));
+    entityManager.flush();
+    entityManager.clear();
+  }
+
+  private long countAll() {
+    long total = 0;
+    for (var entity :
+        new String[] {
+          "SessionAppointment",
+          "CalendarMoveProposal",
+          "CalendarColleagueAppointment",
+          "CalendarBlocker",
+          "GroupAppointmentMailOutbox",
+          "GroupAppointmentOccurrenceState"
+        }) {
+      total +=
+          entityManager
+              .createQuery("SELECT COUNT(e) FROM " + entity + " e", Long.class)
+              .getSingleResult();
+    }
+    return total;
+  }
+
+  private static Duration days(long days) {
+    return Duration.ofDays(days);
+  }
+
+  private SessionAppointment appointment(
+      Session session, Instant end, Status status, boolean counted, boolean noticePending) {
+    var appointment = new SessionAppointment();
+    appointment.setSession(session);
+    appointment.setStartTime(end.minus(Duration.ofHours(1)));
+    appointment.setEndTime(end);
+    appointment.setStatus(status);
+    appointment.setKind(Kind.VIDEO);
+    appointment.setStatRecorded(counted);
+    appointment.setAutoDeclined(noticePending);
+    appointment.setNoticePending(noticePending);
+    entityManager.persist(appointment);
+    return appointment;
+  }
+
+  private void proposal(SessionAppointment appointment, Instant decidedAt) {
+    var proposal = new CalendarMoveProposal();
+    proposal.setAppointment(appointment);
+    proposal.setProposerId("proposer");
+    proposal.setApproverId("approver");
+    proposal.setProposedStart(NOW);
+    proposal.setProposedEnd(NOW.plus(Duration.ofHours(1)));
+    proposal.setEntryStart(NOW);
+    proposal.setEntryEnd(NOW.plus(Duration.ofHours(1)));
+    proposal.setStatus(
+        decidedAt == null
+            ? CalendarMoveProposal.Status.OPEN
+            : CalendarMoveProposal.Status.DECLINED);
+    proposal.setCreatedAt(NOW.minus(days(100)));
+    proposal.setDecidedAt(decidedAt);
+    entityManager.persist(proposal);
+  }
+
+  private void colleague(Instant end) {
+    var appointment = new CalendarColleagueAppointment();
+    appointment.setOrganizerId("organizer");
+    appointment.setInviteeId("invitee");
+    appointment.setStartTime(end.minus(Duration.ofHours(1)));
+    appointment.setEndTime(end);
+    appointment.setKind(Kind.ONSITE);
+    appointment.setStatus(CalendarColleagueAppointment.Status.values()[0]);
+    appointment.setCreatedAt(end.minus(days(10)));
+    appointment.getAttendees().put("attendee", CalendarColleagueAppointment.Status.values()[0]);
+    entityManager.persist(appointment);
+  }
+
+  private void blocker(Instant end) {
+    var blocker = new CalendarBlocker();
+    blocker.setConsultantId("consultant");
+    blocker.setStartTime(end.minus(Duration.ofHours(1)));
+    blocker.setEndTime(end);
+    blocker.setNote("private note");
+    blocker.setSource(CalendarBlocker.Source.ORISO);
+    blocker.setCreateDate(end.minus(days(10)));
+    entityManager.persist(blocker);
+  }
+
+  private void outbox(GroupAppointmentMailOutbox.Status status, Instant sentAt) {
+    var at = LocalDateTime.ofInstant(sentAt, ZoneOffset.UTC);
+    entityManager.persist(
+        GroupAppointmentMailOutbox.builder()
+            .seriesId(1L)
+            .occurrenceIndex(0)
+            .occurrenceRevision(0)
+            .eventType(GroupAppointmentMailOutbox.EventType.REMINDER)
+            .recipientRole(GroupAppointmentMailOutbox.RecipientRole.PARTICIPANT)
+            .recipientId(status.name())
+            .correlationId(UUID.randomUUID().toString())
+            .timezone("Europe/Berlin")
+            .dueAtUtc(at)
+            .nextAttemptAtUtc(at)
+            .failureCount(0)
+            .status(status)
+            .createdAt(at)
+            .sentAt(status == GroupAppointmentMailOutbox.Status.SENT ? at : null)
+            .build());
+  }
+
+  private void occurrence(Instant start) {
+    entityManager.persist(
+        GroupAppointmentOccurrenceState.builder()
+            .seriesId(1L)
+            .occurrenceIndex((int) (start.getEpochSecond() % 1000))
+            .revision(0)
+            .originalStartUtc(LocalDateTime.ofInstant(start, ZoneOffset.UTC))
+            .timezone("Europe/Berlin")
+            .status(GroupAppointmentOccurrenceState.Status.ACTIVE)
+            .build());
+  }
+}

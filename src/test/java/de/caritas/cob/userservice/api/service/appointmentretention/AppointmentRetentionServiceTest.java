@@ -1,0 +1,100 @@
+package de.caritas.cob.userservice.api.service.appointmentretention;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
+
+@ExtendWith(MockitoExtension.class)
+class AppointmentRetentionServiceTest {
+
+  private static final Instant NOW = Instant.parse("2026-12-07T03:40:00Z");
+
+  @Mock private AppointmentRetentionPurger purger;
+  @Mock private ScheduledTaskClaimService claims;
+
+  private AppointmentRetentionService service;
+
+  @BeforeEach
+  void setUp() {
+    service = new AppointmentRetentionService(purger, claims, Clock.fixed(NOW, ZoneOffset.UTC));
+    ReflectionTestUtils.setField(service, "enabled", true);
+    ReflectionTestUtils.setField(service, "dryRun", true);
+    ReflectionTestUtils.setField(service, "batchSize", 500);
+    ReflectionTestUtils.setField(service, "claimDuration", Duration.ofHours(2));
+    for (var field : new String[] {"tookPlace", "colleagueAppointment", "occurrenceState"}) {
+      ReflectionTestUtils.setField(service, field, Duration.ofDays(90));
+    }
+    for (var field :
+        new String[] {
+          "cancelledOrDeclined",
+          "noticePendingExtra",
+          "moveProposalDecided",
+          "blocker",
+          "mailOutbox"
+        }) {
+      ReflectionTestUtils.setField(service, field, Duration.ofDays(30));
+    }
+  }
+
+  @Test
+  void theConfiguredPeriodsShouldBeTheDefaultsOfAdr042() {
+    assertThat(service.periods()).isEqualTo(AppointmentRetentionPeriods.defaults());
+  }
+
+  @Test
+  void runOnceShouldPurgeWithTheConfiguredModeWhenItHoldsTheClaim() {
+    when(claims.tryClaim(eq(AppointmentRetentionService.TASK_NAME), any())).thenReturn(true);
+    when(purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500))
+        .thenReturn(new AppointmentRetentionResult(true, Map.of("calendar_blocker", 3L)));
+
+    var result = service.runOnce("daily");
+
+    assertThat(result).hasValueSatisfying(r -> assertThat(r.total()).isEqualTo(3L));
+  }
+
+  @Test
+  void runOnceShouldDoNothingWhenAnotherInstanceHoldsTheClaim() {
+    when(claims.tryClaim(eq(AppointmentRetentionService.TASK_NAME), any())).thenReturn(false);
+
+    assertThat(service.runOnce("daily")).isEmpty();
+    verifyNoInteractions(purger);
+  }
+
+  @Test
+  void runOnceShouldDoNothingWhenSwitchedOff() {
+    ReflectionTestUtils.setField(service, "enabled", false);
+
+    assertThat(service.runOnce("daily")).isEmpty();
+    verifyNoInteractions(claims, purger);
+  }
+
+  @Test
+  void aRealRunShouldBeAskedForWhenDryRunIsOff() {
+    ReflectionTestUtils.setField(service, "dryRun", false);
+    when(claims.tryClaim(eq(AppointmentRetentionService.TASK_NAME), any())).thenReturn(true);
+    when(purger.purge(any(), any(), anyBoolean(), anyInt()))
+        .thenReturn(new AppointmentRetentionResult(false, Map.of()));
+
+    service.runOnce("start-up");
+
+    verify(purger).purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+  }
+}
