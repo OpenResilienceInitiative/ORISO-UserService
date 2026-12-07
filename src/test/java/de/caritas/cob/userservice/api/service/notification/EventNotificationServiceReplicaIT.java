@@ -404,7 +404,9 @@ class EventNotificationServiceReplicaIT {
               item -> {
                 assertThat(item.getEventType()).isEqualTo(eventType);
                 assertThat(item.getSourceSessionId()).isEqualTo(proofSeries.getId());
-                assertThat(item.getParams()).contains("\"occurrenceIndex\":0", start.toString());
+                assertThat(item.getParams())
+                    .contains("\"occurrenceIndex\":0")
+                    .doesNotContain(start.toString());
               });
     }
     assertThat(notifications.getFeed(suspended.getUserId(), 0, 100).getItems()).isEmpty();
