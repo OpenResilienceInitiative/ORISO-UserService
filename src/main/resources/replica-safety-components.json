@@ -1692,7 +1692,7 @@
       "components": [
         "purgeDaily"
       ],
-      "decision": "One replica purges per run through ScheduledTaskClaimService (ADR-042, US#1880); deletes are idempotent, so a repeated run only finds nothing left to delete.",
+      "decision": "The daily run purges on one replica through a ScheduledTaskClaimService lease, released afterwards (ADR-042, US#1880). The start-up run deliberately runs on every replica without the claim, so none takes traffic with restored old rows; each batch locks and re-checks its rows, so a repeated or parallel run only finds nothing left to delete.",
       "signals": [
         "userservice.scheduler.executions",
         "userservice.scheduler.duration"
@@ -1709,7 +1709,8 @@
           {
             "source": "src/main/java/de/caritas/cob/userservice/api/service/appointmentretention/AppointmentRetentionService.java",
             "contains": [
-              "taskClaimService.tryClaim(TASK_NAME, claimDuration)"
+              "taskClaimService.tryClaimLease(TASK_NAME, claimDuration)",
+              "taskClaimService.release(lease.get())"
             ]
           }
         ]
