@@ -81,6 +81,11 @@ public class JpaDataKeyStore implements DataKeyStore {
   }
 
   @Override
+  public List<StoredDataKey> all() {
+    return repository.all().stream().map(JpaDataKeyStore::toStored).toList();
+  }
+
+  @Override
   public List<StoredDataKey> wrappedByOtherThan(String masterKeyId) {
     return repository.wrappedByOtherThan(masterKeyId).stream()
         .map(JpaDataKeyStore::toStored)

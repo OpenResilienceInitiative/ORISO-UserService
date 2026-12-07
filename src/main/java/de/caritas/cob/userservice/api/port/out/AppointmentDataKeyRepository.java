@@ -20,6 +20,9 @@ public interface AppointmentDataKeyRepository
   @Query("SELECT k FROM AppointmentDataKey k WHERE k.tenantId = :tenantId ORDER BY k.version DESC")
   List<AppointmentDataKey> newestFirst(@Param("tenantId") Long tenantId, Pageable pageable);
 
+  @Query("SELECT k FROM AppointmentDataKey k ORDER BY k.tenantId, k.version")
+  List<AppointmentDataKey> all();
+
   @Query("SELECT DISTINCT k.tenantId FROM AppointmentDataKey k ORDER BY k.tenantId")
   List<Long> tenantIds();
 

@@ -16,6 +16,11 @@ import org.junit.jupiter.api.Test;
 class AppointmentFieldCipherTest {
 
   private static final long TENANT = 7L;
+  private static final java.time.Clock CLOCK =
+      java.time.Clock.fixed(
+          java.time.Instant.parse("2026-12-07T04:00:00Z"), java.time.ZoneOffset.UTC);
+
+  private MasterKey masterKey;
 
   private InMemoryDataKeyStore store;
   private AppointmentKeyring keyring;
@@ -26,11 +31,8 @@ class AppointmentFieldCipherTest {
     var masterKey = new byte[32];
     new SecureRandom().nextBytes(masterKey);
     store = new InMemoryDataKeyStore();
-    keyring =
-        new AppointmentKeyring(
-            MasterKey.of(Base64.getEncoder().encodeToString(masterKey), "m1"),
-            store,
-            java.time.Clock.systemUTC());
+    this.masterKey = MasterKey.of(Base64.getEncoder().encodeToString(masterKey), "m1");
+    keyring = new AppointmentKeyring(this.masterKey, store, CLOCK);
     cipher = new AppointmentFieldCipher(keyring);
   }
 
@@ -81,6 +83,9 @@ class AppointmentFieldCipherTest {
     assertThat(AppointmentFieldCipher.keyVersionOf(fresh)).isEqualTo(2);
     assertThat(text(cipher.decrypt(TENANT, "row-1", "kind", old))).isEqualTo("PHONE");
     assertThat(text(cipher.decrypt(TENANT, "row-1", "kind", fresh))).isEqualTo("PHONE");
+    // A restarted instance: nothing cached, version 1 comes from the store.
+    var cold = new AppointmentFieldCipher(new AppointmentKeyring(masterKey, store, CLOCK));
+    assertThat(text(cold.decrypt(TENANT, "row-1", "kind", old))).isEqualTo("PHONE");
   }
 
   @Test
@@ -90,12 +95,52 @@ class AppointmentFieldCipherTest {
     new SecureRandom().nextBytes(otherMaster);
     var otherKeyring =
         new AppointmentKeyring(
-            MasterKey.of(Base64.getEncoder().encodeToString(otherMaster), "m1"),
-            store,
-            java.time.Clock.systemUTC());
+            MasterKey.of(Base64.getEncoder().encodeToString(otherMaster), "m1"), store, CLOCK);
 
     assertThatThrownBy(
             () -> new AppointmentFieldCipher(otherKeyring).decrypt(TENANT, "row-1", "kind", stored))
+        .isInstanceOf(AppointmentCryptoException.class);
+  }
+
+  @Test
+  void aMasterKeyWithAnotherIdShouldNotOpenTheStoredDataKeys() {
+    var stored = cipher.encrypt(TENANT, "row-1", "kind", bytes("PHONE"));
+    var otherMaster = new byte[32];
+    new SecureRandom().nextBytes(otherMaster);
+    var otherKeyring =
+        new AppointmentKeyring(
+            MasterKey.of(Base64.getEncoder().encodeToString(otherMaster), "m9"), store, CLOCK);
+
+    assertThatThrownBy(
+            () -> new AppointmentFieldCipher(otherKeyring).decrypt(TENANT, "row-1", "kind", stored))
+        .isInstanceOf(AppointmentCryptoException.class)
+        .hasMessageContaining("another master key");
+  }
+
+  @Test
+  void aChangedCiphertextNonceOrVersionShouldNotDecrypt() {
+    var stored = cipher.encrypt(TENANT, "row-1", "kind", bytes("PHONE"));
+    keyring.rotate(TENANT);
+
+    var flippedCiphertext = stored.clone();
+    flippedCiphertext[4 + 12] ^= 1;
+    var changedNonce = stored.clone();
+    changedNonce[4] ^= 1;
+    var otherVersion = stored.clone();
+    otherVersion[3] = 2;
+
+    for (var tampered : new byte[][] {flippedCiphertext, changedNonce, otherVersion}) {
+      assertThatThrownBy(() -> cipher.decrypt(TENANT, "row-1", "kind", tampered))
+          .isInstanceOf(AppointmentCryptoException.class);
+    }
+  }
+
+  @Test
+  void aStoredValueShorterThanTheTagShouldBeRefused() {
+    var stored = cipher.encrypt(TENANT, "row-1", "kind", bytes("PHONE"));
+    var truncated = java.util.Arrays.copyOf(stored, 4 + 12 + 5);
+
+    assertThatThrownBy(() -> cipher.decrypt(TENANT, "row-1", "kind", truncated))
         .isInstanceOf(AppointmentCryptoException.class);
   }
 

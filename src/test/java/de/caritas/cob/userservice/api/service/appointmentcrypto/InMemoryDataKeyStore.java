@@ -53,6 +53,11 @@ class InMemoryDataKeyStore implements DataKeyStore {
     return keys.stream().map(StoredDataKey::tenantId).distinct().toList();
   }
 
+  @Override
+  public synchronized List<StoredDataKey> all() {
+    return List.copyOf(keys);
+  }
+
   StoredDataKey age(long tenantId, int version, Instant createdAt) {
     var old = find(tenantId, version).orElseThrow();
     keys.remove(old);
