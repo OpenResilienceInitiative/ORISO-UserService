@@ -103,4 +103,12 @@ public class SessionAppointment {
    */
   @Column(name = "stat_recorded", nullable = false)
   private boolean statRecorded;
+
+  /**
+   * The counsellor pseudonym (HMAC) the appointment was counted for; null when it is in no
+   * counsellor's counters. A retraction takes it from this counter, also after the conversation
+   * moved to another counsellor.
+   */
+  @Column(name = "stat_consultant_hmac", length = 64)
+  private String statConsultantHmac;
 }

@@ -16,5 +16,10 @@ CREATE TABLE IF NOT EXISTS consultant_appointment_stat (
 ALTER TABLE session_appointment
   ADD COLUMN IF NOT EXISTS stat_recorded BIT(1) NOT NULL DEFAULT b'0';
 
+-- The counsellor pseudonym an appointment was counted for, so a retraction after a handover takes
+-- it from the right counter.
+ALTER TABLE session_appointment
+  ADD COLUMN IF NOT EXISTS stat_consultant_hmac VARCHAR(64) NULL;
+
 CREATE INDEX IF NOT EXISTS idx_session_appointment_stat_recorded
   ON session_appointment (stat_recorded, status);
