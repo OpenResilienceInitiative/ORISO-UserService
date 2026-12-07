@@ -19,6 +19,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Appointment rows. Start, end and kind are stored encrypted (ADR-042 §4, UserService#1880): no
@@ -324,4 +325,15 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
         .map(SessionAppointment::getId)
         .toList();
   }
+
+  /**
+   * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay
+   * marked as counted; a later retraction finds no counter to take them from.
+   */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statConsultantId = NULL "
+          + "WHERE a.statConsultantId = :consultantId")
+  int clearStatisticsCounsellor(@Param("consultantId") String consultantId);
 }

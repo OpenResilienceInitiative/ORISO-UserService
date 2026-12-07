@@ -96,6 +96,10 @@ class AppointmentStatisticsRecorderIT {
             tuple("2026-07-03", "UNKNOWN", 1, 0),
             tuple("2026-07-20", "PHONE", 0, 1));
     assertThat(counters.findAll()).allMatch(c -> c.getConsultantHmac().equals(hash()));
+    // The row keeps the counsellor's id, never the pseudonym (UserService#1027).
+    assertThat(entityManager.find(SessionAppointment.class, lateEvening.getId()))
+        .extracting(SessionAppointment::getStatConsultantId)
+        .isEqualTo(consultantId);
     assertThat(recorded(lateEvening)).isTrue();
     assertThat(recorded(future)).isFalse();
     assertThat(recorded(declined)).isFalse();
@@ -179,6 +183,26 @@ class AppointmentStatisticsRecorderIT {
         .singleElement()
         .extracting(c -> c.getConsultantHmac(), c -> c.getRealisedCount())
         .containsExactly(hash(), 0);
+  }
+
+  /**
+   * The counsellor the appointment was counted for was deleted with their counters: a retraction by
+   * the counsellor who took over must not create that counter again.
+   */
+  @Test
+  void retractShouldNotCreateTheCounterOfADeletedCounsellorAgain() {
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    flushAndClear();
+    recordAll();
+    counters.deleteByConsultantHmac(hash());
+    flushAndClear();
+
+    var loaded = entityManager.find(SessionAppointment.class, past.getId());
+    recorder.retract(loaded);
+    flushAndClear();
+
+    assertThat(counters.findAll()).isEmpty();
+    assertThat(recorded(past)).isFalse();
   }
 
   /** A counsellor cancels an appointment that already took place: it moves to cancelled. */

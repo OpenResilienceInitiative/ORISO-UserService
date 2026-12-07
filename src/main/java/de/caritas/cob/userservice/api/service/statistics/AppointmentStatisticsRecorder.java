@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -79,10 +80,20 @@ public class AppointmentStatisticsRecorder {
     if (!appointment.isStatRecorded()) {
       return;
     }
-    add(appointment, -1);
+    // Only an existing counter goes down: a deleted counsellor's counter is not created again.
+    counterOf(appointment)
+        .ifPresent(
+            counter ->
+                counters.subtract(
+                    counter.hmac(),
+                    counter.tenantId(),
+                    counter.day(),
+                    counter.kind(),
+                    counter.cancelled() ? 0 : 1,
+                    counter.cancelled() ? 1 : 0));
     summaries.add(appointment, -1);
     appointment.setStatRecorded(false);
-    appointment.setStatConsultantHmac(null);
+    appointment.setStatConsultantId(null);
   }
 
   private static boolean isSettled(SessionAppointment appointment, Instant now) {
@@ -96,33 +107,44 @@ public class AppointmentStatisticsRecorder {
   private void record(SessionAppointment appointment) {
     var session = appointment.getSession();
     if (session.getConsultant() != null && session.getTenantId() != null) {
-      appointment.setStatConsultantHmac(hasher.hash(session.getConsultant().getId()));
+      appointment.setStatConsultantId(session.getConsultant().getId());
     }
-    add(appointment, 1);
+    counterOf(appointment)
+        .ifPresent(
+            counter ->
+                counters.add(
+                    counter.hmac(),
+                    counter.tenantId(),
+                    counter.day(),
+                    counter.kind(),
+                    counter.cancelled() ? 0 : 1,
+                    counter.cancelled() ? 1 : 0));
     summaries.add(appointment, 1);
     appointment.setStatRecorded(true);
   }
 
+  private record Counter(
+      String hmac, Long tenantId, LocalDate day, String kind, boolean cancelled) {}
+
   /**
-   * Adds the appointment to the counter of the counsellor it was counted for. One without a
-   * counsellor or tenant is never in any counsellor's statistics, so it only gets its mark.
+   * The counter of the counsellor the appointment was counted for. One without a counsellor or
+   * tenant is never in any counsellor's statistics, so it only gets its mark.
    */
-  private void add(SessionAppointment appointment, int delta) {
+  private Optional<Counter> counterOf(SessionAppointment appointment) {
     var session = appointment.getSession();
-    var counsellor = appointment.getStatConsultantHmac();
+    var counsellor = appointment.getStatConsultantId();
     if (session == null || counsellor == null || session.getTenantId() == null) {
-      return;
+      return Optional.empty();
     }
-    var cancelled = appointment.getStatus() == Status.CANCELLED;
-    counters.add(
-        counsellor,
-        session.getTenantId(),
-        dayOf(appointment.getStartTime()),
-        appointment.getKind() == null
-            ? ConsultantAppointmentStat.UNKNOWN_KIND
-            : appointment.getKind().name(),
-        cancelled ? 0 : delta,
-        cancelled ? delta : 0);
+    return Optional.of(
+        new Counter(
+            hasher.hash(counsellor),
+            session.getTenantId(),
+            dayOf(appointment.getStartTime()),
+            appointment.getKind() == null
+                ? ConsultantAppointmentStat.UNKNOWN_KIND
+                : appointment.getKind().name(),
+            appointment.getStatus() == Status.CANCELLED));
   }
 
   static LocalDate dayOf(Instant start) {
