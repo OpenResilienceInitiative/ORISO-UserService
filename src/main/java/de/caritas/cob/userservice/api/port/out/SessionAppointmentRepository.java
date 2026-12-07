@@ -194,7 +194,8 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   @Query(
       "SELECT a FROM SessionAppointment a WHERE "
           + "(a.session.consultant.id = :consultantId AND a.status IN ('SCHEDULED', 'REQUESTED'))"
-          + " OR (a.session.id IN :coAccessSessionIds AND a.status = 'SCHEDULED')")
+          + " OR (a.session.id IN :coAccessSessionIds AND a.status = 'SCHEDULED')"
+          + " ORDER BY a.id")
   List<SessionAppointment> lockTakingOfConsultant(
       @Param("consultantId") String consultantId,
       @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds);
@@ -215,7 +216,7 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query(
       "SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId "
-          + "AND a.status IN ('SCHEDULED', 'REQUESTED')")
+          + "AND a.status IN ('SCHEDULED', 'REQUESTED') ORDER BY a.id")
   List<SessionAppointment> lockOnOfSession(@Param("sessionId") Long sessionId);
 
   default List<SessionAppointment> lockUpcomingOfSession(Long sessionId, Instant now) {
@@ -242,27 +243,15 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
         null);
   }
 
-  @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT a FROM SessionAppointment a WHERE a.status = :status")
-  List<SessionAppointment> lockWithStatus(@Param("status") SessionAppointment.Status status);
+  List<SessionAppointment> findWithStatus(@Param("status") SessionAppointment.Status status);
 
-  /**
-   * Declines every request nobody answered by its start (ORISO-Frontend#2287, Frank 17 Nov 2026):
-   * at the start itself it is expired. Marks the conversation notice as pending. The open requests
-   * are few: they are loaded, locked and declined one by one (ADR-042 §4). Runs in the caller's
-   * transaction.
-   */
-  default int declineRequestsStartedBy(
-      Instant now, SessionAppointment.Status requested, SessionAppointment.Status declined) {
-    var expired =
-        lockWithStatus(requested).stream().filter(a -> !a.getStartTime().isAfter(now)).toList();
-    for (var request : expired) {
-      request.setStatus(declined);
-      request.setAutoDeclined(true);
-      request.setNoticePending(true);
-    }
-    return expired.size();
-  }
+  /** Locks the given rows that still have the status, in id order. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      "SELECT a FROM SessionAppointment a WHERE a.id IN :ids AND a.status = :status ORDER BY a.id")
+  List<SessionAppointment> lockWithStatus(
+      @Param("ids") Collection<UUID> ids, @Param("status") SessionAppointment.Status status);
 
   /** Claims the pending notice of an automatic decline; 1 for the one caller that got it. */
   @Modifying(clearAutomatically = true, flushAutomatically = true)
