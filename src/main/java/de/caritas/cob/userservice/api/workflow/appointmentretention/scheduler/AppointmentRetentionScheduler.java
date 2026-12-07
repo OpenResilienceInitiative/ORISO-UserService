@@ -28,20 +28,20 @@ public class AppointmentRetentionScheduler implements ApplicationRunner {
 
   @Scheduled(cron = "${appointment.retention.cron:0 40 3 * * ?}")
   public void purgeDaily() {
-    run("daily");
+    run(() -> retention.runOnce("daily"));
   }
 
   @Override
   public void run(ApplicationArguments args) {
     if (runOnStartup) {
-      run("start-up");
+      run(retention::runAtStartUp);
     }
   }
 
-  private void run(String trigger) {
+  private void run(Runnable purge) {
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
     try {
-      retention.runOnce(trigger);
+      purge.run();
     } finally {
       TenantContext.clear();
     }

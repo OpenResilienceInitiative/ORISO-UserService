@@ -5,7 +5,8 @@ import java.time.Duration;
 /**
  * How long appointment data is kept after its end (ADR-042 §2 and §6, UserService#1880). Working
  * defaults, not a legal gate: each period is a configuration value, so a Träger that documents a
- * longer need gets it without a code change.
+ * longer need gets it for its environment without a code change. The periods apply to the whole
+ * installation, not per tenant.
  *
  * @param tookPlace 1:1 appointments that took place, after their end (90 days)
  * @param cancelledOrDeclined cancelled and declined appointments and declined requests (30 days)
@@ -27,6 +28,26 @@ public record AppointmentRetentionPeriods(
     Duration blocker,
     Duration mailOutbox,
     Duration occurrenceState) {
+
+  public AppointmentRetentionPeriods {
+    requirePositive("tookPlace", tookPlace);
+    requirePositive("cancelledOrDeclined", cancelledOrDeclined);
+    requirePositive("noticePendingExtra", noticePendingExtra);
+    requirePositive("moveProposalDecided", moveProposalDecided);
+    requirePositive("colleagueAppointment", colleagueAppointment);
+    requirePositive("blocker", blocker);
+    requirePositive("mailOutbox", mailOutbox);
+    requirePositive("occurrenceState", occurrenceState);
+  }
+
+  private static void requirePositive(String name, Duration period) {
+    if (period == null || period.isZero() || period.isNegative()) {
+      throw new IllegalStateException(
+          "appointment.retention period "
+              + name
+              + " must be positive; it would delete current data");
+    }
+  }
 
   public static AppointmentRetentionPeriods defaults() {
     return new AppointmentRetentionPeriods(

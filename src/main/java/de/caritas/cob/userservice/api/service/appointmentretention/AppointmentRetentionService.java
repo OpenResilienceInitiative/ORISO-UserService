@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.appointmentretention;
 
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
+import jakarta.annotation.PostConstruct;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -62,24 +63,56 @@ public class AppointmentRetentionService {
   @Value("${appointment.retention.occurrence-state:P90D}")
   private Duration occurrenceState;
 
-  /** Empty when switched off or another instance runs it right now. */
+  /** A period of zero or less would delete current appointments: it stops the start. */
+  @PostConstruct
+  void checkPeriods() {
+    periods();
+  }
+
+  /**
+   * The scheduled run, on one instance: empty when switched off or another instance runs it right
+   * now. The claim is released afterwards, so a restart soon after does not skip its own run.
+   */
   public Optional<AppointmentRetentionResult> runOnce(String trigger) {
     if (!enabled) {
       return Optional.empty();
     }
-    if (!taskClaimService.tryClaim(TASK_NAME, claimDuration)) {
+    var lease = taskClaimService.tryClaimLease(TASK_NAME, claimDuration);
+    if (lease.isEmpty()) {
       log.info("Appointment retention ({}): another instance runs it", trigger);
       return Optional.empty();
     }
+    try {
+      return Optional.of(purge(trigger));
+    } finally {
+      taskClaimService.release(lease.get());
+    }
+  }
+
+  /**
+   * The run before this instance takes traffic: always, without the claim, so after a database
+   * restore no replica serves the restored old rows while another one is still deleting. Each batch
+   * locks and re-checks its rows, so running on several replicas deletes nothing twice.
+   */
+  public Optional<AppointmentRetentionResult> runAtStartUp() {
+    if (!enabled) {
+      return Optional.empty();
+    }
+    return Optional.of(purge("start-up"));
+  }
+
+  private AppointmentRetentionResult purge(String trigger) {
     var result = purger.purge(Instant.now(clock), periods(), dryRun, batchSize);
     log.info(
-        "Appointment retention ({}{}): {} rows {}, per table {}",
+        "Appointment retention ({}{}): {} rows {}, per table {}; {} past appointments held until"
+            + " the statistics count them",
         trigger,
         result.dryRun() ? ", dry run" : "",
         result.total(),
         result.dryRun() ? "due" : "deleted",
-        result.counts());
-    return Optional.of(result);
+        result.counts(),
+        result.heldForStatistics());
+    return result;
   }
 
   AppointmentRetentionPeriods periods() {
