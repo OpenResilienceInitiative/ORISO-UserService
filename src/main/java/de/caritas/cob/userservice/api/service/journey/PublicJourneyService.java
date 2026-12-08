@@ -20,6 +20,7 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
@@ -36,6 +37,9 @@ public class PublicJourneyService {
 
   private final @NonNull JourneyRecordRepository repository;
   private final @NonNull AgencyService agencyService;
+
+  @Value("${feature.multitenancy.with.single.domain.enabled:false}")
+  private boolean multitenancyWithSingleDomain;
 
   /**
    * The platform journeys, parsed once and shared by all anonymous readers until one of them
@@ -143,9 +147,13 @@ public class PublicJourneyService {
     if (agency == null || Boolean.TRUE.equals(agency.getOffline())) {
       throw new NoSuchElementException("no agency " + agencyId + " taking registrations");
     }
-    // A centre of another Träger than the one whose domain asks is not this registration's.
+    // A centre of another Träger than the one whose domain asks is not this registration's. On a
+    // single domain every Träger shares the address, so the domain names no Träger.
     var tenantId = TenantContext.getCurrentTenant();
-    if (tenantId != null && tenantId > 0 && !tenantId.equals(agency.getTenantId())) {
+    if (!multitenancyWithSingleDomain
+        && tenantId != null
+        && tenantId > 0
+        && !tenantId.equals(agency.getTenantId())) {
       throw new NoSuchElementException("agency " + agencyId + " not in tenant");
     }
     return new Owners(agency.getTenantId(), agencyId);

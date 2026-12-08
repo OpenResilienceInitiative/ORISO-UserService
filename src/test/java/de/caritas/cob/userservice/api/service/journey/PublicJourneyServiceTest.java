@@ -169,6 +169,18 @@ class PublicJourneyServiceTest {
   }
 
   @Test
+  void onASingleDomainACentreOfAnyTraegerIsFound() throws Exception {
+    platform(mail("j1"));
+    var agency = new AgencyDTO();
+    agency.setTenantId(7L);
+    when(agencyService.getAgencyWithoutCaching(42L)).thenReturn(agency);
+    TenantContext.setCurrentTenant(8L);
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        service, "multitenancyWithSingleDomain", true);
+    assertThat(service.forRegistration(1L, 42L)).isPresent();
+  }
+
+  @Test
   void anAgencyServiceOutageIsNotFoundNotAServerError() throws Exception {
     platform(mail("j1"));
     when(agencyService.getAgencyWithoutCaching(42L)).thenThrow(new IllegalStateException("down"));
