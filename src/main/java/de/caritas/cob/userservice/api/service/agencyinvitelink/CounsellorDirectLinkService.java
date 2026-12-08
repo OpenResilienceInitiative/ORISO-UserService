@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
+import de.caritas.cob.userservice.api.service.session.SessionConsentService;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -65,6 +66,7 @@ public class CounsellorDirectLinkService {
   private final @NonNull SessionAppointmentRepository sessionAppointments;
   private final @NonNull DirectInvitationExpiryService invitationEnd;
   private final @NonNull GuestAccountModePolicy guestAccountModes;
+  private final @NonNull SessionConsentService consents;
 
   public List<AgencyInviteLink> listOwn(Consultant owner) {
     return repository.findAllByConsultantIdAndLinkKindAndChatTypeInOrderByCreateDateDesc(
@@ -433,7 +435,11 @@ public class CounsellorDirectLinkService {
     boolean call = medium != InviteLinkChatType.CHAT;
     var admission = call && link.isKnock() ? InviteLinkAdmission.KNOCK : InviteLinkAdmission.DIRECT;
     GroupChatJoinRequest knock = null;
-    if (call && (schedule == null || schedule.callOpen(invitations.now()))) {
+    /* ORISO-Frontend#2791: a person who still has to agree to the privacy policy cannot enter the
+    call yet, so nobody is asked to let them in: the knock (or the admission without one) waits
+    for the next start, which the client sends once the agreement is recorded. */
+    boolean mayEnter = !consents.consentRequired(session, user.getUserId());
+    if (call && mayEnter && (schedule == null || schedule.callOpen(invitations.now()))) {
       knock =
           link.isKnock()
               ? directCallKnockService.knock(session.getId(), user, link.getId(), medium)

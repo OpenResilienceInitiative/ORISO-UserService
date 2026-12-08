@@ -78,6 +78,14 @@ public class InternalSubsetChatFacade {
   private boolean multitenancy;
 
   public OpenedRoom open(InternalSubsetChatDTO request, Consultant creator) {
+    return open(request, creator, false);
+  }
+
+  public OpenedRoom openAppointment(InternalSubsetChatDTO request, Consultant creator) {
+    return open(request, creator, true);
+  }
+
+  private OpenedRoom open(InternalSubsetChatDTO request, Consultant creator, boolean appointment) {
     requireEncryption();
     var colleagueIds = colleagueIdsOf(request, creator);
     var looked = lookUp(colleagueIds);
@@ -98,7 +106,8 @@ public class InternalSubsetChatFacade {
     // Find-or-create is one step per member set, across replicas: of two simultaneous requests for
     // the same people the second one finds the first one's room.
     try (var ignored = memberSetLock.acquire(memberIds)) {
-      var reusable = findReusableRoom(creator, memberIds, matrixIds);
+      var reusable =
+          appointment ? Optional.<Chat>empty() : findReusableRoom(creator, memberIds, matrixIds);
       if (reusable.isPresent()) {
         return new OpenedRoom(reusable.get().getMatrixRoomId(), reusable.get().getId(), false);
       }
@@ -108,7 +117,10 @@ public class InternalSubsetChatFacade {
               .agencyId(agencyId)
               .hintMessage("")
               .build();
-      var created = createChatFacade.createMembersOnlyChat(chatDto, creator, colleagues);
+      var created =
+          appointment
+              ? createChatFacade.createAppointmentChat(chatDto, creator, colleagues)
+              : createChatFacade.createMembersOnlyChat(chatDto, creator, colleagues);
       return new OpenedRoom(created.response().getMatrixRoomId(), created.chatId(), true);
     }
   }
@@ -409,7 +421,8 @@ public class InternalSubsetChatFacade {
     var candidates = TenantContext.supplyAcrossTenants(() -> chatRepository.findAllById(seriesIds));
     var someRoomCouldNotBeRead = false;
     for (Chat chat : candidates) {
-      if (chat.isMembersOnly()
+      if (!chat.isAppointmentRoom()
+          && chat.isMembersOnly()
           && chat.isActive()
           && ChatConverter.conversationTypeOf(chat) == ConversationType.INTERNAL_GROUP
           && MatrixIds.isRoomId(chat.getMatrixRoomId())) {

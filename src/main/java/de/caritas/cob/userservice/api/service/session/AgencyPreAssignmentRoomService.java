@@ -282,9 +282,10 @@ public class AgencyPreAssignmentRoomService {
    * still empty, so an enquiry is readable to everyone entitled to pick it up and no one ever joins
    * after a Megolm session was already handed out.
    *
-   * <p>A directly addressed enquiry (public counsellor link, appointment booking) is deliberately
-   * excluded — the advice seeker chose one counsellor, and fanning that case out to the whole
-   * department would widen its audience beyond what they consented to.
+   * <p>A directly addressed enquiry (public counsellor link, appointment booking) gets the same
+   * silent department membership (FE#2710, product decision 2026-12-02: it is part of the agency's
+   * mail counselling). Only the addressed counsellor sees it in their queue; the department sits in
+   * the room silently so a later handover keeps the history readable.
    *
    * <p>Department membership is a best-effort side effect, never a precondition (see {@link
    * AgencySilentMembershipService#joinAgencyConsultants}): since it now runs before the asker is
@@ -293,13 +294,6 @@ public class AgencyPreAssignmentRoomService {
    */
   private DepartmentFanOut joinAgencyConsultants(
       Session session, String roomId, String agencyToken) {
-    if (Boolean.TRUE.equals(session.getIsConsultantDirectlySet())) {
-      log.debug(
-          "Session {} is directly assigned to a consultant, skipping department membership.",
-          session.getId());
-      return DepartmentFanOut.NONE;
-    }
-
     try {
       var fanOut =
           agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(

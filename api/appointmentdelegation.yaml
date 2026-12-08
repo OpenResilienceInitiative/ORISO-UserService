@@ -1,0 +1,93 @@
+openapi: 3.0.1
+info:
+  title: will be replaced
+  description: This information will be replaced by the SpringFox config information
+  version: 0.0.1
+paths:
+  /users/consultants/appointment-delegation:
+    get:
+      tags:
+        - appointment-delegation-controller
+      summary: 'Who may cancel or re-propose the appointments of the signed-in counsellor, one rule
+        per counselling centre (ORISO-Frontend#2712, ADR-023). A centre without a rule lets the
+        whole centre act. Rules of centres she left and colleagues who left the centre are not
+        returned. [Authorization: Role: consultant, own data only]'
+      operationId: getAppointmentDelegation
+      responses:
+        200:
+          description: OK - the stored rules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentDelegationDTO'
+        204:
+          description: NO CONTENT - nothing stored; every centre lets the whole centre act
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - no/invalid role/authorization or CSRF token
+      security:
+        - Bearer: [ ]
+    put:
+      tags:
+        - appointment-delegation-controller
+      summary: 'Replaces all rules of the signed-in counsellor. An empty list restores the default
+        (whole centre everywhere). [Authorization: Role: consultant, own data only]'
+      operationId: putAppointmentDelegation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppointmentDelegationDTO'
+      responses:
+        204:
+          description: NO CONTENT - stored
+        400:
+          description: BAD REQUEST - missing agency or mode, an agency twice, an agency the
+            counsellor does not belong to, or a colleague who does not belong to that agency
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - no/invalid role/authorization or CSRF token
+      security:
+        - Bearer: [ ]
+components:
+  schemas:
+    AppointmentDelegationDTO:
+      type: object
+      properties:
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/AppointmentDelegationRuleDTO'
+    AppointmentDelegationRuleDTO:
+      type: object
+      required:
+        - agencyId
+        - mode
+      properties:
+        agencyId:
+          type: integer
+          format: int64
+        mode:
+          type: string
+          description: 'AGENCY: every colleague of the centre except excludedConsultantIds.
+            SELECTED: only selectedConsultantIds. Both lists are kept whatever the mode, so the
+            counsellor can switch back without losing her choice.'
+          enum:
+            - AGENCY
+            - SELECTED
+        excludedConsultantIds:
+          type: array
+          items:
+            type: string
+        selectedConsultantIds:
+          type: array
+          items:
+            type: string
+  securitySchemes:
+    Bearer:
+      type: apiKey
+      name: Authorization
+      in: header

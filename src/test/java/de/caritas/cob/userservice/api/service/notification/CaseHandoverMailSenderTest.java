@@ -461,6 +461,87 @@ class CaseHandoverMailSenderTest {
     verifyNoInteractions(composer, delivery);
   }
 
+  // ORISO-Frontend#2714: OPT_OUT/NONE grants mail the advice seeker, but only where the tenant's
+  // conversation e-mail switch and the seeker's own reassignment preference allow it.
+  @Test
+  void informedAdviceSeekerIsMailedWhenTheTenantAndTheSeekerAllowIt() {
+    var mail = clientInformed();
+    var route =
+        new TenantSystemEmailRouteService.Route(TenantSystemEmailRouteService.Mode.PLATFORM, null);
+    var tenant =
+        new RestrictedTenantDTO()
+            .id(40L)
+            .settings(new Settings().featureAskerEmailAgencyCounsellingEnabled(true));
+    var content = new OrisoEmailRenderer.RenderedEmail("New message", "<p>Sign in</p>", "Sign in");
+    when(routes.resolve(40L)).thenReturn(Optional.of(route));
+    when(tenants.getRestrictedTenantDataFresh(40L)).thenReturn(tenant);
+    when(urls.getTenantBaseUrl(tenant)).thenReturn("https://tenant.example.test");
+    when(composer.compose(mail, "https://tenant.example.test")).thenReturn(content);
+
+    sender.send(mail);
+
+    verify(delivery)
+        .sendConfirmed(
+            40L,
+            route,
+            TenantSystemEmailDelivery.Purpose.HANDOVER_CONFIRMED,
+            "asker@example.test",
+            content);
+  }
+
+  @Test
+  void informedAdviceSeekerIsNotMailedWhileTheTenantSwitchIsOff() {
+    var tenant =
+        new RestrictedTenantDTO()
+            .id(40L)
+            .settings(new Settings().featureAskerEmailAgencyCounsellingEnabled(false));
+    when(routes.resolve(40L))
+        .thenReturn(
+            Optional.of(
+                new TenantSystemEmailRouteService.Route(
+                    TenantSystemEmailRouteService.Mode.PLATFORM, null)));
+    when(tenants.getRestrictedTenantDataFresh(40L)).thenReturn(tenant);
+    when(urls.getTenantBaseUrl(tenant)).thenReturn("https://tenant.example.test");
+
+    sender.send(clientInformed());
+
+    verifyNoInteractions(composer, delivery);
+  }
+
+  @Test
+  void informedAdviceSeekerWhoTurnedReassignmentMailOffIsNotMailed() {
+    session.getUser().setNotificationsSettings("{\"reassignmentNotificationEnabled\":false}");
+    var tenant =
+        new RestrictedTenantDTO()
+            .id(40L)
+            .settings(new Settings().featureAskerEmailAgencyCounsellingEnabled(true));
+    when(routes.resolve(40L))
+        .thenReturn(
+            Optional.of(
+                new TenantSystemEmailRouteService.Route(
+                    TenantSystemEmailRouteService.Mode.PLATFORM, null)));
+    when(tenants.getRestrictedTenantDataFresh(40L)).thenReturn(tenant);
+    when(urls.getTenantBaseUrl(tenant)).thenReturn("https://tenant.example.test");
+
+    sender.send(clientInformed());
+
+    verifyNoInteractions(composer, delivery);
+  }
+
+  private CaseHandoverEmailNotification.Mail clientInformed() {
+    return new CaseHandoverEmailNotification.Mail(
+        12L,
+        77L,
+        "!room",
+        CaseHandoverEmailNotification.Outcome.CLIENT_INFORMED,
+        40L,
+        "asker@example.test",
+        LanguageCode.en,
+        null,
+        "asker-id",
+        CaseHandoverRequest.AccessType.TAKEOVER);
+  }
+
   @Test
   void coAccessCannotRedirectTheOriginalRecipientOrSendAfterRejection() {
     var mail =

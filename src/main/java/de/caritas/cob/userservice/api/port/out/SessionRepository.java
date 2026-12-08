@@ -50,6 +50,9 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   @Query("SELECT session FROM Session session WHERE session.id = :sessionId")
   Optional<Session> findByIdForUpdate(@Param("sessionId") Long sessionId);
 
+  @Query("SELECT session.user.userId FROM Session session WHERE session.id = :sessionId")
+  Optional<String> findUserIdBySessionId(@Param("sessionId") Long sessionId);
+
   /**
    * The conversation's row lock alone, without loading it (ORISO-Frontend#2252): a deletion takes
    * it before it reads the invited members, a join reservation before it writes one.
@@ -113,29 +116,121 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   void updateAdditionalAccessPreference(
       @Param("sessionId") Long sessionId, @Param("alwaysAsk") boolean alwaysAsk);
 
+  String CLEANUP_STARTED_FOR_SESSION =
+      """
+       EXISTS (SELECT 1 FROM LiveChatAccountClaim claim WHERE claim.userId = s.user.userId
+         AND claim.lifecycle = de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle.CLEANUP_STARTED)
+      """;
+
+  /**
+   * Is this a waiting enquiry whose hold expired or whose guest is already being deleted? Such
+   * guests are sent back to the start.
+   *
+   * @return one if so, otherwise zero
+   */
+  @Query(
+      """
+      SELECT COUNT(s) FROM Session s
+      WHERE s.id = :sessionId
+        AND s.status = :waitingStatus
+        AND s.consultant IS NULL
+        AND (s.updateDate < :holdCutoff OR
+      """
+          + CLEANUP_STARTED_FOR_SESSION
+          + ")")
+  long countExpiredLiveChatQueueEntry(
+      @Param("sessionId") Long sessionId,
+      @Param("waitingStatus") SessionStatus waitingStatus,
+      @Param("holdCutoff") LocalDateTime holdCutoff);
+
+  /**
+   * The guests whose waiting enquiry was silent longer than the hold window: their access is
+   * deleted at once (Staging demo, Dec 2026). Read again under the row lock before deleting.
+   */
+  @Query(
+      """
+      SELECT DISTINCT session.user.userId FROM Session session
+      WHERE session.status = :waitingStatus
+        AND session.registrationType = :registrationType
+        AND session.consultant IS NULL
+        AND session.updateDate < :holdCutoff
+      """)
+  List<String> findUserIdsOfExpiredLiveChatQueueEntries(
+      @Param("waitingStatus") SessionStatus waitingStatus,
+      @Param("registrationType") RegistrationType registrationType,
+      @Param("holdCutoff") LocalDateTime holdCutoff);
+
   /**
    * Refresh only the timestamp of a still-waiting enquiry whose heartbeat is due.
    *
    * <p>The database checks eligibility and writes under the same row lock used by assignment.
    * Updating only updateDate prevents a stale heartbeat from overwriting a consultant or status.
    *
-   * @return one if refreshed, otherwise zero (missing, assigned, no longer waiting, or throttled)
+   * <p>An entry silent longer than the hold window is not revived: its place ran out.
+   *
+   * @return one if refreshed, otherwise zero (missing, assigned, no longer waiting, throttled, or
+   *     expired)
    */
   @Transactional
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query(
       """
-      UPDATE Session session SET session.updateDate = :now
-      WHERE session.id = :sessionId
-        AND session.status = :waitingStatus
-        AND session.consultant IS NULL
-        AND (session.updateDate IS NULL OR session.updateDate < :cutoff)
-      """)
+      UPDATE Session s SET s.updateDate = :now
+      WHERE s.id = :sessionId
+        AND s.status = :waitingStatus
+        AND s.consultant IS NULL
+        AND (s.updateDate IS NULL OR s.updateDate < :cutoff)
+        AND (s.updateDate IS NULL OR s.updateDate >= :holdCutoff)
+        AND NOT
+      """
+          + CLEANUP_STARTED_FOR_SESSION)
   int touchLiveChatQueueHeartbeat(
       @Param("sessionId") Long sessionId,
       @Param("waitingStatus") SessionStatus waitingStatus,
       @Param("now") LocalDateTime now,
-      @Param("cutoff") LocalDateTime cutoff);
+      @Param("cutoff") LocalDateTime cutoff,
+      @Param("holdCutoff") LocalDateTime holdCutoff);
+
+  @Query(
+      """
+      SELECT session.updateDate FROM Session session
+      WHERE session.id = :sessionId
+        AND session.status = :waitingStatus
+        AND session.consultant IS NULL
+      """)
+  Optional<LocalDateTime> findWaitingLiveChatHeartbeat(
+      @Param("sessionId") Long sessionId, @Param("waitingStatus") SessionStatus waitingStatus);
+
+  /**
+   * Date a still-waiting enquiry back to the guest's last activity on the visible page.
+   *
+   * <p>Only backwards: an entry already older than {@code lastActivity} keeps its date, so a report
+   * cannot make a guest younger. Keep any heartbeat stored after the idle request read the entry.
+   * An entry whose place ran out is not touched.
+   *
+   * @return one if dated back, otherwise zero
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      """
+      UPDATE Session s SET s.updateDate = :lastActivity
+      WHERE s.id = :sessionId
+        AND s.status = :waitingStatus
+        AND s.consultant IS NULL
+        AND (s.updateDate = :observedHeartbeat
+             OR (s.updateDate IS NULL AND :observedHeartbeat IS NULL))
+        AND (s.updateDate IS NULL OR s.updateDate > :lastActivity)
+        AND (s.updateDate IS NULL OR s.updateDate >= :holdCutoff)
+        AND NOT
+      """
+          + CLEANUP_STARTED_FOR_SESSION)
+  int backdateLiveChatQueueHeartbeat(
+      @Param("sessionId") Long sessionId,
+      @Param("waitingStatus") SessionStatus waitingStatus,
+      @Param("lastActivity") LocalDateTime lastActivity,
+      @Param("holdCutoff") LocalDateTime holdCutoff,
+      @Param("observedHeartbeat") LocalDateTime observedHeartbeat);
 
   /**
    * Find a {@link Session} by a consultant id and a session status.
@@ -145,6 +240,13 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    * @return A list of {@link Session}s for the specific consultant id and status
    */
   List<Session> findByConsultantAndStatus(Consultant consultant, SessionStatus sessionStatus);
+
+  /**
+   * The consultant's own sessions of one registration type and status. Run across tenants it finds
+   * the anonymous Live Chats the consultant accepted from another Träger's queue (#774).
+   */
+  List<Session> findByConsultantAndStatusAndRegistrationType(
+      Consultant consultant, SessionStatus sessionStatus, RegistrationType registrationType);
 
   /**
    * Find a {@link Session} by a consultant id and a session statuses.
@@ -172,6 +274,10 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    */
   List<Session> findByConsultantAndStatusOrderByUpdateDateDesc(
       Consultant consultant, SessionStatus sessionStatus);
+
+  /** The consultant's sessions in any of these states, the latest change first. */
+  List<Session> findByConsultantAndStatusInOrderByUpdateDateDesc(
+      Consultant consultant, List<SessionStatus> statuses);
 
   /**
    * Find a {@link Session} with unassigned consultant by agency ids and status ordery by creation
@@ -212,17 +318,16 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       boolean isTeamSession);
 
   /**
-   * Accepted Teamberatung 1:1 cases that were made read-only for colleagues, in id order after
-   * {@code afterId}: the repair of {@code TeamSessionReadOnlyRepairScheduler} (FE#2494 *4). Cases
-   * accepted before read-only existed are not marked and stay as they are.
+   * Accepted 1:1 cases that were made read-only for colleagues, in id order after {@code afterId}:
+   * the repair of {@code TeamSessionReadOnlyRepairScheduler} (FE#2494 *4; since FE#2710 every 1:1
+   * case, not only Teamberatung). Cases accepted before read-only existed are not marked and stay
+   * as they are.
    */
   @Query(
       """
       select s.id from Session s
       where s.status = :status and s.consultant is not null
         and s.teamReadOnlySince is not null
-        and (s.caseSharingModel = de.caritas.cob.userservice.api.model.CaseSharingModel.TEAM_COUNSELLING
-          or (s.caseSharingModel is null and s.teamSession = true))
         and (s.conversationType is null
           or s.conversationType = de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING)
         and s.matrixRoomId is not null and s.id > :afterId
@@ -368,6 +473,10 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       List<Long> agencyIds, Consultant consultant, SessionStatus sessionStatus);
 
   List<Session> findByUser(User user);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT session FROM Session session WHERE session.user = :user ORDER BY session.id")
+  List<Session> findByUserForUpdate(@Param("user") User user);
 
   @Query("select distinct s from Session s left join fetch s.sessionData where s.user = :user")
   List<Session> findByUserWithSessionData(@Param("user") User user);
@@ -519,11 +628,32 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       where enquiry.agencyId = :agencyId
         and enquiry.status in :statuses
         and enquiry.consultant is null
-        and (enquiry.isConsultantDirectlySet is null or enquiry.isConsultantDirectlySet = false)
         and enquiry.matrixRoomId is not null and trim(enquiry.matrixRoomId) <> ''
       """)
   List<OpenEnquiryRoomBinding> lockOpenEnquiryBindings(
       @Param("agencyId") Long agencyId, @Param("statuses") List<SessionStatus> statuses);
+
+  /**
+   * FE#2710: the rooms of the agency's direct cases (counsellor link, appointment booking, {@code
+   * ?cid=}) that a departing counsellor may sit in as a silent member, i.e. every such case they do
+   * not own. Read like {@link #lockOpenEnquiryBindings}: current, even when a roster transaction
+   * has an earlier snapshot.
+   */
+  @Lock(LockModeType.PESSIMISTIC_READ)
+  @Query(
+      """
+      select direct.id as sessionId, direct.matrixRoomId as roomId
+      from Session direct
+      where direct.agencyId = :agencyId
+        and direct.isConsultantDirectlySet = true
+        and direct.status in :statuses
+        and direct.consultant is not null and direct.consultant.id <> :consultantId
+        and direct.matrixRoomId is not null and trim(direct.matrixRoomId) <> ''
+      """)
+  List<OpenEnquiryRoomBinding> findDirectCaseRoomBindings(
+      @Param("agencyId") Long agencyId,
+      @Param("consultantId") String consultantId,
+      @Param("statuses") List<SessionStatus> statuses);
 
   interface OpenEnquiryRoomBinding {
     Long getSessionId();
@@ -671,6 +801,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
           + "AND s.consultant IS NULL "
           + "AND s.updateDate >= :minUpdateDate "
           + LIVE_CHAT_MODALITY
+          + " AND NOT "
+          + CLEANUP_STARTED_FOR_SESSION
           + " ORDER BY s.createDate ASC, s.id ASC")
   Page<Session> findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly(
       @Param("topicIds") Set<Long> topicIds,
@@ -697,7 +829,9 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
           + "AND s.mainTopicId IN :topicIds "
           + "AND s.status = :sessionStatus "
           + "AND s.consultant IS NULL "
-          + LIVE_CHAT_MODALITY)
+          + LIVE_CHAT_MODALITY
+          + " AND NOT "
+          + CLEANUP_STARTED_FOR_SESSION)
   List<Session> findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
       @Param("sessionIds") Set<Long> sessionIds,
       @Param("topicIds") Set<Long> topicIds,
@@ -714,6 +848,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
           + " AND s.consultingTypeId = :consultingTypeId) OR s.mainTopicId = :mainTopicId)"
           + " AND s.updateDate >= :minUpdateDate"
           + LIVE_CHAT_MODALITY
+          + " AND NOT "
+          + CLEANUP_STARTED_FOR_SESSION
           + " AND (:agencyId IS NULL OR s.agencyId = :agencyId)";
 
   @Query("SELECT COUNT(s)" + EARLIER_LIVE_CHAT)
@@ -927,7 +1063,6 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
         AND s.id > :afterId AND s.id <= :upperId
         AND s.status IN :openStatuses
         AND s.consultant IS NULL
-        AND (s.isConsultantDirectlySet IS NULL OR s.isConsultantDirectlySet = false)
         AND s.matrixRoomId IS NOT NULL AND TRIM(s.matrixRoomId) <> ''
       ORDER BY s.id
       """)

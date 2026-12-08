@@ -75,6 +75,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class SessionOwnershipMariaDbIT {
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
+      teamSessionReadOnly;
+
   @MockitoBean
   private de.caritas.cob.userservice.api.service.session.AgencyEnquiryRoomDecisions roomDecisions;
 
@@ -947,7 +951,9 @@ class SessionOwnershipMariaDbIT {
             org.mockito.Mockito.mock(
                 de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class),
             org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup.class));
+                de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService.class));
     var factory = new org.springframework.aop.framework.ProxyFactory(service);
     factory.setProxyTargetClass(true);
     factory.addAdvice(

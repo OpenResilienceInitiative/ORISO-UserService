@@ -590,7 +590,10 @@ class AgencyPasswordFreeSynapseIT {
                     silentMembership),
                 gateway,
                 pause,
-                Runnable::run),
+                Runnable::run,
+                mock(
+                    de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
+                        .class)),
             pause,
             roomAttempts)
         .ensureHoldingRoom(session, session.getUser());

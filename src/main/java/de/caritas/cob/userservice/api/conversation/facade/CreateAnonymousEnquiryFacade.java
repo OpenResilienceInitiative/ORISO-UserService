@@ -40,18 +40,10 @@ public class CreateAnonymousEnquiryFacade {
    * @param skipConsultingTypeAnonymousCheck when {@code true} the consulting-type-level "anonymous
    *     conversation allowed" gate is skipped. Used by invite-link redeem, where the link itself is
    *     explicitly anonymous and the consulting type may not enable anonymous chats globally.
-   */
-  public CreateAnonymousEnquiryResponseDTO createAnonymousEnquiry(
-      CreateAnonymousEnquiryDTO createAnonymousEnquiryDTO,
-      boolean skipConsultingTypeAnonymousCheck) {
-    return createAnonymousEnquiry(
-        createAnonymousEnquiryDTO, skipConsultingTypeAnonymousCheck, null);
-  }
-
-  /**
-   * @param chosenUsername the animal handle the guest rolled on the entry page, or {@code null} to
-   *     let the server roll one. A handle the generator cannot produce is refused (400), a taken
-   *     one reported (409) — in both cases before anything is created.
+   * @param chosenUsername the handle the guest rolled on the entry page. Required: only the
+   *     Frontend rolls names (ADR-041), so a missing one is refused (400), as is a handle the
+   *     generator cannot produce; a taken one is reported (409) — always before anything is
+   *     created.
    */
   public CreateAnonymousEnquiryResponseDTO createAnonymousEnquiry(
       CreateAnonymousEnquiryDTO createAnonymousEnquiryDTO,
@@ -88,10 +80,11 @@ public class CreateAnonymousEnquiryFacade {
 
   private UserDTO buildUserDto(
       CreateAnonymousEnquiryDTO createAnonymousEnquiryDTO, String chosenUsername) {
-    var username =
-        chosenUsername == null
-            ? usernameRegistry.generateUniqueUsername()
-            : usernameRegistry.claimChosenUsername(chosenUsername);
+    if (chosenUsername == null || chosenUsername.isBlank()) {
+      // ADR-041: the server never rolls a guest name, and never falls back to anon_N.
+      throw new BadRequestException("A guest name rolled by the client is required");
+    }
+    var username = usernameRegistry.claimChosenUsername(chosenUsername);
     return UserDTO.builder()
         .consultingType(String.valueOf(createAnonymousEnquiryDTO.getConsultingType()))
         .username(username)
