@@ -1556,6 +1556,29 @@ public class EventNotificationService {
         tenantId);
   }
 
+  /** The dispatcher holds the appointment lock until the reminder claim and feed row commit. */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void recordPersonalReminder(
+      String key, String recipient, String title, String path, Long sessionId, Long tenantId) {
+    if (eventNotificationRepository.existsByRecipientUserIdAndDeduplicationKey(recipient, key)) {
+      return;
+    }
+    eventNotificationRepository.save(
+        buildEvent(
+            recipient,
+            "appointment.reminder",
+            CATEGORY_SYSTEM,
+            title,
+            title,
+            "{}",
+            path,
+            sessionId,
+            tenantId,
+            key));
+    // The signal service schedules its nudge after this transaction commits.
+    signalFeedUpdatedSafely(recipient);
+  }
+
   /** Called with the scheduler's lock transaction suspended. Only the writer uses a connection. */
   void createGroupReminderOnce(
       String deduplicationKey,

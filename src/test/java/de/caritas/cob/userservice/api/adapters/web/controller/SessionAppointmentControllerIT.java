@@ -604,6 +604,27 @@ class SessionAppointmentControllerIT {
     assertThat(feedKeys(counsellor.getId())).containsExactlyInAnyOrderElementsOf(allKeys);
   }
 
+  @Autowired
+  private org.springframework.transaction.PlatformTransactionManager reminderTransactions;
+
+  @Test
+  void rollingBackAPushClaimAlsoRollsBackItsFeedEntry() throws Exception {
+    actAsCounsellor(counsellor);
+    var start = in(1);
+    var id = createdAppointment(start, in(2));
+    savePushReminder("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder");
+    new org.springframework.transaction.support.TransactionTemplate(reminderTransactions)
+        .executeWithoutResult(
+            status -> {
+              dispatch.publish(start.minusSeconds(900));
+              assertThat(feedKeys(counsellor.getId())).hasSize(1);
+              status.setRollbackOnly();
+            });
+    assertThat(feedKeys(counsellor.getId())).isEmpty();
+    dispatch.publish(start.minusSeconds(899));
+    assertThat(feedKeys(counsellor.getId())).hasSize(1);
+  }
+
   private void savePushReminder(String url) throws Exception {
     mockMvc
         .perform(

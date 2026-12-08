@@ -137,14 +137,10 @@ public class ReminderDispatch {
       return preflight;
     }
     // The inbox reminder is due even while the device transport is starting.
-    events.createEventOnce(
+    events.recordPersonalReminder(
         occurrenceKey.forStart(appointment, start),
         r.getPersonId(),
-        "appointment.reminder",
-        EventNotificationService.CATEGORY_SYSTEM,
         recipient.title(),
-        recipient.title(),
-        "{}",
         recipient.path(),
         a.getSession().getId(),
         tenant);
