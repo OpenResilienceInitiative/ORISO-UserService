@@ -2,8 +2,12 @@ package de.caritas.cob.userservice.api.service.notification;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.Collection;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import lombok.NonNull;
@@ -99,8 +103,7 @@ public class GroupChatLifecycleNotificationService {
     }
 
     String params =
-        serializeParams(
-            buildParams(seriesId, occurrenceIndex, occurrenceStart, roomRef, callRoomId, isVideo));
+        serializeParams(buildParams(seriesId, occurrenceIndex, roomRef, callRoomId, isVideo));
     String deduplicationKey =
         buildDeduplicationKey(event, seriesId, occurrenceIndex, occurrenceStart);
     recipientUserIds.stream()
@@ -145,30 +148,43 @@ public class GroupChatLifecycleNotificationService {
     }
   }
 
+  /**
+   * The key is stored with the feed row, so an occurrence without an index is named by a SHA-256 of
+   * its series and start rather than by the start itself (ORISO-UserService#1874). The migration
+   * 20261204_event_notification_strip_appointment_times_1874 rewrites older keys the same way, so a
+   * repeat after the deploy is still recognised.
+   */
   private String buildDeduplicationKey(
       LifecycleEvent event, Long seriesId, Integer occurrenceIndex, LocalDateTime occurrenceStart) {
     String occurrenceKey =
         occurrenceIndex != null
             ? occurrenceIndex.toString()
-            : occurrenceStart != null ? occurrenceStart.toString() : "series";
+            : occurrenceStart != null
+                ? "t" + sha256Hex(seriesId + "|" + occurrenceStart)
+                : "series";
     return "group-chat:" + event.eventType + ":" + seriesId + ":" + occurrenceKey;
   }
 
+  private static String sha256Hex(String value) {
+    try {
+      return HexFormat.of()
+          .formatHex(
+              MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 is unavailable", impossible);
+    }
+  }
+
+  /**
+   * The feed is stored in plaintext, so it carries the occurrence's index but never its time
+   * (ORISO-UserService#1874).
+   */
   private Map<String, Object> buildParams(
-      Long seriesId,
-      Integer occurrenceIndex,
-      LocalDateTime occurrenceStart,
-      String roomRef,
-      String callRoomId,
-      Boolean isVideo) {
+      Long seriesId, Integer occurrenceIndex, String roomRef, String callRoomId, Boolean isVideo) {
     Map<String, Object> params = new LinkedHashMap<>();
     params.put("seriesId", seriesId);
     if (occurrenceIndex != null) {
       params.put("occurrenceIndex", occurrenceIndex);
-    }
-    if (occurrenceStart != null) {
-      params.put("start", occurrenceStart.toString());
-      params.put("occurrenceStart", occurrenceStart.toString());
     }
     putIfPresent(params, "roomRef", roomRef);
     putIfPresent(params, "callRoomId", callRoomId);

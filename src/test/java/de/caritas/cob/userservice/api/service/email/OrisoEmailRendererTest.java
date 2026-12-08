@@ -340,15 +340,22 @@ class OrisoEmailRendererTest {
       values.put("appointmentUrl", "https://example.org/appointments/42?view=detail&from=mail");
       values.put("mapUrl", "https://example.org/map?q=mainz&zoom=12");
 
-      var email = renderer.render("termin", tone, values);
+      // Unreviewed tones would fall back to German; render each tone as written.
+      var email = new OrisoEmailRenderer(true).render("termin", tone, values);
 
-      assertThat(email.subject()).contains("4 August 2026").doesNotContain("{{");
+      // ORISO-UserService#1874: the mail names no date, time, type or place, even when a caller
+      // still hands them over; the appointment link leads to sign-in.
+      assertThat(email.subject() + email.html() + email.text())
+          .doesNotContain(
+              "4 August 2026", "14:30", "Video call", "Online counselling", "Secure account");
+      assertThat(email.subject()).doesNotContain("{{");
       assertThat(email.html())
           .contains("https://example.org/appointments/42?view=detail&amp;from=mail")
           .contains("https://example.org/settings/notifications?mail=termin")
           .doesNotContain("{{");
       assertThat(email.text())
           .contains("https://example.org/appointments/42?view=detail&from=mail")
+          .doesNotContain("https://example.org/map")
           .contains("https://example.org/settings/notifications?mail=termin")
           .doesNotContain("{{");
     }
