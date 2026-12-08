@@ -67,11 +67,13 @@ class SessionRepositoryQueueCountIT {
    * server's local clock, and the test made the same mistake in the same direction.
    */
   @Test
-  void countPendingEnquiriesAheadOf_Should_countOnlyGuestsSeenWithinTheConfiguredWindow() {
+  void countPendingEnquiriesAheadOf_Should_countOnlyGuestsWhoAreAwake() {
     // A guest who walked away: last sign of life well outside the window.
     saveSession(session -> session.setUpdateDate(nowInUtc().minusMinutes(60)));
-    // A guest who is still here: the waiting room polled a minute ago.
+    // A guest asleep a minute ago keeps their place, but is skipped, so not counted ahead.
     saveSession(session -> session.setUpdateDate(nowInUtc().minusMinutes(1)));
+    // A guest who is still here: the waiting room polled a moment ago.
+    saveSession(session -> session.setUpdateDate(nowInUtc().minusSeconds(2)));
 
     long count =
         messenger.countPendingEnquiriesAheadOf(

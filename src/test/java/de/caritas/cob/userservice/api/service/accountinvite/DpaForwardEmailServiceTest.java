@@ -57,6 +57,37 @@ class DpaForwardEmailServiceTest {
             LocalDateTime.parse("2026-08-03T13:27:28.243207790"));
   }
 
+  /** Onboarding forward: the tenant is only reserved, so the platform mail server sends (#1724). */
+  @Test
+  void sendSigningLink_reservedTenant_sendsThroughThePlatformTransport() {
+    when(tenantService.getRestrictedTenantData(42L))
+        .thenThrow(
+            org.springframework.web.client.HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.NOT_FOUND, "Not Found", null, null, null));
+
+    service.sendSigningLink(
+        DpaForwardEmailService.DpaForwardEmailCommand.forReservedTenant(
+            42L,
+            "lisa.simpson@example.org",
+            "https://app.oriso-dev.site/dpa-sign/single-use-token",
+            LocalDateTime.parse("2026-12-18T03:04:17")));
+
+    verify(dpaSigningEmailDispatchService)
+        .sendForReservedTenant(
+            42L,
+            "lisa.simpson@example.org",
+            null,
+            "https://app.oriso-dev.site/dpa-sign/single-use-token",
+            LocalDateTime.parse("2026-12-18T03:04:17"));
+    verify(dpaSigningEmailDispatchService, org.mockito.Mockito.never())
+        .send(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any());
+  }
+
   /**
    * A reserved-but-unregistered tenant has no name yet. No name is passed on: the renderer words
    * the fallback in the case each sentence needs (DpaSigningMailDesignSystemTest pins the wording).

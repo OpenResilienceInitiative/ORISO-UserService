@@ -22,7 +22,6 @@ import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -44,14 +43,7 @@ public class AnonymousEnquiryConversationListProvider implements ConversationLis
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull ConsultantSessionEnricher consultantSessionEnricher;
   private final @NonNull ConsultantTopicRepository consultantTopicRepository;
-
-  /**
-   * How long a queue entry stays visible without a sign of life from the waiting guest — the same
-   * window the asker's own "people ahead" count uses, so both sides of the queue agree on who is
-   * still there (ORISO-Frontend#1404).
-   */
-  @Value("${live.chat.queue.activePeriodMinutes:5}")
-  private long liveChatQueueActivePeriodMinutes;
+  private final @NonNull LiveChatQueuePresence liveChatQueuePresence;
 
   /** {@inheritDoc} */
   @Override
@@ -65,9 +57,15 @@ public class AnonymousEnquiryConversationListProvider implements ConversationLis
     Page<Session> anonymousSessionsOfConsultant =
         queryForRelevantSessions(pageableListRequest, consultantTopicIds);
 
+    var now = nowInUtc();
     List<ConsultantSessionResponseDTO> sessions =
         anonymousSessionsOfConsultant.stream()
-            .map(session -> new SessionMapper().toConsultantSessionDto(session))
+            .map(
+                session ->
+                    new SessionMapper()
+                        .toConsultantSessionDto(session)
+                        // Awake or asleep, and how long the place is held (Staging demo, Dec 2026).
+                        .queuePresence(liveChatQueuePresence.of(session.getUpdateDate(), now)))
             .collect(Collectors.toList());
 
     // The queue must stay visible even when enrichment (chat room info, last message,
@@ -108,7 +106,8 @@ public class AnonymousEnquiryConversationListProvider implements ConversationLis
     /* UTC, because that is what sessions store (CustomLocalDateTime.nowInUtc). A server in a
     non-UTC zone would otherwise shift the cutoff by its offset — harmless at six hours, fatal at
     five minutes. */
-    var minUpdateDate = nowInUtc().minusMinutes(liveChatQueueActivePeriodMinutes);
+    // The same hold window the presence counts down from (ORISO-Frontend#1404, Staging Dec 2026).
+    var minUpdateDate = liveChatQueuePresence.holdCutoff(nowInUtc());
 
     // The topic queue is deliberately cross-tenant; only this query leaves the caller's tenant.
     return TenantContext.supplyAcrossTenants(

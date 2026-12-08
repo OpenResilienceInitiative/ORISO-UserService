@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -781,15 +780,15 @@ class AgencyInviteLinkServiceTest {
     when(repository.findByTokenAndStatus("live", InviteLinkStatus.ACTIVE.name()))
         .thenReturn(Optional.of(link));
     var createdSession =
-        new CreateAnonymousEnquiryResponseDTO().sessionId(9001L).userName("Anonymous-1");
-    when(createAnonymousEnquiryFacade.createAnonymousEnquiry(any(), eq(true), isNull()))
+        new CreateAnonymousEnquiryResponseDTO().sessionId(9001L).userName("enc.katze");
+    when(createAnonymousEnquiryFacade.createAnonymousEnquiry(any(), eq(true), eq("katze_sam_4821")))
         .thenReturn(createdSession);
 
-    RedeemContext ctx = service.redeem("live");
+    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821");
 
     var dtoCaptor = org.mockito.ArgumentCaptor.forClass(CreateAnonymousEnquiryDTO.class);
     verify(createAnonymousEnquiryFacade)
-        .createAnonymousEnquiry(dtoCaptor.capture(), eq(true), isNull());
+        .createAnonymousEnquiry(dtoCaptor.capture(), eq(true), eq("katze_sam_4821"));
     assertThat(dtoCaptor.getValue().getMainTopicId()).isEqualTo(11L);
     assertThat(dtoCaptor.getValue().getConsultingType()).isEqualTo(1);
     assertThat(ctx.getSession()).isSameAs(createdSession);

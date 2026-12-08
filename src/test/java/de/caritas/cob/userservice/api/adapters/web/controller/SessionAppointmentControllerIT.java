@@ -134,6 +134,29 @@ class SessionAppointmentControllerIT {
         .andExpect(jsonPath("$.counterpart.username").isNotEmpty());
   }
 
+  /** Dev, 4 Dec 2026: a save pressed again after a lost answer stood twice in the list. */
+  @Test
+  void create_Should_ReturnTheSameAppointment_When_TheSameTimeIsSavedAgain() throws Exception {
+    actAsCounsellor(counsellor);
+    var first = createdAppointment(in(1), in(2));
+
+    var repeat = createdAppointment(in(1), in(2));
+    var other = createdAppointment(in(3), in(4));
+
+    assertThat(repeat).isEqualTo(first);
+    assertThat(other).isNotEqualTo(first);
+    assertThat(body(get("/users/appointments/upcoming")))
+        .extracting(row -> row.get("id"))
+        .containsExactly(first, other);
+
+    mockMvc.perform(cancel(session.getId(), first)).andExpect(status().isOk());
+    var afterCancel = createdAppointment(in(1), in(2));
+    assertThat(afterCancel).isNotEqualTo(first);
+    assertThat(body(get("/users/appointments/upcoming")))
+        .extracting(row -> row.get("id"))
+        .containsExactly(afterCancel, other);
+  }
+
   @Test
   void create_Should_Refuse_When_EndIsNotAfterStart() throws Exception {
     actAsCounsellor(counsellor);

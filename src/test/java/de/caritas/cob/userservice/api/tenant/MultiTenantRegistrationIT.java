@@ -455,7 +455,9 @@ class MultiTenantRegistrationIT {
             .perform(
                 post("/users/invitelinks/{token}/redeem", link.getToken())
                     .cookie(CSRF_COOKIE)
-                    .header(CSRF_HEADER, CSRF_VALUE))
+                    .header(CSRF_HEADER, CSRF_VALUE)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"username\": \"eule_robin_1111\"}"))
             .andReturn();
 
     assertStatus(result, 200);
@@ -482,7 +484,9 @@ class MultiTenantRegistrationIT {
   }
 
   @Test
-  void redeemLiveChatLink_Should_RollAnAnimalHandle_When_TheClientSendsNone() throws Exception {
+  void redeemLiveChatLink_Should_RefuseAndCreateNothing_When_TheClientSendsNoName()
+      throws Exception {
+    // ADR-041: only the client rolls; the server never rolls a name or falls back to anon_N.
     var link = persistInviteLink("LIVE_CHAT");
 
     var result =
@@ -493,10 +497,9 @@ class MultiTenantRegistrationIT {
                     .header(CSRF_HEADER, CSRF_VALUE))
             .andReturn();
 
-    assertStatus(result, 200);
-    assertThat(createdGuestLogin())
-        .matches("[a-z0-9_]{1,25}_[1-9][0-9]{3}")
-        .doesNotStartWith("anon_");
+    assertStatus(result, 400);
+    assertThat(createdUserIds).isEmpty();
+    verify(identityClient, never()).createUser(any());
   }
 
   @Test

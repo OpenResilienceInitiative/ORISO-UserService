@@ -207,7 +207,7 @@ class AgencyInviteLinkControllerTest {
     // Business reason: redeem flow must return immediate session credentials when provisioned by
     // backend.
     var session = mock(CreateAnonymousEnquiryResponseDTO.class);
-    when(session.getUserName()).thenReturn("anon");
+    when(session.getUserName()).thenReturn("katze_sam_4821");
     when(session.getSessionId()).thenReturn(100L);
     when(session.getAccessToken()).thenReturn("access");
     when(session.getExpiresIn()).thenReturn(60);
@@ -219,7 +219,7 @@ class AgencyInviteLinkControllerTest {
     var response = controller.redeem("token-1", null);
 
     assertEquals(HttpStatus.OK, response.getStatusCode());
-    assertEquals("anon", response.getBody().getUserName());
+    assertEquals("katze_sam_4821", response.getBody().getUserName());
     assertEquals(7L, response.getBody().getTenantId());
   }
 

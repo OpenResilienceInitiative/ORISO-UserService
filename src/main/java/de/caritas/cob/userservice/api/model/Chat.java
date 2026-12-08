@@ -134,6 +134,9 @@ public class Chat {
   @org.hibernate.annotations.ColumnDefault("false")
   private boolean membersOnly;
 
+  @Column(name = "appointment_room", nullable = false)
+  private boolean appointmentRoom;
+
   @Column(name = "max_participants", columnDefinition = "tinyint(4) unsigned NULL")
   @JdbcTypeCode(SqlTypes.TINYINT)
   private Integer maxParticipants;

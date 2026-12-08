@@ -69,7 +69,7 @@ public class TutorialProgressService {
   @Value(
       "${tutorial.tours.admin:admin-introduction,tenant-admins-add,counsellor-accounts,"
           + "accounts-edit-delete,tenant-legal-texts,agency-legal-texts,tenant-appearance,"
-          + "feature-access,agency-go-live}")
+          + "feature-access,agency-go-live,contract-signature,registration-journeys}")
   private String[] adminTours = {
     "admin-introduction",
     // Träger-admin walkthroughs (ORISO-Admin tenantAdminTours.ts)
@@ -80,7 +80,9 @@ public class TutorialProgressService {
     "agency-legal-texts",
     "tenant-appearance",
     "feature-access",
-    "agency-go-live"
+    "agency-go-live",
+    "contract-signature",
+    "registration-journeys"
   };
 
   /**

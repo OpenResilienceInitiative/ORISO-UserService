@@ -3,12 +3,10 @@ package de.caritas.cob.userservice.api.conversation.service.user.anonymous;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
-import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.port.out.IdentityUsernameAvailability;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.GeneratedPseudonyms;
-import de.caritas.cob.userservice.api.service.identity.GuestIdentityCatalog;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import lombok.NonNull;
@@ -17,42 +15,20 @@ import org.springframework.stereotype.Component;
 
 /**
  * Hands out the User-ID of an anonymous guest. Every guest gets an animal handle from the one
- * global identity catalog ({@code katze_sam_4821}) — the one the guest rolled on the entry page, or
- * one the server rolls for clients that do not send a choice. Counter names such as {@code anon_7}
- * are never minted again (ORISO-Frontend#2346); existing ones stay valid.
+ * global identity catalog ({@code katze_sam_4821}): the one the guest rolled on the entry page. The
+ * server only validates and claims it and never rolls one itself (ADR-041). Counter names such as
+ * {@code anon_7} are never minted again (ORISO-Frontend#2346); existing ones stay valid.
  */
 @Component
 @RequiredArgsConstructor
 public class AnonymousUsernameRegistry {
 
-  /** Rolls before giving up; a collision is rare, an exhausted namespace means an outage. */
-  static final int MAX_ATTEMPTS = 32;
-
-  private static final String SERVER_ROLL_LOCALE = "de";
-
   private final @NonNull UserService userService;
   private final @NonNull ConsultantService consultantService;
   private final @NonNull IdentityUsernameAvailability identityUsernameAvailability;
   private final @NonNull MatrixSynapseService matrixSynapseService;
-  private final @NonNull GuestIdentityCatalog guestIdentityCatalog;
   private final @NonNull GeneratedPseudonyms generatedPseudonyms;
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
-
-  /**
-   * Rolls a free animal handle for a guest whose client did not send one.
-   *
-   * @return the encoded username
-   * @throws ServiceUnavailableException when no free handle turned up within {@link #MAX_ATTEMPTS}
-   */
-  public synchronized String generateUniqueUsername() {
-    for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      var candidate = guestIdentityCatalog.next(SERVER_ROLL_LOCALE).username();
-      if (!isUsernameOccupied(candidate)) {
-        return usernameTranscoder.encodeUsername(candidate);
-      }
-    }
-    throw new ServiceUnavailableException("Guest names are temporarily unavailable");
-  }
 
   /**
    * Keeps the handle the guest rolled. Anonymity rests on the dice, so only a handle the generator

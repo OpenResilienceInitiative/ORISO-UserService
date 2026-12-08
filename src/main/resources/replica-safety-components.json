@@ -904,6 +904,54 @@
       "status": "safe"
     },
     {
+      "id": "expired-live-chat-queue-cleanup",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/livechat/ExpiredLiveChatQueueCleanupScheduler.java",
+      "kind": "scheduler",
+      "owner": "sessions-matrix",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "deleteExpiredGuests"
+      ],
+      "decision": "A shared scheduled-task claim suppresses overlapping sweeps for the configured claim duration. Each candidate is rechecked and the cleanup claim committed under the account lifecycle, user and session row locks before identity deletion. Acceptance and heartbeat honor that claim across a failed deletion; a later sweep can retry while the guest remains eligible.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": ["if (!taskClaimService.tryClaim(TASK_NAME, claimDuration))", "cleanup.deleteExpiredGuests();"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/workflow/livechat/ExpiredLiveChatQueueCleanup.java",
+            "contains": ["claims.claimExpiredQueueCleanup(userId, holdCutoff)", "deletionUnit.deleteUser(userId)"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/service/AnonymousUserDeletionUnit.java",
+            "contains": ["@Transactional(propagation = Propagation.REQUIRES_NEW)", "deleteUser(String userId)", "findByUserIdForUpdate(userId)"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/service/livechat/LiveChatAccountClaimService.java",
+            "contains": ["@Transactional(propagation = Propagation.REQUIRES_NEW)", "claimExpiredQueueCleanup(", "inactivity.lockIfPresent(userId)", "users.findByUserIdForUpdate(userId)", "records.findForUpdate(userId)", "sessions.findByUserForUpdate(user)"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/conversation/facade/AcceptAnonymousEnquiryFacade.java",
+            "contains": [".flatMap(userRepository::findByUserIdForUpdate)", "claims.hasCleanupStarted(guest.getUserId())"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/port/out/UserRepository.java",
+            "contains": ["@Lock(LockModeType.PESSIMISTIC_WRITE)", "Optional<User> findByUserIdForUpdate("]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/port/out/SessionRepository.java",
+            "contains": ["@Lock(LockModeType.PESSIMISTIC_WRITE)", "List<Session> findByUserForUpdate(", "CLEANUP_STARTED_FOR_SESSION"]
+          }
+        ]
+      }
+    },
+    {
       "id": "case-handover-co-access-expiry",
       "source": "src/main/java/de/caritas/cob/userservice/api/service/CaseHandoverService.java",
       "kind": "scheduler",

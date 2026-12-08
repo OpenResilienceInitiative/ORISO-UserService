@@ -33,7 +33,9 @@ paths:
     post:
       tags:
         - session-appointment-controller
-      summary: 'Schedules an appointment. [Authorization: the assigned counsellor of the session]'
+      summary: 'Schedules an appointment. A repeated request for a time the conversation already
+        has a scheduled appointment at returns that appointment instead of a second one.
+        [Authorization: the assigned counsellor of the session]'
       operationId: createSessionAppointment
       parameters:
         - $ref: '#/components/parameters/SessionId'

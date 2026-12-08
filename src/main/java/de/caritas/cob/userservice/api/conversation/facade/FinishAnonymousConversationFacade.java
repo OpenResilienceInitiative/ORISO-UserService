@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService.EndedBy;
 import de.caritas.cob.userservice.api.service.session.SessionService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -43,12 +44,36 @@ public class FinishAnonymousConversationFacade {
    * @param sessionId the session id
    */
   public void finishConversation(Long sessionId) {
-    var session =
-        this.sessionService
-            .getSession(sessionId)
-            .orElseThrow(
-                () -> new NotFoundException("Session with id %s does not exist", sessionId));
+    var visible = this.sessionService.getSession(sessionId);
+    if (visible.isPresent()) {
+      finish(visible.get());
+      return;
+    }
+    if (!this.authenticatedUser.isConsultant()) {
+      throw new NotFoundException("Session with id %s does not exist", sessionId);
+    }
+    // #774: a topic live chat stays in the guest's tenant when a counsellor of another Träger
+    // accepts it, so the accepting counsellor finishes it across tenants as the accept did. Only
+    // the assigned counsellor gets past this; anyone else still sees no such session.
+    TenantContext.supplyAcrossTenants(
+        () -> {
+          var session =
+              this.sessionService
+                  .getSession(sessionId)
+                  .filter(this::isAssignedToCaller)
+                  .orElseThrow(
+                      () -> new NotFoundException("Session with id %s does not exist", sessionId));
+          finish(session);
+          return null;
+        });
+  }
 
+  private boolean isAssignedToCaller(Session session) {
+    return nonNull(session.getConsultant())
+        && session.getConsultant().getId().equals(this.authenticatedUser.getUserId());
+  }
+
+  private void finish(Session session) {
     verifyPermissionToFinish(session);
 
     // Notify the room first while user/consultant Matrix credentials are still valid.

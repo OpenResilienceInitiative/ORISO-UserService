@@ -1455,6 +1455,59 @@ class CallShareLinkIT {
         .isInstanceOf(CallShareLinkEndedException.class);
   }
 
+  /*
+   * Dev, 4 Dec 2026: the conversation's own advice seeker opens the counsellor's call link, knocks
+   * and is let in. They are never seated as a guest; the 409 names their conversation, so the page
+   * opens it and joins the call there.
+   */
+  @Test
+  void theConversationsOwnAdviceSeeker_IsLetIn_AndThe409NamesTheirConversation() throws Exception {
+    var created =
+        mvc(counsellor.getId(), "consultant", null)
+            .perform(
+                post("/matrix/calls/share-links")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(CREATE))
+            .andExpect(status().isCreated())
+            .andReturn();
+    String token = json.readTree(created.getResponse().getContentAsString()).get("token").asText();
+    var asker = users.findById("share-asker").orElseThrow();
+    var join = post("/matrix/calls/share-links/" + token + "/join");
+
+    var knocked =
+        mvcAs(asker)
+            .perform(join)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.callAdmitted").value(false))
+            .andReturn();
+    long knockId =
+        json.readTree(knocked.getResponse().getContentAsString()).get("knockId").asLong();
+    var counsellorEntity = consultants.findById(counsellor.getId()).orElseThrow();
+    transaction.executeWithoutResult(s -> knocks.admit(knockId, counsellorEntity));
+
+    mvcAs(asker)
+        .perform(join)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.reason").value("already_conversation_member"))
+        .andExpect(jsonPath("$.sessionId").value(sessionId));
+    verify(matrix, never()).inviteUserToRoom(eq(MEDIA), eq(ASKER), anyString());
+    assertThat(guests.findAll()).isEmpty();
+  }
+
+  private MockMvc mvcAs(de.caritas.cob.userservice.api.model.User user) {
+    var actor = new AuthenticatedUser();
+    actor.setUserId(user.getUserId());
+    actor.setTenantId(user.getTenantId());
+    actor.setRoles(java.util.Set.of("user"));
+    var accounts = mock(UserAccountService.class);
+    when(accounts.retrieveValidatedUser()).thenReturn(user);
+    var controller = new CallShareLinkController(shareLinks, actor, accounts);
+    ReflectionTestUtils.setField(controller, "appBaseUrl", "https://app.example/");
+    return MockMvcBuilders.standaloneSetup(controller)
+        .setControllerAdvice(new ApiResponseEntityExceptionHandler())
+        .build();
+  }
+
   private MatrixCallGuestService callGuestService() {
     return callGuests;
   }
