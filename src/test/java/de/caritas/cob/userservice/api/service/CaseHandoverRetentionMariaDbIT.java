@@ -113,8 +113,7 @@ class CaseHandoverRetentionMariaDbIT {
   void createCounsellors() {
     TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
     transactions = new TransactionTemplate(transactionManager);
-    retention =
-        new CaseHandoverRetentionService(requests, repairTasks, clock, transactionManager);
+    retention = new CaseHandoverRetentionService(requests, repairTasks, clock, transactionManager);
     setField(retention, "retentionDays", 365);
     claimRepository.deleteById(CaseHandoverRetentionScheduler.TASK_NAME);
     transactions.executeWithoutResult(
@@ -197,20 +196,21 @@ class CaseHandoverRetentionMariaDbIT {
 
     retention.purgeExpired();
 
-    assertThat(existing(
-            emptyDenial,
-            emptyOffer,
-            recentDenial,
-            lostTakeover,
-            reclaimable,
-            expired,
-            pending,
-            openCoAccess,
-            latestDenial,
-            olderTakeover,
-            permanentTakeover,
-            underRepair,
-            declined))
+    assertThat(
+            existing(
+                emptyDenial,
+                emptyOffer,
+                recentDenial,
+                lostTakeover,
+                reclaimable,
+                expired,
+                pending,
+                openCoAccess,
+                latestDenial,
+                olderTakeover,
+                permanentTakeover,
+                underRepair,
+                declined))
         .containsExactlyInAnyOrder(
             recentDenial,
             reclaimable,

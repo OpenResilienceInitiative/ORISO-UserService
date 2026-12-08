@@ -23,8 +23,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Deletes finished case handover records once they are older than the retention period (#1115,
- * DSFA rule: 12 months after creation). The explanation can carry details of the counselling case.
+ * Deletes finished case handover records once they are older than the retention period (#1115, DSFA
+ * rule: 12 months after creation). The explanation can carry details of the counselling case.
  *
  * <p>A record that still drives a workflow stays: a pending decision, a granted co-access (the
  * expiry sweep finishes it), a takeover its previous owner can still reclaim, and every record of a
@@ -32,8 +32,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * case and counsellor, or the latest takeover of a case, must never see an older record become
  * current, so the latest one stays as long as an older one of the same kind stays.
  *
- * <p>A client retry whose original record is gone is handled as a new command: the stored
- * ownership revision check refuses it once the case changed hands.
+ * <p>A client retry whose original record is gone is handled as a new command: the stored ownership
+ * revision check refuses it once the case changed hands.
  */
 @Slf4j
 @Service
