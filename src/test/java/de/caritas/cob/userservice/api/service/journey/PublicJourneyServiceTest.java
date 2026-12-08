@@ -258,7 +258,8 @@ class PublicJourneyServiceTest {
   @Test
   void theStoredEntryTravelsWithTheRegistrationJourney() throws Exception {
     var entry =
-        Map.<String, Object>of("topicSelection", "multiple", "mainTitle", Map.of("de", "?"));
+        Map.<String, Object>of(
+            "topicSelection", "multiple", "mainTitle", Map.of("de", "?"), "topicIcons", "hide");
     platformWithEntry(entry, mail("j1"));
 
     assertThat(service.registrationEntry()).isEqualTo(entry);

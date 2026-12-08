@@ -20,6 +20,9 @@ public final class RegistrationEntry {
   public static final String SINGLE = "single";
   public static final String MULTIPLE = "multiple";
 
+  public static final String SHOW_ICONS = "show";
+  public static final String HIDE_ICONS = "hide";
+
   static final List<String> LANGUAGES = List.of("de", "de@informal", "en", "fr", "ru", "ti", "tr");
 
   static final int MAX_TITLE = 500;
@@ -33,6 +36,7 @@ public final class RegistrationEntry {
           "mainDescription", MAX_DESCRIPTION);
 
   private static final Set<String> SELECTIONS = Set.of(SINGLE, MULTIPLE);
+  private static final Set<String> ICONS = Set.of(SHOW_ICONS, HIDE_ICONS);
 
   private RegistrationEntry() {}
 
@@ -55,12 +59,18 @@ public final class RegistrationEntry {
     require(entry != null, "entry missing");
     for (var field : entry.keySet()) {
       require(
-          "topicSelection".equals(field) || TEXT_FIELDS.containsKey(field),
+          "topicSelection".equals(field)
+              || "topicIcons".equals(field)
+              || TEXT_FIELDS.containsKey(field),
           "entry has an unknown field: " + field);
     }
     require(
         entry.get("topicSelection") instanceof String selection && SELECTIONS.contains(selection),
         "entry.topicSelection must be single or multiple");
+    require(
+        !entry.containsKey("topicIcons")
+            || entry.get("topicIcons") instanceof String icons && ICONS.contains(icons),
+        "entry.topicIcons must be show or hide");
     TEXT_FIELDS.forEach((field, max) -> checkText(entry.get(field), "entry." + field, max));
   }
 

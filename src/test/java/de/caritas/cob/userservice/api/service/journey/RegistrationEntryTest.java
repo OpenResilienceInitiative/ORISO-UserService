@@ -45,6 +45,28 @@ class RegistrationEntryTest {
   }
 
   @Test
+  void topicPicturesMayBeShownOrHiddenWithEitherSelection() {
+    for (var selection : java.util.List.of("single", "multiple")) {
+      for (var icons : java.util.List.of("show", "hide")) {
+        var entry = entry(selection);
+        entry.put("topicIcons", icons);
+        assertThatCode(() -> RegistrationEntry.check(entry)).doesNotThrowAnyException();
+      }
+    }
+  }
+
+  @Test
+  void anUnknownTopicPictureSettingIsRefusedNamingTheField() {
+    for (var icons : java.util.Arrays.asList("hidden", "", true, null)) {
+      var entry = entry("single");
+      entry.put("topicIcons", icons);
+      assertThatThrownBy(() -> RegistrationEntry.check(entry))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageContaining("entry.topicIcons");
+    }
+  }
+
+  @Test
   void anUnknownFieldIsRefused() {
     var entry = entry("single");
     entry.put("subtitle", Map.of("de", "x"));

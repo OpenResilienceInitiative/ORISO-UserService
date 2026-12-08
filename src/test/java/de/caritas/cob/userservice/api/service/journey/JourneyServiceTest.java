@@ -290,6 +290,21 @@ class JourneyServiceTest {
   }
 
   @Test
+  void storesAndReturnsTheTopicPictureSetting() {
+    when(repository.findById(any())).thenReturn(Optional.empty());
+    var entry = multiple();
+    entry.put("topicIcons", "hide");
+
+    var stored = service.saveRegistrationEntry(0, entry, "admin");
+
+    assertThat(stored.body()).containsEntry("topicIcons", "hide");
+    verify(repository)
+        .saveAndFlush(
+            org.mockito.ArgumentMatchers.argThat(
+                r -> r.getBody().contains("\"topicIcons\":\"hide\"")));
+  }
+
+  @Test
   void refusesAnInvalidEntryBeforeStoringIt() {
     assertThatThrownBy(
             () ->
