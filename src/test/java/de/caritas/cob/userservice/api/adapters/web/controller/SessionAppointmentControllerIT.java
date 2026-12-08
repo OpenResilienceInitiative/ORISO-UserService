@@ -928,4 +928,89 @@ class SessionAppointmentControllerIT {
       devices.deleteById(token.getId());
     }
   }
+
+  @Autowired
+  private org.springframework.transaction.PlatformTransactionManager reminderTransactions;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"cancel", "move", "remove", "replaceRecipient", "changeAddress", "optOut"})
+  void mailRechecksCommittedChangesAfterRemotePreparation(String change) throws Exception {
+    asker.setEmail("first@example.test");
+    asker.setNotificationsEnabled(true);
+    asker.setNotificationsSettings("{\"appointmentNotificationEnabled\":true}");
+    users.save(asker);
+    actAsCounsellor(counsellor);
+    var start = in(2);
+    var id = createdAppointment(start, in(3));
+    actAsAsker(asker);
+    mockMvc
+        .perform(
+            csrf(put("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":60,\"channels\":[\"email\"]}"))
+        .andExpect(status().isOk());
+    when(tenantService.getRestrictedTenantDataFresh(TENANT))
+        .thenReturn(new RestrictedTenantDTO().id(TENANT).subdomain("synthetic"));
+    var route =
+        new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient.MailContext(
+            true, "OWN", null, true, true);
+    when(mail.readMailContext(TENANT))
+        .thenReturn(route)
+        .thenAnswer(
+            call -> {
+              var writer =
+                  new org.springframework.transaction.support.TransactionTemplate(
+                      reminderTransactions);
+              writer.setPropagationBehavior(
+                  org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+              writer.executeWithoutResult(
+                  status -> {
+                    int changed =
+                        switch (change) {
+                          case "cancel" ->
+                              reminderDatabase.update(
+                                  "update session_appointment set status='CANCELLED' where id=?",
+                                  id);
+                          case "move" ->
+                              reminderDatabase.update(
+                                  "update session_appointment set start_time=?, end_time=? where id=?",
+                                  java.sql.Timestamp.from(in(4)),
+                                  java.sql.Timestamp.from(in(5)),
+                                  id);
+                          case "remove" ->
+                              reminderDatabase.update(
+                                  "delete from personal_reminder where appointment_id=? and person_id=?",
+                                  id,
+                                  asker.getUserId());
+                          case "replaceRecipient" ->
+                              reminderDatabase.update(
+                                  "update session set user_id=? where id=?",
+                                  otherAsker.getUserId(),
+                                  session.getId());
+                          case "changeAddress" ->
+                              reminderDatabase.update(
+                                  "update user set email=? where user_id=?",
+                                  "new@example.test",
+                                  asker.getUserId());
+                          case "optOut" ->
+                              reminderDatabase.update(
+                                  "update user set notifications_enabled=false where user_id=?",
+                                  asker.getUserId());
+                          default -> throw new AssertionError(change);
+                        };
+                    assertThat(changed).isOne();
+                  });
+              return route;
+            });
+    dispatch.publish(start.minusSeconds(3600));
+    org.mockito.Mockito.verify(mail, org.mockito.Mockito.times(2)).readMailContext(TENANT);
+    org.mockito.Mockito.verify(mail, org.mockito.Mockito.never())
+        .deliver(
+            org.mockito.ArgumentMatchers.anyLong(),
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any());
+  }
 }
