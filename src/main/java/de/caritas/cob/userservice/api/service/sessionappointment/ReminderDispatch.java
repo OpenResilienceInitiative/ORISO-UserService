@@ -200,14 +200,22 @@ public class ReminderDispatch {
         AskerNotificationChannelPolicy.conversationType(s));
   }
 
-  private boolean mailStillCurrent(
+  private boolean confirmMailHandoff(
       long id, UUID appointment, Claim claim, long tenant, MailTarget prepared) {
     var r = locked(id, appointment);
-    if (r == null || !r.isEmail() || !claim.start().equals(r.getMailStart())) return false;
+    if (r == null || !claim.start().equals(r.getMailStart())) return false;
     var a = r.getAppointment();
-    if (!PersonalReminders.active(a) || !claim.start().equals(a.getStartTime())) return false;
-    var current = recipient(r, tenant);
-    return current != null && prepared.equals(mailTarget(r, current));
+    if (prepared != null
+        && r.isEmail()
+        && PersonalReminders.active(a)
+        && claim.start().equals(a.getStartTime())) {
+      var current = recipient(r, tenant);
+      if (current != null && prepared.equals(mailTarget(r, current))) return true;
+    }
+    // No provider has seen this attempt. A later scan can prepare the same occurrence
+    // again using the new address, language and policy. The current scan has passed this ID.
+    r.setMailStart(null);
+    return false;
   }
 
   private record Handoff(Runnable send, MailTarget mailTarget) {}
@@ -219,11 +227,15 @@ public class ReminderDispatch {
       handoff = tx.execute(status -> prepareHandoff(id, claim, tenant));
       // Read in a fresh transaction after remote policy/route preparation. The provider call
       // below runs only after the appointment and reminder locks have been released.
-      if (handoff != null
-          && handoff.mailTarget() != null
+      if (claim.address() != null
           && !tx.execute(
-              status -> mailStillCurrent(id, appointment, claim, tenant, handoff.mailTarget())))
-        return;
+              status ->
+                  confirmMailHandoff(
+                      id,
+                      appointment,
+                      claim,
+                      tenant,
+                      handoff == null ? null : handoff.mailTarget()))) return;
     } catch (RuntimeException failure) {
       // No provider has been called. Only a known pre-handoff mail failure
       // can safely release its claim. The inbox push already committed.

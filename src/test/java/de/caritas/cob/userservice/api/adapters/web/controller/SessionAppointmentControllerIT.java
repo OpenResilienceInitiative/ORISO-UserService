@@ -931,7 +931,16 @@ class SessionAppointmentControllerIT {
 
   @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"cancel", "move", "remove", "replaceRecipient", "changeAddress", "optOut"})
+      strings = {
+        "cancel",
+        "move",
+        "remove",
+        "replaceRecipient",
+        "changeAddress",
+        "changeAddressDuringPreflight",
+        "changeLanguage",
+        "optOut"
+      })
   void mailRechecksCommittedChangesAfterRemotePreparation(String change) throws Exception {
     asker.setEmail("first@example.test");
     asker.setNotificationsEnabled(true);
@@ -952,8 +961,9 @@ class SessionAppointmentControllerIT {
     var route =
         new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient.MailContext(
             true, "OWN", null, true, true);
-    when(mail.readMailContext(TENANT))
-        .thenReturn(route)
+    var routes = when(mail.readMailContext(TENANT));
+    if (!"changeAddressDuringPreflight".equals(change)) routes = routes.thenReturn(route);
+    routes
         .thenAnswer(
             call -> {
               var writer =
@@ -985,7 +995,12 @@ class SessionAppointmentControllerIT {
                                   "update session set user_id=? where id=?",
                                   otherAsker.getUserId(),
                                   session.getId());
-                          case "changeAddress" ->
+                          case "changeLanguage" ->
+                              reminderDatabase.update(
+                                  "update user set language_code=? where user_id=?",
+                                  "fr",
+                                  asker.getUserId());
+                          case "changeAddress", "changeAddressDuringPreflight" ->
                               reminderDatabase.update(
                                   "update user set email=? where user_id=?",
                                   "new@example.test",
@@ -999,7 +1014,8 @@ class SessionAppointmentControllerIT {
                     assertThat(changed).isOne();
                   });
               return route;
-            });
+            })
+        .thenReturn(route);
     dispatch.publish(start.minusSeconds(3600));
     org.mockito.Mockito.verify(mail, org.mockito.Mockito.times(2)).readMailContext(TENANT);
     org.mockito.Mockito.verify(mail, org.mockito.Mockito.never())
@@ -1009,5 +1025,36 @@ class SessionAppointmentControllerIT {
             org.mockito.ArgumentMatchers.anyString(),
             org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.any());
+    if (change.startsWith("changeAddress") || "changeLanguage".equals(change)) {
+      // The retry reaches the provider. A timeout after that handoff has an unknown outcome.
+      org.mockito.Mockito.doThrow(new IllegalStateException("unknown provider outcome"))
+          .when(mail)
+          .deliver(
+              org.mockito.ArgumentMatchers.anyLong(),
+              org.mockito.ArgumentMatchers.anyString(),
+              org.mockito.ArgumentMatchers.anyString(),
+              org.mockito.ArgumentMatchers.any(),
+              org.mockito.ArgumentMatchers.any());
+      dispatch.publish(start.minusSeconds(3540));
+      var content =
+          org.mockito.ArgumentCaptor.forClass(
+              de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.RenderedEmail.class);
+      var address = org.mockito.ArgumentCaptor.forClass(String.class);
+      org.mockito.Mockito.verify(mail)
+          .deliver(
+              org.mockito.ArgumentMatchers.eq(TENANT),
+              org.mockito.ArgumentMatchers.anyString(),
+              address.capture(),
+              content.capture(),
+              org.mockito.ArgumentMatchers.any());
+      assertThat(address.getValue())
+          .isEqualTo(
+              change.startsWith("changeAddress") ? "new@example.test" : "first@example.test");
+      if ("changeLanguage".equals(change))
+        assertThat(content.getValue().subject()).isEqualTo("Rappel de rendez-vous");
+      org.mockito.Mockito.clearInvocations(mail);
+      dispatch.publish(start.minusSeconds(3480));
+      org.mockito.Mockito.verifyNoInteractions(mail);
+    }
   }
 }
