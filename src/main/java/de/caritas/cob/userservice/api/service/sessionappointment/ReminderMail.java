@@ -33,7 +33,8 @@ class ReminderMail {
   @Value("${app.base.url:}")
   private String appUrl;
 
-  record Prepared(String address, Runnable handoff) {}
+  record Prepared(
+      String address, TenantSystemEmailRouteService.Route route, RenderedEmail content) {}
 
   Prepared prepare(
       PersonalReminder reminder, long tenantId, boolean consultant, String path, String title) {
@@ -66,18 +67,20 @@ class ReminderMail {
     String html =
         "<a href=\"" + HtmlUtils.htmlEscape(url) + "\">" + HtmlUtils.htmlEscape(title) + "</a>";
     var content = new RenderedEmail(title, html, title + "\n" + url);
-    // The tenant transport's existing appointment reminder purpose is shared by 1:1 and group mail.
-    return new Prepared(
-        address,
-        () -> {
-          if (!delivery.sendConfirmed(
-              tenantId,
-              route.get(),
-              TenantSystemEmailDelivery.Purpose.SELF_HELP_APPOINTMENT_REMINDER,
-              address,
-              content,
-              UUID.randomUUID()))
-            throw new IllegalStateException("Appointment mail handoff failed");
-        });
+    return new Prepared(address, route.get(), content);
+  }
+
+  Runnable prepareHandoff(long tenantId, Prepared mail) {
+    var send =
+        delivery.prepareConfirmed(
+            tenantId,
+            mail.route(),
+            TenantSystemEmailDelivery.Purpose.SELF_HELP_APPOINTMENT_REMINDER,
+            mail.address(),
+            mail.content(),
+            UUID.randomUUID());
+    return () -> {
+      if (!send.getAsBoolean()) throw new IllegalStateException("Appointment mail handoff failed");
+    };
   }
 }

@@ -26,6 +26,8 @@ import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.email.OrisoEmailDispatcher;
+import de.caritas.cob.userservice.api.service.email.PlatformSmtpSettingsProvider;
 import de.caritas.cob.userservice.api.tenant.TenantFixtures;
 import de.caritas.cob.userservice.api.tenant.TenantResolverService;
 import de.caritas.cob.userservice.api.tenant.Tenants;
@@ -1056,5 +1058,59 @@ class SessionAppointmentControllerIT {
       dispatch.publish(start.minusSeconds(3480));
       org.mockito.Mockito.verifyNoInteractions(mail);
     }
+  }
+
+  @MockitoBean private PlatformSmtpSettingsProvider platformSmtp;
+  @MockitoBean private OrisoEmailDispatcher smtp;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void platformReminderRetriesSettingsFailureButDoesNotRepeatAnSmtpAttempt(boolean smtpConfirmed)
+      throws Exception {
+    var address = "reminder@example.test";
+    asker.setEmail(address);
+    asker.setNotificationsEnabled(true);
+    asker.setNotificationsSettings("{\"appointmentNotificationEnabled\":true}");
+    users.save(asker);
+    actAsCounsellor(counsellor);
+    var start = in(2);
+    var id = createdAppointment(start, in(3));
+    actAsAsker(asker);
+    mockMvc
+        .perform(
+            csrf(put("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":60,\"channels\":[\"email\"]}"))
+        .andExpect(status().isOk());
+    when(tenantService.getRestrictedTenantDataFresh(TENANT))
+        .thenReturn(new RestrictedTenantDTO().id(TENANT).subdomain("synthetic"));
+    when(mail.readMailContext(TENANT))
+        .thenReturn(
+            new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
+                .MailContext(true, "PLATFORM", null, false, false));
+    var settings = org.mockito.Mockito.mock(PlatformSmtpSettingsProvider.Settings.class);
+    when(platformSmtp.requireConfigured())
+        .thenThrow(new IllegalStateException("settings unavailable"))
+        .thenReturn(settings);
+    when(smtp.send(
+            org.mockito.ArgumentMatchers.same(settings),
+            org.mockito.ArgumentMatchers.eq(address),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(UUID.class)))
+        .thenReturn(smtpConfirmed);
+
+    var due = start.minusSeconds(3600);
+    dispatch.publish(due);
+    org.mockito.Mockito.verifyNoInteractions(smtp);
+    dispatch.publish(due.plusSeconds(60));
+    org.mockito.Mockito.verify(smtp)
+        .send(
+            org.mockito.ArgumentMatchers.same(settings),
+            org.mockito.ArgumentMatchers.eq(address),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(UUID.class));
+    org.mockito.Mockito.clearInvocations(smtp, platformSmtp);
+    dispatch.publish(due.plusSeconds(120));
+    org.mockito.Mockito.verifyNoInteractions(smtp, platformSmtp);
   }
 }

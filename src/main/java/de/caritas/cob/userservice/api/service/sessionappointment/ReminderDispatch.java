@@ -268,7 +268,7 @@ public class ReminderDispatch {
       var target = mailTarget(r, recipient);
       var fresh = mail.prepare(r, tenant, consultant, path, title);
       if (fresh != null && claim.address().equals(fresh.address()) && start.isAfter(Instant.now()))
-        return new Handoff(fresh.handoff(), target);
+        return new Handoff(mail.prepareHandoff(tenant, fresh), target);
       return null;
     }
     if (r.isPush() && start.equals(r.getPushStart())) {
