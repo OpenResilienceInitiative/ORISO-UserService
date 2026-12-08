@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.DpaSignedNoticeRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityLocaleLookup;
 import de.caritas.cob.userservice.api.port.out.InviteEmailTemplateRepository;
+import de.caritas.cob.userservice.api.service.accountinvite.AccountInviteStatus;
 import de.caritas.cob.userservice.api.service.accountinvite.AccountInviteTargetRole;
 import de.caritas.cob.userservice.api.service.accountinvite.InviteEmailTemplateKind;
 import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteMailDispatchService;
@@ -661,6 +662,25 @@ public class DpaSignedNoticeService {
         .map(email -> new Recipient(email, FALLBACK_LANGUAGE));
   }
 
+  /**
+   * Whose mail server sends the notice. A pre-account wizard forward can be signed before the
+   * onboarding admin registers: the tenant ID is then only reserved, TenantService has no mail
+   * settings for it (404) and the Träger cannot have its own server yet, so the platform sends
+   * (ORISO-Admin#1724). Once the anchoring invite is accepted the tenant exists and routes itself.
+   */
+  private Long senderTenant(Long tenantId, DpaSignatureDTO signature) {
+    if (!isBlank(signature.getForwardedByUserId())) {
+      return tenantId;
+    }
+    boolean reserved =
+        accountInviteRepository
+            .findFirstByTenantIdAndTargetRoleAndDpaForwardedAtIsNotNullOrderByDpaForwardedAtDesc(
+                tenantId, AccountInviteTargetRole.TENANT_ADMIN)
+            .map(invite -> invite.getStatus() != AccountInviteStatus.ACCEPTED)
+            .orElse(false);
+    return reserved ? null : tenantId;
+  }
+
   /** Account language of the forwarding admin; the fallback when it cannot be determined. */
   private String resolveLanguage(String userId) {
     return identityLocaleLookup
@@ -757,7 +777,9 @@ public class DpaSignedNoticeService {
           null,
           tenantId,
           recipient.language(),
-          InviteMailOrigin.of(tenantId, TenantSystemEmailDelivery.Purpose.DPA_SIGNED_NOTICE));
+          InviteMailOrigin.of(
+              senderTenant(tenantId, signature),
+              TenantSystemEmailDelivery.Purpose.DPA_SIGNED_NOTICE));
     } catch (RuntimeException failure) {
       if (claim.getAdminSourceEventId() == null) {
         releaseClaim(claim, tenantId, failure);

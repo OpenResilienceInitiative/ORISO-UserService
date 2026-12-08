@@ -66,7 +66,7 @@ public class Messenger implements Messaging {
    * so shortening it would end running conversations after a few quiet minutes. This one only
    * decides what the queue shows.
    */
-  @Value("${live.chat.queue.activePeriodMinutes:5}")
+  @Value("${live.chat.queue.activePeriodMinutes:15}")
   private long liveChatQueueActivePeriodMinutes;
 
   /**
@@ -74,8 +74,24 @@ public class Messenger implements Messaging {
    * write per guest per this many seconds is enough to keep an entry alive within a window measured
    * in minutes, and keeps the queue from turning into a write loop.
    */
-  @Value("${live.chat.queue.heartbeatThrottleSeconds:30}")
+  @Value("${live.chat.queue.heartbeatThrottleSeconds:3}")
   private long liveChatQueueHeartbeatThrottleSeconds;
+
+  /**
+   * A waiting guest silent for this long is asleep: they keep their place for {@code
+   * live.chat.queue.activePeriodMinutes}, but do not hold up the guests behind them when a
+   * counsellor accepts (Staging demo, Dec 2026).
+   */
+  @Value("${live.chat.queue.asleepAfterSeconds:15}")
+  private long liveChatQueueAsleepAfterSeconds;
+
+  /**
+   * A guest who has not touched the visible waiting page for this long is inactive, counted from
+   * their last activity (Staging demo, Dec 2026). The page asks "Sind Sie noch da?" half a minute
+   * before.
+   */
+  @Value("${live.chat.queue.idleAfterSeconds:180}")
+  private long liveChatQueueIdleAfterSeconds;
 
   @Value("${consultant.availability.activeWindowMs:120000}")
   private long consultantAvailabilityActiveWindowMs;
@@ -157,7 +173,11 @@ public class Messenger implements Messaging {
       diagnosticMetrics.recordInvalidQueueRequest();
       return 0L;
     }
-    long depth = queryEarlierPending(agencyId, consultingTypeId, mainTopicId, beforeDate, beforeId);
+    // Only awake guests ahead are counted: they are the ones a counsellor takes first. A sleeping
+    // guest who comes back counts again, from their own place (Staging demo, Dec 2026).
+    long depth =
+        queryEarlierPending(
+            agencyId, consultingTypeId, mainTopicId, beforeDate, beforeId, awakeCutoff());
     diagnosticMetrics.recordQueueDepth(depth);
     return depth;
   }
@@ -167,7 +187,8 @@ public class Messenger implements Messaging {
       Integer consultingTypeId,
       Long mainTopicId,
       LocalDateTime beforeDate,
-      Long beforeId) {
+      Long beforeId,
+      LocalDateTime lastSeenCutoff) {
     // Public topic queues are shared across Träger. Leave the legacy agency/no-topic lookup local.
     Long queueAgencyId = mainTopicId == null ? agencyId : null;
     java.util.function.Supplier<Long> count =
@@ -179,7 +200,7 @@ public class Messenger implements Messaging {
                 consultingTypeId,
                 mainTopicId,
                 queueAgencyId,
-                liveChatQueueCutoff(),
+                lastSeenCutoff,
                 RegistrationType.ANONYMOUS);
     return mainTopicId != null ? TenantContext.supplyAcrossTenants(count) : count.get();
   }
@@ -204,7 +225,9 @@ public class Messenger implements Messaging {
             session.getConsultingTypeId(),
             session.getMainTopicId(),
             session.getCreateDate(),
-            session.getId());
+            session.getId(),
+            // Only awake guests hold up the next one; a sleeping guest keeps their place.
+            awakeCutoff());
     if (earlier > 0) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.LIVE_CHAT_QUEUE_NOT_FIRST, HttpStatus.CONFLICT);
@@ -219,9 +242,9 @@ public class Messenger implements Messaging {
     return AnonymousSessionRegistration.matches(session);
   }
 
-  private LocalDateTime liveChatQueueCutoff() {
+  private LocalDateTime awakeCutoff() {
     // Session timestamps are stored in UTC, independently of the server's local time zone.
-    return nowInUtc().minusMinutes(liveChatQueueActivePeriodMinutes);
+    return nowInUtc().minusSeconds(liveChatQueueAsleepAfterSeconds);
   }
 
   /**
@@ -232,19 +255,47 @@ public class Messenger implements Messaging {
    * goodbye, which is why {@code anonymousChatSessionCleanup} has no unload hook. So the queue asks
    * the opposite question: who is still here? The waiting room polls the enquiry details every 4s,
    * and that poll lands here; anything that stops polling for {@code
-   * live.chat.queue.activePeriodMinutes} drops out of the count and out of the consultant's list.
+   * live.chat.queue.activePeriodMinutes} drops out of the consultant's list, is not revived, and
+   * its guest is deleted by {@code ExpiredLiveChatQueueCleanup}.
    *
    * <p>Only ever touches an unassigned NEW session, so it cannot disturb a chat a consultant has
    * already taken. Callers must have established that the caller owns the session.
    */
   @Override
-  public void touchLiveChatQueueHeartbeat(Long sessionId) {
+  public boolean touchLiveChatQueueHeartbeat(Long sessionId, Integer idleSeconds) {
     if (sessionId == null) {
-      return;
+      return false;
     }
     var now = nowInUtc();
+    var holdCutoff = now.minusMinutes(liveChatQueueActivePeriodMinutes);
+    if (sessionRepository.countExpiredLiveChatQueueEntry(sessionId, SessionStatus.NEW, holdCutoff)
+        > 0) {
+      return true;
+    }
+    if (idleSeconds != null && idleSeconds >= liveChatQueueIdleAfterSeconds) {
+      var observedHeartbeat =
+          sessionRepository.findWaitingLiveChatHeartbeat(sessionId, SessionStatus.NEW).orElse(null);
+      if (observedHeartbeat != null && observedHeartbeat.isBefore(holdCutoff)) {
+        return true;
+      }
+      // Backdate only the heartbeat we read. A newer active poll takes precedence, even when
+      // the database stores timestamps at whole-second precision.
+      var lastActivity = now.minusSeconds(idleSeconds);
+      sessionRepository.backdateLiveChatQueueHeartbeat(
+          sessionId,
+          SessionStatus.NEW,
+          lastActivity.isBefore(holdCutoff) ? holdCutoff : lastActivity,
+          holdCutoff,
+          observedHeartbeat);
+      return false;
+    }
     sessionRepository.touchLiveChatQueueHeartbeat(
-        sessionId, SessionStatus.NEW, now, now.minusSeconds(liveChatQueueHeartbeatThrottleSeconds));
+        sessionId,
+        SessionStatus.NEW,
+        now,
+        now.minusSeconds(liveChatQueueHeartbeatThrottleSeconds),
+        holdCutoff);
+    return false;
   }
 
   @Override

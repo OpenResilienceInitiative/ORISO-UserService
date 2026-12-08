@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.service.archive.SessionArchiveService;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.service.session.SessionConsentService;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
@@ -88,6 +89,7 @@ class DirectInvitationMoveIT {
   @MockitoBean private TenantService tenantService;
   @MockitoBean private DirectCallKnockService directCallKnockService;
   @MockitoBean private DirectInvitationRoomMembership rooms;
+  @MockitoBean private SessionConsentService consents;
   @MockitoBean private EventNotificationService notifications;
   @MockitoBean private MatrixSessionSystemMessageService systemMessages;
   @MockitoBean private SessionArchiveService archive;

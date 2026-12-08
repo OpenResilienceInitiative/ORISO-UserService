@@ -233,6 +233,16 @@ paths:
           schema:
             type: integer
             format: int64
+        - name: idleSeconds
+          in: query
+          description: >-
+            Seconds the guest has not touched the visible waiting page. From
+            live.chat.queue.idleAfterSeconds on, the guest is inactive since then.
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
       responses:
         200:
           description: OK - successful operation
@@ -342,6 +352,13 @@ components:
             - IN_PROGRESS
             - DONE
             - IN_ARCHIVE
+        queueExpired:
+          type: boolean
+          description: >-
+            True when the guest was inactive in the live-chat queue longer than the hold window
+            (live.chat.queue.activePeriodMinutes): the place ran out, the access is deleted, and
+            the waiting page sends the guest back to the start. Additive - older clients can
+            ignore it.
 
   securitySchemes:
     Bearer:

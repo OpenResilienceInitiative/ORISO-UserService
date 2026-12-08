@@ -45,6 +45,19 @@ public class DefaultDpaSigningEmailDispatchService implements DpaSigningEmailDis
   }
 
   @Override
+  public void sendForReservedTenant(
+      Long tenantId,
+      String recipientEmail,
+      String tenantName,
+      String signLink,
+      LocalDateTime expiresAt) {
+    inviteMailDispatchService.sendRendered(
+        recipientEmail,
+        render(tenantId, tenantName, signLink, expiresAt),
+        InviteMailOrigin.platform(TenantSystemEmailDelivery.Purpose.DPA_SIGNING_REQUEST));
+  }
+
+  @Override
   public DpaSigningEmailPreview preview(
       Long tenantId,
       String recipientEmail,

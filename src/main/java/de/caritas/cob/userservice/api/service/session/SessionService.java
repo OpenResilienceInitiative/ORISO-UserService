@@ -639,7 +639,10 @@ public class SessionService {
       Consultant consultant, SessionStatus sessionStatus) {
     // Get sessions where consultant is assigned
     List<Session> assignedSessions =
-        sessionRepository.findByConsultantAndStatus(consultant, sessionStatus);
+        withAcceptedLiveChatsOfOtherTenants(
+            sessionRepository.findByConsultantAndStatus(consultant, sessionStatus),
+            consultant,
+            sessionStatus);
 
     // Get sessions where consultant is a supervisor
     List<SessionSupervisor> supervisions =
@@ -659,6 +662,38 @@ public class SessionService {
     }
 
     return withoutExcluded(allSessions, consultant);
+  }
+
+  /**
+   * Adds the anonymous Live Chats the consultant accepted from another Träger's queue.
+   *
+   * <p>#774 follow-up: the Live Chat queue is cross-tenant by topic, and an accepted chat keeps the
+   * guest's tenant. The tenant-filtered list query above therefore never returned it: the chat was
+   * gone from the queue (no longer NEW) and missing from the counsellor's own conversations, so it
+   * disappeared from the list while it was still running. Only sessions this consultant is the
+   * directly assigned advisor of are added, and only anonymous ones — the same narrow scope as
+   * {@link #getDirectlyAssignedSessionsByIdsCrossTenant}, which already opens them by id.
+   */
+  private List<Session> withAcceptedLiveChatsOfOtherTenants(
+      List<Session> ownTenantSessions, Consultant consultant, SessionStatus sessionStatus) {
+    if (TenantContext.isTechnicalOrSuperAdminContext()) {
+      return ownTenantSessions;
+    }
+    List<Session> acceptedLiveChats =
+        TenantContext.supplyAcrossTenants(
+            () ->
+                sessionRepository.findByConsultantAndStatusAndRegistrationType(
+                    consultant, sessionStatus, RegistrationType.ANONYMOUS));
+    if (acceptedLiveChats == null || acceptedLiveChats.isEmpty()) {
+      return ownTenantSessions;
+    }
+    var knownIds = ownTenantSessions.stream().map(Session::getId).collect(Collectors.toSet());
+    List<Session> all = new ArrayList<>(ownTenantSessions);
+    acceptedLiveChats.stream()
+        .filter(session -> session.isAdvisedBy(consultant.getId()))
+        .filter(session -> knownIds.add(session.getId()))
+        .forEach(all::add);
+    return all;
   }
 
   /**
@@ -1248,9 +1283,30 @@ public class SessionService {
     return mapSessionsToConsultantSessionDto(withoutExcluded(sessions, consultant));
   }
 
+  /**
+   * The consultant's archive: what they archived, and every live chat that ended, which goes there
+   * by itself until its clean-up deletes it (Staging demo, Dec 2026).
+   */
   private List<Session> retrieveArchivedSessions(Consultant consultant) {
-    return this.sessionRepository.findByConsultantAndStatusOrderByUpdateDateDesc(
-        consultant, SessionStatus.IN_ARCHIVE);
+    return this.sessionRepository
+        .findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE))
+        .stream()
+        .filter(
+            session ->
+                session.getStatus() == SessionStatus.IN_ARCHIVE || isFinishedLiveChat(session))
+        .toList();
+  }
+
+  private static boolean isFinishedLiveChat(Session session) {
+    if (session.getStatus() != SessionStatus.DONE) {
+      return false;
+    }
+    if (session.getConversationType() != null) {
+      return session.getConversationType() == ConversationType.LIVE_CHAT;
+    }
+    // Legacy live chats carry no modality; stored facts only (ORISO-UserService#1697).
+    return AnonymousSessionRegistration.matches(session);
   }
 
   /**

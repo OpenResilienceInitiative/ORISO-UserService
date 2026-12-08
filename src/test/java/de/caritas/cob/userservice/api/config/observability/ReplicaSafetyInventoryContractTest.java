@@ -46,6 +46,7 @@ class ReplicaSafetyInventoryContractTest {
           "dpa-signed-notice-exact-outbox",
           "case-handover-policy-cache-refresh",
           "live-chat-queue-policy-refresh",
+          "expired-live-chat-queue-cleanup",
           "case-handover-co-access-expiry",
           "case-handover-matrix-repair",
           "agency-enquiry-access-revocation",

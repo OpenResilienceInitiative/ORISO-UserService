@@ -120,6 +120,18 @@ public class GroupChatMatrixCleanupService {
     return record(Action.REMOVE_MEMBER, owner, consultantId, roomId, memberId);
   }
 
+  /** A rollback leaves this intent behind together with the original participation. */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public Long recordRemoval(GroupOwner owner, String consultantId, String roomId) {
+    var matrixId =
+        TenantContext.supplyAcrossTenants(
+                () -> consultants.findByIdAndDeleteDateIsNull(consultantId))
+            .map(Consultant::getMatrixUserId)
+            .filter(id -> !id.isBlank())
+            .orElseThrow(() -> new ConflictException("Room member has no active Matrix identity"));
+    return record(Action.RESTORE_MEMBER, owner, consultantId, roomId, matrixId);
+  }
+
   private Long record(
       Action action, GroupOwner owner, String consultantId, String roomId, String memberId) {
     return tasks
@@ -196,6 +208,10 @@ public class GroupChatMatrixCleanupService {
       defer(pending);
       return;
     }
+    if (pending.getAction() == Action.RESTORE_MEMBER) {
+      restoreParticipation(pending, series.orElse(null));
+      return;
+    }
     if (pending.getAction() == Action.PURGE_ALIAS) {
       retryAlias(pending);
       return;
@@ -270,7 +286,43 @@ public class GroupChatMatrixCleanupService {
     tasks.delete(pending);
   }
 
+  /** Restore only the current role, account binding and room under the same locks as edits. */
+  private void restoreParticipation(GroupChatMatrixCleanupTask task, Chat chat) {
+    if (chat == null
+        || !chat.isActive()
+        || !chat.isAppointmentRoom()
+        || !task.getRoomId().equals(chat.getMatrixRoomId())) {
+      tasks.delete(task);
+      return;
+    }
+    var participation =
+        participants.findBySeriesIdAndConsultantIdForUpdate(
+            task.getSeriesId(), task.getConsultantId());
+    var account =
+        TenantContext.supplyAcrossTenants(
+            () -> consultants.findByIdAndDeleteDateIsNull(task.getConsultantId()));
+    if (participation.isEmpty()
+        || account.isEmpty()
+        || !task.getMemberId().equals(account.get().getMatrixUserId())) {
+      tasks.delete(task);
+      return;
+    }
+    var moderator =
+        de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService.isModerator(
+            participation.get().getRole());
+    boolean joined =
+        membership.isMemberInRoom(chat, task.getMemberId()).orElse(false)
+            || membership.addMemberToRoom(chat, task.getMemberId());
+    if (joined
+        && matrix.syncModeratorPower(
+            task.getRoomId(),
+            java.util.Map.of(task.getMemberId(), moderator),
+            chat.getChatOwner().getMatrixUserId())) tasks.delete(task);
+    else defer(task);
+  }
+
   private boolean attempt(GroupChatMatrixCleanupTask task) {
+    if (task.getAction() == Action.RESTORE_MEMBER) return false;
     return task.getAction() == Action.PURGE_ROOM
         ? purgeUnjournaledRoom(task.getRoomId())
         : membership.removeMemberFromRoomAndConfirm(task.getRoomId(), task.getMemberId());

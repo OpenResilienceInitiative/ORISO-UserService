@@ -99,12 +99,21 @@ public class InternalChatInvitationFacade {
    * @return {@code true} when the colleague was added, {@code false} when they already were in
    */
   public boolean invite(Consultant caller, Long chatId, String consultantId) {
+    return invite(caller, chatId, consultantId, false);
+  }
+
+  public boolean inviteForAppointment(Consultant caller, Long chatId, String consultantId) {
+    return invite(caller, chatId, consultantId, true);
+  }
+
+  private boolean invite(Consultant caller, Long chatId, String consultantId, boolean appointment) {
     if (consultantId == null || consultantId.isBlank()) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.INTERNAL_CHAT_RECIPIENT_UNKNOWN);
     }
     try (var ignored = memberSetLock.acquire(List.of("invite:" + chatId, consultantId))) {
-      var admission = readOnly().execute(status -> admit(caller, chatId, consultantId));
+      var admission =
+          readOnly().execute(status -> admit(caller, chatId, consultantId, appointment));
       if (admission == null) {
         // A repeated invitation changes nothing and never duplicates the participant.
         return false;
@@ -130,8 +139,12 @@ public class InternalChatInvitationFacade {
   }
 
   /** All checks that read the database; {@code null} when the colleague is in already. */
-  private Admission admit(Consultant caller, Long chatId, String consultantId) {
+  private Admission admit(
+      Consultant caller, Long chatId, String consultantId, boolean appointment) {
     var chat = requireInvitableRoom(caller, chatId);
+    if (chat.isAppointmentRoom() != appointment)
+      throw new de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException(
+          "Edit the appointment roster through the calendar.");
     if (participantRepository
         .findBySeriesIdAndConsultantId(chat.getId(), consultantId)
         .isPresent()) {

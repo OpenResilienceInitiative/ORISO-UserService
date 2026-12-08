@@ -120,7 +120,8 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
     var createAnonymousEnquiryDTO =
         new CreateAnonymousEnquiryDTO().consultingType(CONSULTING_TYPE_ID_AIDS);
     var responseDTO =
-        createAnonymousEnquiryFacade.createAnonymousEnquiry(createAnonymousEnquiryDTO, false);
+        createAnonymousEnquiryFacade.createAnonymousEnquiry(
+            createAnonymousEnquiryDTO, false, nextRolledHandle());
 
     var sessionOptional = sessionRepository.findById(responseDTO.getSessionId());
     currentSession = sessionOptional.get();
@@ -129,7 +130,9 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
   private Session createAnotherAnonymousSession() {
     var responseDTO =
         createAnonymousEnquiryFacade.createAnonymousEnquiry(
-            new CreateAnonymousEnquiryDTO().consultingType(CONSULTING_TYPE_ID_AIDS), false);
+            new CreateAnonymousEnquiryDTO().consultingType(CONSULTING_TYPE_ID_AIDS),
+            false,
+            nextRolledHandle());
 
     return sessionRepository.findById(responseDTO.getSessionId()).orElseThrow();
   }
@@ -326,5 +329,13 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
                         && DeletionTargetType.DATABASE.equals(error.getDeletionTargetType())
                         && "Unable to delete user".equals(error.getReason())),
         "expected a database user-delete workflow error, got: " + workflowErrors);
+  }
+
+  private static final java.util.concurrent.atomic.AtomicInteger HANDLE_SUFFIX =
+      new java.util.concurrent.atomic.AtomicInteger(1000);
+
+  /** ADR-041: the client rolls the guest name; the server never does. */
+  private static String nextRolledHandle() {
+    return "katze_mika_" + HANDLE_SUFFIX.getAndIncrement();
   }
 }

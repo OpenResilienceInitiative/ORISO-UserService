@@ -113,6 +113,13 @@ public class CalendarService {
                             .relation(
                                 CalendarColleagueDTO.RelationEnum.valueOf(
                                     colleague.relation().name()))
+                            // The avatar the colleague chose, as in their own userData
+                            // (ORISO-Frontend#2754); both absent means initials.
+                            .avatarKind(
+                                colleague.consultant().getAvatarKind() == null
+                                    ? null
+                                    : colleague.consultant().getAvatarKind().name())
+                            .avatarId(colleague.consultant().getAvatarId())
                             .internalChat(
                                 chats
                                     .map(ids -> ids.contains(colleague.consultant().getId()))
@@ -188,7 +195,8 @@ public class CalendarService {
                   : CalendarEntryDTO.ColleagueStatusEnum.PENDING)
           .invited(meeting.invited())
           .matrixRoomId(meeting.matrixRoomId())
-          .chatId(meeting.chatId());
+          .chatId(meeting.chatId())
+          .invitees(meeting.invitees());
     }
     return dto;
   }
@@ -196,6 +204,7 @@ public class CalendarService {
   private static CalendarEntryDTO ownWithoutMeeting(
       CalendarEntry entry, String ownerId, boolean movable) {
     return new CalendarEntryDTO()
+        .invitees(null)
         .id(entry.id())
         .type(entry.type())
         .start(entry.start().atOffset(ZoneOffset.UTC))
@@ -215,6 +224,7 @@ public class CalendarService {
       CalendarEntry entry, String ownerId, boolean showAskerUsernames) {
     var appointment = entry.type() == CalendarEntryType.APPOINTMENT;
     return new CalendarEntryDTO()
+        .invitees(null)
         .id(entry.id())
         .type(entry.type() == CalendarEntryType.BUSY ? CalendarEntryType.BLOCKER : entry.type())
         .start(entry.start().atOffset(ZoneOffset.UTC))

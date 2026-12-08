@@ -658,11 +658,9 @@ paths:
     post:
       tags:
         - calendar-controller
-      summary: 'Makes an appointment with a colleague (ORISO-Frontend#2305). Opens the private
-        internal chat of the two (an existing one is reused). The appointment is fixed at once
-        when the caller is on the colleague''s auto-accept list, else it waits for the colleague.
-        [Authorization: counsellor; the colleague must be inside both the calendar reach and the
-        internal-chat reach of the caller''s Träger]'
+      summary: 'Invites colleagues within calendar reach. One colleague reuses the pair chat.
+        A team gets a dedicated chat. Only on-site appointments may include colleagues without
+        internal chat. Auto-accept applies to each invitee separately.'
       operationId: createCalendarColleagueAppointment
       requestBody:
         required: true
@@ -690,11 +688,43 @@ paths:
       security:
         - Bearer: [ ]
   /users/calendar/colleague-appointments/{appointmentId}:
+    put:
+      tags:
+        - calendar-controller
+      summary: 'Replaces the roster and schedule of an upcoming appointment. Organizer only.'
+      parameters:
+        - $ref: '#/components/parameters/ColleagueAppointmentId'
+      operationId: updateCalendarColleagueAppointment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ColleagueAppointmentCreateDTO'
+      responses:
+        200:
+          description: OK - the appointment as the caller's own calendar shows it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarEntryDTO'
+        400:
+          description: BAD REQUEST - end not after start, start in the past, or the colleague is
+            the caller
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - no/invalid role/authorization or CSRF token, or a kind other
+            than ONSITE with a colleague outside the internal-chat reach
+        404:
+          description: NOT FOUND - the colleague is unknown or outside the calendar reach
+      security:
+        - Bearer: [ ]
     delete:
       tags:
         - calendar-controller
-      summary: 'Cancels an appointment with a colleague; it leaves both calendars.
-        [Authorization: either of the two counsellors]'
+      summary: 'Cancels for everyone. A team requires the organizer. Either person may cancel
+        a paired appointment. Chat history remains available.'
       operationId: cancelCalendarColleagueAppointment
       parameters:
         - $ref: '#/components/parameters/ColleagueAppointmentId'
@@ -739,8 +769,8 @@ paths:
     post:
       tags:
         - calendar-controller
-      summary: 'Declines a waiting appointment with a colleague; it leaves both calendars.
-        [Authorization: the invited counsellor]'
+      summary: 'Declines the pending invitation of the authenticated colleague. Other team
+        members keep their appointments. Chat membership is unchanged.'
       operationId: declineCalendarColleagueAppointment
       parameters:
         - $ref: '#/components/parameters/ColleagueAppointmentId'
@@ -905,6 +935,19 @@ components:
         - VIDEO
         - PHONE
         - CHAT
+    CalendarInviteeDTO:
+      type: object
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        status:
+          type: string
+        avatarKind:
+          type: string
+        avatarId:
+          type: string
     CalendarEntryDTO:
       type: object
       required:
@@ -951,6 +994,10 @@ components:
           description: Own view, appointments with a colleague only (ORISO-Frontend#2305) - the
             other counsellor
           type: string
+        invitees:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalendarInviteeDTO'
         colleagueName:
           description: Own view, appointments with a colleague only - the other counsellor's name
           type: string
@@ -1004,6 +1051,16 @@ components:
             the counsellor's ORISO username. Only for colleagues of the caller's own Träger
             (SAME_AGENCY, SAME_TENANT); absent for OTHER_TENANT, who differ by agencyName.
           type: string
+        avatarKind:
+          description: The colleague's stored avatar choice, the same value the counsellor's own
+            userData carries (ICON or INITIALS). Absent when no choice was made; the app then shows
+            initials. Sent for every relation (ORISO-Frontend#2754).
+          type: string
+          nullable: true
+        avatarId:
+          description: Lower-case motif id (e.g. owl, fox), only set together with avatarKind ICON.
+          type: string
+          nullable: true
         relation:
           type: string
           enum:
@@ -1308,11 +1365,16 @@ components:
     ColleagueAppointmentCreateDTO:
       type: object
       required:
-        - colleagueId
         - start
         - end
         - kind
       properties:
+        colleagueIds:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            maxLength: 36
         colleagueId:
           type: string
           maxLength: 36

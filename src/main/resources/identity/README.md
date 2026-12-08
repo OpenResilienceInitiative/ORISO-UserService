@@ -12,7 +12,7 @@ guest's User-ID only when the dice engine can produce it (ORISO-Frontend#2346).
 | ORISO-Frontend `src/components/registration/accountData/registrationUsername.ts` | **Source.** Slug rule (umlauts spelled out, 4-digit suffix, 30 characters). | Yes. |
 | `pseudonym-vocabulary.json` | Server copy of the vocabulary; `GeneratedPseudonyms` validates rolled User-IDs against it. | No — generated. |
 | `src/test/resources/identity/frontend-generated-handles.json` | Hash of every handle base the Frontend function produces; pins the slug rule. | No — generated. |
-| `guest-name-catalog.json` | The server's own roll table (animal → avatar file) for clients that send no User-ID. | Yes, but must match the vocabulary (`GuestIdentityCatalogParityTest`). |
+| `guest-name-catalog.json` | Animal → avatar file table behind the suggestion endpoint. Never used to roll a login: the server does not roll guest names (ADR-041). | Yes, but must match the vocabulary (`GuestIdentityCatalogParityTest`). |
 
 ## Adding animals, names or an avatar set
 

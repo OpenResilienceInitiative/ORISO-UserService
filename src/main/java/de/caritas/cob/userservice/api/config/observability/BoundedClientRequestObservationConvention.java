@@ -11,8 +11,9 @@ import org.springframework.http.client.observation.DefaultClientRequestObservati
  *
  * <p>Spring can only safely identify an endpoint when the caller supplied a URI template. Query
  * parameters are dynamic even on templates and are therefore removed. Calls made with a concrete
- * URI are grouped as {@code untemplated}; dependency, method, outcome and status remain available
- * on the standard meter, while {@link OutboundHttpMetrics} provides the bounded dependency view.
+ * URI or a path without variables are grouped as {@code untemplated}; dependency, method, outcome
+ * and status remain available on the standard meter, while {@link OutboundHttpMetrics} provides the
+ * bounded dependency view.
  */
 final class BoundedClientRequestObservationConvention
     extends DefaultClientRequestObservationConvention {
@@ -29,7 +30,9 @@ final class BoundedClientRequestObservationConvention
       return KeyValue.of(URI_TAG, UNTEMPLATED);
     }
 
-    return KeyValue.of(URI_TAG, pathWithoutQuery(template));
+    var path = pathWithoutQuery(template);
+    // A path without variables may already be a concrete URI.
+    return KeyValue.of(URI_TAG, path.contains("{") ? path : UNTEMPLATED);
   }
 
   @Override
