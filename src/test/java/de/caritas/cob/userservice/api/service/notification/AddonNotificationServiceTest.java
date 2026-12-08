@@ -25,6 +25,7 @@ import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.notification.AddonNotificationService.RecipientKind;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -314,6 +315,133 @@ class AddonNotificationServiceTest {
             any(),
             any(),
             any());
+  }
+
+  @Test
+  void storesTheActionsWithTheirLabelsTargetsAndParams() throws Exception {
+    var yes =
+        action(
+            "Ja, dokumentieren", "consultant.session", Map.of("reminder", "r-1", "answer", "yes"));
+    var no = action("Nein", "consultant.session", null);
+
+    service.create(consultantRequest(42L, List.of(yes, no)));
+
+    var params = ArgumentCaptor.forClass(String.class);
+    verify(eventNotificationService)
+        .createAddonNotification(any(), any(), any(), any(), params.capture(), any(), any());
+    JsonNode actions = objectMapper.readTree(params.getValue()).get("actions");
+    assertThat(actions).hasSize(2);
+    assertThat(actions.get(0).get("label").get("de").asText()).isEqualTo("Ja, dokumentieren");
+    assertThat(actions.get(0).get("target").get("appId").asText()).isEqualTo("documentation");
+    assertThat(actions.get(0).get("target").get("slot").asText()).isEqualTo("consultant.session");
+    assertThat(actions.get(0).get("target").get("params").get("reminder").asText())
+        .isEqualTo("r-1");
+    assertThat(actions.get(0).get("target").get("params").get("answer").asText()).isEqualTo("yes");
+    assertThat(actions.get(1).get("target").get("params").isEmpty()).isTrue();
+  }
+
+  @Test
+  void storesNoActionsKeyWithoutActions() throws Exception {
+    service.create(askerRequest(false));
+
+    var params = ArgumentCaptor.forClass(String.class);
+    verify(eventNotificationService)
+        .createAddonNotification(any(), any(), any(), any(), params.capture(), any(), any());
+    assertThat(objectMapper.readTree(params.getValue()).has("actions")).isFalse();
+  }
+
+  @Test
+  void limitsTheActions() {
+    var ok = action("Ja", "consultant.session", null);
+    assertBadRequest(consultantRequest(42L, List.of(ok, ok, ok)));
+    assertBadRequest(
+        consultantRequest(42L, List.of(action("x".repeat(41), "consultant.session", null))));
+    assertBadRequest(
+        consultantRequest(42L, List.of(action("<b>Ja</b>", "consultant.session", null))));
+    assertBadRequest(
+        consultantRequest(
+            42L,
+            List.of(new AddonNotificationRequestDTO.Action(Map.of("en", "Yes"), ok.target()))));
+    assertBadRequest(
+        consultantRequest(42L, List.of(new AddonNotificationRequestDTO.Action(de("Ja"), null))));
+  }
+
+  @Test
+  void actionsLeadOnlyWhereTheRecipientCanGo() {
+    assertBadRequest(consultantRequest(42L, List.of(action("Ja", "asker.navigation", null))));
+    assertBadRequest(consultantRequest(42L, List.of(action("Ja", "admin.page", null))));
+    assertBadRequest(
+        request(
+            CONSULTANT_ID,
+            1L,
+            "consultant.navigation",
+            null,
+            false,
+            de("T"),
+            de("X"),
+            List.of(action("Ja", "consultant.session", null))));
+  }
+
+  @Test
+  void actionParamsAreAFewIdsOnly() {
+    assertBadRequest(
+        consultantRequest(
+            42L, List.of(action("Ja", "consultant.session", Map.of("name", "Erika Muster")))));
+    assertBadRequest(
+        consultantRequest(
+            42L, List.of(action("Ja", "consultant.session", Map.of("Reminder", "1")))));
+    assertBadRequest(
+        consultantRequest(
+            42L, List.of(action("Ja", "consultant.session", Map.of("id", "x".repeat(65))))));
+    assertBadRequest(
+        consultantRequest(
+            42L,
+            List.of(
+                action(
+                    "Ja",
+                    "consultant.session",
+                    Map.of("a", "1", "b", "2", "c", "3", "d", "4", "e", "5", "f", "6")))));
+  }
+
+  private static AddonNotificationRequestDTO.Action action(
+      String label, String slot, Map<String, String> params) {
+    return new AddonNotificationRequestDTO.Action(
+        de(label), new AddonNotificationRequestDTO.Target("documentation", slot, params));
+  }
+
+  private static AddonNotificationRequestDTO consultantRequest(
+      Long sessionId, List<AddonNotificationRequestDTO.Action> actions) {
+    return request(
+        CONSULTANT_ID,
+        1L,
+        "consultant.session",
+        sessionId,
+        true,
+        de("Termin dokumentieren"),
+        de("Der Termin ist vorbei."),
+        actions);
+  }
+
+  private static AddonNotificationRequestDTO request(
+      String userId,
+      Long tenantId,
+      String slot,
+      Long sessionId,
+      boolean important,
+      Map<String, String> title,
+      Map<String, String> text,
+      List<AddonNotificationRequestDTO.Action> actions) {
+    return new AddonNotificationRequestDTO(
+        userId,
+        tenantId,
+        "documentation",
+        "documentation",
+        slot,
+        sessionId,
+        important,
+        title,
+        text,
+        actions);
   }
 
   private void assertBadRequest(AddonNotificationRequestDTO request) {
