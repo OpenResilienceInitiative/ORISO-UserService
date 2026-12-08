@@ -245,14 +245,14 @@ class CaseHandoverRetentionMariaDbIT {
           executor.submit(
               () -> {
                 start.await();
-                new CaseHandoverRetentionScheduler(shared, claimService).purgeExpiredRequests();
+                replica(shared).purgeExpiredRequests();
                 return null;
               });
       var second =
           executor.submit(
               () -> {
                 start.await();
-                new CaseHandoverRetentionScheduler(shared, claimService).purgeExpiredRequests();
+                replica(shared).purgeExpiredRequests();
                 return null;
               });
       start.countDown();
@@ -264,6 +264,12 @@ class CaseHandoverRetentionMariaDbIT {
 
     verify(shared, times(1)).purgeExpired();
     assertThat(existing(denial)).isEmpty();
+  }
+
+  private CaseHandoverRetentionScheduler replica(CaseHandoverRetentionService service) {
+    var scheduler = new CaseHandoverRetentionScheduler(service, claimService);
+    setField(scheduler, "claimDuration", Duration.ofHours(12));
+    return scheduler;
   }
 
   private List<Long> existing(Long... ids) {
