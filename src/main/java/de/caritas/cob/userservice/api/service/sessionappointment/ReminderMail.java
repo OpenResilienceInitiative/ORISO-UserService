@@ -12,8 +12,6 @@ import de.caritas.cob.userservice.api.service.notification.AskerNotificationChan
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailDelivery;
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailRouteService;
 import java.net.URI;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,9 +26,6 @@ class ReminderMail {
   private final TenantSystemEmailDelivery delivery;
   private final TenantTemplateSupplier urls;
   private final IdentityClientConfig identity;
-
-  @Value("${calendar.zone:Europe/Berlin}")
-  private String zone;
 
   @Value("${multitenancy.enabled:true}")
   private boolean multitenancy;
@@ -68,19 +63,9 @@ class ReminderMail {
             || "http".equalsIgnoreCase(base.getScheme())))
       throw new IllegalStateException("Invalid app URL");
     String url = base.toString().replaceAll("/+$", "") + path;
-    String time =
-        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm VV")
-            .withZone(ZoneId.of(zone))
-            .format(reminder.getAppointment().getStartTime());
     String html =
-        "<p>"
-            + HtmlUtils.htmlEscape(time)
-            + "</p><a href=\""
-            + HtmlUtils.htmlEscape(url)
-            + "\">"
-            + HtmlUtils.htmlEscape(title)
-            + "</a>";
-    var content = new RenderedEmail(title, html, time + "\n" + url);
+        "<a href=\"" + HtmlUtils.htmlEscape(url) + "\">" + HtmlUtils.htmlEscape(title) + "</a>";
+    var content = new RenderedEmail(title, html, title + "\n" + url);
     // The tenant transport's existing appointment reminder purpose is shared by 1:1 and group mail.
     return new Prepared(
         address,

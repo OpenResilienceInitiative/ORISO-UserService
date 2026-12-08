@@ -590,7 +590,9 @@ class SessionAppointmentControllerIT {
   @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
       strings = {"enabled", "transient", "transientBeforeHandoff", "disabledBeforeHandoff"})
-  void personalMailUsesTenantTransportWithTimeAndConversationLink(String policy) throws Exception {
+  void personalMailContainsOnlyTheLocalizedReminderTitleAndConversationLink(String policy)
+      throws Exception {
+    asker.setLanguageCode(com.neovisionaries.i18n.LanguageCode.en);
     asker.setEmail("synthetic@example.test");
     asker.setNotificationsEnabled(true);
     asker.setNotificationsSettings("{\"appointmentNotificationEnabled\":true}");
@@ -629,16 +631,27 @@ class SessionAppointmentControllerIT {
     dispatch.publish(start.minusSeconds(3600));
     // A transient preflight failure may outlast several dispatcher ticks.
     dispatch.publish(start.minusSeconds(3420));
+    var content =
+        org.mockito.ArgumentCaptor.forClass(
+            de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.RenderedEmail.class);
     org.mockito.Mockito.verify(mail, org.mockito.Mockito.times(disabled ? 0 : 1))
         .deliver(
             org.mockito.ArgumentMatchers.eq(TENANT),
             org.mockito.ArgumentMatchers.anyString(),
             org.mockito.ArgumentMatchers.eq("synthetic@example.test"),
-            org.mockito.ArgumentMatchers.argThat(
-                message ->
-                    message.text().contains("/sessions/user/view/session/" + session.getId())
-                        && message.text().contains("Europe/Berlin")),
+            content.capture(),
             org.mockito.ArgumentMatchers.any(UUID.class));
+    if (!disabled) {
+      var message = content.getValue();
+      assertThat(message.subject()).isEqualTo("Appointment reminder");
+      var lines = message.text().lines().toList();
+      assertThat(lines).hasSize(2);
+      assertThat(lines.get(0)).isEqualTo(message.subject());
+      assertThat(lines.get(1))
+          .matches("https?://[^/?#\\s]+/sessions/user/view/session/" + session.getId());
+      assertThat(message.html())
+          .isEqualTo("<a href=\"" + lines.get(1) + "\">Appointment reminder</a>");
+    }
   }
 
   @Test
