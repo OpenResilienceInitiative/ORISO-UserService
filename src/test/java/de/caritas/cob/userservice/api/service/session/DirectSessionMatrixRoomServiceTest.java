@@ -391,11 +391,31 @@ class DirectSessionMatrixRoomServiceTest {
 
     service.provisionRoomForDirectSession(session, consultant);
 
-    var order = org.mockito.Mockito.inOrder(rateLimitPause, sessionRoomGateway, sessionService);
+    var order =
+        org.mockito.Mockito.inOrder(
+            rateLimitPause, departmentMembershipBackfill, sessionRoomGateway, sessionService);
     order.verify(rateLimitPause).pause(3_000L);
-    order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
-    verify(departmentMembershipBackfill)
+    // Stored before the advice seeker's invite, so a restart in between keeps them (#1856).
+    order
+        .verify(departmentMembershipBackfill)
         .enqueue(session, CONSULTANT_MXID, java.util.List.of("con-2"));
+    order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+  }
+
+  @Test
+  void aFailedEnqueueStillInvitesTheAdviceSeeker() throws Exception {
+    var deferred = new Consultant();
+    deferred.setId("con-2");
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(fanOut(10, java.util.List.of(deferred), 0L));
+    org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
+        .when(departmentMembershipBackfill)
+        .enqueue(any(), any(), any());
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
   }
 
   /**

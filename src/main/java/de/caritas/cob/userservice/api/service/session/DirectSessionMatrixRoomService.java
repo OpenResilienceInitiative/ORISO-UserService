@@ -118,6 +118,9 @@ public class DirectSessionMatrixRoomService {
       // never see a membership list without the department before its first message.
       var departmentFanOut = joinDepartment(session, roomId, consultant, consultantToken);
       reconcileRosterDepartures(session, departmentFanOut);
+      // Store the deferred joins before inviting the advice seeker, so a restart during the
+      // remaining Matrix calls does not lose them.
+      enqueueDeferredDepartment(session, consultant, departmentFanOut);
 
       try {
         sessionRoomGateway.inviteUser(roomId, user.getMatrixUserId(), consultantToken);
@@ -164,13 +167,6 @@ public class DirectSessionMatrixRoomService {
         log.warn("Could not add Matrix admin to room {}: {}", roomId, adminJoinError.getMessage());
       }
 
-      if (!departmentFanOut.deferred().isEmpty()) {
-        departmentMembershipBackfill.enqueue(
-            session,
-            consultant.getMatrixUserId(),
-            departmentFanOut.deferred().stream().map(Consultant::getId).toList());
-      }
-
       log.info(
           "Provisioned direct-session Matrix room {} for session {} (consultant {}, user {})",
           roomId,
@@ -183,6 +179,26 @@ public class DirectSessionMatrixRoomService {
           session.getId(),
           ex.getMessage(),
           ex);
+    }
+  }
+
+  /** Best effort: a failure here never costs the advice seeker their room. */
+  private void enqueueDeferredDepartment(
+      Session session, Consultant owner, DepartmentFanOut fanOut) {
+    if (fanOut.deferred().isEmpty()) {
+      return;
+    }
+    try {
+      departmentMembershipBackfill.enqueue(
+          session,
+          owner.getMatrixUserId(),
+          fanOut.deferred().stream().map(Consultant::getId).toList());
+    } catch (RuntimeException ex) {
+      log.error(
+          "Could not store deferred department joins for direct-session room {} of session {}: {}",
+          session.getMatrixRoomId(),
+          session.getId(),
+          ex.getClass().getSimpleName());
     }
   }
 

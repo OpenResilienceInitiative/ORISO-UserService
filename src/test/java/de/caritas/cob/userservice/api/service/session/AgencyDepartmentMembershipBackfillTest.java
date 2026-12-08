@@ -110,6 +110,36 @@ class AgencyDepartmentMembershipBackfillTest {
   }
 
   @Test
+  void aFailedJoinIsRetriedWithBackoff() {
+    var task = pendingTask();
+    failingJoin();
+
+    worker.retryDue();
+
+    org.assertj.core.api.Assertions.assertThat(task.getAttempts()).isEqualTo(1);
+    org.assertj.core.api.Assertions.assertThat(task.getRetryAt())
+        .isEqualTo(
+            NOW.plusNanos(
+                AgencyDepartmentMembershipBackfill.INITIAL_FAILURE_BACKOFF_MS * 1_000_000));
+    verify(tasks, never()).delete(any());
+    verify(tasks, never()).deferRoom(any(), any(), any());
+  }
+
+  @Test
+  void theFifthFailedJoinGivesUpOnTheTask() {
+    var task = pendingTask();
+    for (int i = 1; i < AgencyDepartmentMembershipBackfill.MAX_ATTEMPTS; i++) {
+      task.retryAt(NOW);
+    }
+    failingJoin();
+
+    worker.retryDue();
+
+    verify(tasks).delete(task);
+    verify(readOnly, never()).reenforceAfterCommitIfMarked(any());
+  }
+
+  @Test
   void aCancelledRoomBindingNeverGrantsMembership() {
     var task = pendingTask();
     var session = new Session();
@@ -126,6 +156,26 @@ class AgencyDepartmentMembershipBackfillTest {
 
     verify(tasks).delete(task);
     verifyNoInteractions(membership, matrix, readOnly);
+  }
+
+  private void failingJoin() {
+    var owner = new Consultant();
+    owner.setMatrixUserId("@owner:example.org");
+    var session = new Session();
+    session.setId(SESSION);
+    session.setAgencyId(AGENCY);
+    session.setMatrixRoomId(ROOM);
+    session.setConsultant(owner);
+    session.setStatus(SessionStatus.IN_PROGRESS);
+    session.setIsConsultantDirectlySet(true);
+    var colleague = new Consultant();
+    when(consultants.findActiveByIdForUpdate(MEMBER_ID)).thenReturn(Optional.of(colleague));
+    when(assignments.existsByConsultantIdAndAgencyIdAndDeleteDateIsNull(MEMBER_ID, AGENCY))
+        .thenReturn(true);
+    when(sessions.findByIdForUpdate(SESSION)).thenReturn(Optional.of(session));
+    when(matrix.loginAsUser(owner.getMatrixUserId())).thenReturn("owner-token");
+    when(membership.tryJoinConsultantIntoRoom(colleague, ROOM, "owner-token"))
+        .thenReturn(JoinAttempt.FAILED);
   }
 
   private DueTask dueTask() {
