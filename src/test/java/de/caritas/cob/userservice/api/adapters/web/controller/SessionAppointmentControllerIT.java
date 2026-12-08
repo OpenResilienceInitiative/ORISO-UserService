@@ -604,9 +604,6 @@ class SessionAppointmentControllerIT {
     assertThat(feedKeys(counsellor.getId())).containsExactlyInAnyOrderElementsOf(allKeys);
   }
 
-  @Autowired
-  private org.springframework.transaction.PlatformTransactionManager reminderTransactions;
-
   @Test
   void rollingBackAPushClaimAlsoRollsBackItsFeedEntry() throws Exception {
     actAsCounsellor(counsellor);
