@@ -29,7 +29,12 @@ public class FirebasePushMessageService {
   @Value("${firebase.configuration.notification.message}")
   private String pushNotificationMessage;
 
-  private FirebaseMessaging firebaseMessaging;
+  private volatile FirebaseMessaging firebaseMessaging;
+
+  /** Whether device delivery must wait for the application-ready listener to install the client. */
+  public boolean isAwaitingInitialization() {
+    return isEnabled && firebaseMessaging == null;
+  }
 
   /** Initializes the basic firebase configuration. */
   @SneakyThrows

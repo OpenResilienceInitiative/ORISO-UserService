@@ -621,6 +621,79 @@ class SessionAppointmentControllerIT {
         session.getId());
   }
 
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void firebaseStartupDefersOnlyAnEnabledDevicePush(boolean enabled) throws Exception {
+    // Exercise the real transport before and after its ApplicationReadyEvent listener installs the
+    // client.
+    org.springframework.test.util.ReflectionTestUtils.setField(firebase, "isEnabled", enabled);
+    org.mockito.Mockito.doCallRealMethod().when(firebase).isAwaitingInitialization();
+    org.mockito.Mockito.doCallRealMethod()
+        .when(firebase)
+        .pushAppointmentReminder(
+            org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    var client = org.mockito.Mockito.mock(com.google.firebase.messaging.FirebaseMessaging.class);
+    try {
+      asker.setMobileToken("synthetic-device");
+      asker.setEmail("synthetic@example.test");
+      asker.setNotificationsEnabled(true);
+      asker.setNotificationsSettings("{\"appointmentNotificationEnabled\":true}");
+      users.save(asker);
+      when(tenantService.getRestrictedTenantDataFresh(TENANT))
+          .thenReturn(new RestrictedTenantDTO().id(TENANT).subdomain("synthetic"));
+      when(mail.readMailContext(TENANT))
+          .thenReturn(
+              new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
+                  .MailContext(true, "OWN", null, true, true));
+      actAsCounsellor(counsellor);
+      var start = in(1);
+      String id = createdAppointment(start, in(2));
+      actAsAsker(asker);
+      mockMvc
+          .perform(
+              csrf(put("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"leadMinutes\":15,\"channels\":[\"push\",\"email\"]}"))
+          .andExpect(status().isOk());
+
+      var due = start.minusSeconds(900);
+      dispatch.publish(due);
+      assertThat(feedKeys(asker.getUserId())).hasSize(1);
+      org.mockito.Mockito.verify(mail)
+          .deliver(
+              org.mockito.ArgumentMatchers.eq(TENANT),
+              org.mockito.ArgumentMatchers.anyString(),
+              org.mockito.ArgumentMatchers.eq("synthetic@example.test"),
+              org.mockito.ArgumentMatchers.any(),
+              org.mockito.ArgumentMatchers.any(UUID.class));
+      assertThat(
+              reminderDatabase.queryForObject(
+                  "select count(*) from personal_reminder where person_id = ? and push_start is not null",
+                  Integer.class,
+                  asker.getUserId()))
+          .isEqualTo(enabled ? 0 : 1);
+
+      org.springframework.test.util.ReflectionTestUtils.setField(
+          firebase, "firebaseMessaging", client);
+      dispatch.publish(due.plusSeconds(60));
+      dispatch.publish(due.plusSeconds(120));
+      org.mockito.Mockito.verify(client, org.mockito.Mockito.times(enabled ? 1 : 0))
+          .send(org.mockito.ArgumentMatchers.any(com.google.firebase.messaging.Message.class));
+      assertThat(feedKeys(asker.getUserId())).hasSize(1);
+      org.mockito.Mockito.verify(mail)
+          .deliver(
+              org.mockito.ArgumentMatchers.eq(TENANT),
+              org.mockito.ArgumentMatchers.anyString(),
+              org.mockito.ArgumentMatchers.eq("synthetic@example.test"),
+              org.mockito.ArgumentMatchers.any(),
+              org.mockito.ArgumentMatchers.any(UUID.class));
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(firebase, "isEnabled", false);
+      org.springframework.test.util.ReflectionTestUtils.setField(
+          firebase, "firebaseMessaging", null);
+    }
+  }
+
   @Test
   void pushFollowsMovedAppointmentAndIsHandedOffOnlyOnce() throws Exception {
     asker.setMobileToken("synthetic-device");
@@ -826,7 +899,10 @@ class SessionAppointmentControllerIT {
                 org.mockito.ArgumentMatchers.eq("synthetic-counsellor-device"),
                 org.mockito.ArgumentMatchers.anyString());
       }
-      org.mockito.Mockito.verifyNoMoreInteractions(firebase);
+      org.mockito.Mockito.verify(
+              firebase, org.mockito.Mockito.times(firstScan.isBefore(start) ? 1 : 0))
+          .pushAppointmentReminder(
+              org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
     } finally {
       devices.deleteById(token.getId());
     }

@@ -136,7 +136,7 @@ public class ReminderDispatch {
       r.setMailStart(start);
       return preflight;
     }
-    // The durable in-app event and the push claim must commit together.
+    // The inbox reminder is due even while the device transport is starting.
     events.createEventOnce(
         occurrenceKey.forStart(appointment, start),
         r.getPersonId(),
@@ -148,6 +148,7 @@ public class ReminderDispatch {
         recipient.path(),
         a.getSession().getId(),
         tenant);
+    if (firebase.isAwaitingInitialization()) return null;
     r.setPushStart(start);
     return new Claim(start, null);
   }
