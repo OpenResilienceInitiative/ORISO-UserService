@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -18,11 +19,15 @@ import static org.springframework.http.HttpStatus.CREATED;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import de.caritas.cob.userservice.api.adapters.keycloak.dto.KeycloakLoginResponseDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.DeleteTwoFactorAuthDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.EmailDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.OneTimePasswordDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.TanDTO;
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.config.VideoChatConfig;
 import de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue;
@@ -36,6 +41,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.OtpInfoDTO;
 import de.caritas.cob.userservice.api.model.OtpSetupDTO;
+import de.caritas.cob.userservice.api.model.OtpType;
 import de.caritas.cob.userservice.api.model.Success;
 import de.caritas.cob.userservice.api.model.SuccessWithEmail;
 import de.caritas.cob.userservice.api.model.User;
@@ -58,6 +64,7 @@ import lombok.NonNull;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.jeasy.random.EasyRandom;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.keycloak.admin.client.Keycloak;
@@ -87,6 +94,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
@@ -104,6 +112,9 @@ class UserController2faE2EIT {
   private static final String CSRF_HEADER = "X-CSRF-Token";
   private static final String CSRF_VALUE = "test";
   private static final Cookie CSRF_COOKIE = new Cookie("CSRF-TOKEN", CSRF_VALUE);
+  private static final String TOKEN_URL_SUFFIX = "/token";
+  private static final String PASSWORD = "not-a-real-password";
+  private static final String OTP = "123456";
 
   @Autowired private MockMvc mockMvc;
 
@@ -137,6 +148,13 @@ class UserController2faE2EIT {
   @Qualifier("keycloakRestTemplate")
   private RestTemplate keycloakRestTemplate;
 
+  // The token endpoint: DELETE /users/2fa proves password and code with a direct-grant login.
+  @MockitoBean
+  @Qualifier("restTemplate")
+  private RestTemplate restTemplate;
+
+  @Captor private ArgumentCaptor<HttpEntity<MultiValueMap<String, String>>> tokenRequestCaptor;
+
   @MockitoBean private Keycloak keycloak;
 
   @Captor private ArgumentCaptor<HttpEntity<OtpSetupDTO>> otpSetupCaptor;
@@ -152,6 +170,12 @@ class UserController2faE2EIT {
   private Chat chat;
   private ChatAgency chatAgency;
   private UserAgency userAgency;
+
+  @BeforeEach
+  void givenNoSecondFactorByDefault() {
+    givenABearerToken();
+    givenKeycloakOtpInfo(false, null);
+  }
 
   @AfterEach
   void reset() {
@@ -874,9 +898,32 @@ class UserController2faE2EIT {
 
   @Test
   @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
-  void deactivateTwoFactorAuthByAppShouldRespondWithOK() throws Exception {
+  void deactivateTwoFactorAuthByAppShouldRespondWithOKWhenPasswordAndCodeAreAccepted()
+      throws Exception {
     givenAValidConsultant();
-    givenABearerToken();
+    givenTokenEndpointAcceptsLogin();
+
+    deleteTwoFactorAuth(new DeleteTwoFactorAuthDTO(PASSWORD).otp(OTP)).andExpect(status().isOk());
+
+    verify(restTemplate)
+        .postForEntity(
+            endsWith(TOKEN_URL_SUFFIX),
+            tokenRequestCaptor.capture(),
+            eq(KeycloakLoginResponseDTO.class));
+    var form = tokenRequestCaptor.getValue().getBody();
+    assertNotNull(form);
+    assertEquals(keycloakUsername(consultant.getUsername()), form.getFirst("username"));
+    assertEquals(PASSWORD, form.getFirst("password"));
+    assertEquals(OTP, form.getFirst("otp"));
+    verify(restTemplate).postForEntity(endsWith("/logout"), any(HttpEntity.class), eq(Void.class));
+    verifyOtpDeleted(times(1));
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void deactivateTwoFactorAuthByAppShouldRespondWithBadRequestAndKeepOtpWhenNoBodyIsGiven()
+      throws Exception {
+    givenAValidConsultant();
 
     mockMvc
         .perform(
@@ -884,15 +931,72 @@ class UserController2faE2EIT {
                 .cookie(CSRF_COOKIE)
                 .header(CSRF_HEADER, CSRF_VALUE)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(oneTimePasswordDTO))
                 .accept(MediaType.APPLICATION_JSON))
-        .andExpect(status().isOk());
+        .andExpect(status().isBadRequest());
 
-    var urlSuffix =
-        "/auth/realms/test/otp-config/delete-otp/" + keycloakUsername(consultant.getUsername());
-    verify(keycloakRestTemplate)
-        .exchange(
-            endsWith(urlSuffix), eq(HttpMethod.DELETE), any(HttpEntity.class), eq(Void.class));
+    verifyOtpDeleted(never());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void deactivateTwoFactorAuthByAppShouldRespondWithBadRequestAndKeepOtpWhenCredentialsAreWrong()
+      throws Exception {
+    givenAValidConsultant();
+    givenTokenEndpointAnswers(
+        HttpStatus.UNAUTHORIZED,
+        "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid user credentials\"}");
+
+    deleteTwoFactorAuth(new DeleteTwoFactorAuthDTO(PASSWORD).otp(OTP))
+        .andExpect(status().isBadRequest());
+
+    verifyOtpDeleted(never());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void deactivateTwoFactorAuthByAppShouldRespondWithBadRequestWhenAppCodeIsMissing()
+      throws Exception {
+    givenAValidConsultant();
+    givenTokenEndpointAnswers(
+        HttpStatus.BAD_REQUEST,
+        "{\"error\":\"invalid_grant\",\"error_description\":\"Missing totp\","
+            + "\"otpType\":\"APP\"}");
+
+    deleteTwoFactorAuth(new DeleteTwoFactorAuthDTO(PASSWORD)).andExpect(status().isBadRequest());
+
+    verifyOtpDeleted(never());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void deactivateTwoFactorAuthByAppShouldRespondWithAcceptedWhenEmailCodeWasSent()
+      throws Exception {
+    givenAValidConsultant();
+    givenTokenEndpointAnswers(
+        HttpStatus.BAD_REQUEST,
+        "{\"error\":\"invalid_grant\",\"error_description\":\"Missing totp\","
+            + "\"otpType\":\"EMAIL\",\"resendAvailableInSeconds\":60}");
+
+    deleteTwoFactorAuth(new DeleteTwoFactorAuthDTO(PASSWORD).otp(""))
+        .andExpect(status().isAccepted());
+
+    verifyOtpDeleted(never());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void deactivateTwoFactorAuthByAppShouldRespondWithTooManyRequestsWhenFactorIsLocked()
+      throws Exception {
+    givenAValidConsultant();
+    givenTokenEndpointAnswers(
+        HttpStatus.TOO_MANY_REQUESTS,
+        "{\"error\":\"invalid_grant\","
+            + "\"error_description\":\"Maximal number of failed attempts reached\"}");
+
+    deleteTwoFactorAuth(new DeleteTwoFactorAuthDTO(PASSWORD).otp(OTP))
+        .andExpect(status().isTooManyRequests());
+
+    verifyOtpDeleted(never());
   }
 
   @Test
@@ -900,18 +1004,195 @@ class UserController2faE2EIT {
   void deactivateTwoFactorAuthByAppShouldRespondWithInternalServerErrorWhenKeycloakIsDown()
       throws Exception {
     givenAValidConsultant();
-    givenABearerToken();
+    givenTokenEndpointAcceptsLogin();
     givenKeycloakIsDown();
+
+    deleteTwoFactorAuth(new DeleteTwoFactorAuthDTO(PASSWORD).otp(OTP))
+        .andExpect(status().isInternalServerError());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void activateTwoFactorAuthByAppShouldRespondWithConflictWhenEmailFactorIsActive()
+      throws Exception {
+    givenAValidConsultant();
+    givenACorrectlyFormattedOneTimePasswordDTO();
+    givenKeycloakOtpInfo(true, OtpType.EMAIL);
 
     mockMvc
         .perform(
-            delete("/users/2fa")
+            put("/users/2fa/app")
                 .cookie(CSRF_COOKIE)
                 .header(CSRF_HEADER, CSRF_VALUE)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(oneTimePasswordDTO))
                 .accept(MediaType.APPLICATION_JSON))
-        .andExpect(status().isInternalServerError());
+        .andExpect(status().isConflict())
+        .andExpect(header().string("X-Reason", "SECOND_FACTOR_ALREADY_ACTIVE"));
+
+    verify(keycloakRestTemplate, never())
+        .exchange(
+            contains("/otp-config/setup-otp/"), any(), any(HttpEntity.class), any(Class.class));
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void startTwoFactorAuthByEmailSetupShouldRespondWithConflictWhenAppFactorIsActive()
+      throws Exception {
+    givenAValidConsultant();
+    givenAValidEmailDTO();
+    givenKeycloakOtpInfo(true, OtpType.APP);
+
+    mockMvc
+        .perform(
+            put("/users/2fa/email")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(emailDTO))
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isConflict())
+        .andExpect(header().string("X-Reason", "SECOND_FACTOR_ALREADY_ACTIVE"));
+
+    verify(keycloakRestTemplate, never())
+        .exchange(
+            contains("/otp-config/send-verification-mail/"),
+            any(),
+            any(HttpEntity.class),
+            any(Class.class));
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void finishTwoFactorAuthByEmailSetupWithBodyShouldRespondWithNoContent() throws Exception {
+    givenAValidConsultant();
+    givenACorrectlyFormattedTan();
+    givenAValidKeycloakSetupEmailResponse(keycloakUsername(consultant.getUsername()));
+    givenAValidKeycloakEmailChangeByUsernameResponse(keycloakUsername(consultant.getUsername()));
+
+    validateTwoFactorAuthEmailCode(new TanDTO(tan)).andExpect(status().isNoContent());
+
+    var urlSuffix =
+        "/auth/realms/test/otp-config/setup-otp-mail/" + keycloakUsername(consultant.getUsername());
+    verify(keycloakRestTemplate)
+        .postForEntity(endsWith(urlSuffix), otpSetupCaptor.capture(), eq(SuccessWithEmail.class));
+    assertEquals(tan, otpSetupCaptor.getValue().getBody().getInitialCode());
+    assertEquals(email, consultantRepository.findById(consultant.getId()).orElseThrow().getEmail());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void finishTwoFactorAuthByEmailSetupWithBodyShouldRespondWithBadRequestIfTanHasLetters()
+      throws Exception {
+    givenAValidConsultant();
+    givenATanWithLetters();
+
+    validateTwoFactorAuthEmailCode(new TanDTO(tan)).andExpect(status().isBadRequest());
+
+    verify(keycloakRestTemplate, never())
+        .postForEntity(anyString(), any(HttpEntity.class), eq(SuccessWithEmail.class));
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void finishTwoFactorAuthByEmailSetupWithBodyShouldRespondWithConflictWhenAppFactorIsActive()
+      throws Exception {
+    givenAValidConsultant();
+    givenACorrectlyFormattedTan();
+    givenKeycloakOtpInfo(true, OtpType.APP);
+
+    validateTwoFactorAuthEmailCode(new TanDTO(tan))
+        .andExpect(status().isConflict())
+        .andExpect(header().string("X-Reason", "SECOND_FACTOR_ALREADY_ACTIVE"));
+
+    verify(keycloakRestTemplate, never())
+        .postForEntity(anyString(), any(HttpEntity.class), eq(SuccessWithEmail.class));
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void finishTwoFactorAuthByEmailSetupWithBodyShouldRequireCsrfToken() throws Exception {
+    givenAValidConsultant();
+    givenACorrectlyFormattedTan();
+
+    mockMvc
+        .perform(
+            post("/users/2fa/email/validate")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new TanDTO(tan))))
+        .andExpect(status().isForbidden());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.ANONYMOUS_DEFAULT)
+  void finishTwoFactorAuthByEmailSetupWithBodyShouldRejectRoleWithout2faAccess() throws Exception {
+    givenACorrectlyFormattedTan();
+
+    validateTwoFactorAuthEmailCode(new TanDTO(tan)).andExpect(status().isForbidden());
+  }
+
+  private org.springframework.test.web.servlet.ResultActions deleteTwoFactorAuth(
+      DeleteTwoFactorAuthDTO body) throws Exception {
+    return mockMvc.perform(
+        delete("/users/2fa")
+            .cookie(CSRF_COOKIE)
+            .header(CSRF_HEADER, CSRF_VALUE)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(body))
+            .accept(MediaType.APPLICATION_JSON));
+  }
+
+  private org.springframework.test.web.servlet.ResultActions validateTwoFactorAuthEmailCode(
+      TanDTO body) throws Exception {
+    return mockMvc.perform(
+        post("/users/2fa/email/validate")
+            .cookie(CSRF_COOKIE)
+            .header(CSRF_HEADER, CSRF_VALUE)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.writeValueAsString(body))
+            .accept(MediaType.APPLICATION_JSON));
+  }
+
+  private void verifyOtpDeleted(org.mockito.verification.VerificationMode mode) {
+    var urlSuffix =
+        "/auth/realms/test/otp-config/delete-otp/" + keycloakUsername(consultant.getUsername());
+    verify(keycloakRestTemplate, mode)
+        .exchange(
+            endsWith(urlSuffix), eq(HttpMethod.DELETE), any(HttpEntity.class), eq(Void.class));
+  }
+
+  private void givenTokenEndpointAcceptsLogin() {
+    var loginResponse = new KeycloakLoginResponseDTO();
+    loginResponse.setRefreshToken(RandomStringUtils.randomAlphanumeric(32));
+    when(restTemplate.postForEntity(
+            endsWith(TOKEN_URL_SUFFIX), any(HttpEntity.class), eq(KeycloakLoginResponseDTO.class)))
+        .thenReturn(ResponseEntity.ok(loginResponse));
+    when(restTemplate.postForEntity(endsWith("/logout"), any(HttpEntity.class), eq(Void.class)))
+        .thenReturn(ResponseEntity.noContent().build());
+  }
+
+  private void givenTokenEndpointAnswers(HttpStatus status, String body) {
+    when(restTemplate.postForEntity(
+            endsWith(TOKEN_URL_SUFFIX), any(HttpEntity.class), eq(KeycloakLoginResponseDTO.class)))
+        .thenThrow(
+            HttpClientErrorException.create(
+                status,
+                status.getReasonPhrase(),
+                org.springframework.http.HttpHeaders.EMPTY,
+                body.getBytes(),
+                null));
+  }
+
+  private void givenKeycloakOtpInfo(boolean setup, OtpType type) {
+    var otpInfo = new OtpInfoDTO();
+    otpInfo.setOtpSetup(setup);
+    otpInfo.setOtpType(type);
+    when(keycloakRestTemplate.exchange(
+            contains("/otp-config/fetch-otp-setup-info/"),
+            eq(HttpMethod.GET),
+            any(HttpEntity.class),
+            eq(OtpInfoDTO.class)))
+        .thenReturn(ResponseEntity.ok(otpInfo));
   }
 
   private void givenAValidKeycloakEmailChangeByUsernameResponse(String username) {

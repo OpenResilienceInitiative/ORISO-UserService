@@ -17,6 +17,7 @@ import static org.springframework.test.util.ReflectionTestUtils.setField;
 import ch.qos.logback.classic.Level;
 import de.caritas.cob.userservice.api.adapters.keycloak.dto.KeycloakLoginResponseDTO;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.port.out.IdentityAuthentication.SecondFactorCheck;
 import de.caritas.cob.userservice.api.port.out.IdentityClientConfig;
 import de.caritas.cob.userservice.testutils.LogbackCaptor;
 import jakarta.ws.rs.BadRequestException;
@@ -35,6 +36,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
@@ -238,5 +240,116 @@ class KeycloakAuthClientTest {
                 null));
 
     assertThat(keycloakAuthClient.verifyWithOtp(USERNAME, PASSWORD, ""), is(false));
+  }
+
+  @Test
+  void verifyWithOtp_Should_ReturnFalse_When_KeycloakFails() {
+    when(restTemplate.postForEntity(anyString(), any(), eq(KeycloakLoginResponseDTO.class)))
+        .thenThrow(new HttpServerErrorException(HttpStatus.INTERNAL_SERVER_ERROR));
+
+    assertThat(keycloakAuthClient.verifyWithOtp(USERNAME, PASSWORD, "123456"), is(false));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void verifyPasswordAndOtp_Should_SendCodeAndLogOut_When_KeycloakAcceptsBoth() {
+    var loginResponse = new KeycloakLoginResponseDTO();
+    loginResponse.setRefreshToken(REFRESH_TOKEN);
+    var request = ArgumentCaptor.forClass(HttpEntity.class);
+    when(restTemplate.postForEntity(
+            anyString(), request.capture(), eq(KeycloakLoginResponseDTO.class)))
+        .thenReturn(ResponseEntity.ok(loginResponse));
+    when(restTemplate.postForEntity(anyString(), any(), eq(Void.class)))
+        .thenReturn(ResponseEntity.noContent().build());
+
+    assertThat(
+        keycloakAuthClient.verifyPasswordAndOtp(USERNAME, PASSWORD, "123456"),
+        is(SecondFactorCheck.VERIFIED));
+
+    var form = (MultiValueMap<String, String>) request.getValue().getBody();
+    assertThat(form.getFirst("otp"), is("123456"));
+    verify(restTemplate).postForEntity(anyString(), any(), eq(Void.class));
+  }
+
+  @Test
+  void verifyPasswordAndOtp_Should_ReportRejected_When_PasswordOrCodeIsWrong() {
+    givenTokenEndpointAnswers(
+        HttpStatus.UNAUTHORIZED,
+        "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid user credentials\"}");
+
+    assertThat(
+        keycloakAuthClient.verifyPasswordAndOtp(USERNAME, PASSWORD, "123456"),
+        is(SecondFactorCheck.REJECTED));
+    verify(restTemplate, never()).postForEntity(anyString(), any(), eq(Void.class));
+  }
+
+  @Test
+  void verifyPasswordAndOtp_Should_ReportCodeSent_When_EmailFactorIsChallenged() {
+    givenTokenEndpointAnswers(
+        HttpStatus.BAD_REQUEST,
+        "{\"error\":\"invalid_grant\",\"error_description\":\"Missing totp\","
+            + "\"otpType\":\"EMAIL\",\"resendAvailableInSeconds\":60}");
+
+    assertThat(
+        keycloakAuthClient.verifyPasswordAndOtp(USERNAME, PASSWORD, ""),
+        is(SecondFactorCheck.CODE_SENT));
+  }
+
+  @Test
+  void verifyPasswordAndOtp_Should_ReportRejected_When_AppFactorCodeIsMissing() {
+    givenTokenEndpointAnswers(
+        HttpStatus.BAD_REQUEST,
+        "{\"error\":\"invalid_grant\",\"error_description\":\"Missing totp\","
+            + "\"otpType\":\"APP\"}");
+
+    assertThat(
+        keycloakAuthClient.verifyPasswordAndOtp(USERNAME, PASSWORD, ""),
+        is(SecondFactorCheck.REJECTED));
+  }
+
+  @Test
+  void verifyPasswordAndOtp_Should_ReportRejected_When_EmailMarkerComesWithAnotherError() {
+    givenTokenEndpointAnswers(
+        HttpStatus.BAD_REQUEST,
+        "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid code\","
+            + "\"otpType\":\"EMAIL\"}");
+
+    assertThat(
+        keycloakAuthClient.verifyPasswordAndOtp(USERNAME, PASSWORD, ""),
+        is(SecondFactorCheck.REJECTED));
+  }
+
+  @Test
+  void verifyPasswordAndOtp_Should_ReportTooManyAttempts_When_KeycloakLocksTheFactor() {
+    givenTokenEndpointAnswers(
+        HttpStatus.TOO_MANY_REQUESTS,
+        "{\"error\":\"invalid_grant\","
+            + "\"error_description\":\"Maximal number of failed attempts reached\","
+            + "\"otpType\":\"EMAIL\"}");
+
+    assertThat(
+        keycloakAuthClient.verifyPasswordAndOtp(USERNAME, PASSWORD, "123456"),
+        is(SecondFactorCheck.TOO_MANY_ATTEMPTS));
+  }
+
+  @Test
+  void verifyPasswordAndOtp_Should_Propagate_When_KeycloakFails() {
+    when(restTemplate.postForEntity(anyString(), any(), eq(KeycloakLoginResponseDTO.class)))
+        .thenThrow(new HttpServerErrorException(HttpStatus.INTERNAL_SERVER_ERROR));
+
+    assertThrows(
+        HttpServerErrorException.class,
+        () -> keycloakAuthClient.verifyPasswordAndOtp(USERNAME, PASSWORD, "123456"));
+  }
+
+  private void givenTokenEndpointAnswers(HttpStatus status, String body) {
+    when(restTemplate.postForEntity(anyString(), any(), eq(KeycloakLoginResponseDTO.class)))
+        .thenThrow(
+            HttpClientErrorException.create(
+                status,
+                status.getReasonPhrase(),
+                org.springframework.http.HttpHeaders.EMPTY,
+                body.getBytes(),
+                null));
   }
 }

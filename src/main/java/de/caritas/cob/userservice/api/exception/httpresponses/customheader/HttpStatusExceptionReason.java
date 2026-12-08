@@ -166,5 +166,10 @@ public enum HttpStatusExceptionReason {
   /** ORISO-Frontend#2494: a one-off Sprechstunde overlaps another one-off of the counsellor. */
   CONSULTATION_ONCE_OVERLAP,
   /** ORISO-Frontend#2494: the counsellor has 50 upcoming one-off Sprechstunden already. */
-  CONSULTATION_ONCE_LIMIT_REACHED
+  CONSULTATION_ONCE_LIMIT_REACHED,
+  /**
+   * ORISO-Admin#940: a second factor is already active. Replacing it goes through DELETE
+   * /users/2fa, which asks for its code.
+   */
+  SECOND_FACTOR_ALREADY_ACTIVE
 }
