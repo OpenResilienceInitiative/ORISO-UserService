@@ -24,6 +24,7 @@ public class ReminderDispatch {
   private final PlatformTransactionManager transactions;
   private final FirebasePushMessageService firebase;
   private final EventNotificationService events;
+  private final ReminderOccurrenceKey occurrenceKey;
   private final ReminderMail mail;
   private final AccountInactivityService lifecycle;
 
@@ -137,7 +138,7 @@ public class ReminderDispatch {
     }
     // The durable in-app event and the push claim must commit together.
     events.createEventOnce(
-        "personal-reminder:" + appointment + ":" + start.toEpochMilli(),
+        occurrenceKey.forStart(appointment, start),
         r.getPersonId(),
         "appointment.reminder",
         EventNotificationService.CATEGORY_SYSTEM,

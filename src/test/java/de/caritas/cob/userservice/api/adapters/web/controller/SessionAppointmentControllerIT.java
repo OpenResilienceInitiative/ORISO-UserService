@@ -565,6 +565,62 @@ class SessionAppointmentControllerIT {
   private de.caritas.cob.userservice.api.service.mobilepushmessage.FirebasePushMessageService
       firebase;
 
+  @Autowired private org.springframework.jdbc.core.JdbcTemplate reminderDatabase;
+
+  @Test
+  void feedUsesAnOpaqueOccurrenceKeyAcrossRecipientsRetriesAndRecreatedReminders()
+      throws Exception {
+    actAsCounsellor(counsellor);
+    var first = in(1);
+    var moved = in(3);
+    String id = createdAppointment(first, in(2));
+    String url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+    savePushReminder(url);
+    actAsAsker(asker);
+    savePushReminder(url);
+    dispatch.publish(first.minusSeconds(900));
+    dispatch.publish(first.minusSeconds(899));
+
+    var firstKeys = feedKeys(asker.getUserId());
+    assertThat(firstKeys).singleElement().asString().matches("personal-reminder:[0-9a-f]{64}");
+    assertThat(feedKeys(counsellor.getId())).containsExactlyElementsOf(firstKeys);
+    mockMvc
+        .perform(
+            csrf(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(url)))
+        .andExpect(status().isNoContent());
+    savePushReminder(url);
+    dispatch.publish(first.minusSeconds(890));
+    assertThat(feedKeys(asker.getUserId())).containsExactlyElementsOf(firstKeys);
+
+    actAsCounsellor(counsellor);
+    mockMvc.perform(reschedule(session.getId(), id, moved, in(4))).andExpect(status().isOk());
+    dispatch.publish(moved.minusSeconds(900));
+    var allKeys = feedKeys(asker.getUserId());
+    assertThat(allKeys)
+        .hasSize(2)
+        .doesNotHaveDuplicates()
+        .containsAll(firstKeys)
+        .allMatch(key -> key.matches("personal-reminder:[0-9a-f]{64}"));
+    assertThat(feedKeys(counsellor.getId())).containsExactlyInAnyOrderElementsOf(allKeys);
+  }
+
+  private void savePushReminder(String url) throws Exception {
+    mockMvc
+        .perform(
+            csrf(put(url))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
+        .andExpect(status().isOk());
+  }
+
+  private List<String> feedKeys(String person) {
+    return reminderDatabase.queryForList(
+        "select deduplication_key from event_notification where recipient_user_id = ? and source_session_id = ? and event_type = 'appointment.reminder'",
+        String.class,
+        person,
+        session.getId());
+  }
+
   @Test
   void pushFollowsMovedAppointmentAndIsHandedOffOnlyOnce() throws Exception {
     asker.setMobileToken("synthetic-device");
