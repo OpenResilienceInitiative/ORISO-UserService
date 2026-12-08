@@ -119,17 +119,39 @@ public class LifecycleEventPublisher {
     fields.put("agencyId", interaction.agencyId());
     fields.put("consultantId", interaction.consultantId());
     fields.put("interactionType", interaction.interactionType());
+    if (interaction.durationMinutes() != null) {
+      fields.put("durationMinutes", interaction.durationMinutes());
+    }
+    if (interaction.appointmentKind() != null) {
+      fields.put("appointmentKind", interaction.appointmentKind());
+    }
     publish(SESSION_INTERACTION, interaction.tenantId(), interaction.occurredAt(), fields);
   }
 
-  /** The ids of a counsellor interaction in a session. */
+  /**
+   * The ids of a counsellor interaction in a session. {@code durationMinutes} and {@code
+   * appointmentKind} are set for appointments only and left out of the payload when empty.
+   */
   public record SessionInteraction(
       Long tenantId,
       Long sessionId,
       Long agencyId,
       String consultantId,
       String interactionType,
-      Instant occurredAt) {}
+      Instant occurredAt,
+      Integer durationMinutes,
+      String appointmentKind) {
+
+    public SessionInteraction(
+        Long tenantId,
+        Long sessionId,
+        Long agencyId,
+        String consultantId,
+        String interactionType,
+        Instant occurredAt) {
+      this(tenantId, sessionId, agencyId, consultantId, interactionType, occurredAt, null, null);
+    }
+  }
 
   private void publish(String type, Long tenantId, Map<String, Object> fields) {
     publish(type, tenantId, Instant.now(), fields);

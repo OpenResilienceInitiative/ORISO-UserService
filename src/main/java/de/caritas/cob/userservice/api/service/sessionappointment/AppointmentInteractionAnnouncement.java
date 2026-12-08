@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,7 +24,8 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Each appointment is claimed by a conditional update of {@code interactionAnnouncedAt}; the
  * event is sent after that commit, so a claim announces it once, across replicas and restarts.
  * {@code occurredAt} is the appointment's start, the time it is known by. Appointments that ended
- * before the lookback are never announced, so the first run after a deploy sends no history.
+ * before the lookback are never announced, so the first run after a deploy sends no history. The
+ * event carries the planned duration and the kind, so the add-on can prefill its entry.
  */
 @Service
 @RequiredArgsConstructor
@@ -64,6 +66,17 @@ public class AppointmentInteractionAnnouncement {
         session.getAgencyId(),
         session.getConsultant().getId(),
         APPOINTMENT,
-        appointment.getStartTime());
+        appointment.getStartTime(),
+        durationMinutesOf(appointment),
+        kindOf(appointment));
+  }
+
+  private static Integer durationMinutesOf(SessionAppointment appointment) {
+    return (int) Duration.between(appointment.getStartTime(), appointment.getEndTime()).toMinutes();
+  }
+
+  private static String kindOf(SessionAppointment appointment) {
+    var kind = appointment.getKind();
+    return kind == null ? null : kind.name().toLowerCase(Locale.ROOT);
   }
 }

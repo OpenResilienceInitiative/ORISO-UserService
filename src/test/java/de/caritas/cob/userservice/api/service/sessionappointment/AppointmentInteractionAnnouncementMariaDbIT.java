@@ -138,7 +138,14 @@ class AppointmentInteractionAnnouncementMariaDbIT {
     assertThat(announcedOf(List.of(own, group, unassigned)))
         .containsExactly(
             new SessionInteraction(
-                TENANT, own.getId(), 99L, counsellor.getId(), "appointment", ended.getStartTime()));
+                TENANT,
+                own.getId(),
+                99L,
+                counsellor.getId(),
+                "appointment",
+                ended.getStartTime(),
+                60,
+                "video"));
     assertThat(appointments.findById(ended.getId()))
         .map(SessionAppointment::getInteractionAnnouncedAt)
         .contains(now);

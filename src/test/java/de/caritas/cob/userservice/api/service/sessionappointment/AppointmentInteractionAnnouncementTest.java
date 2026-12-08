@@ -53,7 +53,31 @@ class AppointmentInteractionAnnouncementTest {
     assertThat(interaction.getValue())
         .isEqualTo(
             new SessionInteraction(
-                3L, 42L, 7L, "counsellor-1", "appointment", appointment.getStartTime()));
+                3L,
+                42L,
+                7L,
+                "counsellor-1",
+                "appointment",
+                appointment.getStartTime(),
+                60,
+                "phone"));
+  }
+
+  @Test
+  void anAppointmentWithoutKind_Should_BeAnnouncedWithItsDurationOnly() {
+    var appointment = appointment();
+    appointment.setKind(null);
+    appointment.setEndTime(appointment.getStartTime().plusSeconds(45 * 60 + 59));
+    when(appointments.findEndedUnannouncedBetween(any(), any(), anyCollection(), any()))
+        .thenReturn(List.of(appointment));
+    when(appointments.claimInteractionAnnouncement(appointment.getId(), NOW)).thenReturn(1);
+
+    announcement.announceEnded(NOW);
+
+    var interaction = ArgumentCaptor.forClass(SessionInteraction.class);
+    verify(publisher).sessionInteraction(interaction.capture());
+    assertThat(interaction.getValue().durationMinutes()).isEqualTo(45);
+    assertThat(interaction.getValue().appointmentKind()).isNull();
   }
 
   @Test
@@ -95,6 +119,7 @@ class AppointmentInteractionAnnouncementTest {
     appointment.setStatus(Status.SCHEDULED);
     appointment.setStartTime(NOW.minus(Duration.ofMinutes(65)));
     appointment.setEndTime(NOW.minus(Duration.ofMinutes(5)));
+    appointment.setKind(SessionAppointment.Kind.PHONE);
     return appointment;
   }
 }
