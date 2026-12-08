@@ -63,6 +63,8 @@ public class JourneysController {
 
   public record Conflict(String error, long currentVersion) {}
 
+  public record RegistrationEntryBody(Long version, Map<String, Object> entry) {}
+
   @GetMapping("/platform")
   public List<JourneyEntry> platformJourneys() {
     return service.platformJourneys().stream().map(JourneysController::journeyEntry).toList();
@@ -83,6 +85,18 @@ public class JourneysController {
       @PathVariable String journeyId, @RequestParam long version) {
     service.deletePlatformJourney(journeyId, version);
     return ResponseEntity.noContent().build();
+  }
+
+  @GetMapping("/registration-entry")
+  public RegistrationEntryBody registrationEntry() {
+    return entryBody(service.registrationEntry());
+  }
+
+  @PutMapping("/registration-entry")
+  public RegistrationEntryBody saveRegistrationEntry(
+      @RequestBody RegistrationEntryBody request, @AuthenticationPrincipal Jwt jwt) {
+    requireBody(request != null && request.version() != null && request.entry() != null);
+    return entryBody(service.saveRegistrationEntry(request.version(), request.entry(), actor(jwt)));
   }
 
   @GetMapping("/tenants/{tenantId}/layers")
@@ -170,6 +184,10 @@ public class JourneysController {
 
   private static JourneyEntry journeyEntry(Stored stored) {
     return new JourneyEntry(stored.journeyId(), stored.version(), stored.body());
+  }
+
+  private static RegistrationEntryBody entryBody(Stored stored) {
+    return new RegistrationEntryBody(stored.version(), stored.body());
   }
 
   @SuppressWarnings("unchecked")

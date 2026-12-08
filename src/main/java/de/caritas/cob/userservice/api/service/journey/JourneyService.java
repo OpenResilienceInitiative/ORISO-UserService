@@ -47,24 +47,54 @@ public class JourneyService {
 
   public List<Stored> platformJourneys() {
     return repository.findByScopeAndScopeIdOrderByJourneyId(PLATFORM, PLATFORM_SCOPE_ID).stream()
+        .filter(row -> !RegistrationEntry.isEntry(row))
         .map(JourneyService::stored)
         .toList();
+  }
+
+  /** The stored registration entry, else the default at version 0. */
+  public Stored registrationEntry() {
+    return entryRow()
+        .map(JourneyService::stored)
+        .orElseGet(() -> new Stored(RegistrationEntry.ID, 0, RegistrationEntry.defaultEntry()));
+  }
+
+  @Transactional
+  public Stored saveRegistrationEntry(
+      long expectedVersion, Map<String, Object> entry, String actor) {
+    RegistrationEntry.check(entry);
+    lockJourneys();
+    var existing = entryRow();
+    checkVersion(existing, expectedVersion);
+    var row = existing.orElseGet(JourneyRecord::new);
+    row.setScope(PLATFORM);
+    row.setScopeId(PLATFORM_SCOPE_ID);
+    row.setJourneyId(RegistrationEntry.ID);
+    row.setConversationType(RegistrationEntry.CONVERSATION_TYPE);
+    row.setBody(write(entry));
+    row.setUpdatedBy(actor);
+    return stored(repository.saveAndFlush(row));
+  }
+
+  private Optional<JourneyRecord> entryRow() {
+    return repository
+        .findById(new JourneyRecord.Key(PLATFORM, PLATFORM_SCOPE_ID, RegistrationEntry.ID))
+        .filter(RegistrationEntry::isEntry);
   }
 
   @Transactional
   public Stored savePlatformJourney(
       String journeyId, long expectedVersion, Map<String, Object> journey, String actor) {
-    checkId(journeyId);
+    checkJourneyId(journeyId);
     JourneyRules.checkJourney(journeyId, journey);
     lockJourneys();
-    var stored = repository.findByScopeAndScopeIdOrderByJourneyId(PLATFORM, PLATFORM_SCOPE_ID);
+    var rows = repository.findByScopeAndScopeIdOrderByJourneyId(PLATFORM, PLATFORM_SCOPE_ID);
     // Draft ids ("new:…") become ids of the server, the journey's own included (a new journey).
     var taken = new HashSet<String>();
-    stored.forEach(
-        row -> {
-          taken.add(row.getJourneyId());
-          taken.addAll(JourneyRules.stepIds(bodyOf(row)));
-        });
+    taken.add(RegistrationEntry.ID);
+    rows.forEach(row -> taken.add(row.getJourneyId()));
+    var stored = rows.stream().filter(row -> !RegistrationEntry.isEntry(row)).toList();
+    stored.forEach(row -> taken.addAll(JourneyRules.stepIds(bodyOf(row))));
     JourneyIds.issueAll(journey, taken);
     var id = (String) journey.get("id");
     var key = new JourneyRecord.Key(PLATFORM, PLATFORM_SCOPE_ID, id);
@@ -115,7 +145,9 @@ public class JourneyService {
   public void deletePlatformJourney(String journeyId, long expectedVersion) {
     lockJourneys();
     var existing =
-        repository.findById(new JourneyRecord.Key(PLATFORM, PLATFORM_SCOPE_ID, journeyId));
+        repository
+            .findById(new JourneyRecord.Key(PLATFORM, PLATFORM_SCOPE_ID, journeyId))
+            .filter(row -> !RegistrationEntry.isEntry(row));
     if (existing.isEmpty()) {
       throw new NoSuchElementException("no journey " + journeyId);
     }
@@ -143,13 +175,14 @@ public class JourneyService {
       Map<String, Object> phases,
       String actor) {
     checkLevel(level);
-    checkId(journeyId);
+    checkJourneyId(journeyId);
     JourneyRules.checkLayer(phases);
     // A delete of the platform journey running at the same time cannot leave this layer behind.
     lockJourneys();
     var platform =
         repository
             .findById(new JourneyRecord.Key(PLATFORM, PLATFORM_SCOPE_ID, journeyId))
+            .filter(row -> !RegistrationEntry.isEntry(row))
             .orElseThrow(() -> new NoSuchElementException("no platform journey " + journeyId));
     var key = new JourneyRecord.Key(level, ownerId, journeyId);
     var existing = repository.findById(key);
@@ -207,8 +240,10 @@ public class JourneyService {
     }
   }
 
-  private static void checkId(String journeyId) {
-    if (journeyId == null || !JourneyRules.ID.matcher(journeyId).matches()) {
+  private static void checkJourneyId(String journeyId) {
+    if (journeyId == null
+        || !JourneyRules.ID.matcher(journeyId).matches()
+        || RegistrationEntry.ID.equals(journeyId)) {
       throw new IllegalArgumentException("journey id invalid");
     }
   }

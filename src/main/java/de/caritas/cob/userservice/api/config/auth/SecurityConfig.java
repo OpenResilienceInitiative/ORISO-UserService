@@ -868,6 +868,10 @@ public class SecurityConfig {
                 // the layers within its reach (the controller narrows by AdminScope); only the
                 // platform admin writes platform journeys. Must precede the /useradmin/** rule.
                 .requestMatchers(
+                    "/useradmin/journeys/registration-entry",
+                    "/service/useradmin/journeys/registration-entry")
+                .access(this::isPlatformAdmin)
+                .requestMatchers(
                     HttpMethod.PUT,
                     "/useradmin/journeys/platform/*",
                     "/service/useradmin/journeys/platform/*")

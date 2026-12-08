@@ -319,7 +319,7 @@ class JourneyFirstReplyBuilderTest {
     var failing = new JourneyFirstReplyBuilder(journeys, failingPayload);
     ReflectionTestUtils.setField(failing, "enabled", true);
     when(journeys.forRegistration(5L, 1L))
-        .thenReturn(Optional.of(new PublicJourney("j", broken, null)));
+        .thenReturn(Optional.of(new PublicJourney("j", broken, null, null)));
 
     assertThat(failing.buildFor(5L, 1L, context())).isEmpty();
   }
@@ -350,7 +350,7 @@ class JourneyFirstReplyBuilderTest {
   @Test
   void aJourneyForTheTopicGivesVersionTwo() throws Exception {
     when(journeys.forRegistration(5L, 1L))
-        .thenReturn(Optional.of(new PublicJourney("j", journey(greeting()), null)));
+        .thenReturn(Optional.of(new PublicJourney("j", journey(greeting()), null, null)));
 
     var body = builder.buildFor(5L, 1L, context());
 

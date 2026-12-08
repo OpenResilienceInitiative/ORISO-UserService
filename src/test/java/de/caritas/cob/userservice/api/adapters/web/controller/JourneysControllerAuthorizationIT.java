@@ -57,6 +57,10 @@ class JourneysControllerAuthorizationIT {
       """
       {"version":0,"journey":{"id":"j1","conversationType":"AGENCY_COUNSELLING"}}
       """;
+  private static final String ENTRY_BODY =
+      """
+      {"version":0,"entry":{"topicSelection":"multiple"}}
+      """;
   private static final String LAYER_BODY =
       """
       {"version":0,"phases":{"flight":[]}}
@@ -75,6 +79,57 @@ class JourneysControllerAuthorizationIT {
         .thenReturn(
             Optional.of(new Stored("j1", 1, Map.of("phases", Map.of("flight", List.of())))));
     when(adminScope.current()).thenReturn(new AdminScope.Platform());
+    when(service.registrationEntry())
+        .thenReturn(new Stored("registration-entry", 0, Map.of("topicSelection", "single")));
+    when(service.saveRegistrationEntry(anyLong(), anyMap(), any()))
+        .thenReturn(new Stored("registration-entry", 1, Map.of("topicSelection", "multiple")));
+  }
+
+  @Test
+  void onlyThePlatformAdminReadsAndWritesTheRegistrationEntry() throws Exception {
+    mvc.perform(get(BASE + "/registration-entry").with(adminToken(0, TENANT_ADMIN)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.version").value(0))
+        .andExpect(jsonPath("$.entry.topicSelection").value("single"));
+    mvc.perform(write(BASE + "/registration-entry", ENTRY_BODY).with(adminToken(0, TENANT_ADMIN)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.version").value(1))
+        .andExpect(jsonPath("$.entry.topicSelection").value("multiple"));
+    verify(service).saveRegistrationEntry(eq(0L), eq(Map.of("topicSelection", "multiple")), any());
+
+    for (var token :
+        List.of(
+            adminToken(1, TENANT_ADMIN),
+            jwt().authorities(new SimpleGrantedAuthority(SINGLE_TENANT_ADMIN)),
+            jwt().authorities(new SimpleGrantedAuthority(RESTRICTED_AGENCY_ADMIN)),
+            jwt().authorities(new SimpleGrantedAuthority(CONSULTANT_DEFAULT)))) {
+      mvc.perform(get(BASE + "/registration-entry").with(token)).andExpect(status().isForbidden());
+      mvc.perform(write(BASE + "/registration-entry", ENTRY_BODY).with(token))
+          .andExpect(status().isForbidden());
+    }
+    mvc.perform(get(BASE + "/registration-entry")).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void aStaleEntryIs409AndAnInvalidOne400() throws Exception {
+    when(service.saveRegistrationEntry(anyLong(), anyMap(), any()))
+        .thenThrow(new JourneyConflictException(2));
+    mvc.perform(write(BASE + "/registration-entry", ENTRY_BODY).with(adminToken(0, TENANT_ADMIN)))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error").value("JOURNEY_CHANGED"))
+        .andExpect(jsonPath("$.currentVersion").value(2));
+
+    doThrow(new IllegalArgumentException("entry.topicSelection must be single or multiple"))
+        .when(service)
+        .saveRegistrationEntry(anyLong(), anyMap(), any());
+    mvc.perform(write(BASE + "/registration-entry", ENTRY_BODY).with(adminToken(0, TENANT_ADMIN)))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error").value("entry.topicSelection must be single or multiple"));
+
+    mvc.perform(
+            write(BASE + "/registration-entry", "{\"version\":0}")
+                .with(adminToken(0, TENANT_ADMIN)))
+        .andExpect(status().isBadRequest());
   }
 
   @Test

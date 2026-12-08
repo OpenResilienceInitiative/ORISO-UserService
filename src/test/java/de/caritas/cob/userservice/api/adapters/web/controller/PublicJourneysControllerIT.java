@@ -36,10 +36,14 @@ class PublicJourneysControllerIT {
   @Test
   void anyoneReadsTheJourneyOfARegistrationTopic() throws Exception {
     when(service.forRegistration(1L, null))
-        .thenReturn(Optional.of(new PublicJourney("j1", Map.of("id", "j1"), null)));
+        .thenReturn(
+            Optional.of(
+                new PublicJourney(
+                    "j1", Map.of("id", "j1"), null, Map.of("topicSelection", "multiple"))));
     mvc.perform(get(BASE + "/registration").param("topicId", "1"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.journeyId").value("j1"))
+        .andExpect(jsonPath("$.entry.topicSelection").value("multiple"))
         .andExpect(header().string("Cache-Control", "no-cache"));
   }
 
@@ -52,11 +56,14 @@ class PublicJourneysControllerIT {
   }
 
   @Test
-  void withoutATopicTheAnswerIsEmpty() throws Exception {
+  void withoutATopicTheAnswerCarriesOnlyTheEntry() throws Exception {
     when(service.forRegistration(null, null)).thenReturn(Optional.empty());
+    when(service.registrationEntry()).thenReturn(Map.of("topicSelection", "multiple"));
     mvc.perform(get(BASE + "/registration"))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.journey").doesNotExist());
+        .andExpect(jsonPath("$.journey").doesNotExist())
+        .andExpect(jsonPath("$.journeyId").doesNotExist())
+        .andExpect(jsonPath("$.entry.topicSelection").value("multiple"));
   }
 
   @Test
@@ -70,7 +77,8 @@ class PublicJourneysControllerIT {
   void anyoneReadsTheJourneyBehindALink() throws Exception {
     when(service.forLink(anyString(), any()))
         .thenReturn(
-            Optional.of(new PublicJourney("j2", Map.of("id", "j2"), Map.of("slug", "schulden"))));
+            Optional.of(
+                new PublicJourney("j2", Map.of("id", "j2"), Map.of("slug", "schulden"), null)));
     mvc.perform(get(BASE + "/links/schulden"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.link.slug").value("schulden"));

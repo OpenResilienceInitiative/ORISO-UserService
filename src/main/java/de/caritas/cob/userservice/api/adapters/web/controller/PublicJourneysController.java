@@ -29,12 +29,16 @@ public class PublicJourneysController {
 
   /**
    * The journey whose registration runs for a topic; with a centre, as its Träger and it adapted.
-   * Without a topic the answer is empty: every check-in asks the topic first.
+   * Without a topic no journey: every check-in asks the topic first. Always with the registration
+   * entry, which says how the topic is asked.
    */
   @GetMapping("/registration")
   public ResponseEntity<PublicJourney> forRegistration(
       @RequestParam(required = false) Long topicId, @RequestParam(required = false) Long agencyId) {
-    return answer(service.forRegistration(topicId, agencyId).orElse(null));
+    return answer(
+        service
+            .forRegistration(topicId, agencyId)
+            .orElseGet(() -> new PublicJourney(null, null, null, service.registrationEntry())));
   }
 
   /** The journey behind {@code /l/<slug>}, with the link's topics and preselected centre. */
@@ -49,7 +53,7 @@ public class PublicJourneysController {
     return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
   }
 
-  private static final PublicJourney NONE = new PublicJourney(null, null, null);
+  private static final PublicJourney NONE = new PublicJourney(null, null, null, null);
 
   private static ResponseEntity<PublicJourney> answer(PublicJourney journey) {
     // Browsers ask again each time, so a saved change shows on the next registration.

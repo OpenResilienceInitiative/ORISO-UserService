@@ -100,7 +100,8 @@ public class RegistrationCheckIn {
             .map(JourneyService::bodyOf)
             .orElseThrow(() -> new BadRequestException("Unknown registration journey"));
     checkGivenFields(user);
-    checkTopics(user, journey);
+    var multipleTopics = RegistrationEntry.isMultiple(registrationEntry());
+    checkTopics(user, journey, multipleTopics);
     var given = user.getUserGender();
     var gender = given == null ? null : SESSION_GENDERS.getOrDefault(given, given);
     var departure = StepConditions.departure(journey);
@@ -134,17 +135,31 @@ public class RegistrationCheckIn {
     if (opensEnquiry) {
       checkCentre(user, checkIn);
     }
-    keepForSession(user, checkIn, postcodeStep);
+    keepForSession(user, checkIn, postcodeStep, multipleTopics);
     user.setUserGender(user.getUserGender() == null ? null : gender);
     return Optional.of(checkIn);
   }
 
   private boolean journeyRoutes(Long topicId) {
-    return topicId != null
-        && journeys.findByScopeAndScopeIdOrderByJourneyId(PLATFORM, PLATFORM_SCOPE_ID).stream()
-            .filter(row -> REGISTRATION_TYPE.equals(row.getConversationType()))
-            .map(JourneyService::bodyOf)
-            .anyMatch(journey -> JourneyRules.registrationTopics(journey).contains(topicId));
+    return topicId != null && routedTopics().contains(topicId);
+  }
+
+  /** Every topic some platform registration journey runs for. */
+  private Set<Long> routedTopics() {
+    var topics = new HashSet<Long>();
+    journeys.findByScopeAndScopeIdOrderByJourneyId(PLATFORM, PLATFORM_SCOPE_ID).stream()
+        .filter(row -> REGISTRATION_TYPE.equals(row.getConversationType()))
+        .map(JourneyService::bodyOf)
+        .forEach(journey -> topics.addAll(JourneyRules.registrationTopics(journey)));
+    return topics;
+  }
+
+  private Map<String, Object> registrationEntry() {
+    return journeys
+        .findById(new JourneyRecord.Key(PLATFORM, PLATFORM_SCOPE_ID, RegistrationEntry.ID))
+        .filter(RegistrationEntry::isEntry)
+        .map(JourneyService::bodyOf)
+        .orElseGet(RegistrationEntry::defaultEntry);
   }
 
   /** A required question the person saw must carry an answer; a hidden one is not required. */
@@ -200,13 +215,16 @@ public class RegistrationCheckIn {
   }
 
   /**
-   * The topics a registration names are those of the journey's registration route, or of the link
-   * it came through: a topic outside them would run a check-in the journey does not ask for.
+   * The main topic is one of the journey's registration route or of the link it came through: a
+   * topic outside them would run a check-in the journey does not ask for. Ticked topics may also be
+   * any topic another registration journey runs for, since several topics are asked before the
+   * journey is known.
    */
-  private static void checkTopics(UserDTO user, Map<String, Object> journey) {
+  private void checkTopics(UserDTO user, Map<String, Object> journey, boolean multipleTopics) {
     var allowed = new HashSet<>(JourneyRules.registrationTopics(journey));
     var entry = user.getEntry();
-    if (entry != null && entry.getSlug() != null) {
+    var viaLink = entry != null && entry.getSlug() != null;
+    if (viaLink) {
       JourneyView.linkWithSlug(journey, entry.getSlug())
           .map(link -> link.get("topicIds"))
           .filter(List.class::isInstance)
@@ -224,10 +242,15 @@ public class RegistrationCheckIn {
     if (mainTopic != null && !allowed.contains(mainTopic)) {
       throw new BadRequestException("Topic not offered by the registration");
     }
-    if (user.getTopicIds() != null
-        && !user.getTopicIds().stream()
-            .allMatch(id -> id != null && (allowed.contains(id) || id.equals(mainTopic)))) {
-      throw new BadRequestException("Topics not offered by the registration");
+    var ticked = user.getTopicIds() == null ? List.<Long>of() : user.getTopicIds();
+    if (!allowed.containsAll(ticked)) {
+      allowed.addAll(routedTopics());
+      if (!allowed.containsAll(ticked)) {
+        throw new BadRequestException("Topics not offered by the registration");
+      }
+    }
+    if (multipleTopics && !viaLink && (mainTopic == null || !ticked.contains(mainTopic))) {
+      throw new BadRequestException("The ticked topics must contain the main topic");
     }
   }
 
@@ -327,7 +350,10 @@ public class RegistrationCheckIn {
    * matching is taken from the registration here (decisions 5 to 9).
    */
   private static void keepForSession(
-      UserDTO user, CheckIn checkIn, Optional<Map<String, Object>> postcodeStep) {
+      UserDTO user,
+      CheckIn checkIn,
+      Optional<Map<String, Object>> postcodeStep,
+      boolean multipleTopics) {
     if (postcodeStep.map(AnswerUse::of).filter(AnswerUse::counsellor).isEmpty()) {
       // The session's postcode is required by the schema; 00000 is the live chat's.
       user.setPostcode("");
@@ -342,7 +368,10 @@ public class RegistrationCheckIn {
     if (!keptForCounsellor(checkIn, "state")) {
       user.setState(null);
     }
-    if (addon(checkIn.journey(), "topics").isPresent() && !keptForCounsellor(checkIn, "topics")) {
+    // With several topics asked first, the topics add-on is skipped and does not decide.
+    if (!multipleTopics
+        && addon(checkIn.journey(), "topics").isPresent()
+        && !keptForCounsellor(checkIn, "topics")) {
       user.setTopicIds(new ArrayList<>());
     }
   }

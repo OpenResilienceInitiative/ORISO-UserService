@@ -238,4 +238,42 @@ class PublicJourneyServiceTest {
     org.mockito.Mockito.verify(repository, org.mockito.Mockito.times(2))
         .findByScopeAndScopeIdOrderByJourneyId(JourneyRecord.PLATFORM, 0L);
   }
+
+  private void platformWithEntry(Map<String, Object> entry, Map<String, Object> journey)
+      throws Exception {
+    var entryRow = row(JourneyRecord.PLATFORM, 0, RegistrationEntry.ID, entry);
+    entryRow.setConversationType(RegistrationEntry.CONVERSATION_TYPE);
+    when(repository.findByScopeAndScopeIdOrderByJourneyId(JourneyRecord.PLATFORM, 0L))
+        .thenReturn(List.of(entryRow, row(JourneyRecord.PLATFORM, 0, "j1", journey)));
+  }
+
+  @Test
+  void withoutAStoredEntryTheRegistrationAsksOneTopic() throws Exception {
+    platform(mail("j1"));
+    assertThat(service.registrationEntry()).isEqualTo(Map.of("topicSelection", "single"));
+    assertThat(service.forRegistration(1L, null).orElseThrow().entry())
+        .containsEntry("topicSelection", "single");
+  }
+
+  @Test
+  void theStoredEntryTravelsWithTheRegistrationJourney() throws Exception {
+    var entry =
+        Map.<String, Object>of("topicSelection", "multiple", "mainTitle", Map.of("de", "?"));
+    platformWithEntry(entry, mail("j1"));
+
+    assertThat(service.registrationEntry()).isEqualTo(entry);
+    var found = service.forRegistration(1L, null).orElseThrow();
+    assertThat(found.journeyId()).isEqualTo("j1");
+    assertThat(found.entry()).isEqualTo(entry);
+  }
+
+  @Test
+  void theEntryIsNeverRunAsAJourney() throws Exception {
+    var entry = new java.util.HashMap<String, Object>(Map.of("topicSelection", "multiple"));
+    entry.put("routes", Map.of("registration", List.of(7), "links", List.of(Map.of("slug", "e"))));
+    platformWithEntry(entry, mail("j1"));
+
+    assertThat(service.forRegistration(7L, null)).isEmpty();
+    assertThat(service.forLink("e", null)).isEmpty();
+  }
 }

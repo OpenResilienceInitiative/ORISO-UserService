@@ -178,7 +178,7 @@ class CreateEnquiryMessageFacadeErstantwortTest {
             Optional.of(
                 new de.caritas.cob.userservice.api.service.journey.PublicJourneyService
                     .PublicJourney(
-                    "j1", Map.of("phases", Map.of("flight", List.of(panel))), null)));
+                    "j1", Map.of("phases", Map.of("flight", List.of(panel))), null, null)));
 
     facade.createEnquiryMessage(enquiryData());
 

@@ -44,13 +44,19 @@ public class PublicJourneyService {
    */
   private volatile Parsed parsed;
 
-  private record Parsed(String fingerprint, List<Platform> journeys) {}
+  private record Parsed(String fingerprint, List<Platform> journeys, Map<String, Object> entry) {}
 
   private record Platform(JourneyRecord row, Map<String, Object> body) {}
 
-  /** The journey and, for a link, the link the person came by (its topics, its preselection). */
+  /**
+   * The journey and, for a link, the link the person came by (its topics, its preselection); for a
+   * registration also how it asks its topic.
+   */
   public record PublicJourney(
-      String journeyId, Map<String, Object> journey, Map<String, Object> link) {}
+      String journeyId,
+      Map<String, Object> journey,
+      Map<String, Object> link,
+      Map<String, Object> entry) {}
 
   /**
    * The journey whose registration runs for this topic, as the given centre's Träger sees it.
@@ -61,11 +67,18 @@ public class PublicJourneyService {
       return Optional.empty();
     }
     var owners = owners(agencyId);
+    var entry = registrationEntry();
     return platformJourneys().stream()
-        .filter(entry -> REGISTRATION_TYPE.equals(entry.row().getConversationType()))
-        .filter(entry -> JourneyView.registersTopic(entry.body(), topicId))
+        .filter(platform -> REGISTRATION_TYPE.equals(platform.row().getConversationType()))
+        .filter(platform -> JourneyView.registersTopic(platform.body(), topicId))
         .findFirst()
-        .map(entry -> view(entry, owners, null));
+        .map(platform -> view(platform, owners, null, entry));
+  }
+
+  /** The stored registration entry, else the default one. */
+  public Map<String, Object> registrationEntry() {
+    var entry = parsed().entry();
+    return entry != null ? entry : RegistrationEntry.defaultEntry();
   }
 
   /** The journey behind a link address ({@code /l/<slug>}). */
@@ -77,28 +90,39 @@ public class PublicJourneyService {
     for (var entry : platformJourneys()) {
       var link = JourneyView.linkWithSlug(entry.body(), slug);
       if (link.isPresent()) {
-        return Optional.of(view(entry, owners, link.get()));
+        return Optional.of(view(entry, owners, link.get(), null));
       }
     }
     return Optional.empty();
   }
 
   private List<Platform> platformJourneys() {
+    return parsed().journeys();
+  }
+
+  private Parsed parsed() {
     var fingerprint =
         repository.versionsOf(PLATFORM, PLATFORM_SCOPE_ID).stream()
             .map(Arrays::toString)
             .collect(Collectors.joining("|"));
     var current = parsed;
     if (current == null || !current.fingerprint().equals(fingerprint)) {
+      var rows = repository.findByScopeAndScopeIdOrderByJourneyId(PLATFORM, PLATFORM_SCOPE_ID);
       current =
           new Parsed(
               fingerprint,
-              repository.findByScopeAndScopeIdOrderByJourneyId(PLATFORM, PLATFORM_SCOPE_ID).stream()
+              rows.stream()
+                  .filter(row -> !RegistrationEntry.isEntry(row))
                   .map(row -> new Platform(row, JourneyService.bodyOf(row)))
-                  .toList());
+                  .toList(),
+              rows.stream()
+                  .filter(RegistrationEntry::isEntry)
+                  .findFirst()
+                  .map(JourneyService::bodyOf)
+                  .orElse(null));
       parsed = current;
     }
-    return current.journeys();
+    return current;
   }
 
   /** Whose layers apply: the centre's Träger, else the Träger of the domain; then the centre. */
@@ -127,13 +151,15 @@ public class PublicJourneyService {
     return new Owners(agency.getTenantId(), agencyId);
   }
 
-  private PublicJourney view(Platform entry, Owners owners, Map<String, Object> link) {
+  private PublicJourney view(
+      Platform entry, Owners owners, Map<String, Object> link, Map<String, Object> topicEntry) {
     var journeyId = entry.row().getJourneyId();
     var layers = new ArrayList<Map<String, Object>>();
     layer(TENANT, owners.tenantId(), journeyId).ifPresent(layers::add);
     layer(AGENCY, owners.agencyId(), journeyId).ifPresent(layers::add);
     var journey = JourneyView.forAdviceSeekers(JourneyView.effective(entry.body(), layers));
-    return new PublicJourney(journeyId, journey, link == null ? null : publicLink(link));
+    return new PublicJourney(
+        journeyId, journey, link == null ? null : publicLink(link), topicEntry);
   }
 
   private Optional<Map<String, Object>> layer(String scope, Long ownerId, String journeyId) {

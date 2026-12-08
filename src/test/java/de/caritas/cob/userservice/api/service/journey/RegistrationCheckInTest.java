@@ -615,4 +615,116 @@ class RegistrationCheckInTest {
         .forEach(step -> step.put("use", use));
     store(journey);
   }
+
+  @SuppressWarnings("unchecked")
+  private void otherJourneyRoutes(long topicId) throws Exception {
+    var other = JourneyFixtures.mail("j2");
+    ((Map<String, Object>) other.get("routes")).put("registration", List.of(topicId));
+    var row = new JourneyRecord();
+    row.setJourneyId("j2");
+    row.setConversationType("AGENCY_COUNSELLING");
+    row.setBody(new ObjectMapper().writeValueAsString(other));
+    var entryRow = new JourneyRecord();
+    entryRow.setJourneyId(RegistrationEntry.ID);
+    entryRow.setConversationType(RegistrationEntry.CONVERSATION_TYPE);
+    entryRow.setBody("{\"topicSelection\":\"multiple\",\"routes\":{\"registration\":[77]}}");
+    when(journeys.findByScopeAndScopeIdOrderByJourneyId(any(), any()))
+        .thenReturn(List.of(row, entryRow));
+  }
+
+  private void entry(String topicSelection) {
+    var row = new JourneyRecord();
+    row.setJourneyId(RegistrationEntry.ID);
+    row.setConversationType(RegistrationEntry.CONVERSATION_TYPE);
+    row.setBody("{\"topicSelection\":\"" + topicSelection + "\"}");
+    when(journeys.findById(new JourneyRecord.Key(JourneyRecord.PLATFORM, 0L, RegistrationEntry.ID)))
+        .thenReturn(Optional.of(row));
+  }
+
+  @Test
+  void aTickedTopicAnotherJourneyRoutesIsAccepted() throws Exception {
+    otherJourneyRoutes(18L);
+    var user = registration();
+    user.setTopicIds(new ArrayList<>(List.of(1L, 18L)));
+    assertThat(checkIn.prepare(user, true)).isPresent();
+    assertThat(user.getTopicIds()).containsExactly(1L, 18L);
+  }
+
+  @Test
+  void aTickedTopicNoJourneyRoutesIsRefused() throws Exception {
+    otherJourneyRoutes(18L);
+    var user = registration();
+    user.setTopicIds(new ArrayList<>(List.of(1L, 77L)));
+    assertThatThrownBy(() -> checkIn.prepare(user, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("Topics");
+  }
+
+  @Test
+  void theMainTopicMustStillBeRoutedByTheJourney() throws Exception {
+    otherJourneyRoutes(18L);
+    var user = registration();
+    user.setMainTopicId(18L);
+    user.setTopicIds(new ArrayList<>(List.of(18L)));
+    assertThatThrownBy(() -> checkIn.prepare(user, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("Topic not offered");
+  }
+
+  @Test
+  void withSeveralTopicsTheTickedOnesMustContainTheMainTopic() throws Exception {
+    entry("multiple");
+    var without = registration();
+    without.setTopicIds(new ArrayList<>(List.of(2L)));
+    assertThatThrownBy(() -> checkIn.prepare(without, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("main topic");
+
+    var none = registration();
+    none.setTopicIds(new ArrayList<>());
+    assertThatThrownBy(() -> checkIn.prepare(none, true))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("main topic");
+
+    var with = registration();
+    with.setTopicIds(new ArrayList<>(List.of(2L, 1L)));
+    assertThat(checkIn.prepare(with, true)).isPresent();
+  }
+
+  @Test
+  void withSeveralTopicsALinkRegistrationNeedsNoTickedMainTopic() throws Exception {
+    var link = JourneyFixtures.link("l1", "Flyer");
+    link.put("slug", "flyer");
+    JourneyFixtures.links(journey).add(link);
+    store(journey);
+    entry("multiple");
+    var user = registration();
+    user.setTopicIds(new ArrayList<>());
+    user.setEntry(new RegistrationEntryDTO("flyer", null));
+    assertThat(checkIn.prepare(user, true)).isPresent();
+  }
+
+  @Test
+  void withOneTopicTheTickedTopicsNeedNotContainTheMainTopic() throws Exception {
+    entry("single");
+    var user = registration();
+    user.setTopicIds(new ArrayList<>(List.of(2L)));
+    assertThat(checkIn.prepare(user, true)).isPresent();
+  }
+
+  @Test
+  void withSeveralTopicsTheTopicsAddonDoesNotDropTheTickedTopics() throws Exception {
+    phase(journey, "departure").add(1, CheckInFixtures.addon("topics", use(false, true)));
+    store(journey);
+    var single = registration();
+    single.setTopicIds(new ArrayList<>(List.of(1L, 2L)));
+    checkIn.prepare(single, true);
+    assertThat(single.getTopicIds()).isEmpty();
+
+    entry("multiple");
+    var multiple = registration();
+    multiple.setTopicIds(new ArrayList<>(List.of(1L, 2L)));
+    checkIn.prepare(multiple, true);
+    assertThat(multiple.getTopicIds()).containsExactly(1L, 2L);
+  }
 }

@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.model.JourneyRecord;
 import de.caritas.cob.userservice.api.port.out.JourneyRecordRepository;
+import de.caritas.cob.userservice.api.service.journey.JourneyService.Stored;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -223,5 +224,113 @@ class JourneyServiceTest {
     other.setBody(MAPPER.writeValueAsString(body));
     when(repository.findByScopeAndScopeIdOrderByJourneyId(anyString(), any()))
         .thenReturn(List.of(other));
+  }
+
+  private static JourneyRecord entryRow(Map<String, Object> entry, Long version) {
+    var row = row("PLATFORM", 0L, RegistrationEntry.ID, entry, version);
+    row.setConversationType(RegistrationEntry.CONVERSATION_TYPE);
+    return row;
+  }
+
+  private static Map<String, Object> multiple() {
+    return new java.util.HashMap<>(Map.of("topicSelection", "multiple"));
+  }
+
+  @Test
+  void withoutAStoredEntryTheDefaultIsReadAtVersionZero() {
+    when(repository.findById(any())).thenReturn(Optional.empty());
+
+    var entry = service.registrationEntry();
+
+    assertThat(entry.version()).isZero();
+    assertThat(entry.body()).isEqualTo(Map.of("topicSelection", "single"));
+  }
+
+  @Test
+  void theStoredEntryIsReadWithItsVersion() {
+    when(repository.findById(new JourneyRecord.Key("PLATFORM", 0L, RegistrationEntry.ID)))
+        .thenReturn(Optional.of(entryRow(multiple(), 1L)));
+
+    var entry = service.registrationEntry();
+
+    assertThat(entry.version()).isEqualTo(2);
+    assertThat(entry.body()).containsEntry("topicSelection", "multiple");
+  }
+
+  @Test
+  void storesTheEntryAsAPlatformRowOfItsOwnType() {
+    when(repository.findById(any())).thenReturn(Optional.empty());
+
+    var stored = service.saveRegistrationEntry(0, multiple(), "admin");
+
+    assertThat(stored.version()).isEqualTo(1);
+    assertThat(stored.body()).containsEntry("topicSelection", "multiple");
+    verify(repository)
+        .saveAndFlush(
+            org.mockito.ArgumentMatchers.argThat(
+                r ->
+                    "PLATFORM".equals(r.getScope())
+                        && RegistrationEntry.ID.equals(r.getJourneyId())
+                        && RegistrationEntry.CONVERSATION_TYPE.equals(r.getConversationType())));
+    var order = org.mockito.Mockito.inOrder(repository);
+    order.verify(repository).lockRow(JourneyRecord.LOCK, 0L, JourneyRecord.LOCK_ID);
+    order.verify(repository).saveAndFlush(any());
+  }
+
+  @Test
+  void refusesAnEntryOfAStaleVersion() {
+    when(repository.findById(new JourneyRecord.Key("PLATFORM", 0L, RegistrationEntry.ID)))
+        .thenReturn(Optional.of(entryRow(multiple(), 0L)));
+
+    assertThatThrownBy(() -> service.saveRegistrationEntry(0, multiple(), "admin"))
+        .isInstanceOf(JourneyConflictException.class)
+        .extracting("currentVersion")
+        .isEqualTo(1L);
+    verify(repository, never()).saveAndFlush(any());
+  }
+
+  @Test
+  void refusesAnInvalidEntryBeforeStoringIt() {
+    assertThatThrownBy(
+            () ->
+                service.saveRegistrationEntry(
+                    0, new java.util.HashMap<>(Map.of("topicSelection", "all")), "admin"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("entry.topicSelection");
+    verify(repository, never()).saveAndFlush(any());
+  }
+
+  @Test
+  void theEntryIsNoPlatformJourney() {
+    when(repository.findByScopeAndScopeIdOrderByJourneyId("PLATFORM", 0L))
+        .thenReturn(List.of(row("PLATFORM", 0L, "j1", mail("j1"), 0L), entryRow(multiple(), 0L)));
+    when(repository.findById(new JourneyRecord.Key("PLATFORM", 0L, RegistrationEntry.ID)))
+        .thenReturn(Optional.of(entryRow(multiple(), 0L)));
+
+    assertThat(service.platformJourneys()).extracting(Stored::journeyId).containsExactly("j1");
+    assertThatThrownBy(() -> service.savePlatformJourney(RegistrationEntry.ID, 1, mail("x"), "a"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> service.deletePlatformJourney(RegistrationEntry.ID, 1))
+        .isInstanceOf(NoSuchElementException.class);
+    assertThatThrownBy(
+            () ->
+                service.saveLayer(
+                    "TENANT",
+                    7L,
+                    RegistrationEntry.ID,
+                    0,
+                    Map.of("flight", List.of(step("q", "question", null))),
+                    "t"))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void aJourneyIsSavedNextToAStoredEntry() {
+    when(repository.findById(any())).thenReturn(Optional.empty());
+    when(repository.findByScopeAndScopeIdOrderByJourneyId("PLATFORM", 0L))
+        .thenReturn(List.of(entryRow(multiple(), 0L)));
+
+    assertThat(service.savePlatformJourney("j1", 0, mail("j1"), "admin").journeyId())
+        .isEqualTo("j1");
   }
 }
