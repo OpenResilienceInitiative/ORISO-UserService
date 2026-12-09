@@ -42,7 +42,7 @@ public class AppointmentRetentionPurger {
    * One retention rule: the entity, a due condition over alias {@code e} with its parameters, and
    * for encrypted times (ADR-042 §4) a check in memory on the loaded rows.
    */
-  private record Rule(
+  record Rule(
       String name,
       String entity,
       String due,
@@ -87,7 +87,7 @@ public class AppointmentRetentionPurger {
                             : cancelledCutoff)));
   }
 
-  private List<Rule> rules(Instant now, AppointmentRetentionPeriods periods) {
+  List<Rule> rules(Instant now, AppointmentRetentionPeriods periods) {
     var tookPlaceCutoff = now.minus(periods.tookPlace());
     var cancelledCutoff = now.minus(periods.cancelledOrDeclined());
     var pendingCutoff = cancelledCutoff.minus(periods.noticePendingExtra());
@@ -131,8 +131,10 @@ public class AppointmentRetentionPurger {
             "GroupAppointmentMailOutbox",
             "(e.status IN ('SENT', 'SUPPRESSED', 'UNCERTAIN') "
                 + "AND COALESCE(e.sentAt, e.claimedAt, e.createdAt) < :cutoff) "
-                // never reached a final status (crash while sending, deferred for good)
-                + "OR (e.status IN ('PENDING', 'SENDING') AND e.createdAt < :staleCutoff)",
+                // never reached a final status (crash while sending, deferred for good): judged by
+                // when it was due, so a reminder queued months ahead stays until it is sent
+                + "OR (e.status IN ('PENDING', 'SENDING') AND e.dueAtUtc < :staleCutoff "
+                + "AND e.nextAttemptAtUtc < :staleCutoff)",
             Map.of(
                 "cutoff",
                 utc(now.minus(periods.mailOutbox())),
@@ -151,7 +153,7 @@ public class AppointmentRetentionPurger {
     }
     var query =
         entityManager.createQuery(
-            "SELECT COUNT(e) FROM " + rule.entity() + " e WHERE " + rule.due(), Long.class);
+            "SELECT COUNT(e) FROM " + rule.entity() + " e WHERE (" + rule.due() + ")", Long.class);
     rule.parameters().forEach(query::setParameter);
     return query.getSingleResult();
   }
@@ -182,7 +184,7 @@ public class AppointmentRetentionPurger {
   private List<Object> dueIdsInMemory(Rule rule) {
     var select =
         entityManager.createQuery(
-            "SELECT e FROM " + rule.entity() + " e WHERE " + rule.due() + " ORDER BY e.id",
+            "SELECT e FROM " + rule.entity() + " e WHERE (" + rule.due() + ") ORDER BY e.id",
             Object.class);
     rule.parameters().forEach(select::setParameter);
     return select.getResultList().stream().filter(rule.dueInMemory()).map(this::idOf).toList();
@@ -196,7 +198,7 @@ public class AppointmentRetentionPurger {
     var select =
         entityManager
             .createQuery(
-                "SELECT e FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND " + rule.due(),
+                "SELECT e FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND (" + rule.due() + ")",
                 Object.class)
             .setLockMode(LockModeType.PESSIMISTIC_WRITE)
             .setParameter("ids", candidates);
@@ -225,10 +227,10 @@ public class AppointmentRetentionPurger {
         .executeUpdate();
   }
 
-  private int deleteBatch(Rule rule, int batchSize) {
+  int deleteBatch(Rule rule, int batchSize) {
     var select =
         entityManager.createQuery(
-            "SELECT e.id FROM " + rule.entity() + " e WHERE " + rule.due() + " ORDER BY e.id",
+            "SELECT e.id FROM " + rule.entity() + " e WHERE (" + rule.due() + ") ORDER BY e.id",
             Object.class);
     rule.parameters().forEach(select::setParameter);
     // Locked, so a row moved to a later time by a concurrent edit is not deleted from under it.
@@ -240,7 +242,7 @@ public class AppointmentRetentionPurger {
     // Attendees of a colleague appointment go by the foreign key's ON DELETE CASCADE.
     var delete =
         entityManager.createQuery(
-            "DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND " + rule.due());
+            "DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND (" + rule.due() + ")");
     rule.parameters().forEach(delete::setParameter);
     delete.setParameter("ids", ids);
     return delete.executeUpdate();

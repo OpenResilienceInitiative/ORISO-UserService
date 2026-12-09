@@ -26,6 +26,7 @@ import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointm
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import de.caritas.cob.userservice.api.service.statistics.ConsultantIdentityHasher;
+import de.caritas.cob.userservice.api.service.statistics.StatisticsFeatureGate;
 import de.caritas.cob.userservice.api.tenant.Tenants;
 import java.sql.DriverManager;
 import java.time.Clock;
@@ -138,6 +139,7 @@ class SelfBookingRaceMariaDbIT {
 
   @MockitoBean private AuthenticatedUser caller;
   @MockitoBean private CaseHandoverService caseHandovers;
+  @MockitoBean private StatisticsFeatureGate statisticsFeatureGate;
 
   /** The asker each booking thread acts as; the mocked caller answers per thread. */
   private final ThreadLocal<String> actingAs = new ThreadLocal<>();

@@ -67,6 +67,11 @@ public class AppointmentRetentionService {
   @PostConstruct
   void checkPeriods() {
     periods();
+    if (batchSize <= 0) {
+      // A batch of 0 never advances: the run would not end (CodeRabbit on #1884).
+      throw new IllegalStateException(
+          "appointment.retention.batch-size must be positive, was " + batchSize);
+    }
   }
 
   /**

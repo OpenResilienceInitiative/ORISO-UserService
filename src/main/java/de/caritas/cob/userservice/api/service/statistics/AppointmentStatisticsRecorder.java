@@ -27,6 +27,10 @@ import org.springframework.transaction.annotation.Transactional;
  * Until then the statistics count the row itself, so the numbers never jump. The first run counts
  * every appointment stored before the counters existed: that is the one-off backfill.
  *
+ * <p>A tenant that has not opted in to statistics ({@link StatisticsFeatureGate}) keeps no
+ * counters: its appointments are only marked, like the message statistics that are never counted
+ * for it. Switching statistics on later does not count them retroactively.
+ *
  * <p>Safe with replicas: each row is locked and checked again before it is counted, so two
  * instances never count one appointment twice.
  */
@@ -41,6 +45,7 @@ public class AppointmentStatisticsRecorder {
   private final ConsultantAppointmentStatRepository counters;
   private final ConsultantIdentityHasher hasher;
   private final SessionAppointmentSummaryWriter summaries;
+  private final StatisticsFeatureGate statisticsFeatureGate;
 
   /**
    * The settled appointments not yet counted. Their times are encrypted (ADR-042 §4), so the
@@ -106,7 +111,9 @@ public class AppointmentStatisticsRecorder {
 
   private void record(SessionAppointment appointment) {
     var session = appointment.getSession();
-    if (session.getConsultant() != null && session.getTenantId() != null) {
+    if (session.getConsultant() != null
+        && session.getTenantId() != null
+        && statisticsFeatureGate.isEnabledForTenant(session.getTenantId())) {
       appointment.setStatConsultantId(session.getConsultant().getId());
     }
     counterOf(appointment)
