@@ -1,12 +1,16 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
+import de.caritas.cob.userservice.api.service.journey.JourneyImageService;
 import de.caritas.cob.userservice.api.service.journey.PublicJourneyService;
 import de.caritas.cob.userservice.api.service.journey.PublicJourneyService.PublicJourney;
 import java.util.NoSuchElementException;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,6 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class PublicJourneysController {
 
   private final @NonNull PublicJourneyService service;
+  private final @NonNull JourneyImageService images;
 
   /**
    * The journey whose registration runs for a topic; with a centre, as its Träger and it adapted.
@@ -46,6 +51,19 @@ public class PublicJourneysController {
   public ResponseEntity<PublicJourney> forLink(
       @PathVariable String slug, @RequestParam(required = false) Long agencyId) {
     return answer(service.forLink(slug, agencyId).orElse(null));
+  }
+
+  /** A picture of the screen after the registration; pictures never change, so cached for good. */
+  @GetMapping("/images/{id}")
+  public ResponseEntity<byte[]> image(@PathVariable String id) {
+    var image = images.find(id).orElseThrow(() -> new NoSuchElementException("no image " + id));
+    return ResponseEntity.ok()
+        .contentType(MediaType.parseMediaType(image.getContentType()))
+        .contentLength(image.getData().length)
+        .header(HttpHeaders.CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .header("X-Content-Type-Options", "nosniff")
+        .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().build().toString())
+        .body(image.getData());
   }
 
   @ExceptionHandler(NoSuchElementException.class)

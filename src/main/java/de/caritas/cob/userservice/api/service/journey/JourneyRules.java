@@ -58,7 +58,8 @@ public final class JourneyRules {
   private static final Set<String> ACCOUNT_CORES = Set.of("username", "consent", "email");
 
   private static final Set<String> HANDOVER_FIELDS = Set.of("headline", "subline", "cta", "cards");
-  private static final Set<String> HANDOVER_CARD_FIELDS = Set.of("id", "title", "text", "artwork");
+  private static final Set<String> HANDOVER_CARD_FIELDS =
+      Set.of("id", "title", "text", "artwork", "image");
   private static final int MAX_HANDOVER_CARDS = 6;
   private static final int MAX_HANDOVER_TEXT = 500;
 
@@ -213,7 +214,27 @@ public final class JourneyRules {
       require(
           card.get("artwork") == null || HANDOVER_ARTWORK.contains(card.get("artwork")),
           "handover card artwork unknown: " + id);
+      require(
+          card.get("artwork") == null || card.get("image") == null,
+          "handover card has both an artwork and an image: " + id);
+      require(
+          card.get("image") == null || JourneyImageService.isId(card.get("image")),
+          "handover card image unknown: " + id);
     }
+  }
+
+  public static Map<String, String> handoverImages(Map<String, Object> journey) {
+    var images = new LinkedHashMap<String, String>();
+    if (!(journey.get("handover") instanceof Map<?, ?> handover)
+        || !(handover.get("cards") instanceof List<?> cards)) {
+      return images;
+    }
+    for (var entry : cards) {
+      if (entry instanceof Map<?, ?> card && card.get("image") instanceof String image) {
+        images.put(String.valueOf(card.get("id")), image);
+      }
+    }
+    return images;
   }
 
   /** A text in each language, as elsewhere in the journey; absent means the default. */

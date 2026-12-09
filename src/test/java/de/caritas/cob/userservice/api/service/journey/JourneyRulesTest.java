@@ -23,6 +23,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 /** The server keeps the rules the Admin keeps (ADR-036 decisions 36–39). */
 class JourneyRulesTest {
 
+  private static final String IMAGE = "3f2b8c1e-5a4d-4e7f-9b6a-1c2d3e4f5a6b";
+
   @Test
   void acceptsTheJourneyTheAdminSends() {
     assertThatCode(() -> JourneyRules.checkJourney("j1", mail("j1"))).doesNotThrowAnyException();
@@ -562,6 +564,35 @@ class JourneyRulesTest {
     card.put("artwork", "process.dance");
     assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(handover(List.of(card)))))
         .hasMessageContaining("artwork unknown: c");
+  }
+
+  @Test
+  void acceptsAnUploadedPictureOnAHandoverCard() {
+    var card = card("c", Map.of("de", "Karte"));
+    card.put("image", IMAGE);
+    var journey = withHandover(handover(List.of(card)));
+    assertThatCode(() -> JourneyRules.checkJourney("j1", journey)).doesNotThrowAnyException();
+    assertThat(JourneyRules.handoverImages(journey)).containsExactly(Map.entry("c", IMAGE));
+  }
+
+  @Test
+  void refusesAHandoverCardWithBothAnArtworkAndAPicture() {
+    var card = card("c", Map.of("de", "Karte"));
+    card.put("artwork", "process.write");
+    card.put("image", IMAGE);
+    assertThatThrownBy(() -> JourneyRules.checkJourney("j1", withHandover(handover(List.of(card)))))
+        .hasMessage("handover card has both an artwork and an image: c");
+  }
+
+  @Test
+  void refusesAHandoverPictureThatIsNoImageId() {
+    for (Object image : List.of("", "logo.png", IMAGE.toUpperCase(), IMAGE + "0", 7, Map.of())) {
+      var card = card("c", Map.of("de", "Karte"));
+      card.put("image", image);
+      assertThatThrownBy(
+              () -> JourneyRules.checkJourney("j1", withHandover(handover(List.of(card)))))
+          .hasMessage("handover card image unknown: c");
+    }
   }
 
   @Test

@@ -236,7 +236,9 @@ public class SecurityConfig {
                     "/users/journeys/registration",
                     "/service/users/journeys/registration",
                     "/users/journeys/links/*",
-                    "/service/users/journeys/links/*")
+                    "/service/users/journeys/links/*",
+                    "/users/journeys/images/*",
+                    "/service/users/journeys/images/*")
                 .permitAll()
                 // #1662: a Gesprächskreis entry page reads the circle's guest account mode; the
                 // invite secret is the credential and GroupInviteRegistration checks it.
@@ -870,6 +872,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/useradmin/journeys/registration-entry",
                     "/service/useradmin/journeys/registration-entry")
+                .access(this::isPlatformAdmin)
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/useradmin/journeys/images",
+                    "/service/useradmin/journeys/images")
                 .access(this::isPlatformAdmin)
                 .requestMatchers(
                     HttpMethod.PUT,

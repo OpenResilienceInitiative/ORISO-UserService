@@ -6,8 +6,10 @@ import static de.caritas.cob.userservice.api.model.JourneyRecord.TENANT;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope.Target;
 import de.caritas.cob.userservice.api.service.journey.JourneyConflictException;
+import de.caritas.cob.userservice.api.service.journey.JourneyImageService;
 import de.caritas.cob.userservice.api.service.journey.JourneyService;
 import de.caritas.cob.userservice.api.service.journey.JourneyService.Stored;
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -17,6 +19,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -25,11 +28,13 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * Journeys per conversation type (ADR-036 part E, ORISO-UserService#1689).
@@ -52,6 +57,7 @@ public class JourneysController {
 
   private final @NonNull JourneyService service;
   private final @NonNull AdminScope adminScope;
+  private final @NonNull JourneyImageService images;
 
   public record JourneyEntry(String journeyId, long version, Map<String, Object> journey) {}
 
@@ -97,6 +103,17 @@ public class JourneysController {
       @RequestBody RegistrationEntryBody request, @AuthenticationPrincipal Jwt jwt) {
     requireBody(request != null && request.version() != null && request.entry() != null);
     return entryBody(service.saveRegistrationEntry(request.version(), request.entry(), actor(jwt)));
+  }
+
+  @PostMapping(path = "/images", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+  public ResponseEntity<JourneyImageService.Stored> uploadImage(
+      @RequestParam("file") MultipartFile file, @AuthenticationPrincipal Jwt jwt)
+      throws IOException {
+    if (file.getSize() > JourneyImageService.MAX_BYTES) {
+      throw new IllegalArgumentException("image too large");
+    }
+    return ResponseEntity.status(HttpStatus.CREATED)
+        .body(images.store(file.getBytes(), actor(jwt)));
   }
 
   @GetMapping("/tenants/{tenantId}/layers")

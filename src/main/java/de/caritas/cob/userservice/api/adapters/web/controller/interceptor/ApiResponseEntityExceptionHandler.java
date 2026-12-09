@@ -51,7 +51,9 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 /**
@@ -199,6 +201,21 @@ public class ApiResponseEntityExceptionHandler extends ResponseEntityExceptionHa
     LogService.logWarn(ex);
 
     return handleExceptionInternal(null, null, new HttpHeaders(), HttpStatus.BAD_REQUEST, request);
+  }
+
+  /** The Admin shows the reason a journey picture was refused (ADR-040 decision 20). */
+  @Override
+  protected ResponseEntity<Object> handleMaxUploadSizeExceededException(
+      final MaxUploadSizeExceededException ex,
+      final HttpHeaders headers,
+      final HttpStatusCode status,
+      final WebRequest request) {
+    if (request instanceof ServletWebRequest servlet
+        && servlet.getRequest().getRequestURI().endsWith("/useradmin/journeys/images")) {
+      return handleExceptionInternal(
+          ex, Map.of("error", "image too large"), headers, HttpStatus.BAD_REQUEST, request);
+    }
+    return super.handleMaxUploadSizeExceededException(ex, headers, status, request);
   }
 
   /**

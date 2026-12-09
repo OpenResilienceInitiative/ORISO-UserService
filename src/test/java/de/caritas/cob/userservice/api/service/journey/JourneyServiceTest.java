@@ -36,6 +36,7 @@ class JourneyServiceTest {
 
   @Mock private JourneyRecordRepository repository;
   @Mock private JourneyLockRow lockRow;
+  @Mock private JourneyImageService images;
   @InjectMocks private JourneyService service;
 
   @BeforeEach
@@ -139,6 +140,29 @@ class JourneyServiceTest {
 
     assertThat(service.saveLayer("AGENCY", 3L, "j1", 1, Map.of(), "a")).isEmpty();
     verify(repository).delete(layer);
+  }
+
+  @Test
+  void refusesAHandoverCardNamingAPictureThatIsNotStored() {
+    var known = "3f2b8c1e-5a4d-4e7f-9b6a-1c2d3e4f5a6b";
+    var unknown = "00000000-0000-4000-8000-000000000000";
+    when(repository.findById(any())).thenReturn(Optional.empty());
+    when(images.exists(known)).thenReturn(true);
+    var first = JourneyRulesTest.card("first", Map.of("de", "Eins"));
+    first.put("image", known);
+    var second = JourneyRulesTest.card("second", Map.of("de", "Zwei"));
+    second.put("image", unknown);
+
+    var journey = mail("j1");
+    journey.put("handover", JourneyRulesTest.handover(List.of(first)));
+    assertThat(service.savePlatformJourney("j1", 0, journey, "admin").body())
+        .containsKey("handover");
+
+    var withUnknown = mail("j2");
+    withUnknown.put("handover", JourneyRulesTest.handover(List.of(first, second)));
+    assertThatThrownBy(() -> service.savePlatformJourney("j2", 0, withUnknown, "admin"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("handover card image unknown: second");
   }
 
   @Test

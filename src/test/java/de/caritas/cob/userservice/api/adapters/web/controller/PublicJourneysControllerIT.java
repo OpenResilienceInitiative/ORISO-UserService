@@ -5,15 +5,19 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import de.caritas.cob.userservice.api.model.JourneyImage;
+import de.caritas.cob.userservice.api.port.out.JourneyImageRepository;
 import de.caritas.cob.userservice.api.service.journey.PublicJourneyService;
 import de.caritas.cob.userservice.api.service.journey.PublicJourneyService.PublicJourney;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -32,6 +36,7 @@ class PublicJourneysControllerIT {
 
   @Autowired private MockMvc mvc;
   @MockitoBean private PublicJourneyService service;
+  @Autowired private JourneyImageRepository images;
 
   @Test
   void anyoneReadsTheJourneyOfARegistrationTopic() throws Exception {
@@ -82,6 +87,36 @@ class PublicJourneysControllerIT {
     mvc.perform(get(BASE + "/links/schulden"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.link.slug").value("schulden"));
+  }
+
+  @Test
+  void anyoneReadsAPictureOfTheScreenAfterTheRegistration() throws Exception {
+    var bytes = new byte[] {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'};
+    var image = new JourneyImage();
+    image.setId(UUID.randomUUID().toString());
+    image.setContentType("image/webp");
+    image.setData(bytes);
+    images.saveAndFlush(image);
+
+    for (var base : new String[] {BASE, "/users/journeys"}) {
+      mvc.perform(get(base + "/images/" + image.getId()))
+          .andExpect(status().isOk())
+          .andExpect(content().bytes(bytes))
+          .andExpect(header().string("Content-Type", "image/webp"))
+          .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+          .andExpect(header().string("Content-Disposition", "inline"))
+          .andExpect(header().string("Cache-Control", "public, max-age=31536000, immutable"));
+    }
+  }
+
+  @Test
+  void anUnknownOrMalformedPictureIsNotFound() throws Exception {
+    for (var id :
+        new String[] {
+          UUID.randomUUID().toString(), "not-an-id", UUID.randomUUID().toString().toUpperCase()
+        }) {
+      mvc.perform(get(BASE + "/images/" + id)).andExpect(status().isNotFound());
+    }
   }
 
   @Test

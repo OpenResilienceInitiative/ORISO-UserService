@@ -338,4 +338,5 @@
   <include file="db/changelog/changeset/20261202_consultant_appointment_delegation_2712/changeSet.xml"/>
   <include file="db/changelog/changeset/20261204_event_notification_strip_appointment_times_1874/changeSet.xml"/>
   <include file="db/changelog/changeset/20261202_registration_statistics_answer_1789/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261209_journey_image_1689/changeSet.xml"/>
 </databaseChangeLog>

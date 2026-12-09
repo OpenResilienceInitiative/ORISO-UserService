@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- ADR-040 decision 20: pictures the platform admin uploads for the cards of the screen after
+       the registration. A card names a picture by id; pictures never change, a new picture is a
+       new row. Pictures no journey names any more stay. -->
+  <changeSet id="20261209-journey-image" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not>
+        <tableExists tableName="journey_image"/>
+      </not>
+    </preConditions>
+    <createTable tableName="journey_image">
+      <column name="id" type="VARCHAR(36)">
+        <constraints primaryKey="true" primaryKeyName="pk_journey_image" nullable="false"/>
+      </column>
+      <column name="content_type" type="VARCHAR(32)"><constraints nullable="false"/></column>
+      <column name="data" type="LONGBLOB"><constraints nullable="false"/></column>
+      <column name="width" type="INT"/>
+      <column name="height" type="INT"/>
+      <column name="created_by" type="VARCHAR(255)"/>
+      <column name="create_date" type="DATETIME"/>
+    </createTable>
+    <rollback><dropTable tableName="journey_image"/></rollback>
+  </changeSet>
+</databaseChangeLog>

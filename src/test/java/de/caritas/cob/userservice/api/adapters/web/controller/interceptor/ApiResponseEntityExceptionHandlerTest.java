@@ -36,10 +36,13 @@ import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 class ApiResponseEntityExceptionHandlerTest {
 
@@ -90,6 +93,28 @@ class ApiResponseEntityExceptionHandlerTest {
       logger.setLevel(previousLevel);
       logger.setAdditive(previousAdditive);
     }
+  }
+
+  @Test
+  void aJourneyPictureOverTheUploadLimitIs400WithTheReason() {
+    var tooLarge = new MaxUploadSizeExceededException(1024 * 1024);
+    var upload =
+        new ServletWebRequest(
+            new MockHttpServletRequest("POST", "/service/useradmin/journeys/images"));
+    var response =
+        handler.handleMaxUploadSizeExceededException(
+            tooLarge, new HttpHeaders(), HttpStatus.PAYLOAD_TOO_LARGE, upload);
+    assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+    assertEquals(Map.of("error", "image too large"), response.getBody());
+
+    var other =
+        new ServletWebRequest(new MockHttpServletRequest("POST", "/service/users/messages"));
+    assertEquals(
+        HttpStatus.PAYLOAD_TOO_LARGE,
+        handler
+            .handleMaxUploadSizeExceededException(
+                tooLarge, new HttpHeaders(), HttpStatus.PAYLOAD_TOO_LARGE, other)
+            .getStatusCode());
   }
 
   @Test

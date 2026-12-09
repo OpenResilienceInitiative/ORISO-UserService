@@ -41,6 +41,7 @@ public class JourneyService {
 
   private final @NonNull JourneyRecordRepository repository;
   private final @NonNull JourneyLockRow lockRow;
+  private final @NonNull JourneyImageService images;
 
   /** A stored journey or layer with the version a writer has to send back. */
   public record Stored(String journeyId, long version, Map<String, Object> body) {}
@@ -87,6 +88,7 @@ public class JourneyService {
       String journeyId, long expectedVersion, Map<String, Object> journey, String actor) {
     checkJourneyId(journeyId);
     JourneyRules.checkJourney(journeyId, journey);
+    checkHandoverImages(journey);
     lockJourneys();
     var rows = repository.findByScopeAndScopeIdOrderByJourneyId(PLATFORM, PLATFORM_SCOPE_ID);
     // Draft ids ("new:…") become ids of the server, the journey's own included (a new journey).
@@ -138,6 +140,16 @@ public class JourneyService {
     row.setBody(write(journey));
     row.setUpdatedBy(actor);
     return stored(repository.saveAndFlush(row));
+  }
+
+  private void checkHandoverImages(Map<String, Object> journey) {
+    JourneyRules.handoverImages(journey)
+        .forEach(
+            (cardId, image) -> {
+              if (!images.exists(image)) {
+                throw new IllegalArgumentException("handover card image unknown: " + cardId);
+              }
+            });
   }
 
   /** Deletes a platform journey and every layer put on it. */
