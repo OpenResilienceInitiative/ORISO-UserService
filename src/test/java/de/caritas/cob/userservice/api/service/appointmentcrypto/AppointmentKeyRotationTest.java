@@ -208,6 +208,22 @@ class AppointmentKeyRotationTest {
         .hasMessageContaining("previous-master-key");
   }
 
+  /**
+   * The database compares master key ids without case and trailing spaces: a previous id that
+   * differs from the current one only there would hide its data keys from the rewrap (review on
+   * #1882), so it is refused at start-up.
+   */
+  @Test
+  void aPreviousIdThatTheDatabaseCannotTellApartShouldBeRefused() {
+    for (var previousId : new String[] {"M1", "m1 ", "M1  "}) {
+      assertThatThrownBy(
+              () -> new AppointmentKeyring(masterKey, randomMasterKey(previousId), store, CLOCK))
+          .as(previousId)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("must differ from master-key-id");
+    }
+  }
+
   @Test
   void theStartupCheckShouldRefuseAWrongKeyUnderTheRightId() {
     keyring.current(3L);

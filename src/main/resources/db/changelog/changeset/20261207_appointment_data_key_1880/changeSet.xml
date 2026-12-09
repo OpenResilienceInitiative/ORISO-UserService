@@ -9,8 +9,9 @@
       </not>
     </preConditions>
     <sqlFile path="migrate.sql" relativeToChangelogFile="true"/>
-    <rollback>
-      <dropTable tableName="appointment_data_key"/>
-    </rollback>
+    <!-- The wrapped data keys are the only way to open sealed appointment data, and the table
+         may have existed before this changeset (MARK_RAN): a rollback keeps it rather than drop
+         keys nobody can recreate. An unused empty table is harmless to the previous release. -->
+    <rollback><sql>SELECT 1;</sql></rollback>
   </changeSet>
 </databaseChangeLog>
