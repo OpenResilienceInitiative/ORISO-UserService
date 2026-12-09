@@ -40,6 +40,9 @@ public interface AppointmentDataKeyRepository
    * delete of that version waits for the caller's transaction.
    */
   @Lock(LockModeType.PESSIMISTIC_READ)
+  // Joins the caller's transaction, so the read stays on its connection; a call outside one, as
+  // from the key cleanup, gets its own instead of failing (CodeRabbit on #1884).
+  @Transactional
   @QueryHints(@QueryHint(name = NO_FLUSH, value = "COMMIT"))
   @Query("SELECT k FROM AppointmentDataKey k WHERE k.tenantId = :tenantId AND k.version = :version")
   Optional<AppointmentDataKey> findCommitted(

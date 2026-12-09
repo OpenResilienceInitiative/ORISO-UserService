@@ -66,6 +66,18 @@ class JpaDataKeyStoreIT {
         .isFalse();
   }
 
+  /**
+   * CodeRabbit on #1884: the key cleanup asks for a version outside any transaction, and one that
+   * another replica has just removed reaches the locking fallback. It answers "not there" instead
+   * of failing for want of a transaction.
+   */
+  @Test
+  void aMissingVersionShouldBeAbsentAlsoOutsideATransaction() {
+    var store = new JpaDataKeyStore(repository, entityManager, transactionManager);
+
+    assertThat(store.find(4242L, 7)).isEmpty();
+  }
+
   @Test
   void aVersionAnotherInstanceStoredBetweenCheckAndInsertShouldLoseQuietly() {
     // The losing replica's own check saw nothing; the primary key then refuses its insert.
