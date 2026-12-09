@@ -5,10 +5,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.inOrder;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.util.ReflectionTestUtils.setField;
 
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
@@ -17,19 +18,17 @@ import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
-/** UserService#1880: how far one run of the appointment statistics recording goes. */
 @ExtendWith(MockitoExtension.class)
 class AppointmentStatisticsSchedulerTest {
 
-  /** More pages than one scheduled run takes. */
-  private static final int BACKLOG_PAGES = 600;
+  private static final Instant NOW = Instant.parse("2026-07-16T12:00:00Z");
 
   @Mock private AppointmentStatisticsRecorder recorder;
   @Mock private TenantContextProvider tenantContextProvider;
@@ -41,69 +40,90 @@ class AppointmentStatisticsSchedulerTest {
   void setUp() {
     scheduler =
         new AppointmentStatisticsScheduler(
-            recorder,
-            summaries,
-            tenantContextProvider,
-            Clock.fixed(Instant.parse("2026-12-07T03:40:00Z"), ZoneOffset.UTC));
-    ReflectionTestUtils.setField(scheduler, "enabled", true);
-    // Page n ends at id "n"; the last page of the backlog is exhausted. Every page counts its
-    // rows, also the pages that count none: the caps count pages (review on #1884).
-    lenient()
-        .when(recorder.recordBatch(any(), any()))
-        .thenAnswer(
-            call -> {
-              String after = call.getArgument(1);
-              var page = after == null ? 1 : Integer.parseInt(after) + 1;
-              return new BatchResult(0, 0, String.valueOf(page), page >= BACKLOG_PAGES);
-            });
+            recorder, summaries, tenantContextProvider, Clock.fixed(NOW, ZoneOffset.UTC));
+    setField(scheduler, "enabled", true);
   }
 
+  /** The cursor is carried across the pages of one run, held-back pages included. */
   @Test
-  void scheduledRun_Should_StopAtItsCap_When_TheBacklogIsLarger() {
-    scheduler.recordSettledAppointments();
+  void recordSettledAppointments_carriesTheCursor_untilThePagesAreExhausted() {
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(0, 200, "a", false));
+    when(recorder.recordBatch(NOW, "a")).thenReturn(new BatchResult(3, 0, "b", false));
+    when(recorder.recordBatch(NOW, "b")).thenReturn(new BatchResult(1, 1, "c", true));
 
-    verify(recorder, times(500)).recordBatch(any(), any());
-  }
-
-  /** The next scheduled run goes on after the page where the capped one stopped. */
-  @Test
-  void scheduledRun_Should_CarryOnWhereTheCappedRunStopped() {
-    scheduler.recordSettledAppointments();
-    scheduler.recordSettledAppointments();
     scheduler.recordSettledAppointments();
 
     var order = inOrder(recorder);
-    order.verify(recorder).recordBatch(any(), isNull());
-    order.verify(recorder).recordBatch(any(), eq("500"));
-    order.verify(recorder).recordBatch(any(), eq(String.valueOf(BACKLOG_PAGES - 1)));
-    order.verify(recorder).recordBatch(any(), isNull());
+    order.verify(recorder).recordBatch(eq(NOW), isNull());
+    order.verify(recorder).recordBatch(NOW, "a");
+    order.verify(recorder).recordBatch(NOW, "b");
+    verify(recorder, times(3)).recordBatch(any(), any());
   }
 
-  /** The cursor is carried from page to page within the run. */
+  /** The cap counts pages, not productive ones: a run of held-back pages still ends. */
   @Test
-  void run_Should_PassTheLastIdReachedToTheNextPage() {
-    scheduler.recordAllSettledAppointments();
+  void recordSettledAppointments_endsAfterTheMaximumNumberOfPages() {
+    when(recorder.recordBatch(any(), any())).thenReturn(new BatchResult(0, 200, "z", false));
 
-    verify(recorder).recordBatch(any(), isNull());
-    verify(recorder).recordBatch(any(), eq("1"));
-    verify(recorder).recordBatch(any(), eq(String.valueOf(BACKLOG_PAGES - 1)));
+    scheduler.recordSettledAppointments();
+
+    verify(recorder, times(AppointmentStatisticsScheduler.MAX_PAGES_PER_RUN))
+        .recordBatch(any(), any());
   }
 
   /**
-   * The start-up purge deletes only counted appointments, so the start-up run counts the whole
-   * backlog before the application takes requests (review on #1883).
+   * A run stopped at its cap hands its cursor to the next run, so rows behind a long stretch of
+   * held-back rows are reached; after an exhausted walk the next run starts fresh (#1881 review).
    */
   @Test
-  void startUpRun_Should_CountTheWholeBacklog() {
-    scheduler.recordAllSettledAppointments();
+  void recordSettledAppointments_carriesTheCursorAcrossRuns_andStartsFreshAfterAnExhaustedWalk() {
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(0, 200, "z", false));
+    when(recorder.recordBatch(NOW, "z")).thenReturn(new BatchResult(0, 200, "z", false));
 
-    verify(recorder, times(BACKLOG_PAGES)).recordBatch(any(), any());
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(1)).recordBatch(eq(NOW), isNull());
+
+    when(recorder.recordBatch(NOW, "z")).thenReturn(new BatchResult(1, 0, "zz", true));
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(1)).recordBatch(eq(NOW), isNull());
+
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(2)).recordBatch(eq(NOW), isNull());
   }
 
-  /** Candidates that never end must not keep the application from starting. */
   @Test
-  void startUpRun_Should_StopAtItsSafetyCap() {
-    when(recorder.recordBatch(any(), any())).thenReturn(new BatchResult(0, 0, "x", false));
+  void recordSettledAppointments_doesNothing_whenDisabled() {
+    setField(scheduler, "enabled", false);
+
+    scheduler.recordSettledAppointments();
+
+    verifyNoInteractions(recorder);
+  }
+
+  /**
+   * The start-up purge deletes only counted appointments, so the start-up run walks the whole
+   * backlog, past the cap of a scheduled run, until the pages are exhausted (review on #1883).
+   */
+  @Test
+  void recordAllSettledAppointments_walksPastTheScheduledCap_untilExhausted() {
+    var pages = AppointmentStatisticsScheduler.MAX_PAGES_PER_RUN + 100;
+    var seen = new AtomicInteger();
+    when(recorder.recordBatch(any(), any()))
+        .thenAnswer(
+            call -> {
+              var page = seen.incrementAndGet();
+              return new BatchResult(200, 0, "p" + page, page == pages);
+            });
+
+    scheduler.recordAllSettledAppointments();
+
+    verify(recorder, times(pages)).recordBatch(any(), any());
+  }
+
+  /** A walk that never ends must not keep the application from starting. */
+  @Test
+  void recordAllSettledAppointments_stopsAtItsSafetyCap() {
+    when(recorder.recordBatch(any(), any())).thenReturn(new BatchResult(200, 0, "z", false));
 
     scheduler.recordAllSettledAppointments();
 
@@ -111,11 +131,39 @@ class AppointmentStatisticsSchedulerTest {
         .recordBatch(any(), any());
   }
 
+  /**
+   * The start-up walk starts fresh from the first id whatever cursor a scheduled run left, and a
+   * complete walk leaves the scheduled runs to start fresh as well (review on #1883).
+   */
+  @Test
+  void recordAllSettledAppointments_walksFresh_andResetsTheScheduledCursorWhenComplete() {
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(0, 200, "m", false));
+    when(recorder.recordBatch(NOW, "m")).thenReturn(new BatchResult(0, 200, "m", false));
+    scheduler.recordSettledAppointments(); // leaves its cursor at "m"
+
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(1, 0, "z", true));
+    scheduler.recordAllSettledAppointments();
+    verify(recorder, times(2)).recordBatch(eq(NOW), isNull());
+
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(3)).recordBatch(eq(NOW), isNull());
+  }
+
   /** A failing start-up pass is logged; start-up goes on (review on #1884). */
   @Test
-  void startUpRun_Should_NotThrow_When_TheRecordingFails() {
+  void recordAllSettledAppointments_doesNotThrow_whenTheRecordingFails() {
     when(recorder.recordBatch(any(), any())).thenThrow(new IllegalStateException("database"));
 
     assertThatCode(() -> scheduler.recordAllSettledAppointments()).doesNotThrowAnyException();
+  }
+
+  /** ADR-042 §5: every run brings conversation summaries up to the statistics. */
+  @Test
+  void recordSettledAppointments_repairsTheSummaries() {
+    when(recorder.recordBatch(any(), any())).thenReturn(new BatchResult(0, 0, null, true));
+
+    scheduler.recordSettledAppointments();
+
+    verify(summaries).repairBehindStatistics(200);
   }
 }

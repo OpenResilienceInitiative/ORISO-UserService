@@ -28,12 +28,19 @@ import org.springframework.transaction.support.TransactionTemplate;
  * rows per rule and changes nothing. Running it twice, or on two replicas at once, deletes nothing
  * twice: the second finds no due rows. Only counts are returned, never content.
  *
- * <p>Guards: an appointment is deleted only once the statistics counters hold it (checkpoint 1), so
- * the counsellor statistics never change, unless its counsellor's deletion has begun: the recorder
- * does not count those, the deletion takes the counters anyway, and retention comes first
- * (ADR-042), so they go after the normal period too. A row whose auto-decline notice is still
- * pending is kept until the notice is claimed, at most {@code noticePendingExtra} longer; a group
- * occurrence's state is kept while mail for it is still to be sent and not itself due for deletion.
+ * <p>Guards: an appointment is deleted at its period once the statistics counters hold it
+ * (checkpoint 1), so the counsellor statistics never change. One the statistics have not counted is
+ * held up to {@code statisticsGrace} longer and then deleted uncounted, whatever the reason (a
+ * tenant whose statistics switch cannot be read, a deleted tenant, a counsellor whose deletion has
+ * begun or was later cancelled): retention comes first (ADR-042), so it never waits for the
+ * statistics for ever. The counts of those rows are lost, a deliberate trade-off; their rules end
+ * in {@link AppointmentRetentionResult#UNCOUNTED} and the run reports them. A row whose
+ * auto-decline notice is still pending is kept until the notice is claimed, at most {@code
+ * noticePendingExtra} longer; a group occurrence's state is kept while mail for it is still to be
+ * sent and not itself due for deletion.
+ *
+ * <p>Appointment times are encrypted (ADR-042 §4): those rules select their candidates by status
+ * and flags in SQL and check the times in memory; no query compares an encrypted column.
  */
 @Component
 @RequiredArgsConstructor
@@ -42,14 +49,6 @@ public class AppointmentRetentionPurger {
   private final EntityManager entityManager;
   private final PlatformTransactionManager transactionManager;
   private final SessionAppointmentSummaryWriter summaries;
-
-  /**
-   * Appointment whose counsellor's deletion has begun: never counted (the recorder waits for the
-   * deletion), so it is not held back for the statistics either.
-   */
-  private static final String COUNSELLOR_BEING_DELETED =
-      "EXISTS (SELECT 1 FROM Session s JOIN s.consultant c "
-          + "WHERE s.id = e.session.id AND c.deleteDate IS NOT NULL)";
 
   /**
    * Mail {@code o} for the occurrence that is still to be sent and that the outbox rule does not
@@ -96,30 +95,34 @@ public class AppointmentRetentionPurger {
     return new AppointmentRetentionResult(dryRun, counts, heldForStatistics(now, periods));
   }
 
-  /** Past appointments that would be due but wait for the statistics recorder (checkpoint 1). */
+  /**
+   * Past appointments that would be due but wait for the statistics recorder (checkpoint 1), within
+   * their grace period.
+   */
   private long heldForStatistics(Instant now, AppointmentRetentionPeriods periods) {
-    var tookPlaceCutoff = now.minus(periods.tookPlace());
-    var cancelledCutoff = now.minus(periods.cancelledOrDeclined());
+    var tookPlace = now.minus(periods.tookPlace());
+    var cancelled = now.minus(periods.cancelledOrDeclined());
     return count(
         Rule.encrypted(
             "held",
             "SessionAppointment",
             "e.statRecorded = false AND e.session IS NOT NULL "
-                + "AND e.status IN ('SCHEDULED', 'CANCELLED') AND NOT "
-                + COUNSELLOR_BEING_DELETED,
+                + "AND e.status IN ('SCHEDULED', 'CANCELLED')",
             SessionAppointment.class,
-            a ->
-                a.getEndTime()
-                    .isBefore(
-                        a.getStatus() == SessionAppointment.Status.SCHEDULED
-                            ? tookPlaceCutoff
-                            : cancelledCutoff)));
+            a -> {
+              var cutoff =
+                  a.getStatus() == SessionAppointment.Status.SCHEDULED ? tookPlace : cancelled;
+              return a.getEndTime().isBefore(cutoff)
+                  && !a.getEndTime().isBefore(cutoff.minus(periods.statisticsGrace()));
+            }));
   }
 
   List<Rule> rules(Instant now, AppointmentRetentionPeriods periods) {
     var tookPlaceCutoff = now.minus(periods.tookPlace());
     var cancelledCutoff = now.minus(periods.cancelledOrDeclined());
     var pendingCutoff = cancelledCutoff.minus(periods.noticePendingExtra());
+    var tookPlaceUncountedCutoff = tookPlaceCutoff.minus(periods.statisticsGrace());
+    var cancelledUncountedCutoff = cancelledCutoff.minus(periods.statisticsGrace());
     var colleagueCutoff = now.minus(periods.colleagueAppointment());
     var blockerCutoff = now.minus(periods.blocker());
     var staleCutoff = utc(now.minus(periods.mailOutbox()).minus(periods.mailOutbox()));
@@ -127,21 +130,32 @@ public class AppointmentRetentionPurger {
         Rule.encrypted(
             "session_appointment.took_place",
             "SessionAppointment",
-            "e.status = 'SCHEDULED' AND (e.statRecorded = true OR e.session IS NULL OR "
-                + COUNSELLOR_BEING_DELETED
-                + ")",
+            "e.status = 'SCHEDULED' AND (e.statRecorded = true OR e.session IS NULL)",
             SessionAppointment.class,
             a -> a.getEndTime().isBefore(tookPlaceCutoff)),
+        // not counted within the grace period: deleted all the same, its counts are lost
+        Rule.encrypted(
+            "session_appointment.took_place" + AppointmentRetentionResult.UNCOUNTED,
+            "SessionAppointment",
+            "e.status = 'SCHEDULED' AND e.statRecorded = false AND e.session IS NOT NULL",
+            SessionAppointment.class,
+            a -> a.getEndTime().isBefore(tookPlaceUncountedCutoff)),
         Rule.encrypted(
             "session_appointment.cancelled_or_declined",
             "SessionAppointment",
             "e.status IN ('CANCELLED', 'DECLINED') "
-                + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL OR "
-                + COUNSELLOR_BEING_DELETED
-                + ")",
+                + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL)",
             SessionAppointment.class,
             a ->
                 a.getEndTime().isBefore(cancelledCutoff)
+                    && (!a.isNoticePending() || a.getEndTime().isBefore(pendingCutoff))),
+        Rule.encrypted(
+            "session_appointment.cancelled" + AppointmentRetentionResult.UNCOUNTED,
+            "SessionAppointment",
+            "e.status = 'CANCELLED' AND e.statRecorded = false AND e.session IS NOT NULL",
+            SessionAppointment.class,
+            a ->
+                a.getEndTime().isBefore(cancelledUncountedCutoff)
                     && (!a.isNoticePending() || a.getEndTime().isBefore(pendingCutoff))),
         new Rule(
             "calendar_move_proposal.decided",
@@ -204,7 +218,13 @@ public class AppointmentRetentionPurger {
     return query.getSingleResult();
   }
 
-  private long delete(Rule rule, int batchSize) {
+  /**
+   * One batch: how many due rows it found and locked, how many of them it deleted (fewer when the
+   * rule's keep query kept some), and the highest id it found, where the next batch carries on.
+   */
+  record Batch(int found, int deleted, Object lastId) {}
+
+  long delete(Rule rule, int batchSize) {
     var transaction = new TransactionTemplate(transactionManager);
     if (rule.dueInMemory() != null) {
       var due = transaction.execute(status -> dueIdsInMemory(rule));
@@ -217,12 +237,17 @@ public class AppointmentRetentionPurger {
       return deleted;
     }
     long deleted = 0;
+    Object after = null;
     while (true) {
-      Integer batch = transaction.execute(status -> deleteBatch(rule, batchSize));
-      if (batch == null || batch == 0) {
+      var from = after;
+      var batch = transaction.execute(status -> deleteBatch(rule, batchSize, from));
+      if (batch == null || batch.found() == 0) {
         return deleted;
       }
-      deleted += batch;
+      deleted += batch.deleted();
+      // Pages on by id: rows kept in this batch are not selected again, so a batch kept whole
+      // neither ends the run early nor repeats for ever.
+      after = batch.lastId();
     }
   }
 
@@ -281,27 +306,37 @@ public class AppointmentRetentionPurger {
         .executeUpdate();
   }
 
-  int deleteBatch(Rule rule, int batchSize) {
+  Batch deleteBatch(Rule rule, int batchSize, Object after) {
     var select =
         entityManager.createQuery(
-            "SELECT e.id FROM " + rule.entity() + " e WHERE (" + rule.due() + ") ORDER BY e.id",
+            "SELECT e.id FROM "
+                + rule.entity()
+                + " e WHERE ("
+                + rule.due()
+                + ")"
+                + (after == null ? "" : " AND e.id > :after")
+                + " ORDER BY e.id",
             Object.class);
     bind(select, rule.parameters());
+    if (after != null) {
+      select.setParameter("after", after);
+    }
     // Locked, so a row moved to a later time by a concurrent edit is not deleted from under it.
-    var ids =
-        new ArrayList<>(
-            select
-                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
-                .setMaxResults(batchSize)
-                .getResultList());
-    if (rule.keep() != null && !ids.isEmpty()) {
+    var found =
+        select.setLockMode(LockModeType.PESSIMISTIC_WRITE).setMaxResults(batchSize).getResultList();
+    if (found.isEmpty()) {
+      return new Batch(0, 0, after);
+    }
+    var lastId = found.getLast();
+    var ids = new ArrayList<>(found);
+    if (rule.keep() != null) {
       var keep = entityManager.createQuery(rule.keep(), Object.class);
       bind(keep, rule.parameters());
       keep.setParameter("ids", ids);
       ids.removeAll(keep.setLockMode(LockModeType.PESSIMISTIC_READ).getResultList());
     }
     if (ids.isEmpty()) {
-      return 0;
+      return new Batch(found.size(), 0, lastId);
     }
     // Attendees of a colleague appointment go by the foreign key's ON DELETE CASCADE.
     var delete =
@@ -309,7 +344,7 @@ public class AppointmentRetentionPurger {
             "DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND (" + rule.due() + ")");
     bind(delete, rule.parameters());
     delete.setParameter("ids", ids);
-    return delete.executeUpdate();
+    return new Batch(found.size(), delete.executeUpdate(), lastId);
   }
 
   /** Binds the parameters the query names; a rule's other parameters belong to its other query. */

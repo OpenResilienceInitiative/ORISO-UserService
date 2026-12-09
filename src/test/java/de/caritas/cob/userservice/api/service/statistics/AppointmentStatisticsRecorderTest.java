@@ -96,6 +96,24 @@ class AppointmentStatisticsRecorderTest {
     verify(counters).add(eq("hmac-c8"), eq(8L), any(), eq("VIDEO"), eq(1), eq(0));
   }
 
+  /** A row without a counsellor needs no switch: it is marked even while the switch is unknown. */
+  @Test
+  void recordBatch_marksARowWithoutCounsellor_evenWhileTheSwitchIsUnknown() {
+    var withoutCounsellor = settled(7L);
+    withoutCounsellor.getSession().setConsultant(null);
+    var withCounsellor = settled(7L);
+    givenPage(withoutCounsellor, withCounsellor);
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
+
+    var result = recorder.recordBatch(NOW, null);
+
+    assertThat(result.dealtWith()).isEqualTo(1);
+    assertThat(result.heldBack()).isEqualTo(1);
+    assertThat(withoutCounsellor.isStatRecorded()).isTrue();
+    assertThat(withCounsellor.isStatRecorded()).isFalse();
+    verify(appointments, never()).findByIdForUpdate(withCounsellor.getId());
+  }
+
   @Test
   void recordBatch_onlyMarksTheRowsOfATenantThatIsExplicitlyOff() {
     var off = settled(7L);
@@ -141,7 +159,7 @@ class AppointmentStatisticsRecorderTest {
     assertThat(batch.heldBack()).isZero();
     assertThat(batch.exhausted()).isFalse();
     assertThat(batch.lastIdReached()).isEqualTo(ahead.getLast().getId().toString());
-    verify(appointments, never()).findStatisticsOwnersOf(any());
+    verify(appointments, never()).findStatisticsCandidatesOf(any());
     verify(transactionManager, never()).getTransaction(any());
   }
 
@@ -217,15 +235,17 @@ class AppointmentStatisticsRecorderTest {
                     .filter(row -> ids.contains(row.getId()))
                     .map(
                         row ->
-                            (SessionAppointmentRepository.StatisticsOwner)
+                            (SessionAppointmentRepository.StatisticsCandidate)
                                 new Owner(
                                     row.getId(),
                                     row.getSession().getTenantId(),
-                                    row.getSession().getConsultant().getId()))
+                                    row.getSession().getConsultant() == null
+                                        ? null
+                                        : row.getSession().getConsultant().getId()))
                     .toList();
               })
           .when(appointments)
-          .findStatisticsOwnersOf(any());
+          .findStatisticsCandidatesOf(any());
     }
     known.addAll(Arrays.asList(rows));
     for (var row : rows) {
@@ -234,7 +254,7 @@ class AppointmentStatisticsRecorderTest {
   }
 
   private record Owner(UUID getId, Long getTenantId, String getConsultantId)
-      implements SessionAppointmentRepository.StatisticsOwner {}
+      implements SessionAppointmentRepository.StatisticsCandidate {}
 
   private static long nextSessionId = 1;
 

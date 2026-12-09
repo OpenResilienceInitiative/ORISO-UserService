@@ -133,7 +133,7 @@ class AppointmentRetentionOccurrenceLockMariaDbIT {
         CompletableFuture.supplyAsync(
             () ->
                 new TransactionTemplate(transactionManager)
-                    .execute(s -> purger.deleteBatch(rule, 10)));
+                    .execute(s -> purger.deleteBatch(rule, 10, null).deleted()));
     Thread.sleep(Duration.ofSeconds(1).toMillis()); // the purge now waits for the row lock
     release.countDown();
     writer.get(10, TimeUnit.SECONDS);

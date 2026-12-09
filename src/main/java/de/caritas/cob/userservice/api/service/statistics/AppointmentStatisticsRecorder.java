@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository.StatisticsCandidate;
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -16,7 +17,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -38,9 +38,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * counters: its appointments are only marked, like the message statistics that are never counted
  * for it. Switching statistics on later does not count them retroactively. When the switch cannot
  * be read (TenantService unreachable), the appointments stay unmarked and the next run tries again,
- * so an outage never drops an opted-in tenant's counts; the run pages past such held-back rows, so
- * they never stop the counting of other tenants. The switches are read outside the transaction that
- * locks the rows, so a slow TenantService never holds a row lock (#1881 review).
+ * so an outage never drops an opted-in tenant's counts; a run moves past such held-back rows with a
+ * cursor, so they never stop the counting of other tenants. This includes the appointments of a
+ * tenant the TenantService no longer knows (its bare 404 is not taken for "off", see {@link
+ * StatisticsFeatureGate#switchOfTenant}): they stay unmarked and are skipped by every run. The
+ * switches are read outside the transaction that locks the rows, so a slow TenantService never
+ * holds a row lock (#1881 review).
  *
  * <p>Single tenancy (sessions without a tenant id) keeps no appointment counters: the counter key
  * needs a tenant, and the statistics read appointments by tenant.
@@ -48,7 +51,6 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Safe with replicas: each row is locked and checked again before it is counted, so two
  * instances never count one appointment twice.
  */
-@Slf4j
 @Service
 public class AppointmentStatisticsRecorder {
 
@@ -126,16 +128,12 @@ public class AppointmentStatisticsRecorder {
     if (settled.isEmpty()) {
       return new BatchResult(0, 0, lastIdReached, exhausted);
     }
-    var owners = appointments.findStatisticsOwnersOf(settled);
+    var owners = appointments.findStatisticsCandidatesOf(settled);
     var switches = switchesOf(owners);
     var heldBackIds =
         owners.stream()
-            .filter(
-                owner ->
-                    owner.getTenantId() != null
-                        && owner.getConsultantId() != null
-                        && switches.get(owner.getTenantId()).isEmpty())
-            .map(SessionAppointmentRepository.StatisticsOwner::getId)
+            .filter(candidate -> isHeldBack(candidate, switches))
+            .map(StatisticsCandidate::getId)
             .collect(Collectors.toSet());
     var toRecord = settled.stream().filter(id -> !heldBackIds.contains(id)).toList();
     int dealtWith =
@@ -145,18 +143,32 @@ public class AppointmentStatisticsRecorder {
     return new BatchResult(dealtWith, settled.size() - toRecord.size(), lastIdReached, exhausted);
   }
 
+  /**
+   * Like {@link #record}: only a row with a counsellor and a tenant needs the switch, so only such
+   * a row waits for an unknown one. A row without a counsellor is just marked.
+   */
+  private static boolean isHeldBack(
+      StatisticsCandidate candidate, Map<Long, Optional<Boolean>> switches) {
+    return candidate.getConsultantId() != null
+        && candidate.getTenantId() != null
+        && switches.get(candidate.getTenantId()).isEmpty();
+  }
+
   /** Read before any row is locked: the gate may ask the TenantService. */
-  private Map<Long, Optional<Boolean>> switchesOf(
-      List<SessionAppointmentRepository.StatisticsOwner> owners) {
+  private Map<Long, Optional<Boolean>> switchesOf(List<StatisticsCandidate> candidates) {
     var switches = new HashMap<Long, Optional<Boolean>>();
-    for (var owner : owners) {
-      if (owner.getTenantId() != null) {
-        switches.computeIfAbsent(owner.getTenantId(), statisticsFeatureGate::switchOfTenant);
+    for (var candidate : candidates) {
+      if (candidate.getConsultantId() != null && candidate.getTenantId() != null) {
+        switches.computeIfAbsent(candidate.getTenantId(), statisticsFeatureGate::switchOfTenant);
       }
     }
     return switches;
   }
 
+  /**
+   * @return the rows dealt with; a row whose conversation moved to a tenant without a known switch
+   *     since the page was read is held back
+   */
   private int recordLocked(List<UUID> ids, Map<Long, Optional<Boolean>> switches, Instant now) {
     var dealtWith = 0;
     for (var id : ids) {
@@ -173,7 +185,7 @@ public class AppointmentStatisticsRecorder {
    * checked again in one transaction, in the given order. Returns how many it dealt with.
    */
   public int record(List<UUID> ids, Instant now) {
-    var switches = switchesOf(appointments.findStatisticsOwnersOf(ids));
+    var switches = switchesOf(appointments.findStatisticsCandidatesOf(ids));
     return transaction.execute(status -> recordLocked(ids, switches, now));
   }
 

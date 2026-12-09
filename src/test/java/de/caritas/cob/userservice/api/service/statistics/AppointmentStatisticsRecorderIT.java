@@ -166,6 +166,23 @@ class AppointmentStatisticsRecorderIT {
   }
 
   /**
+   * A conversation without a counsellor is never in any counsellor's statistics: its appointment is
+   * marked even while the tenant's switch is unknown, as it was before (#1881 review).
+   */
+  @Test
+  void recordShouldMarkAnAppointmentWithoutCounsellor_evenWhileTheSwitchIsUnknown() {
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.empty());
+    entityManager.find(Session.class, own.getId()).setConsultant(null);
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    flushAndClear();
+
+    recordAll();
+
+    assertThat(recorded(past)).isTrue();
+    assertThat(counters.findAll()).isEmpty();
+  }
+
+  /**
    * More than a full batch of held-back rows sorts before the row of a reachable tenant: that row
    * is still counted, and the run still ends (head-of-line blocking, #1881 review).
    */
@@ -355,6 +372,7 @@ class AppointmentStatisticsRecorderIT {
     assertThat(recorder.recordBatch(NOW, null))
         .as("not picked up, so a drain ends")
         .isEqualTo(new AppointmentStatisticsRecorder.BatchResult(0, 0, null, true));
+    assertThat(appointments.findUnrecordedInStatistics(PageRequest.of(0, 10))).isEmpty();
     assertThat(appointments.findUnrecordedInStatisticsAfter(new UUID(0, 0), PageRequest.of(0, 10)))
         .as("nor by the paging after an id")
         .isEmpty();
@@ -487,6 +505,7 @@ class AppointmentStatisticsRecorderIT {
     return result;
   }
 
+  /** One run as the scheduler does it: from the start, cursor carried, until exhausted. */
   private void recordAll() {
     String after = null;
     AppointmentStatisticsRecorder.BatchResult batch;

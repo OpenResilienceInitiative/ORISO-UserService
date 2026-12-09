@@ -300,50 +300,61 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   }
 
   /**
-   * UserService#1880: candidates of the statistics counters, a page in id order: appointments not
-   * yet counted that are scheduled or cancelled. Only appointments of a conversation count, as the
-   * statistics always did. Those of a counsellor whose deletion has begun wait: the deletion
-   * removes the counsellor's counters, and counting now would create them again (review on #1883);
-   * once the deletion has cleared the conversation's counsellor they are only marked, and a
-   * cancelled deletion lets them be counted as before. A deletion that lasts (paused, failed) does
-   * not keep them: the retention purge deletes them after their normal period.
-   *
-   * <p>The end is encrypted (ADR-042 §4), so whether a scheduled one has ended is checked in memory
-   * by the caller; the page is bounded in SQL and paged by id, so rows not yet settled are read
-   * once per run, not once per batch (review on #1884).
+   * UserService#1880: an appointment to record in the statistics counters, with the tenant and
+   * counsellor of its conversation, read without a lock.
    */
-  @Query(
-      "SELECT a FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
-          + "WHERE a.statRecorded = false AND c.deleteDate IS NULL "
-          + "AND a.status IN ('SCHEDULED', 'CANCELLED') ORDER BY a.id")
-  List<SessionAppointment> findUnrecordedInStatistics(Pageable pageable);
-
-  /** Like {@link #findUnrecordedInStatistics}, the page after the given id. */
-  @Query(
-      "SELECT a FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
-          + "WHERE a.statRecorded = false AND c.deleteDate IS NULL AND a.id > :after "
-          + "AND a.status IN ('SCHEDULED', 'CANCELLED') ORDER BY a.id")
-  List<SessionAppointment> findUnrecordedInStatisticsAfter(
-      @Param("after") UUID after, Pageable pageable);
-
-  /**
-   * UserService#1880: the tenant and counsellor of each appointment's conversation, read without a
-   * lock, so the statistics switch of each tenant is looked up before any row is locked, and rows
-   * whose switch is unknown are never locked.
-   */
-  @Query(
-      "SELECT a.id AS id, s.tenantId AS tenantId, s.consultant.id AS consultantId "
-          + "FROM SessionAppointment a JOIN a.session s WHERE a.id IN :ids")
-  List<StatisticsOwner> findStatisticsOwnersOf(@Param("ids") Collection<UUID> ids);
-
-  /** See {@link #findStatisticsOwnersOf}. */
-  interface StatisticsOwner {
+  interface StatisticsCandidate {
     UUID getId();
 
     Long getTenantId();
 
+    /** {@code null} for a conversation without a counsellor. */
     String getConsultantId();
   }
+
+  /**
+   * UserService#1880: candidates of the statistics counters, a page in id order: appointments not
+   * yet counted that are scheduled or cancelled. Only appointments of a conversation count, as the
+   * statistics always did. Read without a lock.
+   *
+   * <p>The end is encrypted (ADR-042 §4), so whether a scheduled one has ended is checked in memory
+   * by the caller; the page is bounded in SQL and paged by id, so rows not yet settled are read
+   * once per run, not once per batch (review on #1884).
+   *
+   * <p>Those of a counsellor whose deletion has begun wait: the deletion removes the counsellor's
+   * counters, and counting now would create them again (review on #1883); once the deletion has
+   * cleared the conversation's counsellor they are only marked. A cancelled deletion lets the ones
+   * still stored be counted as before.
+   *
+   * <p>The retention purge does not wait for the statistics (ADR-042, retention comes first): a row
+   * not counted by the end of its retention period plus {@code appointment.retention.statistics-
+   * grace} is deleted uncounted, whatever kept it (deletion under way or later cancelled, tenant
+   * switch unreadable, tenant deleted), and its counts are lost.
+   */
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.statRecorded = false AND (c.id IS NULL OR c.deleteDate IS NULL) "
+          + "AND a.status IN ('SCHEDULED', 'CANCELLED') ORDER BY a.id")
+  List<SessionAppointment> findUnrecordedInStatistics(Pageable pageable);
+
+  /** Like {@link #findUnrecordedInStatistics}, the page after the given id (keyset cursor). */
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.statRecorded = false AND (c.id IS NULL OR c.deleteDate IS NULL) "
+          + "AND a.id > :after AND a.status IN ('SCHEDULED', 'CANCELLED') ORDER BY a.id")
+  List<SessionAppointment> findUnrecordedInStatisticsAfter(
+      @Param("after") UUID after, Pageable pageable);
+
+  /**
+   * UserService#1880: these appointments as statistics candidates, with the tenant and counsellor
+   * of their conversation, read without a lock: the statistics switch of each tenant is looked up
+   * before any row is locked, and rows whose switch is unknown are never locked.
+   */
+  @Query(
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+          + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.id IN :ids")
+  List<StatisticsCandidate> findStatisticsCandidatesOf(@Param("ids") Collection<UUID> ids);
 
   /**
    * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay

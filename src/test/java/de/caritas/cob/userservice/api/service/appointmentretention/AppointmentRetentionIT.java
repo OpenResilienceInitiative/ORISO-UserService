@@ -120,7 +120,7 @@ class AppointmentRetentionIT {
             .findFirst()
             .orElseThrow();
 
-    assertThat(purger.deleteBatch(outboxRule, 1)).isEqualTo(1);
+    assertThat(purger.deleteBatch(outboxRule, 1, null).deleted()).isEqualTo(1);
   }
 
   /**
@@ -232,32 +232,104 @@ class AppointmentRetentionIT {
   }
 
   /**
-   * The recorder does not count the appointments of a counsellor whose deletion has begun, and a
-   * paused or failed deletion can last long: they go after the normal period all the same, as
-   * retention comes first (ADR-042, review on #1883). Their counters go with the counsellor.
+   * Retention does not wait for the statistics for ever (ADR-042, review on #1883): a row they have
+   * not counted, say of a deleted tenant whose switch can never be read again, or of a counsellor
+   * whose deletion has begun, is held for the grace period past its retention period and then
+   * deleted uncounted. A dry run counts the same, and the uncounted ones are reported.
    */
   @Test
-  void uncountedAppointmentsOfACounsellorBeingDeletedShouldGoAfterTheNormalPeriod() {
+  void uncountedAppointmentsShouldGoAfterTheirPeriodPlusTheStatisticsGrace() {
     var session = entityManager.find(Session.class, 1L);
+    var pastGrace = appointment(session, NOW.minus(days(98)), Status.SCHEDULED, false, false);
+    var inGrace = appointment(session, NOW.minus(days(96)), Status.SCHEDULED, false, false);
+    var cancelledPastGrace =
+        appointment(session, NOW.minus(days(38)), Status.CANCELLED, false, false);
+    var cancelledInGrace =
+        appointment(session, NOW.minus(days(36)), Status.CANCELLED, false, false);
     session
         .getConsultant()
         .setDeleteDate(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC));
-    var old = appointment(session, NOW.minus(days(100)), Status.SCHEDULED, false, false);
-    var cancelled = appointment(session, NOW.minus(days(31)), Status.CANCELLED, false, false);
-    var recent = appointment(session, NOW.minus(days(80)), Status.SCHEDULED, false, false);
     entityManager.flush();
     entityManager.clear();
 
+    var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
     var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
     entityManager.clear();
 
+    assertThat(dry.counts()).isEqualTo(result.counts());
     assertThat(result.counts())
-        .containsEntry("session_appointment.took_place", 1L)
-        .containsEntry("session_appointment.cancelled_or_declined", 1L);
-    assertThat(result.heldForStatistics()).as("not waiting for the statistics").isZero();
-    assertThat(entityManager.find(SessionAppointment.class, old.getId())).isNull();
-    assertThat(entityManager.find(SessionAppointment.class, cancelled.getId())).isNull();
-    assertThat(entityManager.find(SessionAppointment.class, recent.getId())).isNotNull();
+        .containsEntry("session_appointment.took_place.uncounted", 1L)
+        .containsEntry("session_appointment.cancelled.uncounted", 1L)
+        .containsEntry("session_appointment.took_place", 0L)
+        .containsEntry("session_appointment.cancelled_or_declined", 0L);
+    assertThat(result.uncounted()).isEqualTo(2);
+    assertThat(result.heldForStatistics()).as("the two within their grace").isEqualTo(2);
+    assertThat(entityManager.find(SessionAppointment.class, pastGrace.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, cancelledPastGrace.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, inGrace.getId())).isNotNull();
+    assertThat(entityManager.find(SessionAppointment.class, cancelledInGrace.getId())).isNotNull();
+  }
+
+  /**
+   * A batch whose rows the keep query keeps all is no reason to stop: the run pages past them by id
+   * and still deletes the due rows behind them (review on #1883).
+   */
+  @Test
+  void aBatchKeptWholeShouldNotEndTheRun() {
+    var kept = cancelledOccurrence(9L, 1);
+    var due = cancelledOccurrence(9L, 2);
+    var nowUtc = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+    entityManager.persist(
+        GroupAppointmentMailOutbox.builder()
+            .seriesId(9L)
+            .occurrenceIndex(1)
+            .occurrenceRevision(2)
+            .eventType(GroupAppointmentMailOutbox.EventType.CANCELLED)
+            .recipientRole(GroupAppointmentMailOutbox.RecipientRole.PARTICIPANT)
+            .recipientId(UUID.randomUUID().toString())
+            .correlationId(UUID.randomUUID().toString())
+            .scheduledStartUtc(nowUtc.plusDays(7))
+            .timezone("Europe/Berlin")
+            .dueAtUtc(nowUtc)
+            .nextAttemptAtUtc(nowUtc)
+            .failureCount(0)
+            .status(GroupAppointmentMailOutbox.Status.PENDING)
+            .createdAt(nowUtc)
+            .build());
+    entityManager.flush();
+    entityManager.clear();
+    var rule =
+        purger.rules(NOW, AppointmentRetentionPeriods.defaults()).stream()
+            .filter(r -> r.name().equals("group_appointment_occurrence_state"))
+            .findFirst()
+            .orElseThrow();
+    // as if the snapshot had missed the mail: only the locking keep query sees it
+    var staleSnapshot =
+        new AppointmentRetentionPurger.Rule(
+            rule.name(),
+            rule.entity(),
+            "COALESCE(e.effectiveStartUtc, e.originalStartUtc) < :cutoff",
+            rule.parameters(),
+            rule.keep());
+
+    assertThat(purger.delete(staleSnapshot, 1)).isEqualTo(1);
+    entityManager.clear();
+    assertThat(entityManager.find(GroupAppointmentOccurrenceState.class, kept.getId())).isNotNull();
+    assertThat(entityManager.find(GroupAppointmentOccurrenceState.class, due.getId())).isNull();
+  }
+
+  private GroupAppointmentOccurrenceState cancelledOccurrence(long series, int index) {
+    var state =
+        GroupAppointmentOccurrenceState.builder()
+            .seriesId(series)
+            .occurrenceIndex(index)
+            .revision(2)
+            .originalStartUtc(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC))
+            .timezone("Europe/Berlin")
+            .status(GroupAppointmentOccurrenceState.Status.CANCELLED)
+            .build();
+    entityManager.persist(state);
+    return state;
   }
 
   private void seed() {
@@ -265,7 +337,8 @@ class AppointmentRetentionIT {
     // took place: 90 days after the end; only once counted in the statistics (#1880 cp 1)
     appointment(session, NOW.minus(days(91)), Status.SCHEDULED, true, false);
     appointment(session, NOW.minus(days(89)), Status.SCHEDULED, true, false);
-    appointment(session, NOW.minus(days(200)), Status.SCHEDULED, false, false); // not counted yet
+    appointment(
+        session, NOW.minus(days(93)), Status.SCHEDULED, false, false); // not counted yet, in grace
     // cancelled or declined: 30 days after the end
     var cancelled = appointment(session, NOW.minus(days(31)), Status.CANCELLED, true, false);
     appointment(session, NOW.minus(days(31)), Status.DECLINED, false, false);

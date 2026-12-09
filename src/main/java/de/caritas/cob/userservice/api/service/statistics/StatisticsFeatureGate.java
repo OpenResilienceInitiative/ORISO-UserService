@@ -7,6 +7,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -24,9 +25,10 @@ import org.springframework.web.client.HttpClientErrorException;
  * <p>The gate is asked once per counted message on the notification worker, so the answer per
  * tenant is remembered for a minute (the same short-lived pattern as {@code
  * InternalGroupChatRecipientScopeResolver}); a switch-off therefore takes effect within a minute. A
- * failed lookup is remembered as "off" for half a minute only: it is never remembered as "on", and
- * a hanging TenantService is asked about once per period instead of once per message. The regular
- * tenant cache lives 24 hours and is not used, because it would keep counting that long.
+ * failed lookup is remembered as "off" for half a minute only (a 4xx answer for the regular
+ * minute): it is never remembered as "on", and a hanging TenantService is asked about once per
+ * period instead of once per message. The regular tenant cache lives 24 hours and is not used,
+ * because it would keep counting that long.
  *
  * <p>A caller that cannot afford to treat "unknown" as "off", because it marks its data as handled
  * for good, asks {@link #switchOfTenant} instead, which keeps the failure apart (UserService#1880).
@@ -47,6 +49,9 @@ public class StatisticsFeatureGate {
   private final ConcurrentHashMap<Long, Remembered> remembered = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Long, Object> reading = new ConcurrentHashMap<>();
 
+  /** Tenants whose last answer was a 4xx, so that it is logged once, not every minute. */
+  private final Set<Long> refused = ConcurrentHashMap.newKeySet();
+
   @Value("${multitenancy.enabled:true}")
   private boolean multitenancy;
 
@@ -62,9 +67,11 @@ public class StatisticsFeatureGate {
    * Like {@link #isEnabledForTenant}, but tells an unknown answer apart from an explicit "off".
    *
    * @param tenantId the tenant of the data being collected; {@code null} means single tenancy
-   * @return the switch, or empty when the TenantService could not answer (transport error, 5xx,
-   *     401/403/408/429; also while that failure is remembered), so the caller can try again later
-   *     instead of treating it as "off"; a definite 4xx answer such as 404 is "off"
+   * @return the switch, or empty when the lookup failed (also while that failure is remembered), so
+   *     the caller can try again later instead of treating it as "off". Every error answer counts
+   *     as a failure, 4xx included: the TenantService answers an unknown tenant with a bare 404 (no
+   *     body), which cannot be told apart from a 404 of an ingress or a misrouted gateway during a
+   *     rollout. A deleted tenant therefore stays "unknown".
    */
   public Optional<Boolean> switchOfTenant(Long tenantId) {
     if (TenantContext.TECHNICAL_TENANT_ID.equals(tenantId) || tenantId == null && multitenancy) {
@@ -85,41 +92,31 @@ public class StatisticsFeatureGate {
       Duration keptFor = REMEMBERED_FOR;
       try {
         enabled = Optional.of(lookup(tenantId));
-      } catch (RuntimeException e) {
-        if (isDefiniteRefusal(e)) {
-          // The TenantService answered, for example 404 for a deleted tenant: that is a "no".
+        refused.remove(key);
+      } catch (HttpClientErrorException e) {
+        // A 4xx is an answer, but not a reliable "off" (see switchOfTenant): unknown, asked about
+        // at the normal pace and logged once until the tenant answers again.
+        if (refused.add(key)) {
           log.info(
-              "TenantService refused the statistics switch of tenant {} ({}); not counting",
-              tenantId,
-              ((HttpClientErrorException) e).getStatusCode().value());
-          enabled = Optional.of(false);
-        } else {
-          log.warn(
-              "Could not read the statistics switch of tenant {}; not counting for now, asking"
-                  + " again in {} s. Cause: {}",
-              tenantId,
-              FAILURE_REMEMBERED_FOR.toSeconds(),
-              e.getClass().getSimpleName());
-          enabled = Optional.empty();
-          keptFor = FAILURE_REMEMBERED_FOR;
+              "TenantService answered {} for the statistics switch of tenant {}; not counting until"
+                  + " it answers",
+              e.getStatusCode().value(),
+              tenantId);
         }
+        enabled = Optional.empty();
+      } catch (RuntimeException e) {
+        log.warn(
+            "Could not read the statistics switch of tenant {}; not counting for now, asking"
+                + " again in {} s. Cause: {}",
+            tenantId,
+            FAILURE_REMEMBERED_FOR.toSeconds(),
+            e.getClass().getSimpleName());
+        enabled = Optional.empty();
+        keptFor = FAILURE_REMEMBERED_FOR;
       }
       remembered.put(key, new Remembered(enabled, Instant.now(clock).plus(keptFor)));
       return enabled;
     }
-  }
-
-  /**
-   * A 4xx answer is the TenantService's definite answer about the tenant (unknown, deleted, bad
-   * request), so it means "off". Answers that may change by themselves are not: 401/403 (our own
-   * credentials), 408 and 429. Those, 5xx and transport errors leave the switch unknown.
-   */
-  private static boolean isDefiniteRefusal(RuntimeException e) {
-    if (!(e instanceof HttpClientErrorException clientError)) {
-      return false;
-    }
-    int status = clientError.getStatusCode().value();
-    return status != 401 && status != 403 && status != 408 && status != 429;
   }
 
   private boolean lookup(Long tenantId) {

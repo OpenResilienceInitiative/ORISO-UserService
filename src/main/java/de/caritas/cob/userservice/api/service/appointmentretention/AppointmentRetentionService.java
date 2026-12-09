@@ -63,6 +63,9 @@ public class AppointmentRetentionService {
   @Value("${appointment.retention.occurrence-state:P90D}")
   private Duration occurrenceState;
 
+  @Value("${appointment.retention.statistics-grace:P7D}")
+  private Duration statisticsGrace;
+
   /** A period of zero or less would delete current appointments: it stops the start. */
   @PostConstruct
   void checkPeriods() {
@@ -117,6 +120,14 @@ public class AppointmentRetentionService {
         result.dryRun() ? "due" : "deleted",
         result.counts(),
         result.heldForStatistics());
+    if (result.uncounted() > 0) {
+      log.warn(
+          "Appointment retention ({}): {} appointments {} without being counted in the statistics:"
+              + " they were not counted within the grace period, their counts are lost",
+          trigger,
+          result.uncounted(),
+          result.dryRun() ? "due" : "deleted");
+    }
     return result;
   }
 
@@ -129,6 +140,7 @@ public class AppointmentRetentionService {
         colleagueAppointment,
         blocker,
         mailOutbox,
-        occurrenceState);
+        occurrenceState,
+        statisticsGrace);
   }
 }
