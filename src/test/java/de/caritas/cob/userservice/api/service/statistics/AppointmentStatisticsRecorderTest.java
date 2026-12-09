@@ -200,7 +200,7 @@ class AppointmentStatisticsRecorderTest {
   void recordBatch_asksABudgetDeferredTenantFirst_onTheNextWalk() {
     var first = settled(7L);
     var second = settled(8L);
-    givenFirstPage(first, second);
+    givenPage(first, second);
     when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
     when(statisticsFeatureGate.switchOfTenant(8L)).thenReturn(Optional.of(true));
     recorder.ticker = budgetSpentAfterOneLookup();

@@ -187,14 +187,21 @@ class AppointmentRetentionIT {
     once.setStartAt(NOW.minus(days(32)));
     once.setEndAt(NOW.minus(days(28)));
     once.setOverBlocker(true);
-    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(oldGone));
-    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(recentGone));
-    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(stays));
+    var fingerprintedGone = blocker(NOW.minus(days(1)));
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(oldGone, null));
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(recentGone, null));
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(stays, null));
+    // with encryption on the snapshot keeps no times: without its blocker it goes at once
+    once.getReleasedOver()
+        .add(
+            CalendarConsultationOnceBlocker.of(
+                fingerprintedGone, BlockerFingerprint.withKey(new byte[32])));
     entityManager.persist(once);
     entityManager.flush();
     entityManager
         .createQuery("DELETE FROM CalendarBlocker e WHERE e.id IN (:ids)")
-        .setParameter("ids", List.of(oldGone.getId(), recentGone.getId()))
+        .setParameter(
+            "ids", List.of(oldGone.getId(), recentGone.getId(), fingerprintedGone.getId()))
         .executeUpdate();
     entityManager.clear();
 
@@ -203,7 +210,7 @@ class AppointmentRetentionIT {
     entityManager.clear();
 
     assertThat(dry.counts()).isEqualTo(result.counts());
-    assertThat(result.counts()).containsEntry(AppointmentRetentionPurger.ORPHANED_RELEASES, 1L);
+    assertThat(result.counts()).containsEntry(AppointmentRetentionPurger.ORPHANED_RELEASES, 2L);
     assertThat(
             entityManager
                 .createNativeQuery("SELECT blocker_id FROM calendar_consultation_once_blocker")
