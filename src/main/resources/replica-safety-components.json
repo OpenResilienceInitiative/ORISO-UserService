@@ -1822,6 +1822,21 @@
           }
         ]
       }
+    },
+    {
+      "id": "appointment-statistics-deferred-tenants",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/statistics/AppointmentStatisticsRecorder.java",
+      "kind": "local-state",
+      "owner": "appointments",
+      "risk": "performance",
+      "components": [
+        "deferredTenants"
+      ],
+      "decision": "Replica-local and order-only: the tenants whose statistics switch a walk left unread for want of its lookup budget, asked first on the next walk so slow tenants earlier in the order cannot keep a responsive one unread for ever (#1881, #1883 review). Lost on restart or divergent across replicas, it only changes the order of lookups: an unread switch holds the row back, it is never counted or deleted on a guess. At most one id per tenant.",
+      "signals": [
+        "userservice.replica.local_state"
+      ],
+      "status": "safe"
     }
   ]
 }

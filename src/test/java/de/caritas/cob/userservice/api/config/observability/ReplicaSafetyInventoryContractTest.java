@@ -99,6 +99,7 @@ class ReplicaSafetyInventoryContractTest {
           "appointment-key-rotation-scheduler",
           "appointment-data-key-cache",
           "appointment-statistics-walk-cursor",
+          "appointment-statistics-deferred-tenants",
           "appointment-encryption-maintenance-scheduler");
 
   @Test
