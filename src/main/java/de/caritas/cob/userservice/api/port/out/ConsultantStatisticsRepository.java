@@ -65,7 +65,8 @@ public interface ConsultantStatisticsRepository extends Repository<Session, Long
    * count only realised appointments. Only rows not in any counter (UserService#1880): the rest is
    * read from {@link ConsultantAppointmentStatRepository}. A row marked without a counsellor, for
    * example in a tenant with statistics switched off, is in no counter and stays counted here, so
-   * marking it does not change the result.
+   * marking it does not change the result. A row counted for a counsellor since deleted ({@link
+   * SessionAppointment#DELETED_COUNSELLOR}) is not: it was never this counsellor's (#1881 review).
    */
   @Query(
       "SELECT a.kind AS kind, COUNT(a) AS total FROM SessionAppointment a JOIN a.session s "

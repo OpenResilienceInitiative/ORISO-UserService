@@ -119,17 +119,28 @@ public class StatisticsFeatureGate {
     }
   }
 
+  /**
+   * @throws UnusableAnswerException when the TenantService answered without a tenant (an empty
+   *     body) or with another tenant: that is no answer about this tenant's switch, so it counts as
+   *     a failed lookup, not as "off" (#1881 review). A tenant without settings has not opted in.
+   */
   private boolean lookup(Long tenantId) {
     RestrictedTenantDTO tenant =
         tenantId != null
             ? tenantService.getRestrictedTenantDataFresh(tenantId)
             : tenantService.getSingleTenancyTenantDataFresh();
-    if (tenant == null
-        || tenant.getSettings() == null
-        || tenantId != null && !tenantId.equals(tenant.getId())) {
-      return false;
+    if (tenant == null || tenantId != null && !tenantId.equals(tenant.getId())) {
+      throw new UnusableAnswerException();
     }
-    return Boolean.TRUE.equals(tenant.getSettings().getFeatureStatisticsEnabled());
+    return tenant.getSettings() != null
+        && Boolean.TRUE.equals(tenant.getSettings().getFeatureStatisticsEnabled());
+  }
+
+  /** An answer of the TenantService that says nothing about the asked tenant. */
+  static class UnusableAnswerException extends RuntimeException {
+    UnusableAnswerException() {
+      super("TenantService answered without the asked tenant", null, false, false);
+    }
   }
 
   private Remembered freshAnswer(long key) {

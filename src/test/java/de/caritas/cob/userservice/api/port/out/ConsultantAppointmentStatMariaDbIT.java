@@ -47,6 +47,27 @@ class ConsultantAppointmentStatMariaDbIT {
   }
 
   @Autowired private ConsultantAppointmentStatRepository counters;
+  @Autowired private ConsultantRepository consultants;
+  @Autowired private jakarta.persistence.EntityManager entityManager;
+
+  /**
+   * The shared lock the statistics recorder takes on a counsellor before counting for them (#1881
+   * review): the statement must run on MariaDB and return the row.
+   */
+  @Test
+  void findForAppointmentStatisticsShouldReadTheCounsellorWithASharedLock() {
+    var id = "a1880000-0000-0000-0000-000000001881";
+    entityManager
+        .createNativeQuery(
+            "INSERT INTO consultant (consultant_id, username, first_name, last_name, email) "
+                + "VALUES (:id, 'stat-lock', 'Stat', 'Lock', 'stat-lock@example.org')")
+        .setParameter("id", id)
+        .executeUpdate();
+
+    assertThat(consultants.findForAppointmentStatistics(id))
+        .hasValueSatisfying(consultant -> assertThat(consultant.getId()).isEqualTo(id));
+    assertThat(consultants.findForAppointmentStatistics("no-such-counsellor")).isEmpty();
+  }
 
   @Test
   void addShouldCreateThenIncrementAndNeverGoBelowZero() {

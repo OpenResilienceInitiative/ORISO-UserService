@@ -14,7 +14,9 @@ import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRe
 import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder.BatchResult;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,6 +68,54 @@ class AppointmentStatisticsSchedulerTest {
 
     verify(recorder, times(AppointmentStatisticsScheduler.MAX_PAGES_PER_RUN))
         .recordBatch(any(), any());
+  }
+
+  /**
+   * All jobs share one scheduler thread: a run ends at its time limit, and the next run carries on
+   * from its cursor (#1881 review).
+   */
+  @Test
+  void recordSettledAppointments_endsAtItsTimeLimit_andTheNextRunCarriesOn() {
+    var clock = new SteppingClock(NOW, Duration.ofSeconds(25));
+    scheduler = new AppointmentStatisticsScheduler(recorder, tenantContextProvider, clock);
+    setField(scheduler, "enabled", true);
+    when(recorder.recordBatch(any(), any())).thenReturn(new BatchResult(0, 200, "z", false));
+
+    scheduler.recordSettledAppointments();
+
+    // The clock reads NOW+25 s, +50 s, then +75 s, past the one-minute limit, after the third page.
+    verify(recorder, times(3)).recordBatch(any(), any());
+    verify(recorder, times(1)).recordBatch(any(), isNull());
+
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(1)).recordBatch(any(), isNull());
+  }
+
+  /** Each reading is a step later than the one before. */
+  private static final class SteppingClock extends Clock {
+    private Instant now;
+    private final Duration step;
+
+    SteppingClock(Instant start, Duration step) {
+      this.now = start.minus(step);
+      this.step = step;
+    }
+
+    @Override
+    public ZoneId getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(ZoneId zone) {
+      return this;
+    }
+
+    @Override
+    public Instant instant() {
+      now = now.plus(step);
+      return now;
+    }
   }
 
   /**
