@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.port.out;
 
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
@@ -223,4 +224,27 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
       @Param("consultantId") String consultantId,
       @Param("from") Instant from,
       @Param("to") Instant to);
+
+  /**
+   * #1837: the scheduled appointments of 1:1 conversations with a counsellor that ended in the
+   * window and were not announced yet, oldest first.
+   */
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN FETCH a.session s JOIN FETCH s.consultant "
+          + "WHERE a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL "
+          + "AND a.endTime > :from AND a.endTime <= :to "
+          + "AND (s.conversationType IS NULL OR s.conversationType NOT IN :groupTypes) "
+          + "ORDER BY a.endTime")
+  List<SessionAppointment> findEndedUnannouncedBetween(
+      @Param("from") Instant from,
+      @Param("to") Instant to,
+      @Param("groupTypes") Collection<ConversationType> groupTypes,
+      Pageable pageable);
+
+  /** #1837: marks an ended appointment as announced; 1 for the one caller that got it. */
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.interactionAnnouncedAt = :now "
+          + "WHERE a.id = :id AND a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL")
+  int claimInteractionAnnouncement(@Param("id") UUID id, @Param("now") Instant now);
 }

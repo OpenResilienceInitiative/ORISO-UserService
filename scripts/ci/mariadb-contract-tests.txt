@@ -39,3 +39,4 @@ standard CaseHandoverRetentionMariaDbIT
 standard IdentityReactivationSagaMariaDbIT
 standard UserHardDeleteClaimMariaDbIT
 standard GuestRegistrationTypeQueriesMariaDbIT
+standard AppointmentInteractionAnnouncementMariaDbIT

@@ -165,6 +165,18 @@ class LifecycleEventPublisherTest {
   }
 
   @Test
+  void anAppointmentInteractionAlsoCarriesItsDurationAndKind() throws Exception {
+    var at = Instant.parse("2026-11-17T09:30:00Z");
+
+    publisher.sessionInteraction(
+        new SessionInteraction(3L, 16L, 4L, "consultant-1", "appointment", at, 50, "onsite"));
+
+    var payload = payloadOf(sent("session.interaction"));
+    assertThat(payload.get("durationMinutes").asInt()).isEqualTo(50);
+    assertThat(payload.get("appointmentKind").asText()).isEqualTo("onsite");
+  }
+
+  @Test
   void nothingIsPublishedWhenDisabled() {
     ReflectionTestUtils.setField(publisher, "lifecycleEventsEnabled", false);
 
