@@ -23,6 +23,7 @@ import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailDeli
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailRouteService;
 import de.caritas.cob.userservice.api.service.servicenotice.ServiceNoticeAudience.MailTarget;
 import de.caritas.cob.userservice.api.service.servicenotice.ServiceNoticeMailComposer.Composed;
+import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -53,10 +54,15 @@ import org.springframework.transaction.annotation.Transactional;
 @Import({
   JpaAuditingConfiguration.class,
   ServiceNoticeMailWorker.class,
-  ServiceNoticeMailClaims.class
+  ServiceNoticeMailClaims.class,
+  ServiceNoticeMailScheduler.class
 })
 @TestPropertySource(
-    properties = {"service.notice.mail.batch-size=2", "service.notice.mail.max-attempts=3"})
+    properties = {
+      "service.notice.mail.batch-size=2",
+      "service.notice.mail.max-attempts=3",
+      "service.notice.mail.enabled=true"
+    })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class ServiceNoticeMailWorkerIT {
 
@@ -66,11 +72,13 @@ class ServiceNoticeMailWorkerIT {
       new OrisoEmailRenderer.RenderedEmail("Maintenance", "<p>Maintenance</p>", "Maintenance");
 
   @Autowired private ServiceNoticeMailWorker worker;
+  @Autowired private ServiceNoticeMailScheduler sender;
   @Autowired private ServiceNoticeCampaignRepository campaigns;
   @Autowired private ServiceNoticeRecipientRepository recipients;
   @MockitoBean private ServiceNoticeAudience audience;
   @MockitoBean private ServiceNoticeMailComposer composer;
   @MockitoBean private TenantSystemEmailDelivery delivery;
+  @MockitoBean private TenantContextProvider tenantContextProvider;
 
   private ServiceNoticeCampaign campaign;
 
@@ -201,15 +209,16 @@ class ServiceNoticeMailWorkerIT {
   }
 
   @Test
-  void aNoticeWhoseMaintenanceWindowHasEndedIsNeverMailedLater() {
-    // Confirmed while the window was still ahead: the confirmation queued this mail.
+  void aNoticeWhoseMaintenanceWindowHasEndedIsNeverMailedWhenTheSenderIsSwitchedOnLater() {
+    // Confirmed while the window was still ahead: confirmation queued this mail (PENDING).
     var row = recipient(campaign, "admin-a", MailStatus.PENDING);
     reachable("admin-a", "lead@centre-a.org");
     // The window passes before anyone switches the sender on.
     windowEnded(campaign);
 
-    worker.dispatchDue();
-    worker.dispatchDue();
+    // Sender switched on (service.notice.mail.enabled=true): two scheduled runs.
+    sender.deliverDueMail();
+    sender.deliverDueMail();
 
     verify(delivery, never())
         .sendConfirmed(anyLong(), any(), any(), anyString(), any(), any(UUID.class));
@@ -219,26 +228,40 @@ class ServiceNoticeMailWorkerIT {
   }
 
   @Test
-  void aBacklogOfEndedNoticesIsClearedWithoutBlockingCurrentNotices() {
+  void aBacklogOfEndedNoticesExpiresAtOnceAndDoesNotDelayACurrentNotice() {
     recipient(campaign, "admin-a", MailStatus.PENDING);
     recipient(campaign, "admin-b", MailStatus.PENDING);
     recipient(campaign, "admin-c", MailStatus.PENDING);
+    var alreadySent = recipient(campaign, "admin-e", MailStatus.SENT);
     windowEnded(campaign);
     var current = campaign("maintenance-2", "CONFIRMED");
     var fresh = recipient(current, "admin-d", MailStatus.PENDING);
     reachable("admin-d", "d@centre.org");
 
     worker.dispatchDue();
-    worker.dispatchDue();
-    worker.dispatchDue();
 
     verify(delivery, times(1))
         .sendConfirmed(anyLong(), any(), any(), anyString(), any(), any(UUID.class));
     assertThat(recipients.findById(fresh.getId()).orElseThrow().getMailStatus())
         .isEqualTo(MailStatus.SENT);
+    assertThat(recipients.findById(alreadySent.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.SENT);
     assertThat(recipients.findByCampaignIdOrderById(campaign.getId()))
         .extracting(ServiceNoticeRecipient::getMailStatus)
-        .containsOnly(MailStatus.EXPIRED);
+        .containsExactly(
+            MailStatus.EXPIRED, MailStatus.EXPIRED, MailStatus.EXPIRED, MailStatus.SENT);
+  }
+
+  @Test
+  void aWindowThatIsStillAheadKeepsItsMailWaiting() {
+    var row = recipient(campaign, "admin-a", MailStatus.PENDING);
+    row.setNextAttemptAtUtc(LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+    recipients.save(row);
+
+    worker.dispatchDue();
+
+    assertThat(recipients.findById(row.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.PENDING);
   }
 
   private void windowEnded(ServiceNoticeCampaign owner) {

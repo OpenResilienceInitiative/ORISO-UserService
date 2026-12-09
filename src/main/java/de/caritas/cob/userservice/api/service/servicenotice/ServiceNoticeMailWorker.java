@@ -10,7 +10,6 @@ import de.caritas.cob.userservice.api.service.email.PlatformSmtpSettingsProvider
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailDelivery;
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailRouteService;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -28,9 +27,6 @@ import org.springframework.stereotype.Service;
 @Service
 @Slf4j
 public class ServiceNoticeMailWorker {
-
-  /** The zone the operator entered the maintenance window in; see ServiceNoticeConfirmation. */
-  private static final ZoneId OPERATOR_ZONE = ZoneId.of("Europe/Berlin");
 
   private final ServiceNoticeRecipientRepository recipients;
   private final ServiceNoticeCampaignRepository campaigns;
@@ -64,6 +60,7 @@ public class ServiceNoticeMailWorker {
   }
 
   public void dispatchDue() {
+    expireEndedNotices();
     var now = LocalDateTime.now(ZoneOffset.UTC);
     for (var row : recipients.findDue(MailStatus.PENDING, now, PageRequest.of(0, batchSize))) {
       try {
@@ -89,6 +86,25 @@ public class ServiceNoticeMailWorker {
     }
   }
 
+  /**
+   * Before any batch: a notice whose window has ended loses all its waiting mail at once, so a
+   * backlog of old notices neither goes out nor holds back the batch of a current notice.
+   */
+  private void expireEndedNotices() {
+    var ended =
+        campaigns.findConfirmedWithPendingMail().stream()
+            .filter(ServiceNoticeCampaign::windowHasEnded)
+            .map(ServiceNoticeCampaign::getId)
+            .toList();
+    int expired = claims.expirePending(ended);
+    if (expired > 0) {
+      log.warn(
+          "Service-notice mail: {} waiting mails of {} ended maintenance windows expired unsent",
+          expired,
+          ended.size());
+    }
+  }
+
   private static long backoffSeconds(int failures) {
     return Math.min(3600L, 300L << Math.min(Math.max(failures, 0), 4));
   }
@@ -98,18 +114,19 @@ public class ServiceNoticeMailWorker {
         campaigns
             .findById(row.getCampaignId())
             .orElseThrow(() -> new IllegalStateException("Service-notice campaign is missing"));
-    if (windowHasEnded(campaign)) {
-      expire(row);
+    if (campaign.windowHasEnded()) {
+      // The window ended after this run's expiry step: same outcome, for this row only.
+      closeUnsent(row, MailStatus.EXPIRED);
       return;
     }
     var target = audience.mailTarget(row.getRecipientId());
     if (target.isEmpty()) {
-      suppress(row);
+      closeUnsent(row, MailStatus.SUPPRESSED);
       return;
     }
     var composed = composer.compose(campaign, target.get());
     if (composed.isEmpty()) {
-      suppress(row);
+      closeUnsent(row, MailStatus.SUPPRESSED);
       return;
     }
     var mail = composed.get();
@@ -145,21 +162,9 @@ public class ServiceNoticeMailWorker {
     claims.finish(row.getId(), sent ? MailStatus.SENT : MailStatus.UNCERTAIN);
   }
 
-  private static boolean windowHasEnded(ServiceNoticeCampaign campaign) {
-    return !LocalDateTime.of(campaign.getMaintenanceDate(), campaign.getMaintenanceEnd())
-        .isAfter(LocalDateTime.now(OPERATOR_ZONE));
-  }
-
-  private void expire(ServiceNoticeRecipient row) {
+  private void closeUnsent(ServiceNoticeRecipient row, MailStatus outcome) {
     if (claims.claim(row.getId())) {
-      claims.finish(row.getId(), MailStatus.EXPIRED);
-      log.info("Service-notice mail {} expired: the maintenance window has ended", row.getId());
-    }
-  }
-
-  private void suppress(ServiceNoticeRecipient row) {
-    if (claims.claim(row.getId())) {
-      claims.finish(row.getId(), MailStatus.SUPPRESSED);
+      claims.finish(row.getId(), outcome);
     }
   }
 }
