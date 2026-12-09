@@ -232,19 +232,29 @@ class AppointmentKeyRotationTest {
         .hasMessageContaining("previous-master-key");
   }
 
+  @Test
+  void aPreviousIdEqualToTheCurrentOneShouldBeRefused() {
+    assertThatThrownBy(() -> new AppointmentKeyring(masterKey, randomMasterKey("m1"), store, CLOCK))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("must differ from master-key-id");
+  }
+
   /**
-   * The database compares master key ids without case and trailing spaces: a previous id that
-   * differs from the current one only there would hide its data keys from the rewrap (review on
-   * #1882), so it is refused at start-up.
+   * Ids the column's collation takes for one (case, accents, trailing spaces) are compared byte for
+   * byte (review on #1882): a key of such a previous id is re-wrapped. The SQL side is proven by
+   * {@code AppointmentDataKeyMariaDbIT}.
    */
   @Test
-  void aPreviousIdThatTheDatabaseCannotTellApartShouldBeRefused() {
-    for (var previousId : new String[] {"M1", "m1 ", "M1  "}) {
-      assertThatThrownBy(
-              () -> new AppointmentKeyring(masterKey, randomMasterKey(previousId), store, CLOCK))
-          .as(previousId)
-          .isInstanceOf(IllegalStateException.class)
-          .hasMessageContaining("must differ from master-key-id");
+  void aPreviousIdDifferingOnlyInCaseAccentsOrTrailingSpacesShouldBeRewrapped() {
+    for (var previousId : new String[] {"M1", "m1 "}) {
+      var own = new InMemoryDataKeyStore();
+      var previous = randomMasterKey(previousId);
+      new AppointmentKeyring(previous, own, CLOCK).current(1L);
+      var changed = new AppointmentKeyring(masterKey, previous, own, CLOCK);
+      changed.checkMasterKeys();
+
+      assertThat(changed.rewrapUnderCurrentMasterKey()).as(previousId).isEqualTo(1);
+      assertThat(own.find(1L, 1).orElseThrow().masterKeyId()).isEqualTo("m1");
     }
   }
 

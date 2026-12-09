@@ -9,10 +9,14 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -34,9 +38,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class AppointmentDataKeyMariaDbIT {
 
-  // utf8mb4_general_ci (and unicode_ci) give every emoji the same weight: equal in SQL.
-  private static final String PREVIOUS_ID = "key😀";
-  private static final String CURRENT_ID = "key😁";
   private static final long TENANT = 918_801L;
   private static final long OTHER_TENANT = 918_802L;
   private static final Instant NOW = Instant.parse("2026-12-09T00:00:00Z");
@@ -71,10 +72,24 @@ class AppointmentDataKeyMariaDbIT {
     store = new JpaDataKeyStore(repository, entityManager, transactionManager);
   }
 
-  @Test
-  void aKeyOfThePreviousMasterKeyShouldBeRewrappedAlthoughTheColumnTakesBothIdsForOne() {
-    var previous = randomMasterKey(PREVIOUS_ID);
-    var current = randomMasterKey(CURRENT_ID);
+  /**
+   * Pairs the column's utf8mb4 collation takes for one id: emoji of the same weight, accents, case,
+   * trailing spaces.
+   */
+  static Stream<Arguments> idsTheCollationTakesForOne() {
+    return Stream.of(
+        Arguments.of("key\uD83D\uDE00", "key\uD83D\uDE01"),
+        Arguments.of("schl\u00FCssel-2", "schlussel-2"),
+        Arguments.of("m1", "M1"),
+        Arguments.of("m1", "m1 "));
+  }
+
+  @ParameterizedTest
+  @MethodSource("idsTheCollationTakesForOne")
+  void aKeyOfThePreviousMasterKeyShouldBeRewrappedAlthoughTheColumnTakesBothIdsForOne(
+      String previousId, String currentId) {
+    var previous = randomMasterKey(previousId);
+    var current = randomMasterKey(currentId);
     new AppointmentKeyring(previous, store, clock()).current(TENANT);
     assertThat(
             jdbc.queryForObject(
@@ -82,19 +97,19 @@ class AppointmentDataKeyMariaDbIT {
                     + " WHERE tenant_id = ? AND master_key_id = ?",
                 Integer.class,
                 TENANT,
-                CURRENT_ID))
+                currentId))
         .as("precondition: the column's collation takes both ids for one")
         .isEqualTo(1);
 
-    assertThat(store.wrappedByOtherThan(CURRENT_ID))
+    assertThat(store.wrappedByOtherThan(currentId))
         .extracting(StoredDataKey::tenantId)
         .contains(TENANT);
     var keyring = new AppointmentKeyring(current, previous, store, clock());
     keyring.checkMasterKeys();
 
     assertThat(keyring.rewrapUnderCurrentMasterKey()).isEqualTo(1);
-    assertThat(store.find(TENANT, 1).orElseThrow().masterKeyId()).isEqualTo(CURRENT_ID);
-    assertThat(store.wrappedByOtherThan(CURRENT_ID))
+    assertThat(store.find(TENANT, 1).orElseThrow().masterKeyId()).isEqualTo(currentId);
+    assertThat(store.wrappedByOtherThan(currentId))
         .extracting(StoredDataKey::tenantId)
         .doesNotContain(TENANT);
     new AppointmentKeyring(current, store, clock()).checkMasterKeys();

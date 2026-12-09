@@ -42,11 +42,12 @@ public class AppointmentKeyring {
   /** {@code previousMasterKey} may be null: no master key change in progress. */
   public AppointmentKeyring(
       MasterKey masterKey, MasterKey previousMasterKey, DataKeyStore store, Clock clock) {
-    if (previousMasterKey != null && sameIdInDatabase(previousMasterKey.id(), masterKey.id())) {
-      // Ids that differ only in case or trailing spaces are too easily taken for one key.
+    // Only the identical id is refused: every comparison of stored ids is byte for byte, in
+    // Java and in SQL, so ids the column's collation takes for one (case, accents, trailing
+    // spaces) stay apart.
+    if (previousMasterKey != null && previousMasterKey.id().equals(masterKey.id())) {
       throw new IllegalStateException(
-          "appointment.encryption.previous-master-key-id must differ from master-key-id, "
-              + "also ignoring case and trailing spaces");
+          "appointment.encryption.previous-master-key-id must differ from master-key-id");
     }
     this.masterKey = masterKey;
     this.previousMasterKey = previousMasterKey;
@@ -246,9 +247,5 @@ public class AppointmentKeyring {
 
   private static String cacheKey(long tenantId, int version) {
     return tenantId + ":" + version;
-  }
-
-  private static boolean sameIdInDatabase(String a, String b) {
-    return a.stripTrailing().equalsIgnoreCase(b.stripTrailing());
   }
 }
