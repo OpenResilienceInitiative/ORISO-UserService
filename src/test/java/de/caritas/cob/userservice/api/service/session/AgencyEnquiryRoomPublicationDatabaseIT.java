@@ -736,7 +736,7 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
   @Test
   void aFailedSeparateEnqueueLeavesTheCallersTransactionCommittable() {
     enquiry.setMatrixRoomId(ROOM);
-    membershipWorker.enqueueSeparately(enquiry, MEMBER_ID, List.of(consultantId));
+    membershipWorker.enqueueInOwnTransaction(enquiry, MEMBER_ID, List.of(consultantId));
     var caller = new TransactionTemplate(transactionManager);
 
     caller.executeWithoutResult(
@@ -747,7 +747,8 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
           // The same task again violates the unique key.
           assertThatThrownBy(
                   () ->
-                      membershipWorker.enqueueSeparately(enquiry, MEMBER_ID, List.of(consultantId)))
+                      membershipWorker.enqueueInOwnTransaction(
+                          enquiry, MEMBER_ID, List.of(consultantId)))
               .isInstanceOf(RuntimeException.class);
         });
 

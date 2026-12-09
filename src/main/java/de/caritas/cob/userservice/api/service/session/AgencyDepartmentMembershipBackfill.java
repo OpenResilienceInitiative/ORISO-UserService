@@ -64,7 +64,8 @@ public class AgencyDepartmentMembershipBackfill {
    * session row must be committed already, or this insert waits on its foreign key.
    */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void enqueueSeparately(Session session, String inviterId, List<String> consultantIds) {
+  public void enqueueInOwnTransaction(
+      Session session, String inviterId, List<String> consultantIds) {
     store(session, inviterId, consultantIds);
   }
 

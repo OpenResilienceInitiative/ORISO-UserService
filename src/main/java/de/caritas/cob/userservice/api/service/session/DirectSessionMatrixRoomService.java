@@ -118,8 +118,9 @@ public class DirectSessionMatrixRoomService {
       // never see a membership list without the department before its first message.
       var departmentFanOut = joinDepartment(session, roomId, consultant, consultantToken);
       reconcileRosterDepartures(session, departmentFanOut);
-      // Store the deferred joins before inviting the advice seeker, so a restart during the
-      // remaining Matrix calls does not lose them.
+      // Store the deferred joins now, before the advice seeker's invite, so a restart during the
+      // remaining Matrix calls does not lose them. Inside a surrounding transaction (an
+      // appointment conversation) they follow its commit instead; see enqueueDeferredDepartment.
       enqueueDeferredDepartment(session, consultant, departmentFanOut);
 
       try {
@@ -199,7 +200,7 @@ public class DirectSessionMatrixRoomService {
     Runnable store =
         () -> {
           try {
-            departmentMembershipBackfill.enqueueSeparately(session, inviterId, consultantIds);
+            departmentMembershipBackfill.enqueueInOwnTransaction(session, inviterId, consultantIds);
           } catch (RuntimeException ex) {
             log.error(
                 "Could not store deferred department joins for direct-session room {} of session {}: {}",

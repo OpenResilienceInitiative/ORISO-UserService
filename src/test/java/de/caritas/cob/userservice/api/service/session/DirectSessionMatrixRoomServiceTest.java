@@ -376,7 +376,7 @@ class DirectSessionMatrixRoomServiceTest {
         .joinAgencyConsultantsWithoutWaiting(
             eq(AGENCY_ID), eq(ROOM_ID), eq("con-tok"), any(), eq(java.util.Set.of("con-1")));
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
-    verify(departmentMembershipBackfill, never()).enqueueSeparately(any(), any(), any());
+    verify(departmentMembershipBackfill, never()).enqueueInOwnTransaction(any(), any(), any());
   }
 
   @Test
@@ -398,7 +398,7 @@ class DirectSessionMatrixRoomServiceTest {
     // Stored before the advice seeker's invite, so a restart in between keeps them (#1856).
     order
         .verify(departmentMembershipBackfill)
-        .enqueueSeparately(session, CONSULTANT_MXID, java.util.List.of("con-2"));
+        .enqueueInOwnTransaction(session, CONSULTANT_MXID, java.util.List.of("con-2"));
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
   }
 
@@ -411,7 +411,7 @@ class DirectSessionMatrixRoomServiceTest {
         .thenReturn(fanOut(10, java.util.List.of(deferred), 0L));
     org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
         .when(departmentMembershipBackfill)
-        .enqueueSeparately(any(), any(), any());
+        .enqueueInOwnTransaction(any(), any(), any());
 
     service.provisionRoomForDirectSession(session, consultant);
 
@@ -432,14 +432,14 @@ class DirectSessionMatrixRoomServiceTest {
         .thenReturn(fanOut(10, java.util.List.of(deferred), 0L));
     org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
         .when(departmentMembershipBackfill)
-        .enqueueSeparately(any(), any(), any());
+        .enqueueInOwnTransaction(any(), any(), any());
 
     org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
     try {
       service.provisionRoomForDirectSession(session, consultant);
 
       verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
-      verify(departmentMembershipBackfill, never()).enqueueSeparately(any(), any(), any());
+      verify(departmentMembershipBackfill, never()).enqueueInOwnTransaction(any(), any(), any());
 
       org.springframework.transaction.support.TransactionSynchronizationManager
           .getSynchronizations()
@@ -450,7 +450,7 @@ class DirectSessionMatrixRoomServiceTest {
     }
 
     verify(departmentMembershipBackfill)
-        .enqueueSeparately(session, CONSULTANT_MXID, java.util.List.of("con-2"));
+        .enqueueInOwnTransaction(session, CONSULTANT_MXID, java.util.List.of("con-2"));
     verify(departmentMembershipBackfill, never()).enqueue(any(), any(), any());
   }
 
