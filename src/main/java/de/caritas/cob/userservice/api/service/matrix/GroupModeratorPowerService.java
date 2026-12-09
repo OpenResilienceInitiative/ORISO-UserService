@@ -232,6 +232,37 @@ public class GroupModeratorPowerService {
     }
   }
 
+  /**
+   * Raises every current moderator of the group in its room, on request of one of them
+   * (ORISO-Frontend#2322). A room made before moderators held the Matrix level (#2229) never got
+   * it, so a co-moderator there cannot lift a blur someone else set. Reads the roles under the same
+   * participant lock as {@link #grantCurrentModerators}. Idempotent: a room that is already right
+   * is not written.
+   *
+   * @return true when every moderator holds the level afterwards, or the group has no room
+   */
+  public boolean raiseCurrentModerators(Chat chat) {
+    var roomId = roomIdOf(chat);
+    if (roomId == null) {
+      return true;
+    }
+    try {
+      var template = new TransactionTemplate(transactions);
+      template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+      return Boolean.TRUE.equals(
+          template.execute(
+              status ->
+                  grantModerators(
+                      roomId, ownerOf(chat), lockedModeratorMatrixUserIds(chat.getId()))));
+    } catch (RuntimeException failure) {
+      log.warn(
+          "The moderators of group chat {} could not be raised on request ({})",
+          chat.getId(),
+          failure.getClass().getSimpleName());
+      return false;
+    }
+  }
+
   private List<String> lockedModeratorMatrixUserIds(Long seriesId) {
     return moderatorMatrixUserIds(
         TenantContext.supplyAcrossTenants(

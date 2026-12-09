@@ -3,8 +3,10 @@ package de.caritas.cob.userservice.api.service.chat;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.facade.ChatConverter;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -84,6 +87,35 @@ public class GroupChatRoleService {
         targetConsultantId,
         newRole,
         wasModerator && !GroupModeratorPowerService.isModerator(newRole));
+  }
+
+  /**
+   * Brings the Matrix moderator levels of the group's room in line with its roles, on request of
+   * one of its moderators (ORISO-Frontend#2322). Every moderator may lift any blur; in a room made
+   * before moderators held the Matrix level, Matrix refuses that until the levels are repaired.
+   * Only raises, never lowers: demotions keep their own strict path.
+   *
+   * @throws ForbiddenException when the caller is not an owner or co-moderator of the group
+   * @throws NotFoundException when the group does not exist
+   * @throws CustomValidationHttpStatusException 502 when Matrix cannot confirm the levels
+   */
+  public void repairModeratorPower(Long seriesId, String actingConsultantId) {
+    var actor =
+        requireParticipant(
+            participantRepository.findBySeriesId(seriesId),
+            actingConsultantId,
+            () -> new ForbiddenException("Actor is not a member of this Series"));
+    if (!GroupModeratorPowerService.isModerator(actor.getRole())) {
+      throw new ForbiddenException("Only an Owner or Co-Moderator can repair moderator levels");
+    }
+    var series =
+        chatRepository
+            .findById(seriesId)
+            .orElseThrow(() -> new NotFoundException("Chat Series not found"));
+    if (!moderatorPower.raiseCurrentModerators(series)) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.INTERNAL_CHAT_MEMBERSHIP_FAILED, HttpStatus.BAD_GATEWAY);
+    }
   }
 
   /**
