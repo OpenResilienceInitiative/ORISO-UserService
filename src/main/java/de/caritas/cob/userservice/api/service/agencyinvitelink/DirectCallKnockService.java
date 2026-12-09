@@ -79,6 +79,15 @@ public class DirectCallKnockService {
   private long pendingMinutes = 120;
 
   /**
+   * FE#2357: the waiting page asks for its knock every few seconds, and each ask marks the knock as
+   * seen. A knock not seen for this long belongs to a page that was closed or lost its connection:
+   * the counsellor no longer sees it and cannot let it in. It stays pending, so a page that comes
+   * back is listed again. Longer than the one-minute timer throttling of a background tab.
+   */
+  @Value("${direct-links.knock.seen-seconds:90}")
+  private long seenSeconds = 90;
+
+  /**
    * Let in once: an admission holds for the whole conversation and is returned on every later
    * visit. Otherwise one open knock per person and conversation: knocking again returns it, and
    * after a decline the next visit knocks anew. The conversation row is locked first, so two
@@ -99,7 +108,8 @@ public class DirectCallKnockService {
                     .findPendingCallKnocksForUpdate(sessionId, user.getUserId(), Via.DIRECT_LINK)
                     .stream()
                     .findFirst()
-                    .filter(this::stillWaitingOrSupersede))
+                    .filter(this::stillWaitingOrSupersede)
+                    .map(this::markSeen))
         .orElseGet(() -> openKnock(session, user, inviteLinkId, medium));
   }
 
@@ -156,6 +166,7 @@ public class DirectCallKnockService {
                 .medium(medium.name())
                 .status(Status.PENDING)
                 .requestedAt(LocalDateTime.now())
+                .waitingSeenAt(LocalDateTime.now())
                 .build());
     tellCounsellorAfterCommit(session, knock);
     return knock;
@@ -198,6 +209,7 @@ public class DirectCallKnockService {
         .findFirstByInviteLinkIdAndUserIdAndViaAndStatusOrderByIdDesc(
             linkId, user.getUserId(), Via.CALL_LINK, Status.PENDING)
         .filter(this::stillWaiting)
+        .map(this::markSeen)
         .orElseGet(
             () ->
                 repository.save(
@@ -208,6 +220,7 @@ public class DirectCallKnockService {
                         .medium(medium)
                         .status(Status.PENDING)
                         .requestedAt(LocalDateTime.now())
+                        .waitingSeenAt(LocalDateTime.now())
                         .build()));
   }
 
@@ -311,7 +324,12 @@ public class DirectCallKnockService {
 
   /** Whether a waiting staff knock is recent enough to still show in the counsellor's list. */
   public boolean stillWaitingStaffKnock(GroupChatJoinRequest knock) {
-    return knock.isPending() && stillWaiting(knock);
+    if (!knock.isPending() || !stillWaiting(knock)) {
+      return false;
+    }
+    // The staff page asks again through staff-join: that visit is its "still here" (FE#2357).
+    markSeen(knock);
+    return true;
   }
 
   /**
@@ -331,6 +349,7 @@ public class DirectCallKnockService {
                 .medium(medium.name())
                 .status(Status.PENDING)
                 .requestedAt(LocalDateTime.now())
+                .waitingSeenAt(LocalDateTime.now())
                 .build());
     tellCounsellorAfterCommit(session, knock);
     return knock;
@@ -404,8 +423,11 @@ public class DirectCallKnockService {
                     && !knock.getRequestedAt().isBefore(StaffCallClock.startOf(binding)));
   }
 
+  /** The waiting page's poll: a pending knock is marked as seen (FE#2357). */
+  @Transactional
   public GroupChatJoinRequest getOwn(Long knockId, User user) {
-    return requireOwn(knockId, user);
+    var knock = requireOwn(knockId, user);
+    return knock.isPending() ? markSeen(knock) : knock;
   }
 
   /** The person's admission in this conversation, else their latest knock there. */
@@ -464,6 +486,7 @@ public class DirectCallKnockService {
                         since,
                         scope.sessionId())
                     .stream()
+                    .filter(this::seenLately)
                 : Stream.<GroupChatJoinRequest>empty(),
             // ORISO-Frontend#2356: counsellors who hold the link and knock on the running call.
             scope.directLinks()
@@ -475,6 +498,7 @@ public class DirectCallKnockService {
                         since,
                         scope.sessionId())
                     .stream()
+                    .filter(this::seenLately)
                     .filter(this::onRunningCall)
                 : Stream.<GroupChatJoinRequest>empty(),
             scope.callLinks()
@@ -482,6 +506,7 @@ public class DirectCallKnockService {
                     .findCallLinkKnocksForConsultant(
                         consultant.getId(), Via.CALL_LINK, Status.PENDING, since, scope.roomId())
                     .stream()
+                    .filter(this::seenLately)
                     .filter(inCallOf(consultant))
                 : Stream.<GroupChatJoinRequest>empty())
         .flatMap(knocks -> knocks)
@@ -573,6 +598,7 @@ public class DirectCallKnockService {
                         since,
                         scope.sessionId())
                     .stream()
+                    .filter(this::seenLately)
                 : Stream.<GroupChatJoinRequest>empty(),
             scope.directLinks()
                 ? repository
@@ -583,6 +609,7 @@ public class DirectCallKnockService {
                         since,
                         scope.sessionId())
                     .stream()
+                    .filter(this::seenLately)
                     .filter(this::onRunningCall)
                 : Stream.<GroupChatJoinRequest>empty(),
             scope.callLinks()
@@ -590,6 +617,7 @@ public class DirectCallKnockService {
                     .findCallLinkKnocksForConsultantForUpdate(
                         consultant.getId(), Via.CALL_LINK, Status.PENDING, since, scope.roomId())
                     .stream()
+                    .filter(this::seenLately)
                     .filter(inLockedCallOf(consultant, lockedFirst, lastAttempt))
                 : Stream.<GroupChatJoinRequest>empty())
         .flatMap(knocks -> knocks)
@@ -652,6 +680,10 @@ public class DirectCallKnockService {
       throw new ConflictException("Call knock is already " + knock.getStatus());
     }
     if (outcome == Status.ADMITTED) {
+      // FE#2357: a list opened before the person left must not let in somebody who is gone.
+      if (knock.getVia() != Via.WAITING_ROOM && !seenLately(knock)) {
+        throw new ConflictException("The person is no longer waiting");
+      }
       requireStillAllowed(knock);
     }
     knock.setStatus(outcome);
@@ -877,6 +909,17 @@ public class DirectCallKnockService {
 
   private boolean stillWaiting(GroupChatJoinRequest knock) {
     return !knock.getRequestedAt().isBefore(waitingSince());
+  }
+
+  private GroupChatJoinRequest markSeen(GroupChatJoinRequest knock) {
+    knock.setWaitingSeenAt(LocalDateTime.now());
+    return repository.save(knock);
+  }
+
+  /** A knock made before FE#2357 was never marked: it counts as seen when it was made. */
+  private boolean seenLately(GroupChatJoinRequest knock) {
+    var seen = knock.getWaitingSeenAt() != null ? knock.getWaitingSeenAt() : knock.getRequestedAt();
+    return !seen.isBefore(LocalDateTime.now().minusSeconds(seenSeconds));
   }
 
   private LocalDateTime waitingSince() {
