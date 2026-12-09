@@ -676,8 +676,8 @@ class SelfBookingRaceMariaDbIT {
 
   /**
    * The conversation is handed over to a colleague after the booking read it and before it locks
-   * the appointments (review on #1884). The booking still runs against the counsellor it read, so
-   * its locking read must still find the conversation's upcoming appointment by the conversation
+   * anything (review on #1884). The booking still runs against the counsellor it read, so its
+   * locking read must still find the conversation's upcoming appointment by the conversation
    * itself, not only through the counsellor: one upcoming appointment per conversation.
    */
   @Test
@@ -697,31 +697,124 @@ class SelfBookingRaceMariaDbIT {
           scheduled.setKind(SessionAppointment.Kind.VIDEO);
           appointments.save(scheduled);
         });
-    var pool = Executors.newSingleThreadExecutor();
-    var handedOver = new java.util.concurrent.atomic.AtomicBoolean();
-    // Asked right before the locking read: the handover commits in its own transaction then.
-    when(caseHandovers.sessionIdsWithActiveCoAccess(counsellor.getId()))
+    when(caseHandovers.sessionIdsWithActiveCoAccess(counsellor.getId())).thenReturn(Set.of());
+    var pool = Executors.newFixedThreadPool(2);
+    var holding = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    try {
+      var holder =
+          CompletableFuture.runAsync(
+              () ->
+                  transaction.executeWithoutResult(
+                      status -> {
+                        consultants.lockConsultant(counsellor.getId());
+                        holding.countDown();
+                        await(release);
+                      }),
+              pool);
+      assertThat(holding.await(15, TimeUnit.SECONDS)).isTrue();
+      // The booking reads the conversation with the counsellor, then waits on their row; the
+      // handover commits meanwhile.
+      var booking = CompletableFuture.supplyAsync(() -> book(first, timeOf(slot)), pool);
+      awaitWaitersOnTheCounsellor(1, booking);
+      new JdbcTemplate(dataSource)
+          .update(
+              "UPDATE session SET consultant_id = ? WHERE id = ?",
+              colleague.getId(),
+              first.getId());
+      release.countDown();
+      holder.get(15, TimeUnit.SECONDS);
+
+      assertThat(outcome(booking)).isEqualTo("conflict");
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  /**
+   * Like the case above, but the conversation has no appointment yet, so there is no appointment
+   * row to lock (review on #1884). The asker books twice at once, and a handover between the two
+   * reads makes the bookings lock different counsellors. The conversation's own row must still make
+   * them run one after the other: exactly one of them is stored.
+   */
+  @Test
+  void twoBookingsOfAnEmptyConversation_Should_NotBothBeStored_WhenItIsHandedOverBetween()
+      throws Exception {
+    transaction.executeWithoutResult(
+        status -> {
+          colleague = consultants.save(consultant());
+          colleaguesSession = sessions.save(session(users.save(user()), colleague));
+          for (int weekday = 0; weekday <= 6; weekday++) {
+            var row = new CalendarConsultationHours();
+            row.setConsultantId(colleague.getId());
+            row.setWeekday(weekday);
+            row.setStartTime(LocalTime.of(0, 0));
+            row.setEndTime(LocalTime.of(23, 30));
+            consultationHours.save(row);
+          }
+        });
+    var now = Instant.now();
+    var slot = freeTime.slots(counsellor.getId(), now, now.plus(Duration.ofDays(3))).get(0);
+    // Each booking waits here, right before its checks, for the other one: without a lock on the
+    // conversation both check before either stores. A booking that waits for the other one's lock
+    // never gets here, so the wait ends after a while and the bookings go on one by one.
+    var together = new java.util.concurrent.CyclicBarrier(2);
+    when(caseHandovers.sessionIdsWithActiveCoAccess(org.mockito.ArgumentMatchers.anyString()))
         .thenAnswer(
             invocation -> {
-              if (handedOver.compareAndSet(false, true)) {
-                CompletableFuture.runAsync(
-                        () ->
-                            new JdbcTemplate(dataSource)
-                                .update(
-                                    "UPDATE session SET consultant_id = ? WHERE id = ?",
-                                    colleague.getId(),
-                                    first.getId()),
-                        pool)
-                    .get(15, TimeUnit.SECONDS);
+              try {
+                together.await(3, TimeUnit.SECONDS);
+              } catch (java.util.concurrent.TimeoutException
+                  | java.util.concurrent.BrokenBarrierException timedOut) {
+                // the other booking holds the conversation
               }
               return Set.<Long>of();
             });
+
+    var pool = Executors.newFixedThreadPool(3);
+    var holding = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
     try {
-      assertThat(book(first, timeOf(slot))).isEqualTo("conflict");
-      assertThat(handedOver).as("the handover committed during the booking").isTrue();
+      var holder =
+          CompletableFuture.runAsync(
+              () ->
+                  transaction.executeWithoutResult(
+                      status -> {
+                        consultants.lockConsultant(counsellor.getId());
+                        holding.countDown();
+                        await(release);
+                      }),
+              pool);
+      assertThat(holding.await(15, TimeUnit.SECONDS)).isTrue();
+      // The first booking reads the conversation with the counsellor, then waits on their row.
+      var withCounsellor = CompletableFuture.supplyAsync(() -> book(first, timeOf(slot)), pool);
+      awaitWaitersOnTheCounsellor(1, withCounsellor);
+      new JdbcTemplate(dataSource)
+          .update(
+              "UPDATE session SET consultant_id = ? WHERE id = ?",
+              colleague.getId(),
+              first.getId());
+      // The second one reads it with the colleague after the handover.
+      var withColleague = CompletableFuture.supplyAsync(() -> book(first, timeOf(slot)), pool);
+      release.countDown();
+      holder.get(15, TimeUnit.SECONDS);
+
+      assertThat(new String[] {stateOf(withCounsellor, 30), stateOf(withColleague, 30)})
+          .containsExactlyInAnyOrder("booked", "conflict");
     } finally {
+      release.countDown();
       pool.shutdownNow();
     }
+    var stored =
+        transaction.execute(
+            status ->
+                new JdbcTemplate(dataSource)
+                    .queryForObject(
+                        "SELECT COUNT(*) FROM session_appointment WHERE session_id = ?",
+                        Long.class,
+                        first.getId()));
+    assertThat(stored).isEqualTo(1L);
   }
 
   private static SessionAppointmentTimeDTO timeOf(FreeSlot slot) {

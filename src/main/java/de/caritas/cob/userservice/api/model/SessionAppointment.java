@@ -184,11 +184,13 @@ public class SessionAppointment implements FieldEncrypted {
 
   /** Also marks the row changed, so the next flush seals the new value. */
   public void setStartTime(Instant startTime) {
+    startTime = EncryptedColumn.atStoredPrecision(startTime);
     this.startTime = startTime;
     this.storedStartTime = startTime;
   }
 
   public void setEndTime(Instant endTime) {
+    endTime = EncryptedColumn.atStoredPrecision(endTime);
     this.endTime = endTime;
     this.storedEndTime = endTime;
   }

@@ -30,6 +30,16 @@ public record EncryptedColumn<E>(
     Function<String, Object> decode,
     boolean mandatory) {
 
+  /**
+   * An instant in the precision the time columns keep ({@code DATETIME(6)}): microseconds. Set
+   * through every encrypted entity's time setter, so a sealed value and a plaintext column read
+   * back the same instant, and a value compared with a stored one is not finer than it (CodeRabbit
+   * on #1884).
+   */
+  public static Instant atStoredPrecision(Instant instant) {
+    return instant == null ? null : instant.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+  }
+
   public static <E> EncryptedColumn<E> instant(
       String column,
       String storedProperty,

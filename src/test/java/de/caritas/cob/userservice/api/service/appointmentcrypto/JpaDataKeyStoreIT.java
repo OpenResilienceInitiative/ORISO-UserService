@@ -74,6 +74,12 @@ class JpaDataKeyStoreIT {
           }
 
           @Override
+          public java.util.Optional<de.caritas.cob.userservice.api.model.AppointmentDataKey>
+              findCommitted(Long tenantId, Integer version) {
+            return java.util.Optional.empty();
+          }
+
+          @Override
           public java.util.List<de.caritas.cob.userservice.api.model.AppointmentDataKey>
               newestFirst(Long tenantId, org.springframework.data.domain.Pageable pageable) {
             return repository.newestFirst(tenantId, pageable);

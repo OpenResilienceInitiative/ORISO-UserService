@@ -25,6 +25,7 @@ import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.EncryptedColumn;
 import de.caritas.cob.userservice.api.service.appointmentdelegation.AppointmentDelegationService;
 import de.caritas.cob.userservice.api.service.calendar.CounsellorFreeTime;
 import de.caritas.cob.userservice.api.service.calendar.FreeSlot.BookingMode;
@@ -34,7 +35,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -246,12 +246,16 @@ public class SessionAppointmentService {
           HttpStatusExceptionReason.SLOT_OUTSIDE_BOOKING_WINDOW);
     }
     consultants.lockConsultant(consultantId);
-    // One locking read for every appointment row the booking needs: the times are encrypted
-    // (ADR-042 §4), so it locks ended rows too, and a second locking read of the conversation's own
-    // rows taken before it would let two bookings in conversations with mutual co-access each hold
-    // a row the other one waits for (CodeRabbit on #1884). The conversation's own rows are part of
-    // that one read by its id: a handover committed since the conversation was read must not hide
-    // them from the limit below.
+    // Then the conversation's row (review on #1884): two bookings of one conversation run one
+    // after another even when a handover between them makes them lock different counsellors, and
+    // also when the conversation has no appointment row to lock yet. Counsellor before
+    // conversation, as the enquiry revocations take them; a handover and create() take only the
+    // conversation's row, and no path locks a conversation before its counsellor.
+    sessions.findByIdForUpdate(session.getId());
+    // The appointment rows last, all in id order (see the repository): with ended rows locked as
+    // well (ADR-042 §4), two bookings with counsellors of mutual co-access must not each hold a
+    // row the other one waits for (CodeRabbit on #1884). The conversation's own rows are among
+    // them by its id, so a handover cannot hide them from the limit below.
     var locked =
         appointments.lockTakingOfConsultantAndSession(
             consultantId,
@@ -292,8 +296,10 @@ public class SessionAppointmentService {
    * The counsellor of the conversation confirms an advice seeker's request. The counsellor's row is
    * locked first, as for a booking, and the time is checked again: it must still lie ahead and
    * nothing but the request itself may take it, also not a booking committed meanwhile.
+   * READ_COMMITTED, as for {@link #book}: the locked rows are found by a plain read that must see
+   * what other transactions committed after the conversation was read.
    */
-  @Transactional
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SessionAppointmentDTO confirm(Long sessionId, UUID appointmentId) {
     var session = sessionOfParticipant(sessionId);
     requireConversationsCounsellor(session);
@@ -304,8 +310,9 @@ public class SessionAppointmentService {
     }
     var consultantId = session.getConsultant().getId();
     consultants.lockConsultant(consultantId);
-    // The counsellor's taking rows, the request among them, in one locking read before the
-    // request's own row lock, as a booking takes them (CodeRabbit on #1884).
+    // Counsellor, conversation, then the taking rows with the request among them, as a booking
+    // takes them (CodeRabbit on #1884).
+    sessions.findByIdForUpdate(session.getId());
     var locked =
         appointments.lockTakingOfConsultantAndSession(
             consultantId,
@@ -513,12 +520,11 @@ public class SessionAppointmentService {
   }
 
   /**
-   * In the precision the database keeps ({@code DATETIME(6)}): a repeated create must find the
-   * stored appointment by its time, and a finer request time would come back changed (CodeRabbit on
-   * #1884). Sealed values keep it too, so both ways of storing read back the same.
+   * In the precision the entity stores ({@link EncryptedColumn#atStoredPrecision}): a repeated
+   * create looks for the stored appointment with the time as it was stored (CodeRabbit on #1884).
    */
   static Instant storedInstant(OffsetDateTime time) {
-    return time.toInstant().truncatedTo(ChronoUnit.MICROS);
+    return EncryptedColumn.atStoredPrecision(time.toInstant());
   }
 
   private void requireValidTime(SessionAppointmentTimeDTO time) {

@@ -10,11 +10,9 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.Objects;
 import java.util.TreeMap;
-import java.util.UUID;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -32,7 +30,6 @@ public class SessionAppointmentSummaryWriter {
   private final SessionAppointmentSummaryRepository summaries;
   private final SessionAppointmentRepository appointments;
   private final TransactionTemplate transaction;
-  private final TransactionTemplate committedRead;
 
   public SessionAppointmentSummaryWriter(
       SessionAppointmentSummaryRepository summaries,
@@ -41,9 +38,6 @@ public class SessionAppointmentSummaryWriter {
     this.summaries = summaries;
     this.appointments = appointments;
     this.transaction = new TransactionTemplate(transactionManager);
-    this.committedRead = new TransactionTemplate(transactionManager);
-    this.committedRead.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-    this.committedRead.setReadOnly(true);
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
@@ -138,20 +132,22 @@ public class SessionAppointmentSummaryWriter {
   }
 
   /**
-   * The newest other counted appointment of the conversation that is still stored, if any. Each
-   * appointment as committed, read in a transaction of its own after the summary lock is held: the
-   * caller's snapshot can predate an appointment the recorder counted while the caller waited for
-   * that lock, and a retraction would then store too early a last date (CodeRabbit on #1884). The
-   * recorder counts under the same lock, so every count committed before it is seen. Rows this
-   * transaction stored and has not committed yet are taken as it sees them.
+   * The newest other counted appointment of the conversation that is still stored, if any, read
+   * after the summary lock is held and on the caller's own connection (CodeRabbit on #1884).
+   *
+   * <p>The caller's snapshot can predate an appointment the recorder counted while the caller
+   * waited for that lock; a retraction would then store too early a last date. So the
+   * conversation's rows are first read as committed, with a shared lock that skips rows another
+   * transaction holds, and then read again, which returns those same, current instances. A skipped
+   * row comes from the snapshot: its holder either has not counted it yet (the recorder updates the
+   * summary only under the lock held here), or is about to retract it under that lock and corrects
+   * the last date then. A row this transaction already has in its persistence context keeps the
+   * state this transaction gave it.
    */
   private String lastCountedBesides(SessionAppointment appointment) {
     var sessionId = appointment.getSession().getId();
-    var stored = new HashMap<UUID, SessionAppointment>();
-    committedRead.executeWithoutResult(
-        status -> appointments.findAllOfSession(sessionId).forEach(a -> stored.put(a.getId(), a)));
-    appointments.findAllOfSession(sessionId).forEach(a -> stored.putIfAbsent(a.getId(), a));
-    return stored.values().stream()
+    appointments.lockCommittedOfSessionSkippingHeld(sessionId);
+    return appointments.findAllOfSession(sessionId).stream()
         .filter(other -> !other.getId().equals(appointment.getId()))
         .filter(other -> other.isStatRecorded() && other.getStatus() == Status.SCHEDULED)
         .map(other -> dayOf(other).toString())

@@ -178,21 +178,25 @@ public class CalendarMoveProposal implements FieldEncrypted {
   private Integer keyVersion;
 
   public void setProposedStart(Instant proposedStart) {
+    proposedStart = EncryptedColumn.atStoredPrecision(proposedStart);
     this.proposedStart = proposedStart;
     this.storedProposedStart = proposedStart;
   }
 
   public void setProposedEnd(Instant proposedEnd) {
+    proposedEnd = EncryptedColumn.atStoredPrecision(proposedEnd);
     this.proposedEnd = proposedEnd;
     this.storedProposedEnd = proposedEnd;
   }
 
   public void setEntryStart(Instant entryStart) {
+    entryStart = EncryptedColumn.atStoredPrecision(entryStart);
     this.entryStart = entryStart;
     this.storedEntryStart = entryStart;
   }
 
   public void setEntryEnd(Instant entryEnd) {
+    entryEnd = EncryptedColumn.atStoredPrecision(entryEnd);
     this.entryEnd = entryEnd;
     this.storedEntryEnd = entryEnd;
   }

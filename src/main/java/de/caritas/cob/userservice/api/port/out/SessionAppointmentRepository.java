@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import jakarta.persistence.LockModeType;
+import jakarta.persistence.QueryHint;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Comparator;
@@ -18,6 +19,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.QueryHints;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,6 +45,19 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
           + "HAVING COUNT(a) > COALESCE((SELECT s.appointmentCount FROM SessionAppointmentSummary s "
           + "WHERE s.sessionId = a.session.id), 0) ORDER BY a.session.id")
   List<Long> findSessionsCountedBeyondTheirSummary(Pageable pageable);
+
+  /**
+   * The conversation's appointments as committed, read with a shared lock that skips rows another
+   * transaction holds (review on #1884): loaded first, so a later read of the conversation in the
+   * same transaction returns these instances with the latest committed state instead of the
+   * transaction's snapshot. A held row is skipped rather than waited for: its holder may be waiting
+   * for the summary lock the caller holds. Rows already in the caller's persistence context keep
+   * the state the caller gave them.
+   */
+  @Lock(LockModeType.PESSIMISTIC_READ)
+  @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2"))
+  @Query("SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId")
+  List<SessionAppointment> lockCommittedOfSessionSkippingHeld(@Param("sessionId") Long sessionId);
 
   default List<SessionAppointment> findNewestOfSession(Long sessionId, Pageable pageable) {
     return AppointmentTimeFilter.page(
@@ -202,45 +217,63 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   }
 
   /**
-   * The appointments that take a counsellor's time in the window, read with a lock (self-booking,
-   * ORISO-Frontend#1050, #2287): scheduled and requested ones in their own conversations, scheduled
-   * ones in conversations they hold co-access to, as their calendar shows them. A locking read sees
-   * what other transactions committed after this one began, which a plain read at REPEATABLE READ
-   * does not: the last check before a booking is stored must not miss the booking that won the
-   * race, also not one in a co-access conversation, whose booking locks another counsellor's row.
+   * The appointments that take a counsellor's time, locked (self-booking, ORISO-Frontend#1050,
+   * #2287): scheduled and requested ones in their own conversations, scheduled ones in
+   * conversations they hold co-access to, as their calendar shows them, and those of the
+   * conversation {@code sessionId} by its id. A locking read sees what other transactions
+   * committed, which a plain read at REPEATABLE READ does not: the last check before a booking is
+   * stored must not miss the booking that won the race, also not one in a co-access conversation,
+   * whose booking locks another counsellor's row.
    *
-   * <p>Since ADR-042 the callers serialise on the counsellor's row first (per-counsellor lock);
-   * this read locks all of the counsellor's taking appointments and checks the window in memory.
+   * <p>The conversation's own rows are found by its id as well: a handover committed after the
+   * caller read the conversation moves it away from the counsellor (review on #1884).
+   *
+   * <p>Lock order (CodeRabbit on #1884): the times are encrypted (ADR-042 §4), so ended rows are
+   * locked too and the window is checked in memory. The candidate ids are read without a lock, then
+   * the rows are locked by primary key in id order, which locks them in one deterministic order
+   * whatever plan the database picks, and without locking the conversation rows a join would lock
+   * as well. Candidates committed meanwhile are locked in a further round. A row is returned only
+   * while it is still scheduled or requested. Callers run at READ COMMITTED, so the candidate read
+   * sees what was committed.
    */
-  @Lock(LockModeType.PESSIMISTIC_WRITE)
-  @Query(
-      "SELECT a FROM SessionAppointment a WHERE "
-          + "(a.session.consultant.id = :consultantId AND a.status IN ('SCHEDULED', 'REQUESTED'))"
-          + " OR (a.session.id IN :coAccessSessionIds AND a.status = 'SCHEDULED')"
-          + " ORDER BY a.id")
-  List<SessionAppointment> lockTakingOfConsultant(
-      @Param("consultantId") String consultantId,
-      @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds);
+  default List<SessionAppointment> lockTakingOfConsultantAndSession(
+      String consultantId, Collection<Long> coAccessSessionIds, Long sessionId) {
+    var locked = new java.util.LinkedHashMap<UUID, SessionAppointment>();
+    for (int round = 0; round < 5; round++) {
+      var fresh =
+          findTakingIdsOfConsultantAndSession(consultantId, coAccessSessionIds, sessionId).stream()
+              .filter(id -> !locked.containsKey(id))
+              .toList();
+      if (fresh.isEmpty()) {
+        break;
+      }
+      lockByIds(fresh).forEach(a -> locked.put(a.getId(), a));
+    }
+    return locked.values().stream()
+        .filter(a -> a.getStatus() == Status.SCHEDULED || a.getStatus() == Status.REQUESTED)
+        .toList();
+  }
 
-  /**
-   * {@link #lockTakingOfConsultant} plus the conversation's own scheduled and requested rows, by
-   * the conversation itself, in the same single statement (review on #1884). A handover committed
-   * after the caller read the conversation moves it away from the counsellor; the conversation's
-   * rows must still be locked and seen. One statement in id order, so every booking and
-   * confirmation takes its appointment locks in one go and no second locking read waits for rows
-   * another holds.
-   */
-  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  default List<SessionAppointment> lockTakingOfConsultant(
+      String consultantId, Collection<Long> coAccessSessionIds) {
+    return lockTakingOfConsultantAndSession(consultantId, coAccessSessionIds, null);
+  }
+
+  /** The candidates of {@link #lockTakingOfConsultantAndSession}, read without a lock. */
   @Query(
-      "SELECT a FROM SessionAppointment a JOIN a.session s WHERE "
+      "SELECT a.id FROM SessionAppointment a JOIN a.session s WHERE "
           + "(s.consultant.id = :consultantId AND a.status IN ('SCHEDULED', 'REQUESTED'))"
           + " OR (s.id IN :coAccessSessionIds AND a.status = 'SCHEDULED')"
-          + " OR (s.id = :sessionId AND a.status IN ('SCHEDULED', 'REQUESTED'))"
-          + " ORDER BY a.id")
-  List<SessionAppointment> lockTakingOfConsultantAndSession(
+          + " OR (s.id = :sessionId AND a.status IN ('SCHEDULED', 'REQUESTED'))")
+  List<UUID> findTakingIdsOfConsultantAndSession(
       @Param("consultantId") String consultantId,
       @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds,
       @Param("sessionId") Long sessionId);
+
+  /** Locks these rows by primary key, in id order. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT a FROM SessionAppointment a WHERE a.id IN :ids ORDER BY a.id")
+  List<SessionAppointment> lockByIds(@Param("ids") Collection<UUID> ids);
 
   default List<SessionAppointment> lockScheduledOfConsultantBetween(
       String consultantId, Collection<Long> coAccessSessionIds, Instant from, Instant to) {

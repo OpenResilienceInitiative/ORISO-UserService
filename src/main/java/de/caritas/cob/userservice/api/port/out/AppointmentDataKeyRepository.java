@@ -1,10 +1,12 @@
 package de.caritas.cob.userservice.api.port.out;
 
 import de.caritas.cob.userservice.api.model.AppointmentDataKey;
+import jakarta.persistence.LockModeType;
 import jakarta.persistence.QueryHint;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.QueryHints;
@@ -29,6 +31,17 @@ public interface AppointmentDataKeyRepository
   @QueryHints(@QueryHint(name = NO_FLUSH, value = "COMMIT"))
   @Query("SELECT k FROM AppointmentDataKey k WHERE k.tenantId = :tenantId AND k.version = :version")
   Optional<AppointmentDataKey> find(
+      @Param("tenantId") Long tenantId, @Param("version") Integer version);
+
+  /**
+   * {@link #find} as a locking read, which sees the latest committed row also where the caller's
+   * snapshot is older (CodeRabbit on #1884). A shared lock: other readers go on; only a re-wrap or
+   * delete of that version waits for the caller's transaction.
+   */
+  @Lock(LockModeType.PESSIMISTIC_READ)
+  @QueryHints(@QueryHint(name = NO_FLUSH, value = "COMMIT"))
+  @Query("SELECT k FROM AppointmentDataKey k WHERE k.tenantId = :tenantId AND k.version = :version")
+  Optional<AppointmentDataKey> findCommitted(
       @Param("tenantId") Long tenantId, @Param("version") Integer version);
 
   @QueryHints(@QueryHint(name = NO_FLUSH, value = "COMMIT"))
