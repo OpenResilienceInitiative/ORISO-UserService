@@ -422,10 +422,15 @@ public class AppointmentRetentionPurger {
 
   private int deleteIds(Rule rule, List<Object> ids) {
     // Attendees of a colleague appointment go by the foreign key's ON DELETE CASCADE.
-    return entityManager
-        .createQuery("DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids)")
-        .setParameter("ids", ids)
-        .executeUpdate();
+    var deleted =
+        entityManager
+            .createQuery("DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids)")
+            .setParameter("ids", ids)
+            .executeUpdate();
+    if ("CalendarBlocker".equals(rule.entity())) {
+      forgetReleasesOver(ids);
+    }
+    return deleted;
   }
 
   Batch deleteBatch(Rule rule, int batchSize, Object after) {

@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.BlockerFingerprint;
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import java.time.Duration;
@@ -151,8 +152,10 @@ class AppointmentRetentionIT {
     once.setStartAt(NOW.minus(days(32)));
     once.setEndAt(NOW.minus(days(28)));
     once.setOverBlocker(true);
-    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(expired));
-    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(kept));
+    once.getReleasedOver()
+        .add(CalendarConsultationOnceBlocker.of(expired, BlockerFingerprint.withKey(new byte[32])));
+    once.getReleasedOver()
+        .add(CalendarConsultationOnceBlocker.of(kept, BlockerFingerprint.withKey(new byte[32])));
     entityManager.persist(once);
     entityManager.flush();
     entityManager.clear();
