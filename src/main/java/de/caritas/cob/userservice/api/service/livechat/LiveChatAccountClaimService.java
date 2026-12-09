@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.livechat;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
@@ -15,6 +16,7 @@ import java.util.EnumSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -110,24 +112,36 @@ public class LiveChatAccountClaimService {
   /**
    * Brings an archived Live Chat back as ended (product decision, Dec 2026), unless its clean-up
    * already started: then the guest's data is on its way out and the restore is refused.
+   *
+   * @param guestUserId the guest's user id, from the caller's read of the session
+   * @param callerStillAllowed checks the caller against the locked row, before anything changes: a
+   *     handover may have committed since the caller's first check (it throws to refuse)
    */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void restoreArchivedLiveChat(Long sessionId) {
-    var session =
-        sessions
-            .findById(sessionId)
+  public void restoreArchivedLiveChat(
+      Long sessionId, String guestUserId, Consumer<Session> callerStillAllowed) {
+    // The session is first read under its lock: a plain read before would put a copy into this
+    // transaction that the locking read hands back unchanged (stale owner, stale version).
+    inactivity.lockIfPresent(guestUserId);
+    var user =
+        users
+            .findByUserIdForUpdate(guestUserId)
             .orElseThrow(() -> new NotFoundException("Session with id %s not found.", sessionId));
-    var userId = session.getUser().getUserId();
-    inactivity.lockIfPresent(userId);
-    users.findByUserIdForUpdate(userId);
-    if (records.existsByUserIdAndLifecycle(userId, LiveChatAccountLifecycle.CLEANUP_STARTED)) {
-      throw new ConflictException("The clean-up of this Live Chat has started");
-    }
+    // A locking read sees the current claim. A plain read would see the transaction's snapshot
+    // and miss a clean-up claim committed just before the guest lock (REPEATABLE READ).
+    var claim = records.findForUpdate(guestUserId);
     var locked =
-        sessions.findByUserForUpdate(session.getUser()).stream()
+        sessions.findByUserForUpdate(user).stream()
             .filter(entry -> entry.getId().equals(sessionId))
             .findFirst()
             .orElseThrow(() -> new NotFoundException("Session with id %s not found.", sessionId));
+    // A handover may have committed since the caller's first check: check again on this row,
+    // before anything about the chat is told or changed.
+    callerStillAllowed.accept(locked);
+    if (claim.isPresent()
+        && claim.get().getLifecycle() == LiveChatAccountLifecycle.CLEANUP_STARTED) {
+      throw new ConflictException("The clean-up of this Live Chat has started");
+    }
     if (locked.getStatus() != SessionStatus.IN_ARCHIVE) {
       return;
     }

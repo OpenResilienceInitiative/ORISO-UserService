@@ -198,11 +198,13 @@ class LiveChatAccountClaimServiceTest {
     var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
     archived.setId(7L);
     archived.setUser(user);
-    when(sessions.findById(7L)).thenReturn(Optional.of(archived));
-    when(records.existsByUserIdAndLifecycle("guest", LiveChatAccountLifecycle.CLEANUP_STARTED))
-        .thenReturn(true);
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+    when(records.findForUpdate("guest"))
+        .thenReturn(
+            Optional.of(
+                new LiveChatAccountClaim("guest", LiveChatAccountLifecycle.CLEANUP_STARTED)));
 
-    assertThatThrownBy(() -> claims.restoreArchivedLiveChat(7L))
+    assertThatThrownBy(() -> claims.restoreArchivedLiveChat(7L, "guest", ignored -> {}))
         .isInstanceOf(
             de.caritas.cob.userservice.api.exception.httpresponses.ConflictException.class);
     assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
@@ -215,13 +217,108 @@ class LiveChatAccountClaimServiceTest {
     var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
     archived.setId(7L);
     archived.setUser(user);
-    when(sessions.findById(7L)).thenReturn(Optional.of(archived));
     when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
 
-    claims.restoreArchivedLiveChat(7L);
+    claims.restoreArchivedLiveChat(7L, "guest", ignored -> {});
 
     assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.DONE);
     verify(sessions).save(archived);
+  }
+
+  /**
+   * CodeRabbit on #1879: the clean-up claim must be read with a current, locking read. A plain read
+   * sees the snapshot of the first read and misses a claim committed just before the guest lock.
+   */
+  @Test
+  void restoringReadsTheCleanupClaimWithALockingRead() {
+    var user = guest();
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(user);
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+    when(records.findForUpdate("guest"))
+        .thenReturn(
+            Optional.of(
+                new LiveChatAccountClaim("guest", LiveChatAccountLifecycle.CLEANUP_STARTED)));
+
+    assertThatThrownBy(() -> claims.restoreArchivedLiveChat(7L, "guest", ignored -> {}))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.ConflictException.class);
+    verify(sessions, never()).save(any());
+    verify(records, never()).existsByUserIdAndLifecycle(any(), any());
+  }
+
+  /**
+   * Review on #1879: the session is read only under its lock. An earlier plain read would hand the
+   * locking read a stale copy, and the caller would be checked against the old owner.
+   */
+  @Test
+  void restoringReadsTheSessionOnlyUnderItsLock() {
+    var user = guest();
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(user);
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+
+    claims.restoreArchivedLiveChat(7L, "guest", ignored -> {});
+
+    verify(sessions, never()).findById(any());
+  }
+
+  /**
+   * A caller who lost the chat in a handover is refused before learning anything about it, such as
+   * that its clean-up started.
+   */
+  @Test
+  void restoringRefusesAFormerOwnerBeforeTellingAboutTheCleanup() {
+    var user = guest();
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(user);
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+    when(records.findForUpdate("guest"))
+        .thenReturn(
+            Optional.of(
+                new LiveChatAccountClaim("guest", LiveChatAccountLifecycle.CLEANUP_STARTED)));
+
+    assertThatThrownBy(
+            () ->
+                claims.restoreArchivedLiveChat(
+                    7L,
+                    "guest",
+                    locked -> {
+                      throw new de.caritas.cob.userservice.api.exception.httpresponses
+                          .ForbiddenException("handed over");
+                    }))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException.class);
+  }
+
+  /**
+   * CodeRabbit on #1879: a handover can commit between the caller's permission check and the
+   * restore. The caller is checked again against the locked row, before anything changes.
+   */
+  @Test
+  void restoringChecksTheCallerAgainstTheLockedRow() {
+    var user = guest();
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(user);
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+
+    assertThatThrownBy(
+            () ->
+                claims.restoreArchivedLiveChat(
+                    7L,
+                    "guest",
+                    locked -> {
+                      throw new de.caritas.cob.userservice.api.exception.httpresponses
+                          .ForbiddenException("handed over");
+                    }))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException.class);
+    assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessions, never()).save(any());
   }
 
   @Test

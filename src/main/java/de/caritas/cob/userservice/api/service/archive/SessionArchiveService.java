@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErro
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
@@ -80,6 +81,12 @@ public class SessionArchiveService {
    */
   private void archiveRunningLiveChat(Session session) {
     checkPermission(session);
+    // A legacy guest (REGISTERED with the live-chat postcode) has no stamped modality. Ending saves
+    // the session, and the default stamp would call it counselling: it would stop being a Live
+    // Chat in the archive and on restore. It was recognised as one, so it is stamped as one.
+    if (session.getConversationType() == null) {
+      session.setConversationType(ConversationType.LIVE_CHAT);
+    }
     // Ending checks its own rule, the one "Beenden" has: only the assigned counsellor (or the
     // guest) ends a Live Chat. A team colleague gets 403 here before anything changed.
     finishAnonymousConversationFacade.finishBeforeArchive(session);
@@ -246,7 +253,10 @@ public class SessionArchiveService {
             // removes it; back to "running" would stop the clean-up for a guest who is gone.
             checkPermission(session);
             refuseMembersOnlyChatSession(session);
-            liveChatAccountClaims.restoreArchivedLiveChat(sessionId);
+            // A handover may commit before the restore locks the row: the caller is checked
+            // again against the locked row.
+            liveChatAccountClaims.restoreArchivedLiveChat(
+                sessionId, session.getUser().getUserId(), this::checkPermission);
             return;
           }
           changeSessionStatus(
