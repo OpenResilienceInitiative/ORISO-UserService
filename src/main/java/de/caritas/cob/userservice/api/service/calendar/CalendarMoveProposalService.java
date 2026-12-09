@@ -164,7 +164,7 @@ public class CalendarMoveProposalService {
         consultants.findByIdAndDeleteDateIsNull(me).map(CalendarColleagueScope::nameOf).orElse("");
     mail.proposed(
         new CalendarMoveProposalEmailNotification.Mail(
-            proposal.getId(), approver.getId(), proposerName, appointment.getStartTime(), start));
+            proposal.getId(), approver.getId(), proposerName));
     return toDto(proposal, Map.of(me, proposerName, approver.getId(), colleague.name()));
   }
 
