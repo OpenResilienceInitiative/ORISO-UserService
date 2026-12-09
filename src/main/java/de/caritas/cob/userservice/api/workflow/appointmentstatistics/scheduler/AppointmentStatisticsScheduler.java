@@ -58,14 +58,28 @@ public class AppointmentStatisticsScheduler {
       var dealtWith = 0;
       var heldBack = 0;
       var exhausted = false;
-      for (var page = 0; page < MAX_PAGES_PER_RUN && !exhausted; page++) {
-        var result = recorder.recordBatch(now, cursor.get());
-        dealtWith += result.dealtWith();
-        heldBack += result.heldBack();
-        exhausted = result.exhausted();
-        cursor.set(exhausted ? null : result.lastIdReached());
+      var failed = false;
+      for (var page = 0; page < MAX_PAGES_PER_RUN && !exhausted && !failed; page++) {
+        try {
+          var result = recorder.recordBatch(now, cursor.get());
+          dealtWith += result.dealtWith();
+          heldBack += result.heldBack();
+          exhausted = result.exhausted();
+          cursor.set(exhausted ? null : result.lastIdReached());
+        } catch (RuntimeException e) {
+          // A walk stuck before a failing page would never end: start a fresh one next run, so the
+          // rows before the page keep being counted.
+          log.error(
+              "Appointment statistics: page {} of this run ({} of the walk) failed; the next run"
+                  + " starts a fresh walk",
+              page + 1,
+              cursor.get() == null ? "the first page" : "a later page",
+              e);
+          cursor.set(null);
+          failed = true;
+        }
       }
-      if (!exhausted) {
+      if (!exhausted && !failed) {
         log.warn(
             "Appointment statistics: run stopped after {} pages; the next run carries on",
             MAX_PAGES_PER_RUN);

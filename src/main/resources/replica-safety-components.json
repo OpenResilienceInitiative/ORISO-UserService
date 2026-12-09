@@ -1693,7 +1693,7 @@
       "components": [
         "cursor"
       ],
-      "decision": "Replica-local and delay-only: the last appointment id the statistics walk reached, handed from a run stopped at its page cap to the next run so rows behind a long stretch of held-back rows are still reached; reset once a walk is exhausted, and lost on restart, when the next run starts a fresh walk from the first id. A lost or divergent cursor only delays counting: every walk ends in a fresh one that covers all ids, and every row is locked and checked again before it is counted, so no row is skipped or counted twice. One string per replica.",
+      "decision": "Replica-local and delay-only: the last appointment id the statistics walk reached, handed from a run stopped at its page cap to the next run so rows behind a long stretch of held-back rows are still reached; reset once a walk is exhausted or a page fails, and lost on restart, when the next run starts a fresh walk from the first id. A lost or divergent cursor only delays counting: every walk ends in a fresh one that covers all ids, and every row is locked and checked again before it is counted, so no row is skipped or counted twice. One string per replica.",
       "signals": [
         "userservice.replica.local_state"
       ],
