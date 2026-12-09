@@ -20,6 +20,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService.JoinAttempt;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService.ClaimLease;
 import java.time.Clock;
@@ -110,6 +111,40 @@ class AgencyDepartmentMembershipBackfillTest {
   }
 
   @Test
+  void aLegacySessionWithoutTenantIsJoinedInTheLegacyTenant() {
+    var task = pendingTask(null);
+    var owner = new Consultant();
+    owner.setMatrixUserId("@owner:example.org");
+    var session = new Session();
+    session.setId(SESSION);
+    session.setAgencyId(AGENCY);
+    session.setMatrixRoomId(ROOM);
+    session.setConsultant(owner);
+    session.setStatus(SessionStatus.IN_PROGRESS);
+    session.setIsConsultantDirectlySet(true);
+    var colleague = new Consultant();
+    when(consultants.findActiveByIdForUpdate(MEMBER_ID)).thenReturn(Optional.of(colleague));
+    when(assignments.existsByConsultantIdAndAgencyIdAndDeleteDateIsNull(MEMBER_ID, AGENCY))
+        .thenReturn(true);
+    // The tenant filter shows a legacy row (tenant_id NULL) to tenant 1 only.
+    when(sessions.findByIdForUpdate(SESSION))
+        .thenAnswer(
+            call ->
+                Long.valueOf(1L).equals(TenantContext.getCurrentTenant())
+                    ? Optional.of(session)
+                    : Optional.empty());
+    when(matrix.loginAsUser(owner.getMatrixUserId())).thenReturn("owner-token");
+    when(membership.tryJoinConsultantIntoRoom(colleague, ROOM, "owner-token"))
+        .thenReturn(JoinAttempt.JOINED);
+
+    worker.retryDue();
+
+    verify(membership).tryJoinConsultantIntoRoom(colleague, ROOM, "owner-token");
+    verify(readOnly).reenforceAfterCommitIfMarked(SESSION);
+    verify(tasks).delete(task);
+  }
+
+  @Test
   void aFailedJoinIsRetriedWithBackoff() {
     var task = pendingTask();
     failingJoin();
@@ -179,18 +214,26 @@ class AgencyDepartmentMembershipBackfillTest {
   }
 
   private DueTask dueTask() {
+    return dueTask(77L);
+  }
+
+  private DueTask dueTask(Long tenantId) {
     var due = mock(DueTask.class);
     org.mockito.Mockito.lenient().when(due.getId()).thenReturn(1L);
-    org.mockito.Mockito.lenient().when(due.getTenantId()).thenReturn(77L);
+    org.mockito.Mockito.lenient().when(due.getTenantId()).thenReturn(tenantId);
     return due;
   }
 
   private AgencyDepartmentMembershipTask pendingTask() {
+    return pendingTask(77L);
+  }
+
+  private AgencyDepartmentMembershipTask pendingTask(Long tenantId) {
     var task =
         new AgencyDepartmentMembershipTask(
-            SESSION, AGENCY, 77L, ROOM, MEMBER_ID, PREVIOUS_INVITER, NOW);
+            SESSION, AGENCY, tenantId, ROOM, MEMBER_ID, PREVIOUS_INVITER, NOW);
     when(claims.tryClaimLease(eq(LEASE.taskName()), any())).thenReturn(Optional.of(LEASE));
-    var due = dueTask();
+    var due = dueTask(tenantId);
     when(tasks.dueTasks(eq(NOW), any())).thenReturn(List.of(due));
     when(tasks.findById(1L)).thenReturn(Optional.of(task));
     doAnswer(

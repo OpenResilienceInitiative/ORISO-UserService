@@ -33,6 +33,13 @@ public class AgencyDepartmentMembershipBackfill {
   static final long MAX_RATE_LIMIT_WAIT_MS = 60_000L;
   static final long INITIAL_FAILURE_BACKOFF_MS = 2_000L;
 
+  /**
+   * Tenant 1 owns the session rows written before tenants existed ({@link
+   * de.caritas.cob.userservice.api.model.TenantFilter#CONDITION_WITH_LEGACY_ROWS_OF_TENANT_ONE}). A
+   * task copied from such a session must run there; no tenant at all would match no row.
+   */
+  static final Long LEGACY_TENANT_ID = 1L;
+
   private static final String TASK_NAME = "agency-department-membership";
   private static final int BATCH_SIZE = 50;
   private static final Duration BATCH_BUDGET = Duration.ofSeconds(25);
@@ -92,7 +99,7 @@ public class AgencyDepartmentMembershipBackfill {
       try {
         var ran = new AtomicBoolean();
         TenantContext.runIn(
-            task.getTenantId(),
+            task.getTenantId() == null ? LEGACY_TENANT_ID : task.getTenantId(),
             () -> ran.set(claims.runIfHeld(lease, () -> attempt(task.getId()))));
         if (!ran.get()) {
           return;
