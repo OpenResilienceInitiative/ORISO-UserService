@@ -62,6 +62,30 @@ class AppointmentKeyRotationTest {
   }
 
   @Test
+  void findingTheDueTenantsShouldNotReadEachTenantsKeyOnItsOwn() {
+    var perTenantReads = new java.util.concurrent.atomic.AtomicInteger();
+    var counting =
+        new InMemoryDataKeyStore() {
+          @Override
+          public synchronized java.util.Optional<StoredDataKey> newest(long tenantId) {
+            perTenantReads.incrementAndGet();
+            return super.newest(tenantId);
+          }
+        };
+    var onCounting = new AppointmentKeyring(masterKey, counting, CLOCK);
+    for (var tenantId = 1L; tenantId <= 5L; tenantId++) {
+      onCounting.current(tenantId);
+      onCounting.rotate(tenantId);
+      // Only the newest version counts: an old version 1 does not make the tenant due.
+      counting.age(tenantId, 1, NOW.minus(Duration.ofDays(800)));
+    }
+    perTenantReads.set(0);
+
+    assertThat(onCounting.rotateDue(NOW, Duration.ofDays(365), null)).isZero();
+    assertThat(perTenantReads).as("no query per tenant (N+1)").hasValue(0);
+  }
+
+  @Test
   void theFirstKeyShouldBeFoundAlthoughTheCallersSnapshotPredatesIt() {
     // MariaDB REPEATABLE READ: the caller's first read fixes a snapshot without a key; the key
     // made in its own transaction is visible only to a fresh read (Codex review on #1884).

@@ -43,7 +43,7 @@ public class AppointmentKeyring {
   public AppointmentKeyring(
       MasterKey masterKey, MasterKey previousMasterKey, DataKeyStore store, Clock clock) {
     if (previousMasterKey != null && sameIdInDatabase(previousMasterKey.id(), masterKey.id())) {
-      // The column compares without case and trailing spaces: the rewrap would not find them.
+      // Ids that differ only in case or trailing spaces are too easily taken for one key.
       throw new IllegalStateException(
           "appointment.encryption.previous-master-key-id must differ from master-key-id, "
               + "also ignoring case and trailing spaces");
@@ -96,13 +96,13 @@ public class AppointmentKeyring {
     var rotated = 0;
     var failed = 0;
     var reasons = new TreeSet<String>();
-    for (var tenantId : store.tenantsWithKeys()) {
+    for (var newest : store.newestPerTenant()) {
       try {
-        var created = store.newest(tenantId).orElseThrow().createdAt();
+        var created = newest.createdAt();
         var expired = created.isBefore(now.minus(period));
         var suspected = rotateBefore != null && created.isBefore(rotateBefore);
         if (expired || suspected) {
-          rotate(tenantId);
+          rotate(newest.tenantId());
           rotated++;
         }
       } catch (RuntimeException e) {

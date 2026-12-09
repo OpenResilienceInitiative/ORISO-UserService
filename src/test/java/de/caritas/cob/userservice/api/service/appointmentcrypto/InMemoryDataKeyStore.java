@@ -49,8 +49,19 @@ class InMemoryDataKeyStore implements DataKeyStore {
   }
 
   @Override
-  public synchronized List<Long> tenantsWithKeys() {
-    return keys.stream().map(StoredDataKey::tenantId).distinct().toList();
+  public synchronized List<NewestDataKey> newestPerTenant() {
+    return keys.stream()
+        .map(StoredDataKey::tenantId)
+        .distinct()
+        .sorted()
+        .map(
+            tenantId ->
+                keys.stream()
+                    .filter(k -> k.tenantId() == tenantId)
+                    .max(Comparator.comparingInt(StoredDataKey::version))
+                    .orElseThrow())
+        .map(k -> new NewestDataKey(k.tenantId(), k.version(), k.createdAt()))
+        .toList();
   }
 
   @Override

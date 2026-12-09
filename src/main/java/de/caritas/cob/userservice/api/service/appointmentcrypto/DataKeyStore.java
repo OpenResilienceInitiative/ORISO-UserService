@@ -19,7 +19,8 @@ public interface DataKeyStore {
   /** Stores a new version; false when that version exists already (another instance won). */
   boolean insert(StoredDataKey key);
 
-  List<Long> tenantsWithKeys();
+  /** Each tenant's newest version, read at once for all tenants. */
+  List<NewestDataKey> newestPerTenant();
 
   /** Every stored version of every tenant; read once at start to check the master keys. */
   List<StoredDataKey> all();
