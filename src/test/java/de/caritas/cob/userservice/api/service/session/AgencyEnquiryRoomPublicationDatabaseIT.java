@@ -134,6 +134,7 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
   private String consultantId;
   private String userId;
   private Long relationId;
+  private boolean legacyRows;
   private final List<String> extraConsultantIds = new ArrayList<>();
   private final List<Long> attemptIds = new ArrayList<>();
 
@@ -209,6 +210,14 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
   @AfterEach
   void removeOnlyTheTestData() {
     try {
+      if (legacyRows && enquiry != null) {
+        jdbc.update("UPDATE session SET tenant_id = ? WHERE id = ?", TENANT_ID, enquiry.getId());
+        jdbc.update("UPDATE user SET tenant_id = ? WHERE user_id = ?", TENANT_ID, userId);
+        jdbc.update(
+            "UPDATE consultant SET tenant_id = ? WHERE consultant_id = ?", TENANT_ID, consultantId);
+        jdbc.update(
+            "UPDATE consultant_agency SET tenant_id = ? WHERE id = ?", TENANT_ID, relationId);
+      }
       attempts.deleteAllById(attemptIds);
       if (enquiry != null) {
         membershipTasks.findAll().stream()
@@ -727,6 +736,51 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
     assertThat(publication.publish(enquiry, ROOM, contacts())).contains(ROOM);
     assertThat(pending()).isEmpty();
     verifyNoInteractions(matrix);
+  }
+
+  /**
+   * CodeRabbit on #1856: a session written before tenants existed has no tenant. Its deferred join
+   * is stored without one and must still reach the room, through the real tenant filter (legacy
+   * session rows belong to tenant 1), instead of being dropped as a session that no longer exists.
+   */
+  @Test
+  void aLegacySessionWithoutTenantIsJoinedFromEnqueueToMembership() throws Exception {
+    // Legacy data: the session and its asker have no tenant, the counsellors belong to tenant 1.
+    // removeOnlyTheTestData puts the test tenant back before it cleans up.
+    legacyRows = true;
+    jdbc.update(
+        "UPDATE session SET tenant_id = NULL, matrix_room_id = ? WHERE id = ?",
+        ROOM,
+        enquiry.getId());
+    jdbc.update("UPDATE user SET tenant_id = NULL WHERE user_id = ?", userId);
+    jdbc.update("UPDATE consultant SET tenant_id = 1 WHERE consultant_id = ?", consultantId);
+    jdbc.update("UPDATE consultant_agency SET tenant_id = 1 WHERE id = ?", relationId);
+    enquiry.setTenantId(null);
+    enquiry.setMatrixRoomId(ROOM);
+    membershipWorker.enqueueInOwnTransaction(
+        enquiry, "@agency:example.invalid", List.of(consultantId));
+    assertThat(membershipTasks.findAll())
+        .filteredOn(task -> enquiry.getId().equals(task.getSessionId()))
+        .singleElement()
+        .satisfies(task -> assertThat(task.getTenantId()).isNull());
+
+    var tenants = new ArrayList<Long>();
+    // joinRoomOnce declares the checked rate-limit exception, hence "throws Exception".
+    when(matrix.loginAsUser(any())).thenAnswer(call -> call.getArgument(0));
+    when(matrix.joinRoomOnce(eq(ROOM), eq(MEMBER_ID)))
+        .thenAnswer(
+            call -> {
+              tenants.add(TenantContext.getCurrentTenant());
+              return true;
+            });
+
+    TenantContext.runIn(TenantContext.TECHNICAL_TENANT_ID, membershipWorker::retryDue);
+
+    verify(matrix).joinRoomOnce(ROOM, MEMBER_ID);
+    assertThat(tenants).containsExactly(1L);
+    assertThat(membershipTasks.findAll())
+        .filteredOn(task -> enquiry.getId().equals(task.getSessionId()))
+        .isEmpty();
   }
 
   /**
