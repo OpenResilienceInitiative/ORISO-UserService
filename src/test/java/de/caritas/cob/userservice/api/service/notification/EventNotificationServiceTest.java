@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.EventNotification;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.TeamDiscussion;
 import de.caritas.cob.userservice.api.model.TeamDiscussionParticipant;
 import de.caritas.cob.userservice.api.model.User;
@@ -44,6 +45,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
@@ -601,7 +603,11 @@ class EventNotificationServiceTest {
             "medium",
             // ORISO-Frontend#2252: which direct invitation a "Neuen Link anfragen" notice is
             // about, so the card can offer "Neuen Link senden". An id, never content.
-            "linkId");
+            "linkId",
+            // ORISO-UserService#1874: the absence-cancelled appointment travels as its id; the
+            // Frontend loads its time through the appointment endpoint. Never a time here.
+            "appointmentId",
+            "reason");
     Session session = sessionMock();
     User user = mock(User.class);
     when(user.getUserId()).thenReturn("asker-1");
@@ -625,6 +631,10 @@ class EventNotificationServiceTest {
     eventNotificationService.createSupervisorRemovedNotification(
         session, "asker-1", "Sue Pervisor");
     eventNotificationService.createCounselorRenamedNotification(session, "asker-1");
+    var cancelled = mock(SessionAppointment.class);
+    when(cancelled.getSession()).thenReturn(session);
+    when(cancelled.getId()).thenReturn(UUID.randomUUID());
+    eventNotificationService.createAppointmentCancelledForAbsenceNotification(cancelled);
     eventNotificationService.createCallKnockRequestedNotification(
         directLinkConversation(), knock(31L, "VIDEO"));
     eventNotificationService.createDirectInvitationRenewalRequestedNotification(
@@ -742,6 +752,37 @@ class EventNotificationServiceTest {
         sessionMock(), List.of("consultant-a", "consultant-b"));
 
     verify(eventNotificationRepository, times(2)).save(any());
+  }
+
+  // ---------------------------------------------------------------------------
+  // createAppointmentCancelledForAbsenceNotification (ORISO-UserService#1874)
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void absenceCancellation_storesTheAppointmentIdButNoTimeInThePlaintextFeed() throws Exception {
+    Session session = sessionMock();
+    User user = mock(User.class);
+    when(user.getUserId()).thenReturn("asker-1");
+    when(session.getUser()).thenReturn(user);
+    var appointmentId = UUID.fromString("6f1c2b1e-1111-4222-8333-944455556666");
+    var appointment = mock(SessionAppointment.class);
+    when(appointment.getSession()).thenReturn(session);
+    when(appointment.getId()).thenReturn(appointmentId);
+    when(appointment.getStartTime()).thenReturn(Instant.parse("2026-12-10T09:00:00Z"));
+    when(appointment.getEndTime()).thenReturn(Instant.parse("2026-12-10T10:00:00Z"));
+
+    eventNotificationService.createAppointmentCancelledForAbsenceNotification(appointment);
+
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    EventNotification saved = eventCaptor.getValue();
+    assertEquals("appointment.cancelled.absence", saved.getEventType());
+    JsonNode params = objectMapper.readTree(saved.getParams());
+    assertEquals(appointmentId.toString(), params.get("appointmentId").asText());
+    assertEquals("COUNSELLOR_ABSENT", params.get("reason").asText());
+    assertFalse(params.has("startTime"));
+    assertFalse(params.has("endTime"));
+    assertFalse(saved.getParams().contains("2026-12-10"));
+    assertFalse(saved.getText().contains("2026-12-10"));
   }
 
   // ---------------------------------------------------------------------------

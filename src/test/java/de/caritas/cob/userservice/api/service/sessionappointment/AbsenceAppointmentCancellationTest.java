@@ -152,9 +152,8 @@ class AbsenceAppointmentCancellationTest {
     verify(notifications).createAppointmentCancelledForAbsenceNotification(scheduled);
     verify(notifications).createAppointmentCancelledForAbsenceNotification(requested);
     verify(notifications).createAbsenceCancellationRecord(consultant, 2);
-    // Both appointments of the helper start on 3 December at 10:00 in session 7.
-    verify(events, times(2))
-        .publishEvent(new AbsenceCancellationMailSender.Mail(7L, berlin(2026, 12, 3, 10)));
+    // Both appointments of the helper belong to session 7; the mail event carries no time.
+    verify(events, times(2)).publishEvent(new AbsenceCancellationMailSender.Mail(7L));
   }
 
   /**
