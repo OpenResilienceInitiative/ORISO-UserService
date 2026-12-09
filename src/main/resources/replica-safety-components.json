@@ -1765,7 +1765,7 @@
       "components": [
         "deferredTenants"
       ],
-      "decision": "Replica-local and order-only: the tenants whose statistics switch a walk left unread for want of its lookup budget, asked first on the next walk so slow tenants earlier in the order cannot keep a responsive one unread for ever (#1881, #1883 review). Lost on restart or divergent across replicas, it only changes the order of lookups: an unread switch holds the row back, it is never counted or deleted on a guess. At most one id per tenant.",
+      "decision": "Replica-local and order-only: the tenants whose statistics switch a walk left unread for want of its lookup budget, asked first on later walks in the order they were first deferred, so every deferred tenant reaches the front within a bounded number of walks and slow tenants earlier in the order cannot keep a responsive one unread for ever (#1881, #1883, #1884 review). Lost on restart or divergent across replicas, it only changes the order of lookups: an unread switch holds the row back, it is never counted or deleted on a guess. At most one id and one sequence number per tenant.",
       "signals": [
         "userservice.replica.local_state"
       ],
