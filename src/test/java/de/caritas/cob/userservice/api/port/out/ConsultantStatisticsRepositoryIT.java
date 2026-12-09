@@ -79,6 +79,37 @@ class ConsultantStatisticsRepositoryIT {
         .isEmpty();
   }
 
+  /**
+   * UserService#1880: a row in a counter is read from there, never here. A row marked without a
+   * counsellor, as in a tenant with statistics switched off, is in no counter, so it stays counted
+   * here and marking it does not change the counsellor's numbers.
+   */
+  @Test
+  void appointmentsMarkedWithoutACounterShouldStayCounted() {
+    var own = entityManager.find(Session.class, 1L);
+    own.setTenantId(TENANT_ID);
+    var ownConsultantId = own.getConsultant().getId();
+    var from = Instant.parse("2026-07-01T00:00:00Z");
+    var to = Instant.parse("2026-08-01T00:00:00Z");
+
+    appointment(own, "2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO).setStatRecorded(true);
+    var inCounter = appointment(own, "2026-07-03T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    inCounter.setStatRecorded(true);
+    inCounter.setStatConsultantId(ownConsultantId);
+    appointment(own, "2026-07-04T10:00:00Z", Status.CANCELLED, Kind.CHAT).setStatRecorded(true);
+    var cancelledInCounter = appointment(own, "2026-07-05T10:00:00Z", Status.CANCELLED, Kind.CHAT);
+    cancelledInCounter.setStatRecorded(true);
+    cancelledInCounter.setStatConsultantId(ownConsultantId);
+    entityManager.flush();
+
+    assertThat(
+            underTest.countUnrecordedRealisedByKindStartingIn(ownConsultantId, TENANT_ID, from, to))
+        .extracting(AppointmentKindCount::getKind, AppointmentKindCount::getTotal)
+        .containsExactly(tuple(Kind.VIDEO, 1L));
+    assertThat(underTest.countUnrecordedCancelledStartingIn(ownConsultantId, TENANT_ID, from, to))
+        .isEqualTo(1L);
+  }
+
   private Session sessionOfSameConsultantOtherThan(Session session) {
     return entityManager
         .createQuery(
@@ -90,7 +121,7 @@ class ConsultantStatisticsRepositoryIT {
         .getSingleResult();
   }
 
-  private void appointment(Session session, String start, Status status, Kind kind) {
+  private SessionAppointment appointment(Session session, String start, Status status, Kind kind) {
     var appointment = new SessionAppointment();
     appointment.setSession(session);
     appointment.setStartTime(Instant.parse(start));
@@ -98,5 +129,6 @@ class ConsultantStatisticsRepositoryIT {
     appointment.setStatus(status);
     appointment.setKind(kind);
     entityManager.persist(appointment);
+    return appointment;
   }
 }
