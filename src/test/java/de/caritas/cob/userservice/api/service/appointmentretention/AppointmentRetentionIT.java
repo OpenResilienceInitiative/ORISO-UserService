@@ -266,23 +266,26 @@ class AppointmentRetentionIT {
   }
 
   /**
-   * Retention does not wait for the statistics for ever (ADR-042, review on #1883): a row they have
-   * not counted, say of a deleted tenant whose switch can never be read again, or of a counsellor
-   * whose deletion has begun, is held for the grace period past its retention period and then
-   * deleted uncounted. A dry run counts the same, and the uncounted ones are reported.
+   * Retention does not wait for the statistics for ever (ADR-042, review on #1883): a row the
+   * recorder has held back (say of a deleted tenant whose switch can never be read again) for
+   * longer than the grace goes uncounted once past its period. The grace runs from the first
+   * hold-back, so a row held back only just, or never, stays however old it is. A dry run counts
+   * the same.
    */
   @Test
-  void uncountedAppointmentsShouldGoAfterTheirPeriodPlusTheStatisticsGrace() {
+  void heldBackAppointmentsShouldGoOnceHeldLongerThanTheGraceAndPastTheirPeriod() {
     var session = entityManager.find(Session.class, 1L);
-    var pastGrace = appointment(session, NOW.minus(days(98)), Status.SCHEDULED, false, false);
-    var inGrace = appointment(session, NOW.minus(days(96)), Status.SCHEDULED, false, false);
-    var cancelledPastGrace =
-        appointment(session, NOW.minus(days(38)), Status.CANCELLED, false, false);
-    var cancelledInGrace =
-        appointment(session, NOW.minus(days(36)), Status.CANCELLED, false, false);
-    session
-        .getConsultant()
-        .setDeleteDate(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC));
+    var heldLong = appointment(session, NOW.minus(days(91)), Status.SCHEDULED, false, false);
+    heldLong.setStatHeldSince(NOW.minus(days(8)));
+    var cancelledHeldLong =
+        appointment(session, NOW.minus(days(31)), Status.CANCELLED, false, false);
+    cancelledHeldLong.setStatHeldSince(NOW.minus(days(8)));
+    var heldJustNow = appointment(session, NOW.minus(days(400)), Status.SCHEDULED, false, false);
+    heldJustNow.setStatHeldSince(NOW.minus(Duration.ofHours(1)));
+    var neverHeld = appointment(session, NOW.minus(days(400)), Status.CANCELLED, false, false);
+    var heldLongButRecent =
+        appointment(session, NOW.minus(days(80)), Status.SCHEDULED, false, false);
+    heldLongButRecent.setStatHeldSince(NOW.minus(days(30)));
     entityManager.flush();
     entityManager.clear();
 
@@ -297,11 +300,46 @@ class AppointmentRetentionIT {
         .containsEntry("session_appointment.took_place", 0L)
         .containsEntry("session_appointment.cancelled_or_declined", 0L);
     assertThat(result.uncounted()).isEqualTo(2);
-    assertThat(result.heldForStatistics()).as("the two within their grace").isEqualTo(2);
-    assertThat(entityManager.find(SessionAppointment.class, pastGrace.getId())).isNull();
-    assertThat(entityManager.find(SessionAppointment.class, cancelledPastGrace.getId())).isNull();
-    assertThat(entityManager.find(SessionAppointment.class, inGrace.getId())).isNotNull();
-    assertThat(entityManager.find(SessionAppointment.class, cancelledInGrace.getId())).isNotNull();
+    assertThat(result.heldForStatistics()).as("held just now, and never held").isEqualTo(2);
+    assertThat(entityManager.find(SessionAppointment.class, heldLong.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, cancelledHeldLong.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, heldJustNow.getId())).isNotNull();
+    assertThat(entityManager.find(SessionAppointment.class, neverHeld.getId())).isNotNull();
+    assertThat(entityManager.find(SessionAppointment.class, heldLongButRecent.getId()))
+        .as("not past its period")
+        .isNotNull();
+  }
+
+  /**
+   * The recorder never counts the appointments of a counsellor whose deletion has begun (the
+   * deletion takes the counters): they go at their normal period, without any grace, and are not
+   * reported as held for the statistics (review on #1883).
+   */
+  @Test
+  void uncountedAppointmentsOfACounsellorBeingDeletedShouldGoAtTheNormalPeriod() {
+    var session = entityManager.find(Session.class, 1L);
+    session
+        .getConsultant()
+        .setDeleteDate(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC));
+    var old = appointment(session, NOW.minus(days(91)), Status.SCHEDULED, false, false);
+    var cancelled = appointment(session, NOW.minus(days(31)), Status.CANCELLED, false, false);
+    var recent = appointment(session, NOW.minus(days(80)), Status.SCHEDULED, false, false);
+    entityManager.flush();
+    entityManager.clear();
+
+    var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+    entityManager.clear();
+
+    assertThat(dry.counts()).isEqualTo(result.counts());
+    assertThat(result.counts())
+        .containsEntry("session_appointment.took_place", 1L)
+        .containsEntry("session_appointment.cancelled_or_declined", 1L)
+        .containsEntry("session_appointment.took_place.uncounted", 0L);
+    assertThat(result.heldForStatistics()).isZero();
+    assertThat(entityManager.find(SessionAppointment.class, old.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, cancelled.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, recent.getId())).isNotNull();
   }
 
   /**

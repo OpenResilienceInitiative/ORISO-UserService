@@ -94,6 +94,8 @@ class AppointmentStatisticsRecorderTest {
     assertThat(known.isStatRecorded()).isTrue();
     verify(appointments, never()).findByIdForUpdate(unknown.getId());
     verify(counters).add(eq("hmac-c8"), eq(8L), any(), eq("VIDEO"), eq(1), eq(0));
+    // the retention purge's statistics grace runs from the first hold-back, marked without a lock
+    verify(appointments).markStatisticsHeldBack(java.util.Set.of(unknown.getId()), NOW);
   }
 
   /** A row without a counsellor needs no switch: it is marked even while the switch is unknown. */

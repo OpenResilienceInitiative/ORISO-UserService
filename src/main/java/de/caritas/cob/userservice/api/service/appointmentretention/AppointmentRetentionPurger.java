@@ -29,18 +29,22 @@ import org.springframework.transaction.support.TransactionTemplate;
  * twice: the second finds no due rows. Only counts are returned, never content.
  *
  * <p>Guards: an appointment is deleted at its period once the statistics counters hold it
- * (checkpoint 1), so the counsellor statistics never change. One the statistics have not counted is
- * held up to {@code statisticsGrace} longer and then deleted uncounted, whatever the reason (a
- * tenant whose statistics switch cannot be read, a deleted tenant, a counsellor whose deletion has
- * begun or was later cancelled): retention comes first (ADR-042), so it never waits for the
- * statistics for ever. The counts of those rows are lost, a deliberate trade-off; their rules end
- * in {@link AppointmentRetentionResult#UNCOUNTED} and the run reports them. A row whose
- * auto-decline notice is still pending is kept until the notice is claimed, at most {@code
- * noticePendingExtra} longer; a group occurrence's state is kept while mail for it is still to be
- * sent and not itself due for deletion.
+ * (checkpoint 1), so the counsellor statistics never change. One of a counsellor whose deletion has
+ * begun can never be counted (the recorder skips it, the deletion takes the counters): it goes at
+ * its period as well, and should the deletion be cancelled later its counts are lost. One the
+ * recorder holds back (its tenant's statistics switch cannot be read, say of a deleted tenant)
+ * waits; once it has been held back for {@code statisticsGrace} (from {@code statHeldSince}, the
+ * first hold-back, not from its end, so a restored dump or a short TenantService outage at start-up
+ * deletes nothing uncounted) and is past its period, it is deleted uncounted: retention comes first
+ * (ADR-042), so it never waits for the statistics for ever. Its counts are lost, a deliberate
+ * trade-off; those rules end in {@link AppointmentRetentionResult#UNCOUNTED} and the run reports
+ * them. A row never held back is never deleted uncounted. A row whose auto-decline notice is still
+ * pending is kept until the notice is claimed, at most {@code noticePendingExtra} longer; a group
+ * occurrence's state is kept while mail for it is still to be sent and not itself due for deletion.
  *
- * <p>Appointment times are encrypted (ADR-042 §4): those rules select their candidates by status
- * and flags in SQL and check the times in memory; no query compares an encrypted column.
+ * <p>Appointment times are encrypted (ADR-042 §4): those rules select their candidates by status,
+ * flags and {@code statHeldSince} (plaintext) in SQL and check the times in memory; no query
+ * compares an encrypted column.
  */
 @Component
 @RequiredArgsConstructor
@@ -49,6 +53,18 @@ public class AppointmentRetentionPurger {
   private final EntityManager entityManager;
   private final PlatformTransactionManager transactionManager;
   private final SessionAppointmentSummaryWriter summaries;
+
+  /**
+   * Appointment whose counsellor's deletion has begun: the recorder never counts it, so it goes at
+   * its normal period and is neither held for the statistics nor deleted as uncounted.
+   */
+  private static final String COUNSELLOR_BEING_DELETED =
+      "EXISTS (SELECT 1 FROM Session s JOIN s.consultant c "
+          + "WHERE s.id = e.session.id AND c.deleteDate IS NOT NULL)";
+
+  /** Held back by the recorder for longer than the statistics grace. */
+  private static final String HELD_PAST_GRACE =
+      "e.statHeldSince IS NOT NULL AND e.statHeldSince < :heldCutoff";
 
   /** Candidates of a rule on encrypted times loaded and decrypted at a time. */
   static final int CANDIDATE_PAGE = 500;
@@ -85,7 +101,17 @@ public class AppointmentRetentionPurger {
 
     static <T> Rule encrypted(
         String name, String entity, String due, Class<T> type, Predicate<T> dueInMemory) {
-      return new Rule(name, entity, due, Map.of(), row -> dueInMemory.test(type.cast(row)), null);
+      return encrypted(name, entity, due, Map.of(), type, dueInMemory);
+    }
+
+    static <T> Rule encrypted(
+        String name,
+        String entity,
+        String due,
+        Map<String, Object> parameters,
+        Class<T> type,
+        Predicate<T> dueInMemory) {
+      return new Rule(name, entity, due, parameters, row -> dueInMemory.test(type.cast(row)), null);
     }
   }
 
@@ -99,8 +125,8 @@ public class AppointmentRetentionPurger {
   }
 
   /**
-   * Past appointments that would be due but wait for the statistics recorder (checkpoint 1), within
-   * their grace period.
+   * Past appointments that would be due but wait for the statistics recorder (checkpoint 1): not
+   * counted yet and not held back past the grace period.
    */
   private long heldForStatistics(Instant now, AppointmentRetentionPeriods periods) {
     var tookPlace = now.minus(periods.tookPlace());
@@ -110,22 +136,25 @@ public class AppointmentRetentionPurger {
             "held",
             "SessionAppointment",
             "e.statRecorded = false AND e.session IS NOT NULL "
-                + "AND e.status IN ('SCHEDULED', 'CANCELLED')",
+                + "AND e.status IN ('SCHEDULED', 'CANCELLED') AND NOT ("
+                + HELD_PAST_GRACE
+                + ") AND NOT "
+                + COUNSELLOR_BEING_DELETED,
+            Map.of("heldCutoff", now.minus(periods.statisticsGrace())),
             SessionAppointment.class,
-            a -> {
-              var cutoff =
-                  a.getStatus() == SessionAppointment.Status.SCHEDULED ? tookPlace : cancelled;
-              return a.getEndTime().isBefore(cutoff)
-                  && !a.getEndTime().isBefore(cutoff.minus(periods.statisticsGrace()));
-            }));
+            a ->
+                a.getEndTime()
+                    .isBefore(
+                        a.getStatus() == SessionAppointment.Status.SCHEDULED
+                            ? tookPlace
+                            : cancelled)));
   }
 
   List<Rule> rules(Instant now, AppointmentRetentionPeriods periods) {
     var tookPlaceCutoff = now.minus(periods.tookPlace());
     var cancelledCutoff = now.minus(periods.cancelledOrDeclined());
     var pendingCutoff = cancelledCutoff.minus(periods.noticePendingExtra());
-    var tookPlaceUncountedCutoff = tookPlaceCutoff.minus(periods.statisticsGrace());
-    var cancelledUncountedCutoff = cancelledCutoff.minus(periods.statisticsGrace());
+    var heldPastGrace = Map.<String, Object>of("heldCutoff", now.minus(periods.statisticsGrace()));
     var colleagueCutoff = now.minus(periods.colleagueAppointment());
     var blockerCutoff = now.minus(periods.blocker());
     var staleCutoff = utc(now.minus(periods.mailOutbox()).minus(periods.mailOutbox()));
@@ -133,21 +162,29 @@ public class AppointmentRetentionPurger {
         Rule.encrypted(
             "session_appointment.took_place",
             "SessionAppointment",
-            "e.status = 'SCHEDULED' AND (e.statRecorded = true OR e.session IS NULL)",
+            "e.status = 'SCHEDULED' AND (e.statRecorded = true OR e.session IS NULL OR "
+                + COUNSELLOR_BEING_DELETED
+                + ")",
             SessionAppointment.class,
             a -> a.getEndTime().isBefore(tookPlaceCutoff)),
-        // not counted within the grace period: deleted all the same, its counts are lost
+        // held back longer than the grace period: deleted all the same, its counts are lost
         Rule.encrypted(
             "session_appointment.took_place" + AppointmentRetentionResult.UNCOUNTED,
             "SessionAppointment",
-            "e.status = 'SCHEDULED' AND e.statRecorded = false AND e.session IS NOT NULL",
+            "e.status = 'SCHEDULED' AND e.statRecorded = false AND e.session IS NOT NULL AND "
+                + HELD_PAST_GRACE
+                + " AND NOT "
+                + COUNSELLOR_BEING_DELETED,
+            heldPastGrace,
             SessionAppointment.class,
-            a -> a.getEndTime().isBefore(tookPlaceUncountedCutoff)),
+            a -> a.getEndTime().isBefore(tookPlaceCutoff)),
         Rule.encrypted(
             "session_appointment.cancelled_or_declined",
             "SessionAppointment",
             "e.status IN ('CANCELLED', 'DECLINED') "
-                + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL)",
+                + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL OR "
+                + COUNSELLOR_BEING_DELETED
+                + ")",
             SessionAppointment.class,
             a ->
                 a.getEndTime().isBefore(cancelledCutoff)
@@ -155,10 +192,14 @@ public class AppointmentRetentionPurger {
         Rule.encrypted(
             "session_appointment.cancelled" + AppointmentRetentionResult.UNCOUNTED,
             "SessionAppointment",
-            "e.status = 'CANCELLED' AND e.statRecorded = false AND e.session IS NOT NULL",
+            "e.status = 'CANCELLED' AND e.statRecorded = false AND e.session IS NOT NULL AND "
+                + HELD_PAST_GRACE
+                + " AND NOT "
+                + COUNSELLOR_BEING_DELETED,
+            heldPastGrace,
             SessionAppointment.class,
             a ->
-                a.getEndTime().isBefore(cancelledUncountedCutoff)
+                a.getEndTime().isBefore(cancelledCutoff)
                     && (!a.isNoticePending() || a.getEndTime().isBefore(pendingCutoff))),
         new Rule(
             "calendar_move_proposal.decided",

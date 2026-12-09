@@ -20,6 +20,7 @@ import de.caritas.cob.userservice.api.service.appointmentretention.AppointmentRe
 import de.caritas.cob.userservice.api.service.appointmentretention.AppointmentRetentionPurger;
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -154,15 +155,51 @@ class AppointmentStatisticsRecorderIT {
     assertThat(counters.findAll()).isEmpty();
     assertThat(recorded(past)).isFalse();
     assertThat(recorded(cancelled)).isFalse();
+    assertThat(heldSince(past)).as("the first hold-back is noted").isEqualTo(NOW);
+    recorder.recordBatch(NOW.plusSeconds(60), null);
+    flushAndClear();
+    assertThat(heldSince(cancelled)).as("and kept, not moved on").isEqualTo(NOW);
 
     when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.of(true));
     recordAll();
+    assertThat(heldSince(past)).as("cleared once counted").isNull();
 
     assertThat(counters.findAll())
         .extracting(c -> c.getKind(), c -> c.getRealisedCount(), c -> c.getCancelledCount())
         .containsExactlyInAnyOrder(tuple("VIDEO", 1, 0), tuple("PHONE", 0, 1));
     assertThat(recorded(past)).isTrue();
     assertThat(recorded(cancelled)).isTrue();
+  }
+
+  /**
+   * The statistics grace runs from the first hold-back, not from the appointment's end: on the
+   * first start after a restore every old row is long past its period, and a TenantService outage
+   * during that start must not delete them uncounted. Held back past the grace, they go (review on
+   * #1883).
+   */
+  @Test
+  void theStartUpPurgeAfterAHeldBackWalkShouldKeepOldRowsUntilTheGraceHasPassed() {
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.empty());
+    var old = appointment("2025-12-01T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    flushAndClear();
+    recorder.recordBatch(NOW, null);
+    flushAndClear();
+
+    var startUp = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+    flushAndClear();
+
+    assertThat(startUp.uncounted()).isZero();
+    assertThat(startUp.heldForStatistics()).isEqualTo(1);
+    assertThat(entityManager.find(SessionAppointment.class, old.getId())).isNotNull();
+
+    var later = NOW.plus(Duration.ofDays(8));
+    var dry = purger.purge(later, AppointmentRetentionPeriods.defaults(), true, 500);
+    var afterGrace = purger.purge(later, AppointmentRetentionPeriods.defaults(), false, 500);
+    flushAndClear();
+
+    assertThat(dry.counts()).isEqualTo(afterGrace.counts());
+    assertThat(afterGrace.counts()).containsEntry("session_appointment.took_place.uncounted", 1L);
+    assertThat(entityManager.find(SessionAppointment.class, old.getId())).isNull();
   }
 
   /**
@@ -518,6 +555,10 @@ class AppointmentStatisticsRecorderIT {
 
   private String hash() {
     return hasher.hash(consultantId);
+  }
+
+  private Instant heldSince(SessionAppointment appointment) {
+    return entityManager.find(SessionAppointment.class, appointment.getId()).getStatHeldSince();
   }
 
   private boolean recorded(SessionAppointment appointment) {

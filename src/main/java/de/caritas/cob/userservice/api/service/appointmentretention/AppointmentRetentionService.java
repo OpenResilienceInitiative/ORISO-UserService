@@ -123,7 +123,7 @@ public class AppointmentRetentionService {
     if (result.uncounted() > 0) {
       log.warn(
           "Appointment retention ({}): {} appointments {} without being counted in the statistics:"
-              + " they were not counted within the grace period, their counts are lost",
+              + " held back by the statistics longer than the grace period, their counts are lost",
           trigger,
           result.uncounted(),
           result.dryRun() ? "due" : "deleted");

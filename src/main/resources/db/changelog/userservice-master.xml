@@ -339,4 +339,5 @@
   <include file="db/changelog/changeset/20261207_consultant_appointment_stat_1880/changeSet.xml"/>
   <include file="db/changelog/changeset/20261207_appointment_data_key_1880/changeSet.xml"/>
   <include file="db/changelog/changeset/20261207_appointment_field_encryption_1880/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261209_session_appointment_stat_held_since_1880/changeSet.xml"/>
 </databaseChangeLog>

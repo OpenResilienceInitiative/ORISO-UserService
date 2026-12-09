@@ -62,7 +62,7 @@ public class AppointmentStatisticsScheduler {
 
   @Scheduled(cron = "${appointment.statistics.cron:0 */5 * * * ?}")
   public void recordSettledAppointments() {
-    if (!record(MAX_PAGES_PER_RUN, cursor)) {
+    if (record(MAX_PAGES_PER_RUN, cursor) == Walk.CAPPED) {
       log.warn(
           "Appointment statistics: run stopped after {} pages; the next run carries on",
           MAX_PAGES_PER_RUN);
@@ -76,18 +76,18 @@ public class AppointmentStatisticsScheduler {
    * their tenant's statistics switch could not be read stay for the scheduled runs.
    *
    * <p>It walks fresh from the first id with a cursor of its own. A complete walk covered every id,
-   * so the scheduled runs start a fresh walk after it; one stopped at the cap hands its position on
-   * to them.
+   * so the scheduled runs start a fresh walk after it, as after a failing page (logged); one
+   * stopped at the cap hands its position on to them.
    *
-   * <p>A failure is logged, not thrown: start-up goes on, and the scheduled runs carry on (review
-   * on #1884).
+   * <p>Any other failure is logged, not thrown: start-up goes on, and the scheduled runs carry on
+   * (review on #1884).
    */
   public void recordAllSettledAppointments() {
     var walk = new AtomicReference<String>();
     try {
-      var exhausted = record(MAX_PAGES_AT_START_UP, walk);
+      var outcome = record(MAX_PAGES_AT_START_UP, walk);
       cursor.set(walk.get());
-      if (!exhausted) {
+      if (outcome == Walk.CAPPED) {
         log.warn(
             "Appointment statistics: start-up recording stopped after {} pages with rows left;"
                 + " the scheduled runs carry on, the purge holds back what is not counted yet",
@@ -101,14 +101,21 @@ public class AppointmentStatisticsScheduler {
     }
   }
 
+  /** How a walk ended: at its end (or switched off), at its page cap, or at a failing page. */
+  private enum Walk {
+    EXHAUSTED,
+    CAPPED,
+    FAILED
+  }
+
   /**
    * Walks the settled appointments on from {@code walk}, at most {@code maxPages} pages, and leaves
-   * in it where the walk stands ({@code null} once exhausted). Returns whether the walk reached the
-   * end (or did not run because the recording is switched off).
+   * in it where the walk stands: {@code null} once exhausted or after a failing page (logged), so
+   * the next walk starts fresh.
    */
-  private boolean record(int maxPages, AtomicReference<String> walk) {
+  private Walk record(int maxPages, AtomicReference<String> walk) {
     if (!isTrue(enabled)) {
-      return true;
+      return Walk.EXHAUSTED;
     }
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
     try {
@@ -116,12 +123,26 @@ public class AppointmentStatisticsScheduler {
       var dealtWith = 0L;
       var heldBack = 0L;
       var exhausted = false;
-      for (var page = 0; page < maxPages && !exhausted; page++) {
-        var result = recorder.recordBatch(now, walk.get());
-        dealtWith += result.dealtWith();
-        heldBack += result.heldBack();
-        exhausted = result.exhausted();
-        walk.set(exhausted ? null : result.lastIdReached());
+      var failed = false;
+      for (var page = 0; page < maxPages && !exhausted && !failed; page++) {
+        try {
+          var result = recorder.recordBatch(now, walk.get());
+          dealtWith += result.dealtWith();
+          heldBack += result.heldBack();
+          exhausted = result.exhausted();
+          walk.set(exhausted ? null : result.lastIdReached());
+        } catch (RuntimeException e) {
+          // A walk stuck before a failing page would never end: start a fresh one next run, so the
+          // rows before the page keep being counted.
+          log.error(
+              "Appointment statistics: page {} of this run ({} of the walk) failed; the next run"
+                  + " starts a fresh walk",
+              page + 1,
+              walk.get() == null ? "the first page" : "a later page",
+              e);
+          walk.set(null);
+          failed = true;
+        }
       }
       if (dealtWith > 0) {
         log.info("Appointment statistics: {} settled appointments checked and counted", dealtWith);
@@ -137,7 +158,7 @@ public class AppointmentStatisticsScheduler {
       if (repaired > 0) {
         log.info("Appointment statistics: {} conversation summaries brought up to date", repaired);
       }
-      return exhausted;
+      return exhausted ? Walk.EXHAUSTED : failed ? Walk.FAILED : Walk.CAPPED;
     } finally {
       TenantContext.clear();
     }
