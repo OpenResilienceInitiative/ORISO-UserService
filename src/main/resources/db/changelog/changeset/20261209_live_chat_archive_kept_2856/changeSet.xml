@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <!-- ORISO-Frontend#2856: from this deploy on, the anonymous clean-up also removes archived
+       (IN_ARCHIVE = 4) guest chats, 48 hours after they were archived. Chats archived before were
+       archived to be kept, so they stay (product decision, Frank, 9 Dec 2026). This marks them once,
+       at deploy. session.update_date cannot tell them apart: its trigger rewrites it on every
+       update of the row. A restore removes the mark (the chat is then an ended one). -->
+  <changeSet id="20261209-live-chat-archive-kept-2856" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="session"/>
+      <not>
+        <tableExists tableName="live_chat_archive_kept"/>
+      </not>
+    </preConditions>
+    <!-- The mark goes with its session (cascade); the hourly clean-up also drops marks whose
+         chat left the archive, so a later archive is a new one. -->
+    <sql dbms="mariadb,mysql">
+      CREATE TABLE live_chat_archive_kept (
+        session_id BIGINT(21) UNSIGNED NOT NULL,
+        user_id VARCHAR(36) COLLATE utf8_unicode_ci NOT NULL,
+        PRIMARY KEY (session_id),
+        CONSTRAINT fk_live_chat_archive_kept_session FOREIGN KEY (session_id)
+          REFERENCES session (id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8 COLLATE=utf8_unicode_ci
+    </sql>
+    <sql dbms="h2">
+      CREATE TABLE live_chat_archive_kept (
+        session_id BIGINT NOT NULL PRIMARY KEY,
+        user_id VARCHAR(36) NOT NULL,
+        CONSTRAINT fk_live_chat_archive_kept_session FOREIGN KEY (session_id)
+          REFERENCES session (id) ON DELETE CASCADE
+      )
+    </sql>
+    <createIndex tableName="live_chat_archive_kept" indexName="idx_live_chat_archive_kept_user">
+      <column name="user_id"/>
+    </createIndex>
+    <sql>
+      INSERT INTO live_chat_archive_kept (session_id, user_id)
+      SELECT id, user_id FROM session
+       WHERE status = 4 AND registration_type = 'ANONYMOUS' AND user_id IS NOT NULL
+    </sql>
+    <rollback>
+      <dropTable tableName="live_chat_archive_kept"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

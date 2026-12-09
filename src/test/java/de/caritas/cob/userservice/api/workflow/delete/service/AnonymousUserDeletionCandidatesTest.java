@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -37,11 +38,15 @@ class AnonymousUserDeletionCandidatesTest {
   @InjectMocks private AnonymousUserDeletionCandidates deletionCandidates;
 
   @Mock private SessionRepository sessionRepository;
+  @Mock private ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
   @BeforeEach
   public void setUp() {
     ReflectionTestUtils.setField(
         deletionCandidates, "deletionPeriodMinutes", DELETION_PERIOD_MINUTES);
+    org.mockito.Mockito.lenient()
+        .when(archivedBeforeCleanupStart.snapshot())
+        .thenReturn(session -> false);
   }
 
   @Test
@@ -61,6 +66,17 @@ class AnonymousUserDeletionCandidatesTest {
     whenRepositoryReturnsUserSessionsWithStatus(SessionStatus.IN_ARCHIVE);
 
     assertThat(deletionCandidates.findOverdueAnonymousUserIds()).containsExactly(USER_ID);
+  }
+
+  @Test
+  void
+      findOverdueAnonymousUserIds_Should_keepAGuest_When_aChatWasArchivedBeforeTheCleanupStarted() {
+    // #2856: chats archived before the deploy were archived to be kept.
+    whenRepositoryReturnsUserSessionsWithStatus(SessionStatus.IN_ARCHIVE);
+    when(archivedBeforeCleanupStart.snapshot())
+        .thenReturn(session -> session.getStatus() == SessionStatus.IN_ARCHIVE);
+
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).isEmpty();
   }
 
   @Test
