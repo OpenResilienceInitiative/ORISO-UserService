@@ -118,6 +118,47 @@ class AppointmentStatisticsRecorderIT {
     assertThat(recorded(cancelled)).isTrue();
   }
 
+  /**
+   * More than a full batch of held-back rows sorts before the row of a reachable tenant: that row
+   * is still counted, and the run still ends (head-of-line blocking, #1881 review).
+   */
+  @Test
+  void recordShouldCountOtherTenantsBehindAFullPageOfHeldBackAppointments() {
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.empty());
+    var otherTenant = 2L;
+    var otherSession =
+        entityManager
+            .createQuery("SELECT s FROM Session s WHERE s.id <> :id", Session.class)
+            .setParameter("id", own.getId())
+            .setMaxResults(1)
+            .getSingleResult();
+    otherSession.setTenantId(otherTenant);
+    otherSession.setConsultant(own.getConsultant());
+    for (int i = 0; i <= AppointmentStatisticsRecorder.BATCH_SIZE; i++) {
+      var heldBack = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+      flushAndClear();
+      setId(heldBack, String.format("00000000-0000-0000-0000-%012d", i));
+    }
+    var behind = appointment("2026-07-03T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    behind.setSession(entityManager.find(Session.class, otherSession.getId()));
+    flushAndClear();
+    setId(behind, "ffffffff-ffff-ffff-ffff-ffffffffffff");
+
+    recordAll();
+
+    assertThat(counters.findAll())
+        .singleElement()
+        .extracting(c -> c.getTenantId(), c -> c.getKind(), c -> c.getRealisedCount())
+        .containsExactly(otherTenant, "PHONE", 1);
+    assertThat(
+            entityManager
+                .createQuery(
+                    "SELECT COUNT(a) FROM SessionAppointment a WHERE a.statRecorded = false",
+                    Long.class)
+                .getSingleResult())
+        .isEqualTo(AppointmentStatisticsRecorder.BATCH_SIZE + 1L);
+  }
+
   @Test
   void recordShouldCountEndedAppointmentsPerBerlinDayAndKindAndCancelledOnesAtOnce() {
     // 22:30 UTC on 1 July is 00:30 on 2 July in Berlin.
@@ -305,6 +346,16 @@ class AppointmentStatisticsRecorderIT {
 
   private boolean recorded(SessionAppointment appointment) {
     return entityManager.find(SessionAppointment.class, appointment.getId()).isStatRecorded();
+  }
+
+  /** Fixes the row's id, so the order of the batches is known. */
+  private void setId(SessionAppointment appointment, String id) {
+    entityManager
+        .createNativeQuery("UPDATE session_appointment SET id = :id WHERE id = :old")
+        .setParameter("id", id)
+        .setParameter("old", appointment.getId().toString())
+        .executeUpdate();
+    flushAndClear();
   }
 
   private void flushAndClear() {

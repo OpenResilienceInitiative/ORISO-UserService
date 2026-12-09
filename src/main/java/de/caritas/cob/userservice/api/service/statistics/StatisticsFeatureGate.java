@@ -13,6 +13,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
 
 /**
  * Honours the per-organisation statistics switch ({@code featureStatisticsEnabled} of the tenant
@@ -61,8 +62,9 @@ public class StatisticsFeatureGate {
    * Like {@link #isEnabledForTenant}, but tells an unknown answer apart from an explicit "off".
    *
    * @param tenantId the tenant of the data being collected; {@code null} means single tenancy
-   * @return the switch, or empty when the TenantService lookup failed (also while that failure is
-   *     remembered), so the caller can try again later instead of treating it as "off"
+   * @return the switch, or empty when the TenantService could not answer (transport error, 5xx,
+   *     401/403/408/429; also while that failure is remembered), so the caller can try again later
+   *     instead of treating it as "off"; a definite 4xx answer such as 404 is "off"
    */
   public Optional<Boolean> switchOfTenant(Long tenantId) {
     if (TenantContext.TECHNICAL_TENANT_ID.equals(tenantId) || tenantId == null && multitenancy) {
@@ -84,16 +86,40 @@ public class StatisticsFeatureGate {
       try {
         enabled = Optional.of(lookup(tenantId));
       } catch (RuntimeException e) {
-        log.warn(
-            "Could not read the statistics switch of tenant {}; not counting. Cause: {}",
-            tenantId,
-            e.getClass().getSimpleName());
-        enabled = Optional.empty();
-        keptFor = FAILURE_REMEMBERED_FOR;
+        if (isDefiniteRefusal(e)) {
+          // The TenantService answered, for example 404 for a deleted tenant: that is a "no".
+          log.info(
+              "TenantService refused the statistics switch of tenant {} ({}); not counting",
+              tenantId,
+              ((HttpClientErrorException) e).getStatusCode().value());
+          enabled = Optional.of(false);
+        } else {
+          log.warn(
+              "Could not read the statistics switch of tenant {}; not counting for now, asking"
+                  + " again in {} s. Cause: {}",
+              tenantId,
+              FAILURE_REMEMBERED_FOR.toSeconds(),
+              e.getClass().getSimpleName());
+          enabled = Optional.empty();
+          keptFor = FAILURE_REMEMBERED_FOR;
+        }
       }
       remembered.put(key, new Remembered(enabled, Instant.now(clock).plus(keptFor)));
       return enabled;
     }
+  }
+
+  /**
+   * A 4xx answer is the TenantService's definite answer about the tenant (unknown, deleted, bad
+   * request), so it means "off". Answers that may change by themselves are not: 401/403 (our own
+   * credentials), 408 and 429. Those, 5xx and transport errors leave the switch unknown.
+   */
+  private static boolean isDefiniteRefusal(RuntimeException e) {
+    if (!(e instanceof HttpClientErrorException clientError)) {
+      return false;
+    }
+    int status = clientError.getStatusCode().value();
+    return status != 401 && status != 403 && status != 408 && status != 429;
   }
 
   private boolean lookup(Long tenantId) {

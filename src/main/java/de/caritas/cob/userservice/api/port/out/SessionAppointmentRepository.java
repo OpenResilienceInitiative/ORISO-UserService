@@ -238,6 +238,18 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   List<UUID> findIdsToRecordInStatistics(@Param("now") Instant now, Pageable pageable);
 
   /**
+   * Like {@link #findIdsToRecordInStatistics}, after the given id: pages past rows held back
+   * because their tenant's statistics switch could not be read.
+   */
+  @Query(
+      "SELECT a.id FROM SessionAppointment a WHERE a.statRecorded = false "
+          + "AND a.session IS NOT NULL AND a.id > :after "
+          + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
+          + "ORDER BY a.id")
+  List<UUID> findIdsToRecordInStatisticsAfter(
+      @Param("now") Instant now, @Param("after") UUID after, Pageable pageable);
+
+  /**
    * UserService#1880: the tenants of these appointments' conversations, read without a lock, so the
    * statistics switch of each can be looked up before the rows are locked.
    */

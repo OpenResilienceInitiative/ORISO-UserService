@@ -19,6 +19,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestClientException;
 
 @ExtendWith(MockitoExtension.class)
@@ -205,6 +208,29 @@ class StatisticsFeatureGateTest {
     assertThat(gate.switchOfTenant(3L)).contains(false);
     assertThat(gate.switchOfTenant(4L)).contains(false);
     assertThat(gate.switchOfTenant(0L)).contains(false);
+  }
+
+  /** A deleted or unknown tenant is a definite "no", not a reason to retry forever. */
+  @Test
+  void switchOfTenant_isOff_when_theTenantServiceAnswersNotFound() {
+    when(tenantService.getRestrictedTenantDataFresh(3L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
+
+    assertThat(gate.switchOfTenant(3L)).contains(false);
+  }
+
+  @Test
+  void switchOfTenant_isEmpty_forAServerErrorOrRefusedCredentials() {
+    when(tenantService.getRestrictedTenantDataFresh(3L))
+        .thenThrow(new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE));
+    when(tenantService.getRestrictedTenantDataFresh(4L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.UNAUTHORIZED));
+    when(tenantService.getRestrictedTenantDataFresh(5L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.TOO_MANY_REQUESTS));
+
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    assertThat(gate.switchOfTenant(4L)).isEmpty();
+    assertThat(gate.switchOfTenant(5L)).isEmpty();
   }
 
   @Test
