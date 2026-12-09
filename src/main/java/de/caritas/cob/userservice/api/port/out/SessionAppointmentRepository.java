@@ -222,6 +222,26 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
       @Param("consultantId") String consultantId,
       @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds);
 
+  /**
+   * {@link #lockTakingOfConsultant} plus the conversation's own scheduled and requested rows, by
+   * the conversation itself, in the same single statement (review on #1884). A handover committed
+   * after the caller read the conversation moves it away from the counsellor; the conversation's
+   * rows must still be locked and seen. One statement in id order, so every booking and
+   * confirmation takes its appointment locks in one go and no second locking read waits for rows
+   * another holds.
+   */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN a.session s WHERE "
+          + "(s.consultant.id = :consultantId AND a.status IN ('SCHEDULED', 'REQUESTED'))"
+          + " OR (s.id IN :coAccessSessionIds AND a.status = 'SCHEDULED')"
+          + " OR (s.id = :sessionId AND a.status IN ('SCHEDULED', 'REQUESTED'))"
+          + " ORDER BY a.id")
+  List<SessionAppointment> lockTakingOfConsultantAndSession(
+      @Param("consultantId") String consultantId,
+      @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds,
+      @Param("sessionId") Long sessionId);
+
   default List<SessionAppointment> lockScheduledOfConsultantBetween(
       String consultantId, Collection<Long> coAccessSessionIds, Instant from, Instant to) {
     return lockTakingOfConsultant(consultantId, coAccessSessionIds).stream()

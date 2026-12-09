@@ -674,6 +674,56 @@ class SelfBookingRaceMariaDbIT {
         .isEqualTo(earlier.atZone(java.time.ZoneId.of("Europe/Berlin")).toLocalDate().toString());
   }
 
+  /**
+   * The conversation is handed over to a colleague after the booking read it and before it locks
+   * the appointments (review on #1884). The booking still runs against the counsellor it read, so
+   * its locking read must still find the conversation's upcoming appointment by the conversation
+   * itself, not only through the counsellor: one upcoming appointment per conversation.
+   */
+  @Test
+  void aBooking_Should_KeepTheLimitPerConversation_WhenItIsHandedOverMeanwhile() throws Exception {
+    var now = Instant.now();
+    var slot = freeTime.slots(counsellor.getId(), now, now.plus(Duration.ofDays(3))).get(0);
+    var upcoming = slot.start().plus(Duration.ofDays(5));
+    transaction.executeWithoutResult(
+        status -> {
+          colleague = consultants.save(consultant());
+          colleaguesSession = sessions.save(session(users.save(user()), colleague));
+          var scheduled = new SessionAppointment();
+          scheduled.setSession(sessions.findById(first.getId()).orElseThrow());
+          scheduled.setStatus(SessionAppointment.Status.SCHEDULED);
+          scheduled.setStartTime(upcoming);
+          scheduled.setEndTime(upcoming.plus(Duration.ofHours(1)));
+          scheduled.setKind(SessionAppointment.Kind.VIDEO);
+          appointments.save(scheduled);
+        });
+    var pool = Executors.newSingleThreadExecutor();
+    var handedOver = new java.util.concurrent.atomic.AtomicBoolean();
+    // Asked right before the locking read: the handover commits in its own transaction then.
+    when(caseHandovers.sessionIdsWithActiveCoAccess(counsellor.getId()))
+        .thenAnswer(
+            invocation -> {
+              if (handedOver.compareAndSet(false, true)) {
+                CompletableFuture.runAsync(
+                        () ->
+                            new JdbcTemplate(dataSource)
+                                .update(
+                                    "UPDATE session SET consultant_id = ? WHERE id = ?",
+                                    colleague.getId(),
+                                    first.getId()),
+                        pool)
+                    .get(15, TimeUnit.SECONDS);
+              }
+              return Set.<Long>of();
+            });
+    try {
+      assertThat(book(first, timeOf(slot))).isEqualTo("conflict");
+      assertThat(handedOver).as("the handover committed during the booking").isTrue();
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
   private static SessionAppointmentTimeDTO timeOf(FreeSlot slot) {
     return new SessionAppointmentTimeDTO()
         .startTime(slot.start().atOffset(ZoneOffset.UTC))

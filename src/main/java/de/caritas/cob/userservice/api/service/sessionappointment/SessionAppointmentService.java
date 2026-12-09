@@ -249,11 +249,14 @@ public class SessionAppointmentService {
     // One locking read for every appointment row the booking needs: the times are encrypted
     // (ADR-042 §4), so it locks ended rows too, and a second locking read of the conversation's own
     // rows taken before it would let two bookings in conversations with mutual co-access each hold
-    // a row the other one waits for (CodeRabbit on #1884). The conversation is the counsellor's,
-    // so its scheduled and requested rows are among the counsellor's taking ones.
+    // a row the other one waits for (CodeRabbit on #1884). The conversation's own rows are part of
+    // that one read by its id: a handover committed since the conversation was read must not hide
+    // them from the limit below.
     var locked =
-        appointments.lockTakingOfConsultant(
-            consultantId, caseHandovers.sessionIdsWithActiveCoAccess(consultantId));
+        appointments.lockTakingOfConsultantAndSession(
+            consultantId,
+            caseHandovers.sessionIdsWithActiveCoAccess(consultantId),
+            session.getId());
     // One upcoming appointment per conversation: an asker cannot flood the counsellor's calendar.
     var now = Instant.now();
     if (locked.stream()
@@ -304,8 +307,10 @@ public class SessionAppointmentService {
     // The counsellor's taking rows, the request among them, in one locking read before the
     // request's own row lock, as a booking takes them (CodeRabbit on #1884).
     var locked =
-        appointments.lockTakingOfConsultant(
-            consultantId, caseHandovers.sessionIdsWithActiveCoAccess(consultantId));
+        appointments.lockTakingOfConsultantAndSession(
+            consultantId,
+            caseHandovers.sessionIdsWithActiveCoAccess(consultantId),
+            session.getId());
     var appointment = requestOf(session, appointmentId);
     var start = appointment.getStartTime();
     var end = appointment.getEndTime();
