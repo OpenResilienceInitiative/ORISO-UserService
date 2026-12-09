@@ -226,13 +226,16 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
       @Param("to") Instant to);
 
   /**
-   * UserService#1880: an appointment to record in the statistics counters, with the tenant of its
-   * conversation, read without a lock.
+   * UserService#1880: an appointment to record in the statistics counters, with the tenant and
+   * counsellor of its conversation, read without a lock.
    */
   interface StatisticsCandidate {
     UUID getId();
 
     Long getTenantId();
+
+    /** {@code null} for a conversation without a counsellor. */
+    String getConsultantId();
   }
 
   /**
@@ -242,7 +245,8 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    * of each tenant can be looked up before any row is locked.
    */
   @Query(
-      "SELECT a.id AS id, s.tenantId AS tenantId FROM SessionAppointment a JOIN a.session s "
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+          + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
           + "WHERE a.statRecorded = false "
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
           + "ORDER BY a.id")
@@ -250,7 +254,8 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
 
   /** Like {@link #findToRecordInStatistics}, the page after the given id (keyset cursor). */
   @Query(
-      "SELECT a.id AS id, s.tenantId AS tenantId FROM SessionAppointment a JOIN a.session s "
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+          + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
           + "WHERE a.statRecorded = false AND a.id > :after "
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
           + "ORDER BY a.id")

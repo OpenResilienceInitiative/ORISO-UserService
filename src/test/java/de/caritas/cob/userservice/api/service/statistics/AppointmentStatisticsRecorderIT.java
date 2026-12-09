@@ -122,6 +122,23 @@ class AppointmentStatisticsRecorderIT {
   }
 
   /**
+   * A conversation without a counsellor is never in any counsellor's statistics: its appointment is
+   * marked even while the tenant's switch is unknown, as it was before (#1881 review).
+   */
+  @Test
+  void recordShouldMarkAnAppointmentWithoutCounsellor_evenWhileTheSwitchIsUnknown() {
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.empty());
+    entityManager.find(Session.class, own.getId()).setConsultant(null);
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    flushAndClear();
+
+    recordAll();
+
+    assertThat(recorded(past)).isTrue();
+    assertThat(counters.findAll()).isEmpty();
+  }
+
+  /**
    * More than a full batch of held-back rows sorts before the row of a reachable tenant: that row
    * is still counted, and the run still ends (head-of-line blocking, #1881 review).
    */

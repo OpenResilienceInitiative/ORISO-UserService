@@ -238,6 +238,23 @@ class StatisticsFeatureGateTest {
     assertThat(gate.switchOfTenant(8L)).isEmpty();
   }
 
+  /** A 4xx stays unknown, but is asked about at the normal pace, not every 30 s. */
+  @Test
+  void switchOfTenant_remembersA4xxAsUnknown_forTheRegularMinute() {
+    when(tenantService.getRestrictedTenantDataFresh(3L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND))
+        .thenReturn(tenant(3L, true));
+
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    clock.advance(Duration.ofSeconds(59));
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    verify(tenantService, times(1)).getRestrictedTenantDataFresh(3L);
+
+    clock.advance(Duration.ofSeconds(2));
+    assertThat(gate.switchOfTenant(3L)).contains(true);
+    verify(tenantService, times(2)).getRestrictedTenantDataFresh(3L);
+  }
+
   @Test
   void isEnabled_remembersTheSingleTenancyAnswer() {
     setField(gate, "multitenancy", false);
