@@ -129,7 +129,7 @@ public class CaseHandoverService {
   private static final String OUTCOME_RECLAIMED = "RECLAIMED";
 
   /** ADR-002: "counsellor left" has no reclaim. ASSIGNMENT_ENDED is its successor (#1245). */
-  private static final Set<String> PERMANENT_HANDOVER_REASONS =
+  static final Set<String> PERMANENT_HANDOVER_REASONS =
       Set.of("COUNSELLOR_LEFT", "ASSIGNMENT_ENDED");
 
   private static final String CO_ACCESS_EXPIRY_TASK = "case-handover-co-access-expiry";
