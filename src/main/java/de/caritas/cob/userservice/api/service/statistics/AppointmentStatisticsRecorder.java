@@ -13,11 +13,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
@@ -88,6 +92,9 @@ public class AppointmentStatisticsRecorder {
 
   /** Monotonic time for the lookup budget; replaced in tests. */
   LongSupplier ticker = System::nanoTime;
+
+  /** Tenants a page left unread for want of budget; asked first next time. */
+  private final Set<Long> deferredTenants = ConcurrentHashMap.newKeySet();
 
   public AppointmentStatisticsRecorder(
       SessionAppointmentRepository appointments,
@@ -190,18 +197,31 @@ public class AppointmentStatisticsRecorder {
    * Read before any row is locked: the gate may ask the TenantService. Once the page has spent its
    * {@link #switchLookupBudget}, the switches not read yet count as unknown, so their rows are held
    * back for the next walk instead of keeping the scheduler thread.
+   *
+   * <p>A tenant left unread for want of budget is asked first on every later page that has rows of
+   * it, before the tenants that used the budget up. Otherwise slow tenants early in the id order
+   * would spend the budget on every walk and a responsive tenant behind them would never be read,
+   * so its rows would never be counted (#1881, #1883 review).
    */
   private Map<Long, Optional<Boolean>> switchesOf(List<StatisticsCandidate> candidates) {
-    var switches = new HashMap<Long, Optional<Boolean>>();
-    var deadline = ticker.getAsLong() + switchLookupBudget.toNanos();
+    var tenants = new LinkedHashSet<Long>();
     for (var candidate : candidates) {
       if (candidate.getConsultantId() != null && candidate.getTenantId() != null) {
-        switches.computeIfAbsent(
-            candidate.getTenantId(),
-            tenant ->
-                ticker.getAsLong() - deadline < 0
-                    ? statisticsFeatureGate.switchOfTenant(tenant)
-                    : Optional.empty());
+        tenants.add(candidate.getTenantId());
+      }
+    }
+    var ordered = new ArrayList<Long>(tenants.size());
+    tenants.stream().filter(deferredTenants::contains).forEach(ordered::add);
+    tenants.stream().filter(tenant -> !deferredTenants.contains(tenant)).forEach(ordered::add);
+    var switches = new HashMap<Long, Optional<Boolean>>();
+    var deadline = ticker.getAsLong() + switchLookupBudget.toNanos();
+    for (var tenant : ordered) {
+      if (ticker.getAsLong() - deadline < 0) {
+        deferredTenants.remove(tenant);
+        switches.put(tenant, statisticsFeatureGate.switchOfTenant(tenant));
+      } else {
+        deferredTenants.add(tenant);
+        switches.put(tenant, Optional.empty());
       }
     }
     return switches;

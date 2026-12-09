@@ -181,6 +181,36 @@ class AppointmentStatisticsRecorderTest {
     verify(statisticsFeatureGate, never()).switchOfTenant(8L);
   }
 
+  /**
+   * A tenant left unread for want of budget is asked first on the next walk, so slow tenants
+   * earlier in the id order cannot keep a responsive one unread forever (#1881, #1883 review).
+   */
+  @Test
+  void recordBatch_asksABudgetDeferredTenantFirst_onTheNextWalk() {
+    var first = settled(7L);
+    var second = settled(8L);
+    givenFirstPage(first, second);
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
+    when(statisticsFeatureGate.switchOfTenant(8L)).thenReturn(Optional.of(true));
+    recorder.ticker = budgetSpentAfterOneLookup();
+    recorder.recordBatch(NOW, null);
+    verify(statisticsFeatureGate, never()).switchOfTenant(8L);
+
+    recorder.ticker = budgetSpentAfterOneLookup();
+    var result = recorder.recordBatch(NOW, null);
+
+    verify(statisticsFeatureGate, times(1)).switchOfTenant(8L);
+    verify(statisticsFeatureGate, times(1)).switchOfTenant(7L);
+    assertThat(second.isStatRecorded()).isTrue();
+    assertThat(result.heldBack()).isEqualTo(1);
+  }
+
+  private static java.util.function.LongSupplier budgetSpentAfterOneLookup() {
+    var readings = new long[] {0L, 0L, java.time.Duration.ofSeconds(21).toNanos()};
+    var reading = new int[] {0};
+    return () -> readings[Math.min(reading[0]++, readings.length - 1)];
+  }
+
   @Test
   void recordBatch_readsEveryTenantsSwitchOnce_beforeTheTransactionThatLocksTheRows() {
     var first = settled(7L);
