@@ -729,6 +729,47 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
     verifyNoInteractions(matrix);
   }
 
+  /**
+   * #1856: a direct room stores its deferred joins in a transaction of its own. A failed insert
+   * there leaves the caller's transaction committable; joining it would mark it rollback-only.
+   */
+  @Test
+  void aFailedSeparateEnqueueLeavesTheCallersTransactionCommittable() {
+    enquiry.setMatrixRoomId(ROOM);
+    membershipWorker.enqueueSeparately(enquiry, MEMBER_ID, List.of(consultantId));
+    var caller = new TransactionTemplate(transactionManager);
+
+    caller.executeWithoutResult(
+        status -> {
+          var user = users.findById(userId).orElseThrow();
+          user.setEmail("committed-" + userId + "@example.invalid");
+          users.save(user);
+          // The same task again violates the unique key.
+          assertThatThrownBy(
+                  () ->
+                      membershipWorker.enqueueSeparately(enquiry, MEMBER_ID, List.of(consultantId)))
+              .isInstanceOf(RuntimeException.class);
+        });
+
+    assertThat(users.findById(userId).orElseThrow().getEmail())
+        .isEqualTo("committed-" + userId + "@example.invalid");
+    assertThat(membershipTasks.findAll())
+        .filteredOn(task -> enquiry.getId().equals(task.getSessionId()))
+        .hasSize(1);
+
+    assertThatThrownBy(
+            () ->
+                caller.executeWithoutResult(
+                    status -> {
+                      try {
+                        membershipWorker.enqueue(enquiry, MEMBER_ID, List.of(consultantId));
+                      } catch (RuntimeException expected) {
+                        // Swallowed as the direct room did; the shared transaction is lost anyway.
+                      }
+                    }))
+        .isInstanceOf(org.springframework.transaction.UnexpectedRollbackException.class);
+  }
+
   @Test
   void publicationAndCorrectionRollBackTogether() {
     new TransactionTemplate(transactionManager).executeWithoutResult(status -> detach());

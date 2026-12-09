@@ -182,24 +182,43 @@ public class DirectSessionMatrixRoomService {
     }
   }
 
-  /** Best effort: a failure here never costs the advice seeker their room. */
+  /**
+   * Best effort: a failure here never costs the advice seeker their room. The tasks are stored in a
+   * transaction of their own, so a failed insert cannot roll back a surrounding one (an appointment
+   * conversation, whose room and invite exist in Matrix already). Inside such a transaction the new
+   * session is not committed yet, so the tasks follow its commit; without one they are stored now,
+   * before the advice seeker's invite.
+   */
   private void enqueueDeferredDepartment(
       Session session, Consultant owner, DepartmentFanOut fanOut) {
     if (fanOut.deferred().isEmpty()) {
       return;
     }
-    try {
-      departmentMembershipBackfill.enqueue(
-          session,
-          owner.getMatrixUserId(),
-          fanOut.deferred().stream().map(Consultant::getId).toList());
-    } catch (RuntimeException ex) {
-      log.error(
-          "Could not store deferred department joins for direct-session room {} of session {}: {}",
-          session.getMatrixRoomId(),
-          session.getId(),
-          ex.getClass().getSimpleName());
+    var inviterId = owner.getMatrixUserId();
+    var consultantIds = fanOut.deferred().stream().map(Consultant::getId).toList();
+    Runnable store =
+        () -> {
+          try {
+            departmentMembershipBackfill.enqueueSeparately(session, inviterId, consultantIds);
+          } catch (RuntimeException ex) {
+            log.error(
+                "Could not store deferred department joins for direct-session room {} of session {}: {}",
+                session.getMatrixRoomId(),
+                session.getId(),
+                ex.getClass().getSimpleName());
+          }
+        };
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      store.run();
+      return;
     }
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            store.run();
+          }
+        });
   }
 
   /**

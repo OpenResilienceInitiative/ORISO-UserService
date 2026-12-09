@@ -376,7 +376,7 @@ class DirectSessionMatrixRoomServiceTest {
         .joinAgencyConsultantsWithoutWaiting(
             eq(AGENCY_ID), eq(ROOM_ID), eq("con-tok"), any(), eq(java.util.Set.of("con-1")));
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
-    verify(departmentMembershipBackfill, never()).enqueue(any(), any(), any());
+    verify(departmentMembershipBackfill, never()).enqueueSeparately(any(), any(), any());
   }
 
   @Test
@@ -398,7 +398,7 @@ class DirectSessionMatrixRoomServiceTest {
     // Stored before the advice seeker's invite, so a restart in between keeps them (#1856).
     order
         .verify(departmentMembershipBackfill)
-        .enqueue(session, CONSULTANT_MXID, java.util.List.of("con-2"));
+        .enqueueSeparately(session, CONSULTANT_MXID, java.util.List.of("con-2"));
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
   }
 
@@ -411,11 +411,47 @@ class DirectSessionMatrixRoomServiceTest {
         .thenReturn(fanOut(10, java.util.List.of(deferred), 0L));
     org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
         .when(departmentMembershipBackfill)
-        .enqueue(any(), any(), any());
+        .enqueueSeparately(any(), any(), any());
 
     service.provisionRoomForDirectSession(session, consultant);
 
     verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+  }
+
+  /**
+   * #1856: inside an appointment's transaction the new session is not committed yet, so the
+   * deferred joins are stored after its commit, in a transaction of their own; a failure there
+   * never reaches the caller.
+   */
+  @Test
+  void insideATransactionTheDeferredJoinsAreStoredAfterItsCommit() throws Exception {
+    var deferred = new Consultant();
+    deferred.setId("con-2");
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(fanOut(10, java.util.List.of(deferred), 0L));
+    org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
+        .when(departmentMembershipBackfill)
+        .enqueueSeparately(any(), any(), any());
+
+    org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+    try {
+      service.provisionRoomForDirectSession(session, consultant);
+
+      verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+      verify(departmentMembershipBackfill, never()).enqueueSeparately(any(), any(), any());
+
+      org.springframework.transaction.support.TransactionSynchronizationManager
+          .getSynchronizations()
+          .forEach(org.springframework.transaction.support.TransactionSynchronization::afterCommit);
+    } finally {
+      org.springframework.transaction.support.TransactionSynchronizationManager
+          .clearSynchronization();
+    }
+
+    verify(departmentMembershipBackfill)
+        .enqueueSeparately(session, CONSULTANT_MXID, java.util.List.of("con-2"));
+    verify(departmentMembershipBackfill, never()).enqueue(any(), any(), any());
   }
 
   /**

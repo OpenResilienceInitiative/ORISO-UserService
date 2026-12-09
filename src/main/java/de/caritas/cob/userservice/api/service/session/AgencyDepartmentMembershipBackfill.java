@@ -21,6 +21,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Persists the deferred fan-out with its room binding and retries it off the request thread. */
@@ -51,8 +52,23 @@ public class AgencyDepartmentMembershipBackfill {
   private final ScheduledTaskClaimService claims;
   private final Clock clock;
 
+  /** Joins the caller's transaction, so the tasks commit or roll back with its room binding. */
   @Transactional
   public void enqueue(Session session, String inviterId, List<String> consultantIds) {
+    store(session, inviterId, consultantIds);
+  }
+
+  /**
+   * As {@link #enqueue}, in a transaction of its own: a failed insert must not mark the caller's
+   * transaction rollback-only. For a direct room, whose creation commits once Matrix succeeded. The
+   * session row must be committed already, or this insert waits on its foreign key.
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public void enqueueSeparately(Session session, String inviterId, List<String> consultantIds) {
+    store(session, inviterId, consultantIds);
+  }
+
+  private void store(Session session, String inviterId, List<String> consultantIds) {
     if (consultantIds.isEmpty()) {
       return;
     }
