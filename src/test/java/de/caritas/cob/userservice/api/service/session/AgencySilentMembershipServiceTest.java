@@ -327,4 +327,61 @@ class AgencySilentMembershipServiceTest {
         List.of(new AgencySilentMembershipService.InitialRoomContact("a", "@a:example.org")),
         fanOut.contacts());
   }
+
+  @Test
+  @DisplayName(
+      "an invite refused again after the pause defers the counsellor with the new delay, uncontacted")
+  void beforeRequester_aRetriedInviteRefusedAgainDefersWithTheServerDelay() throws Exception {
+    var first = consultantWithAccount("a", "@a:example.org");
+    var second = consultantWithAccount("b", "@b:example.org");
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(first, second));
+    doThrow(
+            new MatrixInviteRateLimitedException("limited", 1_000L),
+            new MatrixInviteRateLimitedException("limited", 2_500L))
+        .when(sessionRoomGateway)
+        .inviteUserOnce(ROOM_ID, "@a:example.org", AGENCY_TOKEN);
+    var pause = org.mockito.Mockito.mock(MatrixRateLimitPause.class);
+    when(pause.pause(1_000L)).thenReturn(true);
+
+    var fanOut =
+        underTest.joinAgencyConsultantsBeforeRequester(
+            AGENCY_ID, ROOM_ID, AGENCY_TOKEN, Duration.ofSeconds(10), pause);
+
+    verify(pause).pause(1_000L);
+    verify(sessionRoomGateway, org.mockito.Mockito.times(2))
+        .inviteUserOnce(ROOM_ID, "@a:example.org", AGENCY_TOKEN);
+    verify(sessionRoomGateway, never()).inviteUserOnce(ROOM_ID, "@b:example.org", AGENCY_TOKEN);
+    verify(sessionRoomGateway, never()).joinRoomOnce(anyString(), anyString());
+    assertEquals(0, fanOut.joined());
+    assertEquals(List.of(first, second), fanOut.deferred());
+    assertEquals(2_500L, fanOut.retryAfterMs());
+    assertEquals(List.of(), fanOut.contacts());
+  }
+
+  @Test
+  @DisplayName("an interrupted pause sends no second invite and defers with the server delay")
+  void beforeRequester_anInterruptedPauseDefersWithoutASecondInvite() throws Exception {
+    var first = consultantWithAccount("a", "@a:example.org");
+    var second = consultantWithAccount("b", "@b:example.org");
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(first, second));
+    doThrow(new MatrixInviteRateLimitedException("limited", 1_000L))
+        .when(sessionRoomGateway)
+        .inviteUserOnce(ROOM_ID, "@a:example.org", AGENCY_TOKEN);
+    var pause = org.mockito.Mockito.mock(MatrixRateLimitPause.class);
+    when(pause.pause(1_000L)).thenReturn(false);
+
+    var fanOut =
+        underTest.joinAgencyConsultantsBeforeRequester(
+            AGENCY_ID, ROOM_ID, AGENCY_TOKEN, Duration.ofSeconds(10), pause);
+
+    verify(sessionRoomGateway, org.mockito.Mockito.times(1))
+        .inviteUserOnce(eq(ROOM_ID), anyString(), eq(AGENCY_TOKEN));
+    verify(sessionRoomGateway, never()).joinRoomOnce(anyString(), anyString());
+    assertEquals(0, fanOut.joined());
+    assertEquals(List.of(first, second), fanOut.deferred());
+    assertEquals(1_000L, fanOut.retryAfterMs());
+    assertEquals(List.of(), fanOut.contacts());
+  }
 }
