@@ -4,10 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
 import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import jakarta.persistence.EntityManager;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -53,6 +56,7 @@ class AppointmentRetentionMariaDbIT {
 
   @Autowired private AppointmentRetentionPurger purger;
   @Autowired private EntityManager entityManager;
+  @Autowired private SessionAppointmentRepository appointments;
 
   @Test
   void deletingAnAppointmentShouldTakeItsProposalsAndAttendeesAlong() {
@@ -99,5 +103,77 @@ class AppointmentRetentionMariaDbIT {
                 .setParameter("id", colleague.getId().toString())
                 .getSingleResult())
         .isEqualTo(0L);
+  }
+
+  /**
+   * The statistics grace on MariaDB (review on #1883): markStatisticsHeldBack notes the first
+   * hold-back only, and the .uncounted rules delete a row held back longer than the grace and past
+   * its period, but keep one held back just now, however old.
+   */
+  @Test
+  void heldBackRowsShouldGoUncountedOnlyOnceHeldLongerThanTheGrace() {
+    sql(
+        "INSERT INTO user (user_id, username, email) VALUES"
+            + " ('held-it-user', 'held-it-user', 'held-it-user@example.invalid')");
+    sql(
+        "INSERT INTO consultant (consultant_id, username, first_name, last_name, email) VALUES"
+            + " ('held-it-consultant', 'held-it-consultant', 'Held', 'Back',"
+            + " 'held-it-consultant@example.invalid')");
+    sql(
+        "INSERT INTO session (id, user_id, consultant_id, consulting_type, postcode, status,"
+            + " tenant_id) VALUES (987654, 'held-it-user', 'held-it-consultant', 1, '12345', 2, 1)");
+    var session = entityManager.find(Session.class, 987654L);
+    var heldLong =
+        sessionAppointment(session, Duration.ofDays(100), SessionAppointment.Status.SCHEDULED);
+    var heldJustNow =
+        sessionAppointment(session, Duration.ofDays(400), SessionAppointment.Status.SCHEDULED);
+    var cancelledHeldLong =
+        sessionAppointment(session, Duration.ofDays(40), SessionAppointment.Status.CANCELLED);
+    entityManager.flush();
+    entityManager.clear();
+
+    assertThat(
+            appointments.markStatisticsHeldBack(
+                List.of(heldLong.getId(), cancelledHeldLong.getId()),
+                NOW.minus(Duration.ofDays(8))))
+        .isEqualTo(2);
+    assertThat(
+            appointments.markStatisticsHeldBack(
+                List.of(heldLong.getId(), heldJustNow.getId()), NOW))
+        .as("a time already set stays")
+        .isEqualTo(1);
+    entityManager.clear();
+    assertThat(entityManager.find(SessionAppointment.class, heldLong.getId()).getStatHeldSince())
+        .isEqualTo(NOW.minus(Duration.ofDays(8)));
+    entityManager.clear();
+
+    var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+    entityManager.clear();
+
+    assertThat(dry.counts()).isEqualTo(result.counts());
+    assertThat(result.counts())
+        .containsEntry("session_appointment.took_place.uncounted", 1L)
+        .containsEntry("session_appointment.cancelled.uncounted", 1L);
+    assertThat(result.heldForStatistics()).isEqualTo(1);
+    assertThat(entityManager.find(SessionAppointment.class, heldLong.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, cancelledHeldLong.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, heldJustNow.getId())).isNotNull();
+  }
+
+  private SessionAppointment sessionAppointment(
+      Session session, Duration endedAgo, SessionAppointment.Status status) {
+    var appointment = new SessionAppointment();
+    appointment.setSession(session);
+    appointment.setStartTime(NOW.minus(endedAgo).minus(Duration.ofHours(1)));
+    appointment.setEndTime(NOW.minus(endedAgo));
+    appointment.setStatus(status);
+    appointment.setKind(SessionAppointment.Kind.VIDEO);
+    entityManager.persist(appointment);
+    return appointment;
+  }
+
+  private void sql(String statement) {
+    entityManager.createNativeQuery(statement).executeUpdate();
   }
 }

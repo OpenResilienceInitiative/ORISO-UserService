@@ -88,6 +88,26 @@ class AppointmentStatisticsSchedulerTest {
     verify(recorder, times(2)).recordBatch(eq(NOW), isNull());
   }
 
+  /**
+   * A failing page ends the run and resets the cursor: the next run starts a fresh walk, so the
+   * rows before the page keep being counted instead of the walk sticking before it.
+   */
+  @Test
+  void recordSettledAppointments_resetsTheCursor_when_aPageFails() {
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(200, 0, "a", false));
+    when(recorder.recordBatch(NOW, "a")).thenThrow(new IllegalStateException("poison"));
+
+    scheduler.recordSettledAppointments();
+    scheduler.recordSettledAppointments();
+
+    var order = inOrder(recorder);
+    order.verify(recorder).recordBatch(eq(NOW), isNull());
+    order.verify(recorder).recordBatch(NOW, "a");
+    order.verify(recorder).recordBatch(eq(NOW), isNull());
+    order.verify(recorder).recordBatch(NOW, "a");
+    verify(recorder, times(4)).recordBatch(any(), any());
+  }
+
   @Test
   void recordSettledAppointments_doesNothing_whenDisabled() {
     setField(scheduler, "enabled", false);
@@ -142,6 +162,26 @@ class AppointmentStatisticsSchedulerTest {
     scheduler.recordAllSettledAppointments();
     verify(recorder, times(2)).recordBatch(eq(NOW), isNull());
 
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(3)).recordBatch(eq(NOW), isNull());
+  }
+
+  /**
+   * A failing page ends the start-up walk without failing the start, and the scheduled runs start a
+   * fresh walk, whatever cursor a scheduled run had left (review on #1883).
+   */
+  @Test
+  void recordAllSettledAppointments_endsOnAFailingPage_andResetsTheScheduledCursor() {
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(0, 200, "m", false));
+    when(recorder.recordBatch(NOW, "m")).thenReturn(new BatchResult(0, 200, "m", false));
+    scheduler.recordSettledAppointments(); // leaves its cursor at "m"
+
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(1, 0, "a", false));
+    when(recorder.recordBatch(NOW, "a")).thenThrow(new IllegalStateException("page failed"));
+    scheduler.recordAllSettledAppointments();
+    verify(recorder, times(1)).recordBatch(NOW, "a");
+
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(0, 0, null, true));
     scheduler.recordSettledAppointments();
     verify(recorder, times(3)).recordBatch(eq(NOW), isNull());
   }
