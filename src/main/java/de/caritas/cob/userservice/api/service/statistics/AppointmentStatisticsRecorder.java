@@ -96,8 +96,8 @@ public class AppointmentStatisticsRecorder {
    * rows are held back.
    *
    * <p>Not transactional itself: the page and its tenants are read without a lock and the switches
-   * looked up first; only the rows that can be recorded are then locked and recorded in a
-   * transaction of their own (joining the caller's, if there is one).
+   * looked up first; only the rows that can be recorded are then locked and recorded, each in a
+   * transaction of its own (joining the caller's, if there is one).
    */
   public BatchResult recordBatch(Instant now, String afterId) {
     var page = PageRequest.of(0, BATCH_SIZE);
@@ -114,15 +114,28 @@ public class AppointmentStatisticsRecorder {
             .filter(candidate -> !isHeldBack(candidate, switches))
             .map(StatisticsCandidate::getId)
             .toList();
-    int dealtWith =
-        recordable.isEmpty()
-            ? 0
-            : transaction.execute(status -> recordLocked(recordable, switches, now));
+    var dealtWith = recordEachInItsOwnTransaction(recordable, switches, now);
     return new BatchResult(
         dealtWith,
         candidates.size() - dealtWith,
         candidates.getLast().getId().toString(),
         candidates.size() < BATCH_SIZE);
+  }
+
+  /**
+   * One transaction per row: it locks the row, then its counter, and commits before the next row is
+   * locked. Two replicas on different pages could otherwise each hold a row and wait for the
+   * counter the other holds while it waits for their next row (CodeRabbit on #1884). A row recorded
+   * before a later one fails stays recorded, with its counter; the failed one is retried by the
+   * next run.
+   */
+  private int recordEachInItsOwnTransaction(
+      List<UUID> ids, Map<Long, Optional<Boolean>> switches, Instant now) {
+    var dealtWith = 0;
+    for (var id : ids) {
+      dealtWith += transaction.execute(status -> recordLocked(List.of(id), switches, now));
+    }
+    return dealtWith;
   }
 
   /**
