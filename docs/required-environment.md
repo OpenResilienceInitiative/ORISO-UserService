@@ -113,11 +113,29 @@ held, the counter keeps it as held and the cancellation is never counted.
    to `true` (or remove it). A scheduled run stops after one minute and the next
    one carries on, so counting the stored appointments can take several runs. At
    start-up with `APPOINTMENT_RETENTION_RUN_ON_STARTUP=true`, a real
-   (`APPOINTMENT_RETENTION_DRY_RUN=false`) retention run first counts every
-   settled appointment without that time limit, before the pod reports ready: a
-   large backlog delays readiness accordingly.
-3. Only once the statistics have caught up (no "Appointment statistics: run
-   stopped at its limit" warning for a day) set `APPOINTMENT_RETENTION_DRY_RUN=false`.
+   (`APPOINTMENT_RETENTION_DRY_RUN=false`) retention run first walks the settled
+   appointments without that time limit (up to 100,000 pages), before the pod
+   reports ready: a large backlog delays readiness accordingly.
+
+   This start-up count is best-effort, and the purge runs after it whatever it
+   reached. It counts nothing while `APPOINTMENT_STATISTICS_ENABLED=false`, and
+   the purge then deletes uncounted appointments at their normal period. A
+   failing page ends it ("Appointment statistics: page … of this run … failed"),
+   an unreadable statistics switch leaves that tenant's appointments uncounted
+   ("Appointment statistics: … settled appointments held back because their
+   tenant's statistics switch could not be read"), and the page cap can stop it
+   ("Appointment statistics: start-up recording stopped after … pages"). The
+   purge keeps an uncounted appointment for the statistics grace
+   (`APPOINTMENT_RETENTION_STATISTICS_GRACE`, default 7 days, from
+   when it was first held back), so these are recovered as long as a later run
+   reads them within that grace.
+3. Only once the statistics have caught up set `APPOINTMENT_RETENTION_DRY_RUN=false`.
+   Caught up means a full day in which none of these lines was logged:
+   "Appointment statistics: run stopped at its limit", "Appointment statistics:
+   page … of this run … failed" and "Appointment statistics: … settled
+   appointments held back". Each of them leaves appointments uncounted, and a
+   real purge deletes an uncounted appointment once its grace has run out, with
+   its count.
 4. Rolling back after step 2: the old release ignores the counters and counts
    the rows, so its statistics are right. Before rolling forward again, reset the
    counting, because the old release changed appointments without updating their
