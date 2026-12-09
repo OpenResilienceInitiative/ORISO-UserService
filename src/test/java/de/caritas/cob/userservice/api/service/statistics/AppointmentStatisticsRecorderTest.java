@@ -95,6 +95,35 @@ class AppointmentStatisticsRecorderTest {
     verify(counters).add(eq("hmac-c8"), eq(8L), any(), eq("VIDEO"), eq(1), eq(0));
   }
 
+  /**
+   * Only rows held back for the first time are marked, in one statement: a row already marked is
+   * not sent again, as even a no-op UPDATE would lock it (review on #1883).
+   */
+  @Test
+  void recordBatch_marksOnlyRowsHeldBackForTheFirstTime() {
+    var first = settled(7L);
+    var already = settled(7L);
+    already.setStatHeldSince(NOW.minusSeconds(3600));
+    givenFirstPage(first, already);
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
+
+    recorder.recordBatch(NOW, null);
+
+    verify(appointments).markStatisticsHeldBack(List.of(first.getId()), NOW);
+  }
+
+  @Test
+  void recordBatch_sendsNoMark_whenEveryHeldBackRowIsMarkedAlready() {
+    var already = settled(7L);
+    already.setStatHeldSince(NOW.minusSeconds(3600));
+    givenFirstPage(already);
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
+
+    recorder.recordBatch(NOW, null);
+
+    verify(appointments, never()).markStatisticsHeldBack(any(), any());
+  }
+
   /** A row without a counsellor needs no switch: it is marked even while the switch is unknown. */
   @Test
   void recordBatch_marksARowWithoutCounsellor_evenWhileTheSwitchIsUnknown() {
@@ -206,10 +235,12 @@ class AppointmentStatisticsRecorderTest {
     return new Candidate(
         row.getId(),
         row.getSession().getTenantId(),
-        consultant == null ? null : consultant.getId());
+        consultant == null ? null : consultant.getId(),
+        row.getStatHeldSince());
   }
 
-  private record Candidate(UUID getId, Long getTenantId, String getConsultantId)
+  private record Candidate(
+      UUID getId, Long getTenantId, String getConsultantId, Instant getStatHeldSince)
       implements StatisticsCandidate {}
 
   private static SessionAppointment settled(Long tenantId) {

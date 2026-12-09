@@ -66,6 +66,9 @@ public class AppointmentRetentionService {
   @Value("${appointment.retention.statistics-grace:P7D}")
   private Duration statisticsGrace;
 
+  @Value("${appointment.retention.uncounted-cap:P30D}")
+  private Duration uncountedCap;
+
   /** A period of zero or less would delete current appointments: it stops the start. */
   @PostConstruct
   void checkPeriods() {
@@ -123,7 +126,8 @@ public class AppointmentRetentionService {
     if (result.uncounted() > 0) {
       log.warn(
           "Appointment retention ({}): {} appointments {} without being counted in the statistics:"
-              + " held back by the statistics longer than the grace period, their counts are lost",
+              + " held back longer than the grace period, never counted within the cap, or the"
+              + " statistics are switched off; their counts are lost",
           trigger,
           result.uncounted(),
           result.dryRun() ? "due" : "deleted");
@@ -141,6 +145,7 @@ public class AppointmentRetentionService {
         blocker,
         mailOutbox,
         occurrenceState,
-        statisticsGrace);
+        statisticsGrace,
+        uncountedCap);
   }
 }

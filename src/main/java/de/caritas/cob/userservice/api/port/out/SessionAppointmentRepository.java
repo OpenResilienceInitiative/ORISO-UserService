@@ -236,6 +236,9 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
 
     /** {@code null} for a conversation without a counsellor. */
     String getConsultantId();
+
+    /** When the recorder first held the appointment back; {@code null} if it never did. */
+    Instant getStatHeldSince();
   }
 
   /**
@@ -249,14 +252,17 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    * cleared the conversation's counsellor they are only marked. A cancelled deletion lets the ones
    * still stored be counted as before.
    *
-   * <p>The retention purge does not wait for the statistics (ADR-042, retention comes first): a row
-   * of a counsellor whose deletion has begun goes at its normal period, also when the deletion is
-   * cancelled later; a row held back (tenant switch unreadable, tenant deleted) goes once it is
-   * past its period and has been held back for {@code appointment.retention.statistics-grace} since
-   * {@code statHeldSince}. Their counts are lost.
+   * <p>The retention purge does not wait for the statistics for ever (ADR-042, retention comes
+   * first): a row of a counsellor whose deletion has begun goes at its normal period, also when the
+   * deletion is cancelled later; a row held back (tenant switch unreadable, tenant deleted) goes
+   * once past its period and held back for {@code appointment.retention.statistics-grace} since
+   * {@code statHeldSince}; a row never held back nor counted goes at its period plus that grace
+   * plus {@code appointment.retention.uncounted-cap}; with the statistics switched off every
+   * uncounted row goes at its period. Their counts are lost.
    */
   @Query(
-      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId, "
+          + "a.statHeldSince AS statHeldSince "
           + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
           + "WHERE a.statRecorded = false AND (c.id IS NULL OR c.deleteDate IS NULL) "
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
@@ -268,7 +274,8 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    * counsellor being deleted as well.
    */
   @Query(
-      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId, "
+          + "a.statHeldSince AS statHeldSince "
           + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
           + "WHERE a.statRecorded = false AND (c.id IS NULL OR c.deleteDate IS NULL) "
           + "AND a.id > :after "

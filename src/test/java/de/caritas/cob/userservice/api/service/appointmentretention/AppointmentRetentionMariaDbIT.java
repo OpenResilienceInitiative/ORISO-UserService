@@ -108,7 +108,8 @@ class AppointmentRetentionMariaDbIT {
   /**
    * The statistics grace on MariaDB (review on #1883): markStatisticsHeldBack notes the first
    * hold-back only, and the .uncounted rules delete a row held back longer than the grace and past
-   * its period, but keep one held back just now, however old.
+   * its period, but keep one held back just now, however old. A row never held back nor counted
+   * goes at its period plus the grace plus the cap (127 days after a meeting) and is kept before.
    */
   @Test
   void heldBackRowsShouldGoUncountedOnlyOnceHeldLongerThanTheGrace() {
@@ -129,6 +130,10 @@ class AppointmentRetentionMariaDbIT {
         sessionAppointment(session, Duration.ofDays(400), SessionAppointment.Status.SCHEDULED);
     var cancelledHeldLong =
         sessionAppointment(session, Duration.ofDays(40), SessionAppointment.Status.CANCELLED);
+    var neverMarkedPastCap =
+        sessionAppointment(session, Duration.ofDays(128), SessionAppointment.Status.SCHEDULED);
+    var neverMarkedBeforeCap =
+        sessionAppointment(session, Duration.ofDays(126), SessionAppointment.Status.SCHEDULED);
     entityManager.flush();
     entityManager.clear();
 
@@ -153,12 +158,16 @@ class AppointmentRetentionMariaDbIT {
 
     assertThat(dry.counts()).isEqualTo(result.counts());
     assertThat(result.counts())
-        .containsEntry("session_appointment.took_place.uncounted", 1L)
+        .containsEntry("session_appointment.took_place.uncounted", 2L)
         .containsEntry("session_appointment.cancelled.uncounted", 1L);
-    assertThat(result.heldForStatistics()).isEqualTo(1);
+    assertThat(result.uncounted()).isEqualTo(3);
+    assertThat(result.heldForStatistics()).isEqualTo(2);
     assertThat(entityManager.find(SessionAppointment.class, heldLong.getId())).isNull();
     assertThat(entityManager.find(SessionAppointment.class, cancelledHeldLong.getId())).isNull();
     assertThat(entityManager.find(SessionAppointment.class, heldJustNow.getId())).isNotNull();
+    assertThat(entityManager.find(SessionAppointment.class, neverMarkedPastCap.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, neverMarkedBeforeCap.getId()))
+        .isNotNull();
   }
 
   private SessionAppointment sessionAppointment(
