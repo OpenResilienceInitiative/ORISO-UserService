@@ -228,7 +228,7 @@ class AppointmentStatisticsRecorderTest {
     for (var i = 0; i < 6; i++) {
       rows[i] = settled((long) i + 1);
     }
-    givenFirstPage(rows);
+    givenPage(rows);
     var clock = new long[] {0L};
     recorder.ticker = () -> clock[0];
     var asked = new ArrayList<Long>();

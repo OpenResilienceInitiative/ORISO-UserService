@@ -106,6 +106,12 @@ public class AppointmentEncryptionMaintenance {
    * ended: the grace must outlast the longest write transaction. The service's writes last seconds
    * (a lock wait ends after innodb_lock_wait_timeout, 50 s by MariaDB default); one day leaves room
    * for any of them, and a shorter value stops the start (CodeRabbit on #1884).
+   *
+   * <p>This is an assumption about the deployment, not a limit the service enforces: no appointment
+   * write path sets a transaction timeout, and a lock-wait timeout does not end a transaction that
+   * sits open without waiting. A write left open past the grace that commits afterwards names a
+   * removed version, and its row can no longer be read. The database bounds this:
+   * docs/required-environment.md names the MariaDB setting and the check (#1905).
    */
   static final Duration MIN_RETIRED_GRACE = Duration.ofDays(1);
 

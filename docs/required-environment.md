@@ -31,7 +31,7 @@ at a time.
 | `APPOINTMENT_ENCRYPTION_MASTER_KEY` (only with `APPOINTMENT_ENCRYPTION_ENABLED=true`) | `MasterKey` | `IllegalStateException` naming the variable; also when not base64 or not 256 bits |
 | `APPOINTMENT_ENCRYPTION_MASTER_KEY_ID`, `APPOINTMENT_ENCRYPTION_PREVIOUS_MASTER_KEY(_ID)` (same condition) | `AppointmentKeyring.checkMasterKeys` at start | `IllegalStateException` when a stored data key, any version, is wrapped by a master key that is neither current nor previous, or does not open with the configured key |
 | `APPOINTMENT_ENCRYPTION_ROTATE_BEFORE` (optional, same condition) | `AppointmentKeyRotationScheduler` | `IllegalStateException` when not an ISO-8601 instant or in the future |
-| `APPOINTMENT_ENCRYPTION_RETIRED_KEY_GRACE` (optional, default `P2D`) | `AppointmentEncryptionMaintenance` | `IllegalStateException` when shorter than `P1D`. An old key version is removed only after this grace, and it must outlast the longest write transaction: a write seals its row with the newest version before it commits, and the removal sees only committed rows. ORISO writes last seconds (a lock wait ends after `innodb_lock_wait_timeout`, 50 s by MariaDB default), so the minimum of one day leaves ample room |
+| `APPOINTMENT_ENCRYPTION_RETIRED_KEY_GRACE` (optional, default `P2D`) | `AppointmentEncryptionMaintenance` | `IllegalStateException` when shorter than `P1D`. An old key version is removed only after this grace, and it must outlast the longest write transaction: a write seals its row with the newest version before it commits, and the removal sees only committed rows. ORISO writes last seconds (a lock wait ends after `innodb_lock_wait_timeout`, 50 s by MariaDB default), so the minimum of one day leaves ample room. The service does not enforce this: no appointment write sets a transaction timeout, and a lock-wait timeout does not end a transaction that sits open idle. Bound it in the database with `idle_write_transaction_timeout` well below the grace (for example 3600 s), and check that `SELECT trx_started FROM information_schema.innodb_trx WHERE trx_started < NOW() - INTERVAL 1 HOUR` stays empty. A write that commits after its key version was removed leaves a row that can no longer be read |
 | `SPRING_LIQUIBASE_ENABLED` / `ORISO_MIGRATIONS_EXTERNALLY_MANAGED` | `SchemaMigrationGuard` | `IllegalStateException`: changesets in the image would never be applied |
 | `SPRING_JPA_HIBERNATE_DDL_AUTO` | `SchemaMigrationGuard` | `IllegalStateException` unless the value is `validate` |
 
@@ -88,7 +88,15 @@ way to refresh the release of an existing one-off: creating the same window
 again while the old one-off exists is refused as an overlap
 (`CalendarConsultationOnceService.create`). Deleting the one-off keeps the
 appointments already booked in it (`CalendarConsultationOnceService.delete`).
-The one-offs still ahead that need it:
+
+Before recreating, the counsellor reviews their current blockers in the
+one-off's window: "release over blockers" releases *every* ORISO blocker that
+overlaps the window at the moment of creation
+(`CalendarConsultationOnceService.create`), not only the ones the original
+one-off released. A blocker entered or moved into the window after the original
+release, which today blocks its time, would be released too, and its time
+offered for booking. Move or shorten such a blocker first, or recreate the
+one-off without that time. The one-offs still ahead that need it:
 
 ```sql
 SELECT o.id, o.consultant_id, o.end_at
@@ -205,13 +213,32 @@ held, the counter keeps it as held and the cancellation is never counted.
    appointments held back". Each of them leaves appointments uncounted, and a
    real purge deletes an uncounted appointment once its grace has run out, with
    its count.
-4. Rolling back after step 2: the old release ignores the counters and counts
-   the rows, so its statistics are right. Before rolling forward again, reset the
+4. Rolling back after step 2, and only while appointment encryption has never
+   been switched on. Once `APPOINTMENT_ENCRYPTION_ENABLED=true` has sealed a row
+   (any `key_version` set in `session_appointment`, `calendar_move_proposal`,
+   `calendar_colleague_appointment`, `calendar_blocker` or
+   `session_appointment_summary`), do not roll back to a release before #1880:
+   a sealed row's plaintext columns are empty, so it leaves sealed
+   appointments out of its lists and fails converting them. This release has no
+   way back to plaintext: switching encryption off leaves sealed rows sealed,
+   and reading them then fails (`AppointmentEncryptionListener`). After sealing,
+   recover by rolling forward to a fixed release with #1880, with encryption on
+   and the same master keys.
+
+   Without sealed rows, the old release ignores the counters and counts the
+   rows, so its statistics are right. Before rolling forward again, reset the
    counting, because the old release changed appointments without updating their
    marks:
 
    ```sql
    START TRANSACTION;
+   UPDATE session_appointment_summary s
+     JOIN (SELECT session_id, COUNT(*) AS counted
+             FROM session_appointment
+            WHERE stat_recorded = b'1' AND status = 'SCHEDULED'
+              AND (stat_consultant_id IS NULL OR stat_consultant_id <> 'deleted')
+            GROUP BY session_id) r ON r.session_id = s.session_id
+     SET s.appointment_count = GREATEST(0, s.appointment_count - r.counted);
    DELETE FROM consultant_appointment_stat;
    UPDATE session_appointment
      SET stat_recorded = b'0', stat_consultant_id = NULL, stat_held_since = NULL
@@ -219,10 +246,20 @@ held, the counter keeps it as held and the cancellation is never counted.
    COMMIT;
    ```
 
-   Run both statements in this one transaction and `ROLLBACK` if either fails:
-   counters deleted without their marks reset would leave the marked
+   Run all three statements in this one transaction and `ROLLBACK` if any
+   fails: counters deleted without their marks reset would leave the marked
    appointments in neither the counters nor the row count. Rows marked `deleted`
-   belong to deleted counsellors and must stay out of every counter. Then repeat
+   belong to deleted counsellors and must stay out of every counter. The first
+   statement takes the appointments about to be unmarked out of their
+   conversation's summary (`SessionAppointmentSummaryWriter.add` counted each one
+   that took place); without it, the summary endpoint would add them again as
+   not yet counted, and the next recorder run would add them to the stored count
+   a second time. What stays in `appointment_count` is the contribution of
+   appointments the retention job already deleted, which no row can restore.
+   Two limits: an appointment the old release cancelled after it was counted as
+   taken place is no longer `SCHEDULED`, so it stays in its conversation's count;
+   and `last_date` is left as it is (the recorder only ever moves it later), so
+   it can name such an appointment's day until a later one is counted. Then repeat
    steps 1 to 3, with retention back in dry run. The next run counts everything again from the rows.
 
    The reset changes history: an appointment is counted again under the
