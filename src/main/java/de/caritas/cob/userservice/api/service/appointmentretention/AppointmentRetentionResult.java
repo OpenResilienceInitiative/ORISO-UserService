@@ -13,6 +13,19 @@ public record AppointmentRetentionResult(
     this(dryRun, counts, 0);
   }
 
+  /** Name suffix of the rules that delete appointments the statistics have not counted. */
+  public static final String UNCOUNTED = ".uncounted";
+
+  /**
+   * Appointments deleted (or due) without being counted in the statistics: their counts are lost.
+   */
+  public long uncounted() {
+    return counts.entrySet().stream()
+        .filter(entry -> entry.getKey().endsWith(UNCOUNTED))
+        .mapToLong(Map.Entry::getValue)
+        .sum();
+  }
+
   public long total() {
     return counts.values().stream().mapToLong(Long::longValue).sum();
   }

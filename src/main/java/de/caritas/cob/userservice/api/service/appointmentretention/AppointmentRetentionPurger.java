@@ -23,14 +23,16 @@ import org.springframework.transaction.support.TransactionTemplate;
  * rows per rule and changes nothing. Running it twice, or on two replicas at once, deletes nothing
  * twice: the second finds no due rows. Only counts are returned, never content.
  *
- * <p>Guards: an appointment is deleted only once the statistics counters hold it (checkpoint 1), so
- * the counsellor statistics never change, unless its counsellor's deletion has begun: the recorder
- * does not count those, the deletion takes the counters anyway, and retention comes first
- * (ADR-042), so they go uncounted after the normal period. Should the deletion be cancelled later,
- * the counts of those rows are lost: a deliberate trade-off. A row whose auto-decline notice is
- * still pending is kept until the notice is claimed, at most {@code noticePendingExtra} longer; a
- * group occurrence's state is kept while mail for it is still to be sent and not itself due for
- * deletion.
+ * <p>Guards: an appointment is deleted at its period once the statistics counters hold it
+ * (checkpoint 1), so the counsellor statistics never change. One the statistics have not counted is
+ * held up to {@code statisticsGrace} longer and then deleted uncounted, whatever the reason (a
+ * tenant whose statistics switch cannot be read, a deleted tenant, a counsellor whose deletion has
+ * begun or was later cancelled): retention comes first (ADR-042), so it never waits for the
+ * statistics for ever. The counts of those rows are lost, a deliberate trade-off; their rules end
+ * in {@link AppointmentRetentionResult#UNCOUNTED} and the run reports them. A row whose
+ * auto-decline notice is still pending is kept until the notice is claimed, at most {@code
+ * noticePendingExtra} longer; a group occurrence's state is kept while mail for it is still to be
+ * sent and not itself due for deletion.
  */
 @Component
 @RequiredArgsConstructor
@@ -38,14 +40,6 @@ public class AppointmentRetentionPurger {
 
   private final EntityManager entityManager;
   private final PlatformTransactionManager transactionManager;
-
-  /**
-   * Appointment whose counsellor's deletion has begun: never counted (the recorder waits for the
-   * deletion), so it is not held back for the statistics either.
-   */
-  private static final String COUNSELLOR_BEING_DELETED =
-      "EXISTS (SELECT 1 FROM Session s JOIN s.consultant c "
-          + "WHERE s.id = e.session.id AND c.deleteDate IS NOT NULL)";
 
   /**
    * Mail {@code o} for the occurrence that is still to be sent and that the outbox rule does not
@@ -76,49 +70,70 @@ public class AppointmentRetentionPurger {
     return new AppointmentRetentionResult(dryRun, counts, heldForStatistics(now, periods));
   }
 
-  /** Past appointments that would be due but wait for the statistics recorder (checkpoint 1). */
+  /**
+   * Past appointments that would be due but wait for the statistics recorder (checkpoint 1), within
+   * their grace period.
+   */
   private long heldForStatistics(Instant now, AppointmentRetentionPeriods periods) {
+    var tookPlace = now.minus(periods.tookPlace());
+    var cancelled = now.minus(periods.cancelledOrDeclined());
     return count(
         new Rule(
             "held",
             "SessionAppointment",
             "e.statRecorded = false AND e.session IS NOT NULL AND ("
-                + "(e.status = 'SCHEDULED' AND e.endTime < :tookPlace) OR "
-                + "(e.status = 'CANCELLED' AND e.endTime < :cancelled)) "
-                + "AND NOT "
-                + COUNSELLOR_BEING_DELETED,
+                + "(e.status = 'SCHEDULED' AND e.endTime < :tookPlace "
+                + "AND e.endTime >= :tookPlaceGrace) OR "
+                + "(e.status = 'CANCELLED' AND e.endTime < :cancelled "
+                + "AND e.endTime >= :cancelledGrace))",
             Map.of(
                 "tookPlace",
-                now.minus(periods.tookPlace()),
+                tookPlace,
+                "tookPlaceGrace",
+                tookPlace.minus(periods.statisticsGrace()),
                 "cancelled",
-                now.minus(periods.cancelledOrDeclined()))));
+                cancelled,
+                "cancelledGrace",
+                cancelled.minus(periods.statisticsGrace()))));
   }
 
   List<Rule> rules(Instant now, AppointmentRetentionPeriods periods) {
+    var tookPlaceCutoff = now.minus(periods.tookPlace());
     var cancelledCutoff = now.minus(periods.cancelledOrDeclined());
+    var pendingCutoff = cancelledCutoff.minus(periods.noticePendingExtra());
     var staleCutoff = utc(now.minus(periods.mailOutbox()).minus(periods.mailOutbox()));
     return List.of(
         new Rule(
             "session_appointment.took_place",
             "SessionAppointment",
             "e.status = 'SCHEDULED' AND e.endTime < :cutoff "
-                + "AND (e.statRecorded = true OR e.session IS NULL OR "
-                + COUNSELLOR_BEING_DELETED
-                + ")",
-            Map.of("cutoff", now.minus(periods.tookPlace()))),
+                + "AND (e.statRecorded = true OR e.session IS NULL)",
+            Map.of("cutoff", tookPlaceCutoff)),
+        // not counted within the grace period: deleted all the same, its counts are lost
+        new Rule(
+            "session_appointment.took_place" + AppointmentRetentionResult.UNCOUNTED,
+            "SessionAppointment",
+            "e.status = 'SCHEDULED' AND e.endTime < :cutoff "
+                + "AND e.statRecorded = false AND e.session IS NOT NULL",
+            Map.of("cutoff", tookPlaceCutoff.minus(periods.statisticsGrace()))),
         new Rule(
             "session_appointment.cancelled_or_declined",
             "SessionAppointment",
             "e.status IN ('CANCELLED', 'DECLINED') AND e.endTime < :cutoff "
-                + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL OR "
-                + COUNSELLOR_BEING_DELETED
-                + ") "
+                + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL) "
+                + "AND (e.noticePending = false OR e.endTime < :pendingCutoff)",
+            Map.of("cutoff", cancelledCutoff, "pendingCutoff", pendingCutoff)),
+        new Rule(
+            "session_appointment.cancelled" + AppointmentRetentionResult.UNCOUNTED,
+            "SessionAppointment",
+            "e.status = 'CANCELLED' AND e.endTime < :cutoff "
+                + "AND e.statRecorded = false AND e.session IS NOT NULL "
                 + "AND (e.noticePending = false OR e.endTime < :pendingCutoff)",
             Map.of(
                 "cutoff",
-                cancelledCutoff,
+                cancelledCutoff.minus(periods.statisticsGrace()),
                 "pendingCutoff",
-                cancelledCutoff.minus(periods.noticePendingExtra()))),
+                pendingCutoff)),
         new Rule(
             "calendar_move_proposal.decided",
             "CalendarMoveProposal",

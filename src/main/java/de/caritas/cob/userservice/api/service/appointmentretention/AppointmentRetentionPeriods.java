@@ -18,6 +18,9 @@ import java.time.Duration;
  * @param blocker blockers and imported busy times, including the note (30 days)
  * @param mailOutbox group appointment mail outbox rows after sending or final failure (30 days)
  * @param occurrenceState group occurrence state rows after the occurrence (90 days)
+ * @param statisticsGrace how much longer a 1:1 appointment the statistics have not counted yet is
+ *     kept past its period (7 days); after that it goes uncounted, so retention never waits for the
+ *     statistics for ever (ADR-042, retention first)
  */
 public record AppointmentRetentionPeriods(
     Duration tookPlace,
@@ -27,7 +30,8 @@ public record AppointmentRetentionPeriods(
     Duration colleagueAppointment,
     Duration blocker,
     Duration mailOutbox,
-    Duration occurrenceState) {
+    Duration occurrenceState,
+    Duration statisticsGrace) {
 
   public AppointmentRetentionPeriods {
     requirePositive("tookPlace", tookPlace);
@@ -38,6 +42,7 @@ public record AppointmentRetentionPeriods(
     requirePositive("blocker", blocker);
     requirePositive("mailOutbox", mailOutbox);
     requirePositive("occurrenceState", occurrenceState);
+    requirePositive("statisticsGrace", statisticsGrace);
   }
 
   private static void requirePositive(String name, Duration period) {
@@ -58,6 +63,7 @@ public record AppointmentRetentionPeriods(
         Duration.ofDays(90),
         Duration.ofDays(30),
         Duration.ofDays(30),
-        Duration.ofDays(90));
+        Duration.ofDays(90),
+        Duration.ofDays(7));
   }
 }
