@@ -60,7 +60,14 @@ public class ServiceNoticeMailWorker {
   }
 
   public void dispatchDue() {
-    expireEndedNotices();
+    try {
+      expireEndedNotices();
+    } catch (RuntimeException failure) {
+      // Fail open: the per-row window check in dispatch still keeps ended notices unsent.
+      log.error(
+          "Service-notice mail: expiring ended notices failed: {}",
+          failure.getClass().getSimpleName());
+    }
     var now = LocalDateTime.now(ZoneOffset.UTC);
     for (var row : recipients.findDue(MailStatus.PENDING, now, PageRequest.of(0, batchSize))) {
       try {

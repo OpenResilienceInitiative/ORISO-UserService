@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.servicenotice;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -40,6 +41,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -73,7 +75,8 @@ class ServiceNoticeMailWorkerIT {
 
   @Autowired private ServiceNoticeMailWorker worker;
   @Autowired private ServiceNoticeMailScheduler sender;
-  @Autowired private ServiceNoticeCampaignRepository campaigns;
+  // A spy, so one test can make the bulk expiry step fail.
+  @MockitoSpyBean private ServiceNoticeCampaignRepository campaigns;
   @Autowired private ServiceNoticeRecipientRepository recipients;
   @MockitoBean private ServiceNoticeAudience audience;
   @MockitoBean private ServiceNoticeMailComposer composer;
@@ -250,6 +253,45 @@ class ServiceNoticeMailWorkerIT {
         .extracting(ServiceNoticeRecipient::getMailStatus)
         .containsExactly(
             MailStatus.EXPIRED, MailStatus.EXPIRED, MailStatus.EXPIRED, MailStatus.SENT);
+  }
+
+  @Test
+  void aWindowThatHasStartedButNotEndedIsStillMailed() {
+    var berlinNow = LocalDateTime.now(ServiceNoticeCampaign.OPERATOR_ZONE);
+    assumeTrue(berlinNow.toLocalTime().isBefore(LocalTime.of(23, 58)), "needs a minute left today");
+    var open = campaigns.findById(campaign.getId()).orElseThrow();
+    open.setMaintenanceDate(berlinNow.toLocalDate());
+    open.setMaintenanceStart(LocalTime.MIDNIGHT);
+    open.setMaintenanceEnd(LocalTime.of(23, 59));
+    campaigns.saveAndFlush(open);
+    var row = recipient(campaign, "admin-a", MailStatus.PENDING);
+    reachable("admin-a", "lead@centre-a.org");
+
+    worker.dispatchDue();
+
+    verify(delivery, times(1))
+        .sendConfirmed(anyLong(), any(), any(), anyString(), any(), any(UUID.class));
+    assertThat(recipients.findById(row.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.SENT);
+  }
+
+  @Test
+  void aFailingExpiryStepStillLeavesEndedNoticesUnsentAndCurrentOnesFlowing() {
+    // The bulk step fails; the per-row check must still hold.
+    var ended = recipient(campaign, "admin-a", MailStatus.PENDING);
+    windowEnded(campaign);
+    var current = campaign("maintenance-3", "CONFIRMED");
+    var fresh = recipient(current, "admin-d", MailStatus.PENDING);
+    reachable("admin-a", "a@centre.org");
+    reachable("admin-d", "d@centre.org");
+    doThrow(new IllegalStateException("db down")).when(campaigns).findConfirmedWithPendingMail();
+
+    worker.dispatchDue();
+
+    assertThat(recipients.findById(ended.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.EXPIRED);
+    assertThat(recipients.findById(fresh.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.SENT);
   }
 
   @Test
