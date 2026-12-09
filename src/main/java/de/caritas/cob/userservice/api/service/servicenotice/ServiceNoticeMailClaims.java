@@ -17,7 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class ServiceNoticeMailClaims {
 
   private static final EnumSet<MailStatus> TERMINAL =
-      EnumSet.of(MailStatus.SENT, MailStatus.SUPPRESSED, MailStatus.UNCERTAIN);
+      EnumSet.of(MailStatus.SENT, MailStatus.SUPPRESSED, MailStatus.UNCERTAIN, MailStatus.EXPIRED);
 
   private final ServiceNoticeRecipientRepository recipients;
 

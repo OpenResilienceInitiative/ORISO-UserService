@@ -200,6 +200,53 @@ class ServiceNoticeMailWorkerIT {
         .isEqualTo(MailStatus.UNCERTAIN);
   }
 
+  @Test
+  void aNoticeWhoseMaintenanceWindowHasEndedIsNeverMailedLater() {
+    // Confirmed while the window was still ahead: the confirmation queued this mail.
+    var row = recipient(campaign, "admin-a", MailStatus.PENDING);
+    reachable("admin-a", "lead@centre-a.org");
+    // The window passes before anyone switches the sender on.
+    windowEnded(campaign);
+
+    worker.dispatchDue();
+    worker.dispatchDue();
+
+    verify(delivery, never())
+        .sendConfirmed(anyLong(), any(), any(), anyString(), any(), any(UUID.class));
+    verify(composer, never()).compose(any(), any());
+    assertThat(recipients.findById(row.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.EXPIRED);
+  }
+
+  @Test
+  void aBacklogOfEndedNoticesIsClearedWithoutBlockingCurrentNotices() {
+    recipient(campaign, "admin-a", MailStatus.PENDING);
+    recipient(campaign, "admin-b", MailStatus.PENDING);
+    recipient(campaign, "admin-c", MailStatus.PENDING);
+    windowEnded(campaign);
+    var current = campaign("maintenance-2", "CONFIRMED");
+    var fresh = recipient(current, "admin-d", MailStatus.PENDING);
+    reachable("admin-d", "d@centre.org");
+
+    worker.dispatchDue();
+    worker.dispatchDue();
+    worker.dispatchDue();
+
+    verify(delivery, times(1))
+        .sendConfirmed(anyLong(), any(), any(), anyString(), any(), any(UUID.class));
+    assertThat(recipients.findById(fresh.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.SENT);
+    assertThat(recipients.findByCampaignIdOrderById(campaign.getId()))
+        .extracting(ServiceNoticeRecipient::getMailStatus)
+        .containsOnly(MailStatus.EXPIRED);
+  }
+
+  private void windowEnded(ServiceNoticeCampaign owner) {
+    var stored = campaigns.findById(owner.getId()).orElseThrow();
+    stored.setMaintenanceDate(LocalDate.now().minusDays(1));
+    campaigns.saveAndFlush(stored);
+  }
+
   private void reachable(String userId, String email) {
     var target = new MailTarget(email, 7L, OrisoEmailRenderer.Tone.EN);
     when(audience.mailTarget(userId)).thenReturn(Optional.of(target));

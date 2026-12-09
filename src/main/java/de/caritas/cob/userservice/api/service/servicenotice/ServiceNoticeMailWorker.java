@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.servicenotice;
 
+import de.caritas.cob.userservice.api.model.ServiceNoticeCampaign;
 import de.caritas.cob.userservice.api.model.ServiceNoticeRecipient;
 import de.caritas.cob.userservice.api.model.ServiceNoticeRecipient.MailStatus;
 import de.caritas.cob.userservice.api.port.out.ServiceNoticeCampaignRepository;
@@ -9,6 +10,7 @@ import de.caritas.cob.userservice.api.service.email.PlatformSmtpSettingsProvider
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailDelivery;
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailRouteService;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -19,11 +21,16 @@ import org.springframework.stereotype.Service;
 /**
  * Sends due planned-notice mail, a bounded batch per run. Before each mail it checks the person
  * again (still a counselling-centre admin, switch still on, address still real), so a change after
- * confirmation is honoured. A mail whose transport outcome is unknown is never repeated.
+ * confirmation is honoured. A mail whose transport outcome is unknown is never repeated. A notice
+ * whose maintenance window has ended is never mailed: its due rows are recorded as {@code EXPIRED},
+ * so switching the sender on later cannot send a mass mail about past maintenance.
  */
 @Service
 @Slf4j
 public class ServiceNoticeMailWorker {
+
+  /** The zone the operator entered the maintenance window in; see ServiceNoticeConfirmation. */
+  private static final ZoneId OPERATOR_ZONE = ZoneId.of("Europe/Berlin");
 
   private final ServiceNoticeRecipientRepository recipients;
   private final ServiceNoticeCampaignRepository campaigns;
@@ -91,6 +98,10 @@ public class ServiceNoticeMailWorker {
         campaigns
             .findById(row.getCampaignId())
             .orElseThrow(() -> new IllegalStateException("Service-notice campaign is missing"));
+    if (windowHasEnded(campaign)) {
+      expire(row);
+      return;
+    }
     var target = audience.mailTarget(row.getRecipientId());
     if (target.isEmpty()) {
       suppress(row);
@@ -132,6 +143,18 @@ public class ServiceNoticeMailWorker {
       return;
     }
     claims.finish(row.getId(), sent ? MailStatus.SENT : MailStatus.UNCERTAIN);
+  }
+
+  private static boolean windowHasEnded(ServiceNoticeCampaign campaign) {
+    return !LocalDateTime.of(campaign.getMaintenanceDate(), campaign.getMaintenanceEnd())
+        .isAfter(LocalDateTime.now(OPERATOR_ZONE));
+  }
+
+  private void expire(ServiceNoticeRecipient row) {
+    if (claims.claim(row.getId())) {
+      claims.finish(row.getId(), MailStatus.EXPIRED);
+      log.info("Service-notice mail {} expired: the maintenance window has ended", row.getId());
+    }
   }
 
   private void suppress(ServiceNoticeRecipient row) {
