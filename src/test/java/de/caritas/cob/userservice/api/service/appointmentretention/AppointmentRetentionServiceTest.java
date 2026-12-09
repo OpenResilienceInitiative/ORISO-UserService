@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -123,6 +124,32 @@ class AppointmentRetentionServiceTest {
 
     assertThat(service.runAtStartUp()).isPresent();
     verifyNoInteractions(claims);
+  }
+
+  /** A failed purge still frees the claim, and a failed release does not hide the purge failure. */
+  @Test
+  void aFailedPurgeShouldReleaseTheClaimAndKeepAFailedReleaseAsSuppressed() {
+    when(claims.tryClaimLease(eq(AppointmentRetentionService.TASK_NAME), any()))
+        .thenReturn(Optional.of(LEASE));
+    var purgeFailure = new IllegalStateException("purge failed");
+    var releaseFailure = new IllegalStateException("release failed");
+    when(purger.purge(any(), any(), anyBoolean(), anyInt())).thenThrow(purgeFailure);
+    doThrow(releaseFailure).when(claims).release(LEASE);
+
+    assertThatThrownBy(() -> service.runOnce("daily"))
+        .isSameAs(purgeFailure)
+        .satisfies(e -> assertThat(e.getSuppressed()).containsExactly(releaseFailure));
+  }
+
+  @Test
+  void aClaimDurationThatIsNotPositiveShouldStopTheStart() {
+    for (var duration : new Duration[] {null, Duration.ZERO, Duration.ofMinutes(-1)}) {
+      ReflectionTestUtils.setField(service, "claimDuration", duration);
+
+      assertThatThrownBy(service::checkPeriods)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("claim-duration");
+    }
   }
 
   @Test

@@ -1,7 +1,9 @@
 package de.caritas.cob.userservice.api.workflow.appointmentretention.scheduler;
 
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.service.appointmentretention.AppointmentRetentionService;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
@@ -31,12 +33,29 @@ class AppointmentRetentionSchedulerTest {
   @Test
   void startUp_Should_CountSettledAppointmentsBeforeThePurge() {
     ReflectionTestUtils.setField(scheduler, "runOnStartup", true);
+    when(retention.purgesForRealAtStartUp()).thenReturn(true);
 
     scheduler.run(new DefaultApplicationArguments());
 
     var order = inOrder(statistics, retention);
     order.verify(statistics).recordAllSettledAppointments();
     order.verify(retention).runAtStartUp();
+  }
+
+  /**
+   * Switched off or in dry run the start-up run deletes nothing, so it does not count the backlog
+   * first: that would delay readiness for nothing and count during a rollout with the statistics
+   * still to be switched on (#1883 review).
+   */
+  @Test
+  void startUp_Should_SkipTheStatisticsWalk_When_ThePurgeIsNotForReal() {
+    ReflectionTestUtils.setField(scheduler, "runOnStartup", true);
+    when(retention.purgesForRealAtStartUp()).thenReturn(false);
+
+    scheduler.run(new DefaultApplicationArguments());
+
+    verifyNoInteractions(statistics);
+    verify(retention).runAtStartUp();
   }
 
   @Test

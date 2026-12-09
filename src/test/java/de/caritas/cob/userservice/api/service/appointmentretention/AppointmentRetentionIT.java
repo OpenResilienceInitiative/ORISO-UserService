@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -169,6 +170,46 @@ class AppointmentRetentionIT {
                 .getResultList())
         .extracting(Object::toString)
         .containsExactly(kept.getId().toString());
+  }
+
+  /**
+   * A blocker deleted by hand leaves its snapshot behind, out of reach of the blocker rule. It goes
+   * once its times are past the blocker period; a recent one and one whose blocker exists stay
+   * (review on #1883).
+   */
+  @Test
+  void theReleaseSnapshotOfABlockerDeletedByHandShouldGoAfterTheBlockerPeriod() {
+    var oldGone = blocker(NOW.minus(days(31)));
+    var recentGone = blocker(NOW.minus(days(29)));
+    var stays = blocker(NOW.minus(days(29)));
+    var once = new CalendarConsultationOnce();
+    once.setConsultantId("consultant");
+    once.setStartAt(NOW.minus(days(32)));
+    once.setEndAt(NOW.minus(days(28)));
+    once.setOverBlocker(true);
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(oldGone));
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(recentGone));
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(stays));
+    entityManager.persist(once);
+    entityManager.flush();
+    entityManager
+        .createQuery("DELETE FROM CalendarBlocker e WHERE e.id IN (:ids)")
+        .setParameter("ids", List.of(oldGone.getId(), recentGone.getId()))
+        .executeUpdate();
+    entityManager.clear();
+
+    var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 1);
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 1);
+    entityManager.clear();
+
+    assertThat(dry.counts()).isEqualTo(result.counts());
+    assertThat(result.counts()).containsEntry(AppointmentRetentionPurger.ORPHANED_RELEASES, 1L);
+    assertThat(
+            entityManager
+                .createNativeQuery("SELECT blocker_id FROM calendar_consultation_once_blocker")
+                .getResultList())
+        .extracting(Object::toString)
+        .containsExactlyInAnyOrder(recentGone.getId().toString(), stays.getId().toString());
   }
 
   /**
