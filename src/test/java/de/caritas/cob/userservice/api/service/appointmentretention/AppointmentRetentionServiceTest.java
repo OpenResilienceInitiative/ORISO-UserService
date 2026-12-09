@@ -59,6 +59,7 @@ class AppointmentRetentionServiceTest {
       ReflectionTestUtils.setField(service, field, Duration.ofDays(30));
     }
     ReflectionTestUtils.setField(service, "statisticsGrace", Duration.ofDays(7));
+    ReflectionTestUtils.setField(service, "uncountedCap", Duration.ofDays(30));
   }
 
   @Test
@@ -79,7 +80,8 @@ class AppointmentRetentionServiceTest {
           "blocker",
           "mailOutbox",
           "occurrenceState",
-          "statisticsGrace"
+          "statisticsGrace",
+          "uncountedCap"
         };
     for (int i = 0; i < fields.length; i++) {
       ReflectionTestUtils.setField(service, fields[i], Duration.ofDays(i + 1L));
@@ -96,7 +98,8 @@ class AppointmentRetentionServiceTest {
                 Duration.ofDays(6),
                 Duration.ofDays(7),
                 Duration.ofDays(8),
-                Duration.ofDays(9)));
+                Duration.ofDays(9),
+                Duration.ofDays(10)));
   }
 
   @Test
@@ -147,6 +150,15 @@ class AppointmentRetentionServiceTest {
     assertThatThrownBy(service::checkPeriods)
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("statisticsGrace");
+  }
+
+  @Test
+  void anUncountedCapThatIsNotPositiveShouldStopTheStart() {
+    ReflectionTestUtils.setField(service, "uncountedCap", Duration.ZERO);
+
+    assertThatThrownBy(service::checkPeriods)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("uncountedCap");
   }
 
   @Test

@@ -21,6 +21,9 @@ import java.time.Duration;
  * @param statisticsGrace how long a 1:1 appointment past its period may stay held back by the
  *     statistics recorder, counted from the first hold-back (7 days); after that it goes uncounted,
  *     so retention never waits for the statistics for ever (ADR-042, retention first)
+ * @param uncountedCap hard limit for a 1:1 appointment the statistics never held back nor counted
+ *     (say behind a page that fails every run): it goes uncounted once past its period plus {@code
+ *     statisticsGrace} plus this (30 days)
  */
 public record AppointmentRetentionPeriods(
     Duration tookPlace,
@@ -31,7 +34,8 @@ public record AppointmentRetentionPeriods(
     Duration blocker,
     Duration mailOutbox,
     Duration occurrenceState,
-    Duration statisticsGrace) {
+    Duration statisticsGrace,
+    Duration uncountedCap) {
 
   public AppointmentRetentionPeriods {
     requirePositive("tookPlace", tookPlace);
@@ -43,6 +47,7 @@ public record AppointmentRetentionPeriods(
     requirePositive("mailOutbox", mailOutbox);
     requirePositive("occurrenceState", occurrenceState);
     requirePositive("statisticsGrace", statisticsGrace);
+    requirePositive("uncountedCap", uncountedCap);
   }
 
   private static void requirePositive(String name, Duration period) {
@@ -64,6 +69,7 @@ public record AppointmentRetentionPeriods(
         Duration.ofDays(30),
         Duration.ofDays(30),
         Duration.ofDays(90),
-        Duration.ofDays(7));
+        Duration.ofDays(7),
+        Duration.ofDays(30));
   }
 }

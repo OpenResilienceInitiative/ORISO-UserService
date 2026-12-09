@@ -135,9 +135,17 @@ public class AppointmentStatisticsRecorder {
             .filter(candidate -> isHeldBack(candidate, switches))
             .map(StatisticsCandidate::getId)
             .collect(Collectors.toSet());
-    if (!heldBackIds.isEmpty()) {
-      // the retention purge's statistics grace runs from the first hold-back (ADR-042, #1883)
-      appointments.markStatisticsHeldBack(heldBackIds, now);
+    // The retention purge's statistics grace runs from the first hold-back (ADR-042, #1883). Only
+    // rows not marked yet are sent: even a no-op UPDATE would lock a row by its key, and held-back
+    // rows are never locked.
+    var firstHeldBack =
+        owners.stream()
+            .filter(candidate -> heldBackIds.contains(candidate.getId()))
+            .filter(candidate -> candidate.getStatHeldSince() == null)
+            .map(StatisticsCandidate::getId)
+            .toList();
+    if (!firstHeldBack.isEmpty()) {
+      appointments.markStatisticsHeldBack(firstHeldBack, now);
     }
     var toRecord = settled.stream().filter(id -> !heldBackIds.contains(id)).toList();
     int dealtWith =

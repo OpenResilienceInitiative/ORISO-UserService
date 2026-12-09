@@ -25,6 +25,7 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * UserService#1880 checkpoint 2, ADR-042 §2: old appointment data is deleted after its period; a
@@ -282,7 +283,7 @@ class AppointmentRetentionIT {
     cancelledHeldLong.setStatHeldSince(NOW.minus(days(8)));
     var heldJustNow = appointment(session, NOW.minus(days(400)), Status.SCHEDULED, false, false);
     heldJustNow.setStatHeldSince(NOW.minus(Duration.ofHours(1)));
-    var neverHeld = appointment(session, NOW.minus(days(400)), Status.CANCELLED, false, false);
+    var neverHeld = appointment(session, NOW.minus(days(60)), Status.CANCELLED, false, false);
     var heldLongButRecent =
         appointment(session, NOW.minus(days(80)), Status.SCHEDULED, false, false);
     heldLongButRecent.setStatHeldSince(NOW.minus(days(30)));
@@ -308,6 +309,72 @@ class AppointmentRetentionIT {
     assertThat(entityManager.find(SessionAppointment.class, heldLongButRecent.getId()))
         .as("not past its period")
         .isNotNull();
+  }
+
+  /**
+   * A row the recorder never held back nor counted (say behind a page that fails every run) goes at
+   * its period plus the grace plus the cap: 90 + 7 + 30 days after a meeting that took place, 30 +
+   * 7 + 30 after a cancelled one; a day earlier it is kept (review on #1883).
+   */
+  @Test
+  void neverMarkedUncountedAppointmentsShouldGoAtTheirPeriodPlusGracePlusCap() {
+    var session = entityManager.find(Session.class, 1L);
+    var pastCap = appointment(session, NOW.minus(days(128)), Status.SCHEDULED, false, false);
+    var beforeCap = appointment(session, NOW.minus(days(126)), Status.SCHEDULED, false, false);
+    var cancelledPastCap =
+        appointment(session, NOW.minus(days(68)), Status.CANCELLED, false, false);
+    var cancelledBeforeCap =
+        appointment(session, NOW.minus(days(66)), Status.CANCELLED, false, false);
+    entityManager.flush();
+    entityManager.clear();
+
+    var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+    entityManager.clear();
+
+    assertThat(dry.counts()).isEqualTo(result.counts());
+    assertThat(result.counts())
+        .containsEntry("session_appointment.took_place.uncounted", 1L)
+        .containsEntry("session_appointment.cancelled.uncounted", 1L);
+    assertThat(result.uncounted()).isEqualTo(2);
+    assertThat(result.heldForStatistics()).isEqualTo(2);
+    assertThat(entityManager.find(SessionAppointment.class, pastCap.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, cancelledPastCap.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, beforeCap.getId())).isNotNull();
+    assertThat(entityManager.find(SessionAppointment.class, cancelledBeforeCap.getId()))
+        .isNotNull();
+  }
+
+  /**
+   * With the statistics switched off no recorder will ever count a row: the uncounted ones go at
+   * their period, reported as uncounted, none held (review on #1883).
+   */
+  @Test
+  void uncountedAppointmentsShouldGoAtTheirPeriodWhenTheStatisticsAreSwitchedOff() {
+    var session = entityManager.find(Session.class, 1L);
+    var tookPlace = appointment(session, NOW.minus(days(91)), Status.SCHEDULED, false, false);
+    var cancelled = appointment(session, NOW.minus(days(31)), Status.CANCELLED, false, false);
+    var recent = appointment(session, NOW.minus(days(89)), Status.SCHEDULED, false, false);
+    entityManager.flush();
+    entityManager.clear();
+    ReflectionTestUtils.setField(purger, "statisticsEnabled", false);
+    try {
+      var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
+      var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+      entityManager.clear();
+
+      assertThat(dry.counts()).isEqualTo(result.counts());
+      assertThat(result.counts())
+          .containsEntry("session_appointment.took_place.uncounted", 1L)
+          .containsEntry("session_appointment.cancelled.uncounted", 1L);
+      assertThat(result.uncounted()).isEqualTo(2);
+      assertThat(result.heldForStatistics()).isZero();
+      assertThat(entityManager.find(SessionAppointment.class, tookPlace.getId())).isNull();
+      assertThat(entityManager.find(SessionAppointment.class, cancelled.getId())).isNull();
+      assertThat(entityManager.find(SessionAppointment.class, recent.getId())).isNotNull();
+    } finally {
+      ReflectionTestUtils.setField(purger, "statisticsEnabled", true);
+    }
   }
 
   /**
@@ -410,7 +477,11 @@ class AppointmentRetentionIT {
     appointment(session, NOW.minus(days(91)), Status.SCHEDULED, true, false);
     appointment(session, NOW.minus(days(89)), Status.SCHEDULED, true, false);
     appointment(
-        session, NOW.minus(days(93)), Status.SCHEDULED, false, false); // not counted yet, in grace
+        session,
+        NOW.minus(days(93)),
+        Status.SCHEDULED,
+        false,
+        false); // never held back, within the cap
     // cancelled or declined: 30 days after the end
     var cancelled = appointment(session, NOW.minus(days(31)), Status.CANCELLED, true, false);
     appointment(session, NOW.minus(days(31)), Status.DECLINED, false, false);

@@ -95,7 +95,36 @@ class AppointmentStatisticsRecorderTest {
     verify(appointments, never()).findByIdForUpdate(unknown.getId());
     verify(counters).add(eq("hmac-c8"), eq(8L), any(), eq("VIDEO"), eq(1), eq(0));
     // the retention purge's statistics grace runs from the first hold-back, marked without a lock
-    verify(appointments).markStatisticsHeldBack(java.util.Set.of(unknown.getId()), NOW);
+    verify(appointments).markStatisticsHeldBack(List.of(unknown.getId()), NOW);
+  }
+
+  /**
+   * Only rows held back for the first time are marked, in one statement: a row already marked is
+   * not sent again, as even a no-op UPDATE would lock it (review on #1883).
+   */
+  @Test
+  void recordBatch_marksOnlyRowsHeldBackForTheFirstTime() {
+    var first = settled(7L);
+    var already = settled(7L);
+    already.setStatHeldSince(NOW.minusSeconds(3600));
+    givenPage(first, already);
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
+
+    recorder.recordBatch(NOW, null);
+
+    verify(appointments).markStatisticsHeldBack(List.of(first.getId()), NOW);
+  }
+
+  @Test
+  void recordBatch_sendsNoMark_whenEveryHeldBackRowIsMarkedAlready() {
+    var already = settled(7L);
+    already.setStatHeldSince(NOW.minusSeconds(3600));
+    givenPage(already);
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
+
+    recorder.recordBatch(NOW, null);
+
+    verify(appointments, never()).markStatisticsHeldBack(any(), any());
   }
 
   /** A row without a counsellor needs no switch: it is marked even while the switch is unknown. */
@@ -243,7 +272,8 @@ class AppointmentStatisticsRecorderTest {
                                     row.getSession().getTenantId(),
                                     row.getSession().getConsultant() == null
                                         ? null
-                                        : row.getSession().getConsultant().getId()))
+                                        : row.getSession().getConsultant().getId(),
+                                    row.getStatHeldSince()))
                     .toList();
               })
           .when(appointments)
@@ -255,7 +285,8 @@ class AppointmentStatisticsRecorderTest {
     }
   }
 
-  private record Owner(UUID getId, Long getTenantId, String getConsultantId)
+  private record Owner(
+      UUID getId, Long getTenantId, String getConsultantId, Instant getStatHeldSince)
       implements SessionAppointmentRepository.StatisticsCandidate {}
 
   private static long nextSessionId = 1;
