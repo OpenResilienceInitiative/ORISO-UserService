@@ -16,7 +16,10 @@ import java.time.Duration;
  *     their appointment
  * @param colleagueAppointment colleague appointments and their attendees (90 days)
  * @param blocker blockers and imported busy times, including the note (30 days)
- * @param mailOutbox group appointment mail outbox rows after sending or final failure (30 days)
+ * @param mailOutbox group appointment mail outbox rows after sending or final failure (30 days).
+ *     Mail that never reached a final status goes after twice this period: a {@code PENDING} row
+ *     counted from when it was due, a {@code SENDING} row from its claim, else from when it was due
+ *     (60 days by default)
  * @param occurrenceState group occurrence state rows after the occurrence (90 days)
  * @param statisticsGrace how long a 1:1 appointment past its period may stay held back by the
  *     statistics recorder, counted from the first hold-back (7 days); after that it goes uncounted,

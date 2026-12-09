@@ -270,6 +270,8 @@ public class AppointmentStatisticsRecorder {
                     counter.cancelled() ? 1 : 0));
     appointment.setStatRecorded(false);
     appointment.setStatConsultantId(null);
+    // Counted anew from scratch: an old hold-back must not shorten its statistics grace.
+    appointment.setStatHeldSince(null);
   }
 
   private static boolean isSettled(SessionAppointment appointment, Instant now) {
@@ -307,6 +309,7 @@ public class AppointmentStatisticsRecorder {
       if (isBeingDeleted(lockedCounsellor)) {
         appointment.setStatConsultantId(SessionAppointment.DELETED_COUNSELLOR);
         appointment.setStatRecorded(true);
+        appointment.setStatHeldSince(null);
         return true;
       }
       var statisticsSwitch = switches.getOrDefault(session.getTenantId(), Optional.empty());

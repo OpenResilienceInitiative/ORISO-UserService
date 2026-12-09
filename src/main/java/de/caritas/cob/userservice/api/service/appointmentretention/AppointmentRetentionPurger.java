@@ -105,6 +105,12 @@ public class AppointmentRetentionPurger {
     for (var rule : rules(now, periods)) {
       counts.put(rule.name(), dryRun ? count(rule) : delete(rule, batchSize));
     }
+    var blockerCutoff = now.minus(periods.blocker());
+    counts.put(
+        ORPHANED_RELEASES,
+        dryRun
+            ? countOrphanedReleases(blockerCutoff)
+            : forgetOrphanedReleases(blockerCutoff, batchSize));
     return new AppointmentRetentionResult(dryRun, counts, heldForStatistics(now, periods));
   }
 
@@ -343,6 +349,65 @@ public class AppointmentRetentionPurger {
                 + "WHERE b.id = calendar_consultation_once_blocker.blocker_id)")
         .setParameter("ids", blockerIds.stream().map(Object::toString).toList())
         .executeUpdate();
+  }
+
+  static final String ORPHANED_RELEASES = "calendar_consultation_once_blocker.orphaned";
+
+  private static final String ORPHANED_RELEASE =
+      "end_time < :cutoff AND NOT EXISTS (SELECT 1 FROM calendar_blocker b "
+          + "WHERE b.id = calendar_consultation_once_blocker.blocker_id)";
+
+  /**
+   * A blocker deleted by hand, not by this purge, leaves its release snapshot behind: the blocker
+   * rule can no longer find it (review on #1883). Such a snapshot is of no use without its blocker,
+   * so it goes once the blocker's times are past the blocker period, as they would have with it.
+   * Bounded: a batch of blocker ids per transaction.
+   */
+  private long forgetOrphanedReleases(Instant cutoff, int batchSize) {
+    var transaction = new TransactionTemplate(transactionManager);
+    long deleted = 0;
+    while (true) {
+      Integer batch =
+          transaction.execute(
+              status -> {
+                @SuppressWarnings("unchecked")
+                List<Object> ids =
+                    entityManager
+                        .createNativeQuery(
+                            "SELECT DISTINCT blocker_id FROM calendar_consultation_once_blocker "
+                                + "WHERE "
+                                + ORPHANED_RELEASE)
+                        .setParameter("cutoff", cutoff)
+                        .setMaxResults(batchSize)
+                        .getResultList();
+                if (ids.isEmpty()) {
+                  return 0;
+                }
+                return entityManager
+                    .createNativeQuery(
+                        "DELETE FROM calendar_consultation_once_blocker WHERE blocker_id IN (:ids) "
+                            + "AND "
+                            + ORPHANED_RELEASE)
+                    .setParameter("ids", ids.stream().map(Object::toString).toList())
+                    .setParameter("cutoff", cutoff)
+                    .executeUpdate();
+              });
+      if (batch == null || batch == 0) {
+        return deleted;
+      }
+      deleted += batch;
+    }
+  }
+
+  private long countOrphanedReleases(Instant cutoff) {
+    return ((Number)
+            entityManager
+                .createNativeQuery(
+                    "SELECT COUNT(*) FROM calendar_consultation_once_blocker WHERE "
+                        + ORPHANED_RELEASE)
+                .setParameter("cutoff", cutoff)
+                .getSingleResult())
+        .longValue();
   }
 
   /** Binds the parameters the query names; a rule's other parameters belong to its other query. */

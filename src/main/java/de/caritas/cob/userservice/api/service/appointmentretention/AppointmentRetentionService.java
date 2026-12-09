@@ -78,6 +78,19 @@ public class AppointmentRetentionService {
       throw new IllegalStateException(
           "appointment.retention.batch-size must be positive, was " + batchSize);
     }
+    if (claimDuration == null || claimDuration.isZero() || claimDuration.isNegative()) {
+      // The claim refuses it, so every daily run would fail and only start-up would purge.
+      throw new IllegalStateException(
+          "appointment.retention.claim-duration must be positive, was " + claimDuration);
+    }
+  }
+
+  /**
+   * Whether the start-up run deletes for real; only then does it need every settled appointment
+   * counted first.
+   */
+  public boolean purgesForRealAtStartUp() {
+    return enabled && !dryRun;
   }
 
   /**
@@ -93,11 +106,20 @@ public class AppointmentRetentionService {
       log.info("Appointment retention ({}): another instance runs it", trigger);
       return Optional.empty();
     }
+    AppointmentRetentionResult result;
     try {
-      return Optional.of(purge(trigger));
-    } finally {
-      taskClaimService.release(lease.get());
+      result = purge(trigger);
+    } catch (RuntimeException | Error failure) {
+      // The purge failure is what explains a partial run; a failed release only adds to it.
+      try {
+        taskClaimService.release(lease.get());
+      } catch (RuntimeException releaseFailure) {
+        failure.addSuppressed(releaseFailure);
+      }
+      throw failure;
     }
+    taskClaimService.release(lease.get());
+    return Optional.of(result);
   }
 
   /**

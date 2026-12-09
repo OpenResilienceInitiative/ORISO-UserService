@@ -287,13 +287,15 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   /**
    * UserService#1880: notes when the recorder first held these appointments back (their tenant's
    * statistics switch could not be read); a time already set stays. One bulk statement, no row read
-   * and locked first. The retention purge's statistics grace runs from this time.
+   * and locked first. The retention purge's statistics grace runs from this time. A row another
+   * replica has counted since the page was read is left alone, so it keeps no stale time that a
+   * later retraction would carry over (#1883 review).
    */
   @Transactional
   @Modifying
   @Query(
       "UPDATE SessionAppointment a SET a.statHeldSince = :now "
-          + "WHERE a.id IN :ids AND a.statHeldSince IS NULL")
+          + "WHERE a.id IN :ids AND a.statHeldSince IS NULL AND a.statRecorded = false")
   int markStatisticsHeldBack(@Param("ids") Collection<UUID> ids, @Param("now") Instant now);
 
   /**

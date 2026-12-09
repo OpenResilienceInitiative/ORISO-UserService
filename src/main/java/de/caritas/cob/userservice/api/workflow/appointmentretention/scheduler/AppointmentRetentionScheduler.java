@@ -15,9 +15,11 @@ import org.springframework.stereotype.Component;
  * Deletes appointment data after its retention period (ADR-042 §2, UserService#1880): daily, and
  * once at start-up. Spring reports the application ready for traffic only after every {@link
  * ApplicationRunner} has finished, so after a database restore the old rows of the dump are gone
- * before the first request (restore runbook in ORISO-Helm). The start-up run first counts the
- * settled appointments into the statistics, all of them however many, because the purge holds back
- * the ones not counted yet; on the first start with the counters that is every stored appointment.
+ * before the first request (restore runbook in ORISO-Helm). A start-up run that deletes for real
+ * first counts the settled appointments into the statistics, all of them however many, because the
+ * purge holds back the ones not counted yet; on the first start with the counters that is every
+ * stored appointment. Switched off or in dry run, it skips that walk: the scheduled statistics job,
+ * under its own setting, counts them.
  */
 @Component
 @RequiredArgsConstructor
@@ -38,8 +40,10 @@ public class AppointmentRetentionScheduler implements ApplicationRunner {
   @Override
   public void run(ApplicationArguments args) {
     if (runOnStartup) {
-      // Sets and clears its own technical tenant context, so it runs outside run(...).
-      statistics.recordAllSettledAppointments();
+      if (retention.purgesForRealAtStartUp()) {
+        // Sets and clears its own technical tenant context, so it runs outside run(...).
+        statistics.recordAllSettledAppointments();
+      }
       run(retention::runAtStartUp);
     }
   }
