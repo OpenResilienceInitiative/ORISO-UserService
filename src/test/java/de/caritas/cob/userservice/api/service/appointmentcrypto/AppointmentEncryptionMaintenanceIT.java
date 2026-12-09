@@ -142,6 +142,58 @@ class AppointmentEncryptionMaintenanceIT {
                 .executeUpdate());
   }
 
+  /**
+   * An unopened direct invitation's appointment has no conversation yet: it is sealed for the
+   * tenant of its invitation link, as a new one is when it is written, not under the shared default
+   * key (CodeRabbit on #1884).
+   */
+  @Test
+  void anUnopenedInvitationsAppointmentShouldBeSealedWithTheTenantOfItsLink() {
+    var id = UUID.randomUUID();
+    inTransaction(
+        () -> {
+          entityManager
+              .createNativeQuery(
+                  "INSERT INTO session_appointment (id, session_id, start_time, end_time, "
+                      + "status, kind, auto_declined, notice_pending, stat_recorded) VALUES "
+                      + "(:id, NULL, '2026-12-08 10:00:00', '2026-12-08 11:00:00', 'SCHEDULED', "
+                      + "'VIDEO', false, false, false)")
+              .setParameter("id", id.toString())
+              .executeUpdate();
+          entityManager.persist(
+              de.caritas.cob.userservice.api.model.AgencyInviteLink.builder()
+                  .token("maintenance-it-" + id)
+                  .tenantId(TENANT)
+                  .linkKind("DIRECT")
+                  .chatType("SINGLE")
+                  .anonymity("NAMED")
+                  .createdByUserId("counsellor")
+                  .createDate(java.time.LocalDateTime.parse("2026-12-01T10:00:00"))
+                  .status("ACTIVE")
+                  .appointmentId(id)
+                  .knock(true)
+                  .build());
+        });
+    var maintenance =
+        new AppointmentEncryptionMaintenance(
+            entityManager, transactionManager, keyring, clock, Duration.ofDays(2), FINGERPRINT);
+
+    maintenance.run(1000);
+
+    assertThat(keyOf(id)).containsExactly(TENANT, keyring.current(TENANT).version());
+    inTransaction(
+        () -> {
+          entityManager
+              .createNativeQuery("DELETE FROM agency_invite_link WHERE appointment_id = :id")
+              .setParameter("id", id.toString())
+              .executeUpdate();
+          entityManager
+              .createNativeQuery("DELETE FROM session_appointment WHERE id = :id")
+              .setParameter("id", id.toString())
+              .executeUpdate();
+        });
+  }
+
   /** A summary whose only plaintext is the deleted appointment's date is sealed too. */
   @Test
   void aSummaryWithOnlyAPurgedDateInPlaintextShouldBeSealed() {

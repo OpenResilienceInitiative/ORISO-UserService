@@ -244,6 +244,65 @@ class SelfBookingRaceMariaDbIT {
     assertThat(stored).hasSize(1);
   }
 
+  /**
+   * Another appointment of the counsellor is moved into the slot after the booking read the free
+   * time but before its last locking check (Codex review on #1884). The times are checked in memory
+   * since ADR-042: the locking read must judge the committed times, not the copy the free-time read
+   * left in the persistence context.
+   */
+  @Test
+  void aBooking_Should_SeeAnAppointmentMovedIntoTheSlotWhileItChecks() throws Exception {
+    var now = Instant.now();
+    var slot = freeTime.slots(counsellor.getId(), now, now.plus(Duration.ofDays(3))).get(0);
+    var time =
+        new SessionAppointmentTimeDTO()
+            .startTime(slot.start().atOffset(ZoneOffset.UTC))
+            .endTime(slot.end().atOffset(ZoneOffset.UTC))
+            .kind(AppointmentKind.VIDEO);
+    var later = slot.end().plus(Duration.ofHours(4));
+    var other =
+        transaction.execute(
+            status -> {
+              var scheduled = new SessionAppointment();
+              scheduled.setSession(sessions.findById(second.getId()).orElseThrow());
+              scheduled.setStatus(SessionAppointment.Status.SCHEDULED);
+              scheduled.setStartTime(later);
+              scheduled.setEndTime(later.plus(Duration.ofHours(1)));
+              scheduled.setKind(SessionAppointment.Kind.VIDEO);
+              return appointments.save(scheduled);
+            });
+    var pool = Executors.newSingleThreadExecutor();
+    var moved = new java.util.concurrent.atomic.AtomicBoolean();
+    // Asked right before the last locking check: the move commits in its own transaction then.
+    when(caseHandovers.sessionIdsWithActiveCoAccess(counsellor.getId()))
+        .thenAnswer(
+            invocation -> {
+              if (moved.compareAndSet(false, true)) {
+                CompletableFuture.runAsync(
+                        () ->
+                            Tenants.in(
+                                TENANT,
+                                () ->
+                                    transaction.executeWithoutResult(
+                                        status -> {
+                                          var row =
+                                              appointments.findById(other.getId()).orElseThrow();
+                                          row.setStartTime(slot.start());
+                                          row.setEndTime(slot.end());
+                                          appointments.save(row);
+                                        })),
+                        pool)
+                    .get(15, TimeUnit.SECONDS);
+              }
+              return Set.<Long>of();
+            });
+    try {
+      assertThat(book(first, time)).isEqualTo("conflict");
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
   @Test
   void confirmAndACompetingBooking_Should_NeverBothTakeTheTime() throws Exception {
     var now = Instant.now();

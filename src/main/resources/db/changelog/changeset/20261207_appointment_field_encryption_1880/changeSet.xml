@@ -4,21 +4,11 @@
   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
   <changeSet id="20261207-appointment-field-encryption-1880" author="oriso">
     <sqlFile path="migrate.sql" relativeToChangelogFile="true"/>
-    <rollback>
-      <dropTable tableName="session_appointment_summary"/>
-      <sql>
-        ALTER TABLE calendar_blocker DROP COLUMN start_time_enc, DROP COLUMN end_time_enc,
-          DROP COLUMN note_enc, DROP COLUMN key_tenant_id, DROP COLUMN key_version;
-        ALTER TABLE calendar_colleague_appointment DROP COLUMN start_time_enc,
-          DROP COLUMN end_time_enc, DROP COLUMN kind_enc, DROP COLUMN key_tenant_id,
-          DROP COLUMN key_version;
-        ALTER TABLE calendar_move_proposal DROP COLUMN proposed_start_enc,
-          DROP COLUMN proposed_end_enc, DROP COLUMN entry_start_enc, DROP COLUMN entry_end_enc,
-          DROP COLUMN key_tenant_id, DROP COLUMN key_version;
-        ALTER TABLE session_appointment DROP COLUMN start_time_enc, DROP COLUMN end_time_enc,
-          DROP COLUMN kind_enc, DROP COLUMN key_tenant_id, DROP COLUMN key_version;
-        ALTER TABLE calendar_consultation_once_blocker DROP COLUMN fingerprint;
-      </sql>
-    </rollback>
+    <!-- No destructive rollback. Once encryption is on, a sealed row keeps its plaintext columns
+         empty: the *_enc columns, the once-blocker fingerprint and session_appointment_summary
+         hold the only copy of those times, kinds and notes. Dropping them would lose them for
+         good. The previous release ignores the extra columns and table, so they stay; drop them
+         by hand only after decrypting every row back (CodeRabbit on #1884). -->
+    <rollback><sql>SELECT 1;</sql></rollback>
   </changeSet>
 </databaseChangeLog>

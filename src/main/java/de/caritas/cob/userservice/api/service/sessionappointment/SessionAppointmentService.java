@@ -251,12 +251,15 @@ public class SessionAppointmentService {
           "This conversation already has an upcoming appointment.",
           HttpStatusExceptionReason.SELF_BOOKING_LIMIT_REACHED);
     }
+    // The locking read comes before the free-time read: the times are checked in memory (ADR-042
+    // §4), and a query hands back an entity already in the persistence context with the times it
+    // was first read with. Read first under the lock, every later read sees the committed times
+    // (Codex review on #1884).
+    var taken =
+        appointments.lockScheduledOfConsultantBetween(
+            consultantId, caseHandovers.sessionIdsWithActiveCoAccess(consultantId), start, end);
     var offered = freeTime.offeredSlot(consultantId, start, end);
-    if (offered.isEmpty()
-        || !appointments
-            .lockScheduledOfConsultantBetween(
-                consultantId, caseHandovers.sessionIdsWithActiveCoAccess(consultantId), start, end)
-            .isEmpty()) {
+    if (offered.isEmpty() || !taken.isEmpty()) {
       throw new ConflictException("This time is not free any more.");
     }
     var appointment = new SessionAppointment();

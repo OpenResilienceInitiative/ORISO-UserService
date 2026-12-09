@@ -72,10 +72,13 @@ public class AppointmentEncryptionMaintenance {
 
   private static final List<Target> TARGETS =
       List.of(
+          // An unopened direct invitation's appointment has no session yet: its link names the
+          // tenant, as the request that wrote it did (TenantContext in cryptoTenantId).
           new Target(
               SessionAppointment.class,
               "id",
-              "(SELECT s.tenantId FROM Session s WHERE s = e.session)"),
+              "COALESCE((SELECT s.tenantId FROM Session s WHERE s = e.session), "
+                  + "(SELECT MAX(l.tenantId) FROM AgencyInviteLink l WHERE l.appointmentId = e.id))"),
           new Target(
               CalendarMoveProposal.class,
               "id",

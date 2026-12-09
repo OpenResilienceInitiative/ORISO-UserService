@@ -198,7 +198,11 @@ public class AppointmentRetentionPurger {
     var select =
         entityManager
             .createQuery(
-                "SELECT e FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND (" + rule.due() + ")",
+                "SELECT e FROM "
+                    + rule.entity()
+                    + " e WHERE e.id IN (:ids) AND ("
+                    + rule.due()
+                    + ")",
                 Object.class)
             .setLockMode(LockModeType.PESSIMISTIC_WRITE)
             .setParameter("ids", candidates);
