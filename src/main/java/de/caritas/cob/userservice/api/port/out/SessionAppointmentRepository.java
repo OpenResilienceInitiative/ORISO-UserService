@@ -226,37 +226,36 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
       @Param("to") Instant to);
 
   /**
+   * UserService#1880: an appointment to record in the statistics counters, with the tenant of its
+   * conversation, read without a lock.
+   */
+  interface StatisticsCandidate {
+    UUID getId();
+
+    Long getTenantId();
+  }
+
+  /**
    * UserService#1880: appointments whose outcome is settled and not yet in the statistics counters,
-   * scheduled ones that have ended and cancelled ones. Only appointments of a conversation count,
-   * as the statistics always did.
+   * scheduled ones that have ended and cancelled ones, in id order. Only appointments of a
+   * conversation count, as the statistics always did. Read without a lock, so the statistics switch
+   * of each tenant can be looked up before any row is locked.
    */
   @Query(
-      "SELECT a.id FROM SessionAppointment a WHERE a.statRecorded = false "
-          + "AND a.session IS NOT NULL "
+      "SELECT a.id AS id, s.tenantId AS tenantId FROM SessionAppointment a JOIN a.session s "
+          + "WHERE a.statRecorded = false "
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
           + "ORDER BY a.id")
-  List<UUID> findIdsToRecordInStatistics(@Param("now") Instant now, Pageable pageable);
+  List<StatisticsCandidate> findToRecordInStatistics(@Param("now") Instant now, Pageable pageable);
 
-  /**
-   * Like {@link #findIdsToRecordInStatistics}, after the given id: pages past rows held back
-   * because their tenant's statistics switch could not be read.
-   */
+  /** Like {@link #findToRecordInStatistics}, the page after the given id (keyset cursor). */
   @Query(
-      "SELECT a.id FROM SessionAppointment a WHERE a.statRecorded = false "
-          + "AND a.session IS NOT NULL AND a.id > :after "
+      "SELECT a.id AS id, s.tenantId AS tenantId FROM SessionAppointment a JOIN a.session s "
+          + "WHERE a.statRecorded = false AND a.id > :after "
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
           + "ORDER BY a.id")
-  List<UUID> findIdsToRecordInStatisticsAfter(
+  List<StatisticsCandidate> findToRecordInStatisticsAfter(
       @Param("now") Instant now, @Param("after") UUID after, Pageable pageable);
-
-  /**
-   * UserService#1880: the tenants of these appointments' conversations, read without a lock, so the
-   * statistics switch of each can be looked up before the rows are locked.
-   */
-  @Query(
-      "SELECT DISTINCT s.tenantId FROM SessionAppointment a JOIN a.session s "
-          + "WHERE a.id IN :ids AND s.tenantId IS NOT NULL")
-  List<Long> findTenantIdsOf(@Param("ids") Collection<UUID> ids);
 
   /**
    * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay

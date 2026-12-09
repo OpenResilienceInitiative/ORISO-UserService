@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository.StatisticsCandidate;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -13,7 +14,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -38,9 +38,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * counters: its appointments are only marked, like the message statistics that are never counted
  * for it. Switching statistics on later does not count them retroactively. When the switch cannot
  * be read (TenantService unreachable), the appointments stay unmarked and the next run tries again,
- * so an outage never drops an opted-in tenant's counts; a batch pages past such held-back rows, so
- * they never stop the counting of other tenants. This includes the appointments of a tenant the
- * TenantService no longer knows (its bare 404 is not taken for "off", see {@link
+ * so an outage never drops an opted-in tenant's counts; a run moves past such held-back rows with a
+ * cursor, so they never stop the counting of other tenants. This includes the appointments of a
+ * tenant the TenantService no longer knows (its bare 404 is not taken for "off", see {@link
  * StatisticsFeatureGate#switchOfTenant}): they stay unmarked and are skipped by every run. The
  * switches are read outside the transaction that locks the rows, so a slow TenantService never
  * holds a row lock (#1881 review).
@@ -51,7 +51,6 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Safe with replicas: each row is locked and checked again before it is counted, so two
  * instances never count one appointment twice.
  */
-@Slf4j
 @Service
 public class AppointmentStatisticsRecorder {
 
@@ -78,46 +77,69 @@ public class AppointmentStatisticsRecorder {
   }
 
   /**
-   * Counts one batch of settled appointments.
+   * The outcome of one page.
    *
-   * <p>Contract: returns how many rows the batch dealt with (counted, only marked, or found no
-   * longer settled once locked); each of them has left the set of rows to record. Rows whose
-   * tenant's statistics switch could not be read are held back, not counted in the result, and
-   * skipped: the batch pages past them by id until it deals with at least one row. So it returns 0
-   * only when nothing but held-back rows is left, and a caller that repeats it until it returns 0
-   * neither stops early nor loops on held-back rows; they are retried by the next run.
-   *
-   * <p>Not transactional itself: the switches are read first, then the rows are locked and recorded
-   * in a transaction of their own (joining the caller's, if there is one).
+   * @param dealtWith rows counted, only marked, or found no longer settled once locked
+   * @param heldBack rows left unmarked because their tenant's statistics switch could not be read;
+   *     the next run retries them
+   * @param lastIdReached the last id of the page, the cursor for the next call; the given cursor if
+   *     the page was empty
+   * @param exhausted the page was the last one: no rows after {@code lastIdReached} are left
    */
-  public int recordBatch(Instant now) {
+  public record BatchResult(int dealtWith, int heldBack, String lastIdReached, boolean exhausted) {}
+
+  /**
+   * Records one page of settled appointments: the next {@link #BATCH_SIZE} unrecorded rows in id
+   * order after {@code afterId} ({@code null}: from the start). A run starts with {@code null},
+   * passes each result's {@link BatchResult#lastIdReached} to the next call and stops once a result
+   * is {@link BatchResult#exhausted}, so every row is visited at most once per run, however many
+   * rows are held back.
+   *
+   * <p>Not transactional itself: the page and its tenants are read without a lock and the switches
+   * looked up first; only the rows that can be recorded are then locked and recorded in a
+   * transaction of their own (joining the caller's, if there is one).
+   */
+  public BatchResult recordBatch(Instant now, String afterId) {
     var page = PageRequest.of(0, BATCH_SIZE);
-    var heldBack = 0;
-    var ids = appointments.findIdsToRecordInStatistics(now, page);
-    while (!ids.isEmpty()) {
-      var switches = switchesOf(ids);
-      var batch = ids;
-      int dealtWith = transaction.execute(status -> recordLocked(batch, switches, now));
-      heldBack += batch.size() - dealtWith;
-      if (dealtWith > 0) {
-        logHeldBack(heldBack);
-        return dealtWith;
-      }
-      ids = appointments.findIdsToRecordInStatisticsAfter(now, batch.getLast(), page);
+    var candidates =
+        afterId == null
+            ? appointments.findToRecordInStatistics(now, page)
+            : appointments.findToRecordInStatisticsAfter(now, UUID.fromString(afterId), page);
+    if (candidates.isEmpty()) {
+      return new BatchResult(0, 0, afterId, true);
     }
-    logHeldBack(heldBack);
-    return 0;
+    var switches = switchesOf(candidates);
+    var recordable =
+        candidates.stream()
+            .filter(c -> c.getTenantId() == null || switches.get(c.getTenantId()).isPresent())
+            .map(StatisticsCandidate::getId)
+            .toList();
+    int dealtWith =
+        recordable.isEmpty()
+            ? 0
+            : transaction.execute(status -> recordLocked(recordable, switches, now));
+    return new BatchResult(
+        dealtWith,
+        candidates.size() - dealtWith,
+        candidates.getLast().getId().toString(),
+        candidates.size() < BATCH_SIZE);
   }
 
   /** Read before any row is locked: the gate may ask the TenantService. */
-  private Map<Long, Optional<Boolean>> switchesOf(List<UUID> ids) {
+  private Map<Long, Optional<Boolean>> switchesOf(List<StatisticsCandidate> candidates) {
     var switches = new HashMap<Long, Optional<Boolean>>();
-    for (var tenantId : appointments.findTenantIdsOf(ids)) {
-      switches.computeIfAbsent(tenantId, statisticsFeatureGate::switchOfTenant);
+    for (var candidate : candidates) {
+      if (candidate.getTenantId() != null) {
+        switches.computeIfAbsent(candidate.getTenantId(), statisticsFeatureGate::switchOfTenant);
+      }
     }
     return switches;
   }
 
+  /**
+   * @return the rows dealt with; a row whose conversation moved to a tenant without a known switch
+   *     since the page was read is held back
+   */
   private int recordLocked(List<UUID> ids, Map<Long, Optional<Boolean>> switches, Instant now) {
     var dealtWith = 0;
     for (var id : ids) {
@@ -127,15 +149,6 @@ public class AppointmentStatisticsRecorder {
       }
     }
     return dealtWith;
-  }
-
-  private static void logHeldBack(int heldBack) {
-    if (heldBack > 0) {
-      log.warn(
-          "Appointment statistics: {} settled appointments held back because their tenant's"
-              + " statistics switch could not be read; they are retried by the next run",
-          heldBack);
-    }
   }
 
   /**

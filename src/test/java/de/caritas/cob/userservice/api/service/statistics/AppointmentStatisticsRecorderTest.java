@@ -19,6 +19,8 @@ import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository.StatisticsCandidate;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder.BatchResult;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -56,112 +58,136 @@ class AppointmentStatisticsRecorderTest {
     var first = settled(7L);
     var second = settled(7L);
     var third = settled(8L);
-    givenBatch(List.of(7L, 8L), first, second, third);
+    givenFirstPage(first, second, third);
     when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.of(true));
     when(statisticsFeatureGate.switchOfTenant(8L)).thenReturn(Optional.of(true));
 
-    assertThat(recorder.recordBatch(NOW)).isEqualTo(3);
+    var result = recorder.recordBatch(NOW, null);
 
+    assertThat(result).isEqualTo(new BatchResult(3, 0, third.getId().toString(), true));
     var order = inOrder(statisticsFeatureGate, transactionManager, appointments);
     order.verify(statisticsFeatureGate).switchOfTenant(7L);
     order.verify(statisticsFeatureGate).switchOfTenant(8L);
     order.verify(transactionManager).getTransaction(any());
     order.verify(appointments, times(3)).findByIdForUpdate(any());
+    verify(statisticsFeatureGate, times(1)).switchOfTenant(7L);
     verify(statisticsFeatureGate, never()).isEnabledForTenant(any());
     verify(counters, times(3)).add(anyString(), any(), any(), anyString(), anyInt(), anyInt());
   }
 
+  /** Held-back rows are neither locked nor marked; the next run retries them. */
   @Test
-  void recordBatch_leavesTheRowsOfATenantWithAnUnknownSwitchUnmarked() {
+  void recordBatch_holdsBackTheRowsOfATenantWithAnUnknownSwitch_withoutLockingThem() {
     var unknown = settled(7L);
     var known = settled(8L);
-    givenBatch(List.of(7L, 8L), unknown, known);
+    givenFirstPage(unknown, known);
     when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
     when(statisticsFeatureGate.switchOfTenant(8L)).thenReturn(Optional.of(true));
 
-    assertThat(recorder.recordBatch(NOW)).isEqualTo(1);
+    var result = recorder.recordBatch(NOW, null);
 
+    assertThat(result.dealtWith()).isEqualTo(1);
+    assertThat(result.heldBack()).isEqualTo(1);
     assertThat(unknown.isStatRecorded()).isFalse();
     assertThat(unknown.getStatConsultantId()).isNull();
     assertThat(known.isStatRecorded()).isTrue();
+    verify(appointments, never()).findByIdForUpdate(unknown.getId());
     verify(counters).add(eq("hmac-c8"), eq(8L), any(), eq("VIDEO"), eq(1), eq(0));
   }
 
   @Test
   void recordBatch_onlyMarksTheRowsOfATenantThatIsExplicitlyOff() {
     var off = settled(7L);
-    givenBatch(List.of(7L), off);
+    givenFirstPage(off);
     when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.of(false));
 
-    assertThat(recorder.recordBatch(NOW)).isEqualTo(1);
+    assertThat(recorder.recordBatch(NOW, null).dealtWith()).isEqualTo(1);
 
     assertThat(off.isStatRecorded()).isTrue();
     assertThat(off.getStatConsultantId()).isNull();
     verify(counters, never()).add(anyString(), any(), any(), anyString(), anyInt(), anyInt());
   }
 
-  /** The query may name a tenant more than once: its switch is still read once. */
-  @Test
-  void recordBatch_readsTheSwitchOnce_when_aTenantIsNamedTwice() {
-    var first = settled(7L);
-    var second = settled(7L);
-    givenBatch(List.of(7L, 7L), first, second);
-    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.of(true));
-
-    assertThat(recorder.recordBatch(NOW)).isEqualTo(2);
-
-    verify(statisticsFeatureGate, times(1)).switchOfTenant(7L);
-  }
-
   /**
-   * A full page of held-back rows at the front does not stop the counting of the tenants behind it:
-   * the batch pages past them (head-of-line blocking, #1881 review).
+   * A full page of held-back rows, then a recordable row: the first call reports the page as held
+   * back without a transaction, the second, from its cursor, counts the row (#1881 review).
    */
   @Test
-  void recordBatch_pagesPastAFullPageOfHeldBackRows() {
+  void recordBatch_movesPastAFullPageOfHeldBackRows_withTheCursor() {
     var heldBack = new ArrayList<SessionAppointment>();
     for (int i = 0; i < AppointmentStatisticsRecorder.BATCH_SIZE; i++) {
       heldBack.add(settled(7L));
     }
-    givenBatch(List.of(7L), heldBack.toArray(SessionAppointment[]::new));
+    givenFirstPage(heldBack.toArray(SessionAppointment[]::new));
     var behind = settled(8L);
     var lastHeldBack = heldBack.getLast().getId();
-    when(appointments.findIdsToRecordInStatisticsAfter(eq(NOW), eq(lastHeldBack), any()))
-        .thenReturn(List.of(behind.getId()));
-    when(appointments.findTenantIdsOf(List.of(behind.getId()))).thenReturn(List.of(8L));
+    when(appointments.findToRecordInStatisticsAfter(eq(NOW), eq(lastHeldBack), any()))
+        .thenReturn(List.of(candidate(behind)));
     when(appointments.findByIdForUpdate(behind.getId())).thenReturn(Optional.of(behind));
     when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
     when(statisticsFeatureGate.switchOfTenant(8L)).thenReturn(Optional.of(true));
 
-    assertThat(recorder.recordBatch(NOW)).isEqualTo(1);
+    var first = recorder.recordBatch(NOW, null);
+    var second = recorder.recordBatch(NOW, first.lastIdReached());
 
+    assertThat(first)
+        .isEqualTo(
+            new BatchResult(
+                0, AppointmentStatisticsRecorder.BATCH_SIZE, lastHeldBack.toString(), false));
+    assertThat(second).isEqualTo(new BatchResult(1, 0, behind.getId().toString(), true));
     assertThat(behind.isStatRecorded()).isTrue();
     assertThat(heldBack).noneMatch(SessionAppointment::isStatRecorded);
-    verify(statisticsFeatureGate, times(1)).switchOfTenant(7L);
+    verify(transactionManager, times(1)).getTransaction(any());
   }
 
-  /** Only held-back rows are left: 0, so a caller repeating the batch until 0 ends its run. */
+  /** A full page whose rows are no longer settled once locked still moves the cursor on. */
   @Test
-  void recordBatch_returnsZero_when_onlyHeldBackRowsAreLeft() {
-    var heldBack = settled(7L);
-    givenBatch(List.of(7L), heldBack);
-    when(appointments.findIdsToRecordInStatisticsAfter(eq(NOW), eq(heldBack.getId()), any()))
-        .thenReturn(List.of());
-    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
+  void recordBatch_movesTheCursor_overAPageOfRowsNoLongerSettled() {
+    var rows = new ArrayList<SessionAppointment>();
+    for (int i = 0; i < AppointmentStatisticsRecorder.BATCH_SIZE; i++) {
+      var row = settled(7L);
+      row.setStatRecorded(true); // recorded by another replica in the meantime
+      rows.add(row);
+    }
+    givenFirstPage(rows.toArray(SessionAppointment[]::new));
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.of(true));
 
-    assertThat(recorder.recordBatch(NOW)).isZero();
+    var result = recorder.recordBatch(NOW, null);
 
-    assertThat(heldBack.isStatRecorded()).isFalse();
+    assertThat(result)
+        .isEqualTo(
+            new BatchResult(
+                AppointmentStatisticsRecorder.BATCH_SIZE,
+                0,
+                rows.getLast().getId().toString(),
+                false));
+    verify(counters, never()).add(anyString(), any(), any(), anyString(), anyInt(), anyInt());
   }
 
-  private void givenBatch(List<Long> tenantIds, SessionAppointment... rows) {
-    var ids = Arrays.stream(rows).map(SessionAppointment::getId).toList();
-    when(appointments.findIdsToRecordInStatistics(eq(NOW), any())).thenReturn(ids);
-    when(appointments.findTenantIdsOf(ids)).thenReturn(tenantIds);
+  @Test
+  void recordBatch_isExhausted_andKeepsTheCursor_when_nothingFollowsIt() {
+    var after = UUID.randomUUID();
+    when(appointments.findToRecordInStatisticsAfter(eq(NOW), eq(after), any()))
+        .thenReturn(List.of());
+
+    assertThat(recorder.recordBatch(NOW, after.toString()))
+        .isEqualTo(new BatchResult(0, 0, after.toString(), true));
+    verify(transactionManager, never()).getTransaction(any());
+  }
+
+  private void givenFirstPage(SessionAppointment... rows) {
+    var page = Arrays.stream(rows).map(AppointmentStatisticsRecorderTest::candidate).toList();
+    when(appointments.findToRecordInStatistics(eq(NOW), any())).thenReturn(page);
     for (var row : rows) {
-      when(appointments.findByIdForUpdate(row.getId())).thenReturn(Optional.of(row));
+      lenient().when(appointments.findByIdForUpdate(row.getId())).thenReturn(Optional.of(row));
     }
   }
+
+  private static StatisticsCandidate candidate(SessionAppointment row) {
+    return new Candidate(row.getId(), row.getSession().getTenantId());
+  }
+
+  private record Candidate(UUID getId, Long getTenantId) implements StatisticsCandidate {}
 
   private static SessionAppointment settled(Long tenantId) {
     var consultant = new Consultant();

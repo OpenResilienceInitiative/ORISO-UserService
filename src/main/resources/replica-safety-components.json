@@ -1671,7 +1671,7 @@
         "evidence": [
           {
             "contains": [
-              "recorder.recordBatch(now)"
+              "recorder.recordBatch(now, cursor)"
             ]
           },
           {

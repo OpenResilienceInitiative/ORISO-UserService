@@ -101,7 +101,10 @@ class AppointmentStatisticsRecorderIT {
     var cancelled = appointment("2026-07-20T10:00:00Z", Status.CANCELLED, Kind.PHONE);
     flushAndClear();
 
-    assertThat(recorder.recordBatch(NOW)).isZero();
+    var result = recorder.recordBatch(NOW, null);
+    assertThat(result.dealtWith()).isZero();
+    assertThat(result.heldBack()).isEqualTo(2);
+    assertThat(result.exhausted()).isTrue();
     flushAndClear();
 
     assertThat(counters.findAll()).isEmpty();
@@ -333,10 +336,14 @@ class AppointmentStatisticsRecorderIT {
     return result;
   }
 
+  /** One run as the scheduler does it: from the start, cursor carried, until exhausted. */
   private void recordAll() {
-    while (recorder.recordBatch(NOW) > 0) {
-      // until every settled appointment is recorded
-    }
+    String cursor = null;
+    AppointmentStatisticsRecorder.BatchResult result;
+    do {
+      result = recorder.recordBatch(NOW, cursor);
+      cursor = result.lastIdReached();
+    } while (!result.exhausted());
     flushAndClear();
   }
 
