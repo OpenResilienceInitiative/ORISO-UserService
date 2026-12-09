@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.GroupChatJoinRequest;
 import de.caritas.cob.userservice.api.model.GroupChatJoinRequest.Status;
@@ -682,7 +683,8 @@ public class DirectCallKnockService {
     if (outcome == Status.ADMITTED) {
       // FE#2357: a list opened before the person left must not let in somebody who is gone.
       if (knock.getVia() != Via.WAITING_ROOM && !seenLately(knock)) {
-        throw new ConflictException("The person is no longer waiting");
+        throw new ConflictException(
+            "The person is no longer waiting", HttpStatusExceptionReason.CALL_KNOCK_NOT_WAITING);
       }
       requireStillAllowed(knock);
     }
@@ -911,6 +913,10 @@ public class DirectCallKnockService {
     return !knock.getRequestedAt().isBefore(waitingSince());
   }
 
+  /**
+   * Writes only waiting_seen_at (the entity is {@code @DynamicUpdate}): a poll read before a
+   * counsellor's decision committed cannot put the decided knock back to pending.
+   */
   private GroupChatJoinRequest markSeen(GroupChatJoinRequest knock) {
     knock.setWaitingSeenAt(LocalDateTime.now());
     return repository.save(knock);

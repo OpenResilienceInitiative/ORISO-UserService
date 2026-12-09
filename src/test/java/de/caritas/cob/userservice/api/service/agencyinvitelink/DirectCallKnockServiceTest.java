@@ -234,6 +234,8 @@ class DirectCallKnockServiceTest {
     assertThat(service.knock(SESSION_ID, asker, 9L, InviteLinkChatType.AUDIO)).isSameAs(open);
     // Knocking again says "still here" (FE#2357), but opens no second knock and rings nobody.
     assertThat(open.getWaitingSeenAt()).isAfter(LocalDateTime.now().minusSeconds(5));
+    verify(repository, org.mockito.Mockito.times(1)).save(any());
+    verify(repository).save(open);
     verify(eventNotifications, never()).createCallKnockRequestedNotification(any(), any());
   }
 
@@ -648,6 +650,8 @@ class DirectCallKnockServiceTest {
 
     assertThat(service.knockOnCallLink(5L, asker, "AUDIO")).isSameAs(open);
     assertThat(open.getWaitingSeenAt()).isAfter(LocalDateTime.now().minusSeconds(5));
+    verify(repository, org.mockito.Mockito.times(1)).save(any());
+    verify(repository).save(open);
   }
 
   /** Seating and a counsellor's decline serialise on the admission row (#1487 review). */
@@ -1107,6 +1111,38 @@ class DirectCallKnockServiceTest {
     assertThat(left.getStatus()).isEqualTo(Status.PENDING);
   }
 
+  /** The boundary: 80 s without a poll is still waiting (a background tab polls once a minute). */
+  @Test
+  void pendingFor_Should_KeepAKnock_SeenWithinTheLastNinetySeconds() {
+    var backgroundTab = pending(1L, LocalDateTime.now().minusMinutes(5));
+    backgroundTab.setWaitingSeenAt(LocalDateTime.now().minusSeconds(80));
+    var gone = pending(2L, LocalDateTime.now().minusMinutes(5));
+    gone.setWaitingSeenAt(LocalDateTime.now().minusSeconds(100));
+    when(repository.findCallKnocksForConsultant(
+            eq("counsellor-1"), eq(Via.DIRECT_LINK), eq(Status.PENDING), any(), eq(null)))
+        .thenReturn(List.of(backgroundTab, gone));
+
+    assertThat(service.pendingFor(counsellor, null, null)).containsExactly(backgroundTab);
+  }
+
+  /** A page that comes back (reload, tab in front again) is listed and can be let in again. */
+  @Test
+  void aHiddenKnock_Should_BeListedAndAdmittable_AfterItsPageAsksAgain() {
+    var back = pending(1L, LocalDateTime.now().minusMinutes(5));
+    back.setWaitingSeenAt(LocalDateTime.now().minusMinutes(3));
+    when(repository.findById(1L)).thenReturn(Optional.of(back));
+    when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(back));
+    when(repository.findCallKnocksForConsultant(
+            eq("counsellor-1"), eq(Via.DIRECT_LINK), eq(Status.PENDING), any(), eq(null)))
+        .thenReturn(List.of(back));
+    assertThat(service.pendingFor(counsellor, null, null)).isEmpty();
+
+    service.getOwn(1L, asker);
+
+    assertThat(service.pendingFor(counsellor, null, null)).containsExactly(back);
+    assertThat(service.admit(1L, counsellor).getStatus()).isEqualTo(Status.ADMITTED);
+  }
+
   /** A knock from before FE#2357 has never been seen: it counts as seen when it was made. */
   @Test
   void pendingFor_Should_HideAnOldKnockThatWasNeverSeen() {
@@ -1169,7 +1205,14 @@ class DirectCallKnockServiceTest {
     left.setWaitingSeenAt(LocalDateTime.now().minusMinutes(2));
     when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(left));
 
-    assertThatThrownBy(() -> service.admit(1L, counsellor)).isInstanceOf(ConflictException.class);
+    assertThatThrownBy(() -> service.admit(1L, counsellor))
+        .isInstanceOfSatisfying(
+            ConflictException.class,
+            conflict ->
+                assertThat(conflict.getReason())
+                    .contains(
+                        de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                            .HttpStatusExceptionReason.CALL_KNOCK_NOT_WAITING));
     assertThat(left.getStatus()).isEqualTo(Status.PENDING);
     assertThat(service.decline(1L, counsellor).getStatus()).isEqualTo(Status.DECLINED);
   }
