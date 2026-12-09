@@ -238,6 +238,15 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   List<UUID> findIdsToRecordInStatistics(@Param("now") Instant now, Pageable pageable);
 
   /**
+   * UserService#1880: the tenants of these appointments' conversations, read without a lock, so the
+   * statistics switch of each can be looked up before the rows are locked.
+   */
+  @Query(
+      "SELECT DISTINCT s.tenantId FROM SessionAppointment a JOIN a.session s "
+          + "WHERE a.id IN :ids AND s.tenantId IS NOT NULL")
+  List<Long> findTenantIdsOf(@Param("ids") Collection<UUID> ids);
+
+  /**
    * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay
    * marked as counted; a later retraction finds no counter to take them from.
    */

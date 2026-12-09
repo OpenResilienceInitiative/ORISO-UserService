@@ -181,6 +181,32 @@ class StatisticsFeatureGateTest {
     assertThat(gate.isEnabledForTenant(3L)).isFalse();
   }
 
+  /** The appointment recorder must not take an unknown switch for "off" (#1881 review). */
+  @Test
+  void switchOfTenant_isEmpty_when_theTenantServiceCannotBeReached_alsoWhileRemembered() {
+    when(tenantService.getRestrictedTenantDataFresh(3L))
+        .thenThrow(new RestClientException("down"))
+        .thenReturn(tenant(3L, true));
+
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    assertThat(gate.isEnabledForTenant(3L)).isFalse();
+    verify(tenantService, times(1)).getRestrictedTenantDataFresh(3L);
+
+    clock.advance(Duration.ofSeconds(31));
+    assertThat(gate.switchOfTenant(3L)).contains(true);
+  }
+
+  @Test
+  void switchOfTenant_tellsAnExplicitOffApartFromAFailure() {
+    when(tenantService.getRestrictedTenantDataFresh(3L)).thenReturn(tenant(3L, false));
+    when(tenantService.getRestrictedTenantDataFresh(4L)).thenReturn(tenant(4L, null));
+
+    assertThat(gate.switchOfTenant(3L)).contains(false);
+    assertThat(gate.switchOfTenant(4L)).contains(false);
+    assertThat(gate.switchOfTenant(0L)).contains(false);
+  }
+
   @Test
   void isEnabled_remembersTheSingleTenancyAnswer() {
     setField(gate, "multitenancy", false);

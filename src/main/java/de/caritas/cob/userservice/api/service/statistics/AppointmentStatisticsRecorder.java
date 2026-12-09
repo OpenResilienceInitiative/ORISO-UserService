@@ -8,6 +8,8 @@ import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -30,7 +32,10 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>A tenant that has not opted in to statistics ({@link StatisticsFeatureGate}) keeps no
  * counters: its appointments are only marked, like the message statistics that are never counted
- * for it. Switching statistics on later does not count them retroactively.
+ * for it. Switching statistics on later does not count them retroactively. When the switch cannot
+ * be read (TenantService unreachable), the appointments stay unmarked and the next run tries again,
+ * so an outage never drops an opted-in tenant's counts. The switches are read before any row is
+ * locked, so a slow TenantService never holds a row lock (#1881 review).
  *
  * <p>Safe with replicas: each row is locked and checked again before it is counted, so two
  * instances never count one appointment twice.
@@ -48,19 +53,28 @@ public class AppointmentStatisticsRecorder {
   private final StatisticsFeatureGate statisticsFeatureGate;
 
   /**
-   * Counts one batch of settled appointments; returns how many rows it looked at. Callers repeat it
-   * until it returns 0.
+   * Counts one batch of settled appointments; returns how many rows it dealt with, leaving out
+   * those kept for a later run because their tenant's statistics switch could not be read. Callers
+   * repeat it until it returns 0.
    */
   @Transactional
   public int recordBatch(Instant now) {
     var ids = appointments.findIdsToRecordInStatistics(now, PageRequest.of(0, BATCH_SIZE));
-    for (var id : ids) {
-      appointments
-          .findByIdForUpdate(id)
-          .filter(appointment -> isSettled(appointment, now))
-          .ifPresent(this::record);
+    if (ids.isEmpty()) {
+      return 0;
     }
-    return ids.size();
+    var switches = new HashMap<Long, Optional<Boolean>>();
+    for (var tenantId : appointments.findTenantIdsOf(ids)) {
+      switches.put(tenantId, statisticsFeatureGate.switchOfTenant(tenantId));
+    }
+    var dealtWith = 0;
+    for (var id : ids) {
+      var locked = appointments.findByIdForUpdate(id);
+      if (locked.isEmpty() || !isSettled(locked.get(), now) || record(locked.get(), switches)) {
+        dealtWith++;
+      }
+    }
+    return dealtWith;
   }
 
   /**
@@ -96,12 +110,20 @@ public class AppointmentStatisticsRecorder {
         || (appointment.getStatus() == Status.SCHEDULED && !appointment.getEndTime().isAfter(now));
   }
 
-  private void record(SessionAppointment appointment) {
+  /**
+   * @return {@code false} if the row is left for a later run, because its tenant's statistics
+   *     switch is unknown
+   */
+  private boolean record(SessionAppointment appointment, Map<Long, Optional<Boolean>> switches) {
     var session = appointment.getSession();
-    if (session.getConsultant() != null
-        && session.getTenantId() != null
-        && statisticsFeatureGate.isEnabledForTenant(session.getTenantId())) {
-      appointment.setStatConsultantId(session.getConsultant().getId());
+    if (session.getConsultant() != null && session.getTenantId() != null) {
+      var statisticsSwitch = switches.getOrDefault(session.getTenantId(), Optional.empty());
+      if (statisticsSwitch.isEmpty()) {
+        return false;
+      }
+      if (statisticsSwitch.get()) {
+        appointment.setStatConsultantId(session.getConsultant().getId());
+      }
     }
     counterOf(appointment)
         .ifPresent(
@@ -114,6 +136,7 @@ public class AppointmentStatisticsRecorder {
                     counter.cancelled() ? 0 : 1,
                     counter.cancelled() ? 1 : 0));
     appointment.setStatRecorded(true);
+    return true;
   }
 
   private record Counter(

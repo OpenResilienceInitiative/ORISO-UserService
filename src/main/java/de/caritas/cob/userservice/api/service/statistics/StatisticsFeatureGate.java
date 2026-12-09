@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTe
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -25,6 +26,9 @@ import org.springframework.stereotype.Service;
  * failed lookup is remembered as "off" for half a minute only: it is never remembered as "on", and
  * a hanging TenantService is asked about once per period instead of once per message. The regular
  * tenant cache lives 24 hours and is not used, because it would keep counting that long.
+ *
+ * <p>A caller that cannot afford to treat "unknown" as "off", because it marks its data as handled
+ * for good, asks {@link #switchOfTenant} instead, which keeps the failure apart (UserService#1880).
  */
 @Slf4j
 @Service
@@ -47,32 +51,44 @@ public class StatisticsFeatureGate {
 
   /**
    * @param tenantId the tenant of the data being collected; {@code null} means single tenancy
+   * @return {@code true} only for an explicit opt-in; an unreachable TenantService counts as off
    */
   public boolean isEnabledForTenant(Long tenantId) {
+    return switchOfTenant(tenantId).orElse(false);
+  }
+
+  /**
+   * Like {@link #isEnabledForTenant}, but tells an unknown answer apart from an explicit "off".
+   *
+   * @param tenantId the tenant of the data being collected; {@code null} means single tenancy
+   * @return the switch, or empty when the TenantService lookup failed (also while that failure is
+   *     remembered), so the caller can try again later instead of treating it as "off"
+   */
+  public Optional<Boolean> switchOfTenant(Long tenantId) {
     if (TenantContext.TECHNICAL_TENANT_ID.equals(tenantId) || tenantId == null && multitenancy) {
-      return false;
+      return Optional.of(false);
     }
     long key = tenantId == null ? SINGLE_TENANCY_KEY : tenantId;
     var known = freshAnswer(key);
     if (known != null) {
-      return known;
+      return known.enabled();
     }
     // One lookup per tenant at a time: the others wait for it and use its answer.
     synchronized (reading.computeIfAbsent(key, id -> new Object())) {
       known = freshAnswer(key);
       if (known != null) {
-        return known;
+        return known.enabled();
       }
-      boolean enabled;
+      Optional<Boolean> enabled;
       Duration keptFor = REMEMBERED_FOR;
       try {
-        enabled = lookup(tenantId);
+        enabled = Optional.of(lookup(tenantId));
       } catch (RuntimeException e) {
         log.warn(
             "Could not read the statistics switch of tenant {}; not counting. Cause: {}",
             tenantId,
             e.getClass().getSimpleName());
-        enabled = false;
+        enabled = Optional.empty();
         keptFor = FAILURE_REMEMBERED_FOR;
       }
       remembered.put(key, new Remembered(enabled, Instant.now(clock).plus(keptFor)));
@@ -93,10 +109,11 @@ public class StatisticsFeatureGate {
     return Boolean.TRUE.equals(tenant.getSettings().getFeatureStatisticsEnabled());
   }
 
-  private Boolean freshAnswer(long key) {
+  private Remembered freshAnswer(long key) {
     var known = remembered.get(key);
-    return known != null && Instant.now(clock).isBefore(known.until()) ? known.enabled() : null;
+    return known != null && Instant.now(clock).isBefore(known.until()) ? known : null;
   }
 
-  private record Remembered(boolean enabled, Instant until) {}
+  /** An empty {@code enabled} is a remembered lookup failure. */
+  private record Remembered(Optional<Boolean> enabled, Instant until) {}
 }

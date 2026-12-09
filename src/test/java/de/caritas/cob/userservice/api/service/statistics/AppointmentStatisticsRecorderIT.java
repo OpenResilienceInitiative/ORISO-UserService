@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,7 +64,7 @@ class AppointmentStatisticsRecorderIT {
     own = entityManager.find(Session.class, 1L);
     own.setTenantId(TENANT_ID);
     consultantId = own.getConsultant().getId();
-    when(statisticsFeatureGate.isEnabledForTenant(any())).thenReturn(true);
+    when(statisticsFeatureGate.switchOfTenant(any())).thenReturn(Optional.of(true));
   }
 
   /**
@@ -73,7 +74,7 @@ class AppointmentStatisticsRecorderIT {
    */
   @Test
   void recordShouldOnlyMarkTheAppointmentsOfATenantWithoutStatistics() {
-    when(statisticsFeatureGate.isEnabledForTenant(TENANT_ID)).thenReturn(false);
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.of(false));
     var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
     var cancelled = appointment("2026-07-20T10:00:00Z", Status.CANCELLED, Kind.PHONE);
     flushAndClear();
@@ -86,6 +87,35 @@ class AppointmentStatisticsRecorderIT {
     assertThat(entityManager.find(SessionAppointment.class, past.getId()))
         .extracting(SessionAppointment::getStatConsultantId)
         .isNull();
+  }
+
+  /**
+   * The tenant's statistics switch cannot be read (TenantService down): the rows stay unmarked, so
+   * the next run counts them once the switch is known again, and the batch reports no progress, so
+   * the run ends instead of looping on them (#1881 review).
+   */
+  @Test
+  void recordShouldLeaveTheAppointmentsUnmarkedWhileTheStatisticsSwitchIsUnknown() {
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.empty());
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    var cancelled = appointment("2026-07-20T10:00:00Z", Status.CANCELLED, Kind.PHONE);
+    flushAndClear();
+
+    assertThat(recorder.recordBatch(NOW)).isZero();
+    flushAndClear();
+
+    assertThat(counters.findAll()).isEmpty();
+    assertThat(recorded(past)).isFalse();
+    assertThat(recorded(cancelled)).isFalse();
+
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.of(true));
+    recordAll();
+
+    assertThat(counters.findAll())
+        .extracting(c -> c.getKind(), c -> c.getRealisedCount(), c -> c.getCancelledCount())
+        .containsExactlyInAnyOrder(tuple("VIDEO", 1, 0), tuple("PHONE", 0, 1));
+    assertThat(recorded(past)).isTrue();
+    assertThat(recorded(cancelled)).isTrue();
   }
 
   @Test
