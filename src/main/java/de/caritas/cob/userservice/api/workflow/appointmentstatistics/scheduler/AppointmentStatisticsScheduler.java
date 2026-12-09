@@ -16,22 +16,26 @@ import org.springframework.stereotype.Component;
 /**
  * Counts settled 1:1 appointments into the counsellor statistics' counters (ADR-042 §3,
  * UserService#1880). The first run after the deployment counts every stored appointment: the
- * one-off backfill. Each row is counted once, also with replicas running it at the same time. The
- * log names counts only, never an appointment.
+ * one-off backfill. Each row is counted once, also with replicas running it at the same time. A run
+ * walks the rows once with a cursor, so rows held back because their tenant's statistics switch
+ * could not be read cost one visit per run and never stop the others. The log names counts only,
+ * never an appointment.
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class AppointmentStatisticsScheduler {
 
-  /** Ends one run on a backlog that keeps growing; the next run carries on. */
-  private static final int MAX_BATCHES_PER_RUN = 500;
+  /** Pages (of any outcome) per run; the next run starts over and carries on. */
+  static final int MAX_PAGES_PER_RUN = 500;
 
   /**
-   * Safety net of the start-up run, far above any real backlog (20 million rows): should a batch
-   * ever keep reporting progress without the backlog shrinking, start-up still finishes.
+   * Safety net of the start-up run. The cursor only moves forward, so one walk over a backlog of N
+   * rows takes about N / 200 pages (the recorder's page size) and then ends by itself; this cap
+   * (100,000 pages, some 20 million rows of 200) is far above any real backlog and only keeps
+   * start-up from hanging should the walk ever fail to end.
    */
-  static final int MAX_BATCHES_AT_START_UP = 100_000;
+  static final int MAX_PAGES_AT_START_UP = 100_000;
 
   private final AppointmentStatisticsRecorder recorder;
   private final TenantContextProvider tenantContextProvider;
@@ -42,47 +46,56 @@ public class AppointmentStatisticsScheduler {
 
   @Scheduled(cron = "${appointment.statistics.cron:0 */5 * * * ?}")
   public void recordSettledAppointments() {
-    record(MAX_BATCHES_PER_RUN);
+    record(MAX_PAGES_PER_RUN);
   }
 
   /**
-   * Counts every settled appointment, without the cap of the scheduled run: the start-up purge
-   * deletes only counted appointments, and must leave no old row behind before the first request,
-   * however large the backlog of a restored dump (review on #1883). It stops once a batch deals
-   * with no row: by the recorder's contract that leaves nothing but rows held back for a later run.
+   * Walks every settled appointment once, without the page cap of the scheduled run: the start-up
+   * purge deletes only counted appointments, and must leave no old row behind before the first
+   * request, however large the backlog of a restored dump (review on #1883). Rows held back because
+   * their tenant's statistics switch could not be read stay for the scheduled runs.
    */
   public void recordAllSettledAppointments() {
-    if (record(MAX_BATCHES_AT_START_UP) == MAX_BATCHES_AT_START_UP) {
+    if (!record(MAX_PAGES_AT_START_UP)) {
       log.warn(
-          "Appointment statistics: start-up recording stopped after {} batches with rows left;"
+          "Appointment statistics: start-up recording stopped after {} pages with rows left;"
               + " the scheduled runs carry on, the purge holds back what is not counted yet",
-          MAX_BATCHES_AT_START_UP);
+          MAX_PAGES_AT_START_UP);
     }
   }
 
-  /** Returns how many batches dealt with rows. */
-  private int record(int maxBatches) {
+  /**
+   * Walks the settled appointments with a cursor, at most {@code maxPages} pages. Returns whether
+   * the walk reached the end (or did not run because the recording is switched off).
+   */
+  private boolean record(int maxPages) {
     if (!isTrue(enabled)) {
-      return 0;
+      return true;
     }
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
     try {
       var now = Instant.now(clock);
-      long rows = 0;
-      var batches = 0;
-      while (batches < maxBatches) {
-        // the rows the batch dealt with; 0 means no progress: nothing but held-back rows is left
-        var dealtWith = recorder.recordBatch(now);
-        if (dealtWith == 0) {
-          break;
-        }
-        rows += dealtWith;
-        batches++;
+      var dealtWith = 0L;
+      var heldBack = 0L;
+      var exhausted = false;
+      String cursor = null;
+      for (var page = 0; page < maxPages && !exhausted; page++) {
+        var result = recorder.recordBatch(now, cursor);
+        dealtWith += result.dealtWith();
+        heldBack += result.heldBack();
+        exhausted = result.exhausted();
+        cursor = result.lastIdReached();
       }
-      if (rows > 0) {
-        log.info("Appointment statistics: {} settled appointments checked and counted", rows);
+      if (dealtWith > 0) {
+        log.info("Appointment statistics: {} settled appointments checked and counted", dealtWith);
       }
-      return batches;
+      if (heldBack > 0) {
+        log.warn(
+            "Appointment statistics: {} settled appointments held back because their tenant's"
+                + " statistics switch could not be read; the next run retries them",
+            heldBack);
+      }
+      return exhausted;
     } finally {
       TenantContext.clear();
     }

@@ -106,7 +106,10 @@ class AppointmentStatisticsRecorderIT {
     var cancelled = appointment("2026-07-20T10:00:00Z", Status.CANCELLED, Kind.PHONE);
     flushAndClear();
 
-    assertThat(recorder.recordBatch(NOW)).isZero();
+    var result = recorder.recordBatch(NOW, null);
+    assertThat(result.dealtWith()).isZero();
+    assertThat(result.heldBack()).isEqualTo(2);
+    assertThat(result.exhausted()).isTrue();
     flushAndClear();
 
     assertThat(counters.findAll()).isEmpty();
@@ -310,11 +313,14 @@ class AppointmentStatisticsRecorderIT {
         .setDeleteDate(LocalDateTime.parse("2026-07-10T00:00:00"));
     flushAndClear();
 
-    assertThat(recorder.recordBatch(NOW)).as("not picked up, so a drain ends").isZero();
+    assertThat(recorder.recordBatch(NOW, null))
+        .as("not picked up, so a walk ends")
+        .extracting(r -> r.dealtWith(), r -> r.exhausted())
+        .containsExactly(0, true);
+    assertThat(appointments.findToRecordInStatistics(NOW, PageRequest.of(0, 10))).isEmpty();
     assertThat(
-            appointments.findIdsToRecordInStatisticsAfter(
-                NOW, new UUID(0, 0), PageRequest.of(0, 10)))
-        .as("nor by the paging past held-back rows")
+            appointments.findToRecordInStatisticsAfter(NOW, new UUID(0, 0), PageRequest.of(0, 10)))
+        .as("nor by the cursor page")
         .isEmpty();
     flushAndClear();
     assertThat(counters.findAll()).isEmpty();
@@ -371,10 +377,14 @@ class AppointmentStatisticsRecorderIT {
     return result;
   }
 
+  /** One run as the scheduler does it: from the start, cursor carried, until exhausted. */
   private void recordAll() {
-    while (recorder.recordBatch(NOW) > 0) {
-      // until every settled appointment is recorded
-    }
+    String cursor = null;
+    AppointmentStatisticsRecorder.BatchResult result;
+    do {
+      result = recorder.recordBatch(NOW, cursor);
+      cursor = result.lastIdReached();
+    } while (!result.exhausted());
     flushAndClear();
   }
 
