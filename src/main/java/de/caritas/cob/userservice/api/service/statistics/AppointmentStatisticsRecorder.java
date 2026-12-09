@@ -39,8 +39,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * for it. Switching statistics on later does not count them retroactively. When the switch cannot
  * be read (TenantService unreachable), the appointments stay unmarked and the next run tries again,
  * so an outage never drops an opted-in tenant's counts; a batch pages past such held-back rows, so
- * they never stop the counting of other tenants. The switches are read outside the transaction that
- * locks the rows, so a slow TenantService never holds a row lock (#1881 review).
+ * they never stop the counting of other tenants. This includes the appointments of a tenant the
+ * TenantService no longer knows (its bare 404 is not taken for "off", see {@link
+ * StatisticsFeatureGate#switchOfTenant}): they stay unmarked and are skipped by every run. The
+ * switches are read outside the transaction that locks the rows, so a slow TenantService never
+ * holds a row lock (#1881 review).
  *
  * <p>Single tenancy (sessions without a tenant id) keeps no appointment counters: the counter key
  * needs a tenant, and the statistics read appointments by tenant.

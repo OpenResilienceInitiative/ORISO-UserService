@@ -210,19 +210,21 @@ class StatisticsFeatureGateTest {
     assertThat(gate.switchOfTenant(0L)).contains(false);
   }
 
-  /** A deleted or unknown tenant is a definite "no", not a reason to retry forever. */
+  /**
+   * Every error answer is "unknown", 4xx included: the TenantService's 404 for an unknown tenant
+   * has no body, so it cannot be told apart from an ingress 404 during a rollout, and taking that
+   * for "off" would mark appointments as recorded without their counters for good.
+   */
   @Test
-  void switchOfTenant_isOff_when_theTenantServiceAnswersNotFound() {
-    when(tenantService.getRestrictedTenantDataFresh(3L))
-        .thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
-
-    assertThat(gate.switchOfTenant(3L)).contains(false);
-  }
-
-  @Test
-  void switchOfTenant_isEmpty_forAServerErrorOrRefusedCredentials() {
+  void switchOfTenant_isEmpty_forEveryErrorAnswer_4xxIncluded() {
     when(tenantService.getRestrictedTenantDataFresh(3L))
         .thenThrow(new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE));
+    when(tenantService.getRestrictedTenantDataFresh(6L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
+    when(tenantService.getRestrictedTenantDataFresh(7L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.METHOD_NOT_ALLOWED));
+    when(tenantService.getRestrictedTenantDataFresh(8L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.BAD_REQUEST));
     when(tenantService.getRestrictedTenantDataFresh(4L))
         .thenThrow(new HttpClientErrorException(HttpStatus.UNAUTHORIZED));
     when(tenantService.getRestrictedTenantDataFresh(5L))
@@ -231,6 +233,9 @@ class StatisticsFeatureGateTest {
     assertThat(gate.switchOfTenant(3L)).isEmpty();
     assertThat(gate.switchOfTenant(4L)).isEmpty();
     assertThat(gate.switchOfTenant(5L)).isEmpty();
+    assertThat(gate.switchOfTenant(6L)).isEmpty();
+    assertThat(gate.switchOfTenant(7L)).isEmpty();
+    assertThat(gate.switchOfTenant(8L)).isEmpty();
   }
 
   @Test
