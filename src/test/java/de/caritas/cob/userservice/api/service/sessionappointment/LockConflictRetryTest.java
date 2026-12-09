@@ -16,6 +16,7 @@ import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Review on #1884: a booking aborted by a lock conflict starts over, a bounded number of times. */
 class LockConflictRetryTest {
@@ -75,6 +76,31 @@ class LockConflictRetryTest {
                       throw new IllegalStateException("conflict");
                     }))
         .isInstanceOf(IllegalStateException.class);
+    assertThat(attempts).hasValue(1);
+  }
+
+  /**
+   * Inside a caller's transaction the conflict has spoiled that transaction too: running the step
+   * again would continue a rolled-back unit of work, so the conflict goes to the caller unchanged.
+   */
+  @Test
+  void inReadCommitted_Should_NotRetry_When_ACallerTransactionIsActive() {
+    var attempts = new AtomicInteger();
+    var conflict = new DeadlockLoserDataAccessException("deadlock", null);
+    TransactionSynchronizationManager.setActualTransactionActive(true);
+    try {
+      assertThatThrownBy(
+              () ->
+                  LockConflictRetry.inReadCommitted(
+                      transactionManager,
+                      () -> {
+                        attempts.incrementAndGet();
+                        throw conflict;
+                      }))
+          .isSameAs(conflict);
+    } finally {
+      TransactionSynchronizationManager.setActualTransactionActive(false);
+    }
     assertThat(attempts).hasValue(1);
   }
 

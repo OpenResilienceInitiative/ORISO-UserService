@@ -78,7 +78,7 @@ class DeleteConsultantMessageStatsActionTest {
 
   /**
    * CodeRabbit on #1884: the three deletions run in one transaction, so a failing last step rolls
-   * the deleted counters back instead of leaving appointments that name a consultant without them.
+   * the cleared appointments back instead of leaving counters that no appointment names.
    */
   @Test
   void execute_Should_rollBackEveryDeletion_When_theLastStepFails() {
@@ -92,13 +92,15 @@ class DeleteConsultantMessageStatsActionTest {
     org.mockito.Mockito.when(consultantIdentityHasher.hash("consultant-id"))
         .thenReturn("pseudonym");
     doThrow(new RuntimeException("db down"))
-        .when(this.appointments)
-        .clearStatisticsCounsellor("consultant-id");
+        .when(this.appointmentCounters)
+        .deleteByConsultantHmac("pseudonym");
 
     this.deleteConsultantMessageStatsAction.execute(workflowDTO);
 
-    var order = org.mockito.Mockito.inOrder(transactionManager, appointmentCounters);
+    // Appointments before counters, the order in which a cancellation locks them.
+    var order = org.mockito.Mockito.inOrder(transactionManager, appointments, appointmentCounters);
     order.verify(transactionManager).getTransaction(org.mockito.ArgumentMatchers.any());
+    order.verify(appointments).clearStatisticsCounsellor("consultant-id");
     order.verify(appointmentCounters).deleteByConsultantHmac("pseudonym");
     order.verify(transactionManager).rollback(status);
     verify(transactionManager, org.mockito.Mockito.never()).commit(status);

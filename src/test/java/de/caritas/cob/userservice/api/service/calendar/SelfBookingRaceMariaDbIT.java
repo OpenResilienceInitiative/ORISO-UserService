@@ -858,7 +858,6 @@ class SelfBookingRaceMariaDbIT {
       try (var connection = dataSource.getConnection();
           var statement = connection.createStatement()) {
         connection.setAutoCommit(false);
-        statement.execute("SET SESSION innodb_lock_wait_timeout = 1");
         for (var session : new Session[] {first, second}) {
           statement.execute("SELECT id FROM session WHERE id = " + session.getId() + " FOR UPDATE");
         }
@@ -867,7 +866,9 @@ class SelfBookingRaceMariaDbIT {
                     statement.execute(
                         "SELECT id FROM session_appointment WHERE session_id = "
                             + first.getId()
-                            + " FOR UPDATE"))
+                            // Statement-local: SET SESSION would outlive this test on the pooled
+                            // connection (CodeRabbit on #1884).
+                            + " FOR UPDATE WAIT 1"))
             .as("the appointment rows are locked")
             .hasMessageContaining("Lock wait timeout");
         connection.rollback();

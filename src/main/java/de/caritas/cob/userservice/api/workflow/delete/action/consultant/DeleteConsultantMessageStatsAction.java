@@ -50,14 +50,15 @@ public class DeleteConsultantMessageStatsAction
       var consultantId = actionTarget.getConsultant().getId();
       // One transaction (CodeRabbit on #1884): the workflow calls this outside one, and counters
       // deleted while the appointments still name the consultant would stay that way when the
-      // last step fails.
+      // last step fails. Appointments before counters, in the order a cancellation locks them
+      // (appointment, then its counter), so the two cannot wait on each other.
       new TransactionTemplate(transactionManager)
           .executeWithoutResult(
               status -> {
                 this.consultantMessageStatService.deleteForConsultant(consultantId);
+                this.appointments.clearStatisticsCounsellor(consultantId);
                 this.appointmentCounters.deleteByConsultantHmac(
                     consultantIdentityHasher.hash(consultantId));
-                this.appointments.clearStatisticsCounsellor(consultantId);
               });
     } catch (Exception e) {
       log.error("UserService delete workflow error: ", e);
