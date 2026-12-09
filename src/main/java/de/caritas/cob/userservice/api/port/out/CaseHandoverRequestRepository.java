@@ -111,6 +111,16 @@ public interface CaseHandoverRequestRepository extends JpaRepository<CaseHandove
 
   List<CaseHandoverRequest> findBySessionId(Long sessionId);
 
+  /** Cases holding a handover record created before the cutoff, for the retention job (#1115). */
+  @Query(
+      "select distinct request.session.id from CaseHandoverRequest request"
+          + " where request.createdAt < :cutoff")
+  List<Long> findSessionIdsWithRequestsCreatedBefore(@Param("cutoff") LocalDateTime cutoff);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select request from CaseHandoverRequest request where request.session.id = :sessionId")
+  List<CaseHandoverRequest> findBySessionIdForUpdate(@Param("sessionId") Long sessionId);
+
   List<CaseHandoverRequest> findByRequesterConsultantId(String requesterConsultantId);
 
   /** Rows without an access type are legacy rows; the caller resolves them by reason code. */

@@ -229,8 +229,14 @@ class DirectCallKnockServiceTest {
     when(repository.findPendingCallKnocksForUpdate(SESSION_ID, "asker-1", Via.DIRECT_LINK))
         .thenReturn(List.of(open));
 
+    open.setWaitingSeenAt(LocalDateTime.now().minusMinutes(5));
+
     assertThat(service.knock(SESSION_ID, asker, 9L, InviteLinkChatType.AUDIO)).isSameAs(open);
-    verify(repository, never()).save(any());
+    // Knocking again says "still here" (FE#2357), but opens no second knock and rings nobody.
+    assertThat(open.getWaitingSeenAt()).isAfter(LocalDateTime.now().minusSeconds(5));
+    verify(repository, org.mockito.Mockito.times(1)).save(any());
+    verify(repository).save(open);
+    verify(eventNotifications, never()).createCallKnockRequestedNotification(any(), any());
   }
 
   @Test
@@ -482,6 +488,7 @@ class DirectCallKnockServiceTest {
         .medium("VIDEO")
         .status(Status.PENDING)
         .requestedAt(LocalDateTime.now())
+        .waitingSeenAt(LocalDateTime.now())
         .build();
   }
 
@@ -639,8 +646,12 @@ class DirectCallKnockServiceTest {
             5L, "asker-1", Via.CALL_LINK, Status.PENDING))
         .thenReturn(Optional.of(open));
 
+    open.setWaitingSeenAt(LocalDateTime.now().minusMinutes(5));
+
     assertThat(service.knockOnCallLink(5L, asker, "AUDIO")).isSameAs(open);
-    verify(repository, never()).save(any());
+    assertThat(open.getWaitingSeenAt()).isAfter(LocalDateTime.now().minusSeconds(5));
+    verify(repository, org.mockito.Mockito.times(1)).save(any());
+    verify(repository).save(open);
   }
 
   /** Seating and a counsellor's decline serialise on the admission row (#1487 review). */
@@ -1083,6 +1094,180 @@ class DirectCallKnockServiceTest {
     assertThat(service.cancelOwn(77L, asker).getStatus()).isEqualTo(Status.CANCELLED);
   }
 
+  // --- FE#2357: a person who closed the tab leaves the waiting list -------------------------
+
+  /** QA 8 Dec 2026: the guest closed the tab; the knock was listed and let in for 8+ minutes. */
+  @Test
+  void pendingFor_Should_HideAKnock_When_ItsPageStoppedAsking() {
+    var left = pending(1L, LocalDateTime.now().minusMinutes(3));
+    left.setWaitingSeenAt(LocalDateTime.now().minusMinutes(2));
+    var stillThere = pending(2L, LocalDateTime.now().minusMinutes(1));
+    when(repository.findCallKnocksForConsultant(
+            eq("counsellor-1"), eq(Via.DIRECT_LINK), eq(Status.PENDING), any(), eq(SESSION_ID)))
+        .thenReturn(List.of(left, stillThere));
+
+    assertThat(service.pendingFor(counsellor, SESSION_ID, null)).containsExactly(stillThere);
+    // Hidden, not ended: a page that comes back says "still here" and is listed again.
+    assertThat(left.getStatus()).isEqualTo(Status.PENDING);
+  }
+
+  /** The boundary: 80 s without a poll is still waiting (a background tab polls once a minute). */
+  @Test
+  void pendingFor_Should_KeepAKnock_SeenWithinTheLastNinetySeconds() {
+    var backgroundTab = pending(1L, LocalDateTime.now().minusMinutes(5));
+    backgroundTab.setWaitingSeenAt(LocalDateTime.now().minusSeconds(80));
+    var gone = pending(2L, LocalDateTime.now().minusMinutes(5));
+    gone.setWaitingSeenAt(LocalDateTime.now().minusSeconds(100));
+    when(repository.findCallKnocksForConsultant(
+            eq("counsellor-1"), eq(Via.DIRECT_LINK), eq(Status.PENDING), any(), eq(null)))
+        .thenReturn(List.of(backgroundTab, gone));
+
+    assertThat(service.pendingFor(counsellor, null, null)).containsExactly(backgroundTab);
+  }
+
+  /** A page that comes back (reload, tab in front again) is listed and can be let in again. */
+  @Test
+  void aHiddenKnock_Should_BeListedAndAdmittable_AfterItsPageAsksAgain() {
+    var back = pending(1L, LocalDateTime.now().minusMinutes(5));
+    back.setWaitingSeenAt(LocalDateTime.now().minusMinutes(3));
+    when(repository.findById(1L)).thenReturn(Optional.of(back));
+    when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(back));
+    when(repository.findCallKnocksForConsultant(
+            eq("counsellor-1"), eq(Via.DIRECT_LINK), eq(Status.PENDING), any(), eq(null)))
+        .thenReturn(List.of(back));
+    assertThat(service.pendingFor(counsellor, null, null)).isEmpty();
+
+    service.getOwn(1L, asker);
+
+    assertThat(service.pendingFor(counsellor, null, null)).containsExactly(back);
+    assertThat(service.admit(1L, counsellor).getStatus()).isEqualTo(Status.ADMITTED);
+  }
+
+  /** A knock from before FE#2357 has never been seen: it counts as seen when it was made. */
+  @Test
+  void pendingFor_Should_HideAnOldKnockThatWasNeverSeen() {
+    var ghost = pending(1L, LocalDateTime.now().minusMinutes(8));
+    ghost.setWaitingSeenAt(null);
+    var fresh = pending(2L, LocalDateTime.now().minusSeconds(10));
+    fresh.setWaitingSeenAt(null);
+    when(repository.findCallKnocksForConsultant(
+            eq("counsellor-1"), eq(Via.DIRECT_LINK), eq(Status.PENDING), any(), eq(null)))
+        .thenReturn(List.of(ghost, fresh));
+
+    assertThat(service.pendingFor(counsellor, null, null)).containsExactly(fresh);
+  }
+
+  @Test
+  void pendingFor_Should_HideCallLinkAndStaffKnocks_When_TheirPageStoppedAsking() {
+    var guest = callLinkKnock(2L, Status.PENDING);
+    guest.setWaitingSeenAt(LocalDateTime.now().minusMinutes(2));
+    when(repository.findCallLinkKnocksForConsultant(
+            eq("counsellor-1"), eq(Via.CALL_LINK), eq(Status.PENDING), any(), eq(null)))
+        .thenReturn(List.of(guest));
+    when(inviteLinkRepository.findById(5L)).thenReturn(Optional.of(callLink("counsellor-1")));
+    inCall(counsellor, Outcome.ADMITTED);
+    var colleague = staffKnock(3L);
+    colleague.setWaitingSeenAt(LocalDateTime.now().minusMinutes(2));
+    when(repository.findCallKnocksForConsultant(
+            eq("counsellor-1"), eq(Via.STAFF_LINK), eq(Status.PENDING), any(), eq(null)))
+        .thenReturn(List.of(colleague));
+    when(callBindings.findBySessionIdIn(List.of(SESSION_ID)))
+        .thenReturn(
+            List.of(
+                de.caritas.cob.userservice.api.model.MatrixCallBinding.builder()
+                    .id(1L)
+                    .sessionId(SESSION_ID)
+                    .invitedAt(System.currentTimeMillis() - 600_000)
+                    .inviteExpiresAt(System.currentTimeMillis() + 60_000)
+                    .build()));
+
+    assertThat(service.pendingFor(counsellor, null, null)).isEmpty();
+  }
+
+  /** "Alle einlassen" lets in only who is still there: the ghost is not admitted. */
+  @Test
+  void admitAll_Should_LeaveAKnockPending_When_ItsPageStoppedAsking() {
+    var left = pending(1L, LocalDateTime.now().minusMinutes(3));
+    left.setWaitingSeenAt(LocalDateTime.now().minusMinutes(2));
+    var stillThere = pending(2L, LocalDateTime.now().minusMinutes(1));
+    when(repository.findCallKnocksForConsultantForUpdate(
+            eq("counsellor-1"), eq(Via.DIRECT_LINK), eq(Status.PENDING), any(), eq(SESSION_ID)))
+        .thenReturn(List.of(left, stillThere));
+
+    assertThat(service.admitAll(counsellor, SESSION_ID, null)).containsExactly(stillThere);
+    assertThat(left.getStatus()).isEqualTo(Status.PENDING);
+  }
+
+  /** "Einlassen" on a list that still showed the ghost: refused, so nobody absent is let in. */
+  @Test
+  void admit_Should_Refuse_When_ThePageStoppedAsking_ButDeclineStillWorks() {
+    var left = pending(1L, LocalDateTime.now().minusMinutes(3));
+    left.setWaitingSeenAt(LocalDateTime.now().minusMinutes(2));
+    when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(left));
+
+    assertThatThrownBy(() -> service.admit(1L, counsellor))
+        .isInstanceOfSatisfying(
+            ConflictException.class,
+            conflict ->
+                assertThat(conflict.getReason())
+                    .contains(
+                        de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                            .HttpStatusExceptionReason.CALL_KNOCK_NOT_WAITING));
+    assertThat(left.getStatus()).isEqualTo(Status.PENDING);
+    assertThat(service.decline(1L, counsellor).getStatus()).isEqualTo(Status.DECLINED);
+  }
+
+  /** The waiting page asks for its knock every few seconds: that is its "still here". */
+  @Test
+  void getOwn_Should_MarkAPendingKnockAsStillWaiting() {
+    var knock = pending(1L, LocalDateTime.now().minusMinutes(3));
+    knock.setWaitingSeenAt(LocalDateTime.now().minusMinutes(2));
+    when(repository.findById(1L)).thenReturn(Optional.of(knock));
+
+    service.getOwn(1L, asker);
+
+    assertThat(knock.getWaitingSeenAt()).isAfter(LocalDateTime.now().minusSeconds(5));
+    verify(repository).save(knock);
+  }
+
+  @Test
+  void getOwn_Should_LeaveADecidedKnockAsItIs() {
+    var knock = pending(1L, LocalDateTime.now().minusMinutes(3));
+    knock.setStatus(Status.ADMITTED);
+    var seen = LocalDateTime.now().minusMinutes(2);
+    knock.setWaitingSeenAt(seen);
+    when(repository.findById(1L)).thenReturn(Optional.of(knock));
+
+    service.getOwn(1L, asker);
+
+    assertThat(knock.getWaitingSeenAt()).isEqualTo(seen);
+    verify(repository, never()).save(any());
+  }
+
+  @Test
+  void newKnocks_Should_StartAsSeen() {
+    var since = LocalDateTime.now().minusSeconds(1);
+
+    assertThat(service.knock(SESSION_ID, asker, 9L, InviteLinkChatType.VIDEO).getWaitingSeenAt())
+        .isAfter(since);
+    assertThat(service.knockOnCallLink(5L, asker, "AUDIO").getWaitingSeenAt()).isAfter(since);
+    assertThat(
+            service
+                .openStaffKnock(session, "colleague-9", 9L, InviteLinkChatType.VIDEO)
+                .getWaitingSeenAt())
+        .isAfter(since);
+  }
+
+  /** The staff page asks again through staff-join; that visit is its "still here". */
+  @Test
+  void stillWaitingStaffKnock_Should_MarkTheKnockAsSeen() {
+    var knock = staffKnock(3L);
+    knock.setWaitingSeenAt(LocalDateTime.now().minusMinutes(2));
+
+    assertThat(service.stillWaitingStaffKnock(knock)).isTrue();
+    assertThat(knock.getWaitingSeenAt()).isAfter(LocalDateTime.now().minusSeconds(5));
+  }
+
   private GroupChatJoinRequest waitingEntry(Status status) {
     return GroupChatJoinRequest.builder()
         .id(77L)
@@ -1105,6 +1290,7 @@ class DirectCallKnockServiceTest {
         .medium("VIDEO")
         .status(status)
         .requestedAt(LocalDateTime.now().minusMinutes(1))
+        .waitingSeenAt(LocalDateTime.now())
         .build();
   }
 
@@ -1147,6 +1333,7 @@ class DirectCallKnockServiceTest {
         .medium("VIDEO")
         .status(Status.PENDING)
         .requestedAt(requestedAt)
+        .waitingSeenAt(LocalDateTime.now())
         .build();
   }
 
