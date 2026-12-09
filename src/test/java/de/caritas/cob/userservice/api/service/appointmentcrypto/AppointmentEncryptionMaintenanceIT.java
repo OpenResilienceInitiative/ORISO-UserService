@@ -285,6 +285,22 @@ class AppointmentEncryptionMaintenanceIT {
         .hasMessageContaining("retired-key-grace");
   }
 
+  /** The grace must outlast any write transaction that may still hold the version. */
+  @Test
+  void aRetiredKeyGraceShorterThanADayShouldStopTheStart() {
+    assertThatThrownBy(
+            () ->
+                new AppointmentEncryptionMaintenance(
+                    entityManager,
+                    transactionManager,
+                    keyring,
+                    clock,
+                    Duration.ofHours(23),
+                    FINGERPRINT))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("retired-key-grace");
+  }
+
   private Object[] keyOf(UUID id) {
     var row =
         (Object[])

@@ -100,6 +100,15 @@ public class AppointmentEncryptionMaintenance {
   private record PlaintextOnceBlocker(
       String onceId, String blockerId, Instant start, Instant end) {}
 
+  /**
+   * A write seals its row with the newest key version before it commits, and the removal counts
+   * only committed rows. So a version may go only once every write that could still hold it has
+   * ended: the grace must outlast the longest write transaction. The service's writes last seconds
+   * (a lock wait ends after innodb_lock_wait_timeout, 50 s by MariaDB default); one day leaves room
+   * for any of them, and a shorter value stops the start (CodeRabbit on #1884).
+   */
+  static final Duration MIN_RETIRED_GRACE = Duration.ofDays(1);
+
   private final EntityManager entityManager;
   private final TransactionTemplate transaction;
   private final AppointmentKeyring keyring;
@@ -114,9 +123,12 @@ public class AppointmentEncryptionMaintenance {
       Clock clock,
       @Value("${appointment.encryption.retired-key-grace:P2D}") Duration retiredGrace,
       BlockerFingerprint blockerFingerprint) {
-    if (retiredGrace.isNegative() || retiredGrace.isZero()) {
+    if (retiredGrace.compareTo(MIN_RETIRED_GRACE) < 0) {
       throw new IllegalStateException(
-          "appointment.encryption.retired-key-grace must be positive, was " + retiredGrace);
+          "appointment.encryption.retired-key-grace must be at least "
+              + MIN_RETIRED_GRACE
+              + ", was "
+              + retiredGrace);
     }
     this.blockerFingerprint = blockerFingerprint;
     this.entityManager = entityManager;

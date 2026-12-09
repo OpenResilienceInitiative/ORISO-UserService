@@ -9,9 +9,11 @@
          hold the only copy of those times, kinds and notes. Dropping them would lose them for
          good. The previous release ignores the extra columns and table, so they stay.
          Decrypting every row back is not enough before dropping them by hand (CodeRabbit on
-         #1884): the once-blocker fingerprint is an HMAC and cannot be decrypted, so the start and
-         end of each blocker a one-off was released over must be written back into its plaintext
-         columns from the live blocker (or the one-off released again) first; and
+         #1884): the once-blocker fingerprint is an HMAC and cannot be decrypted. Write a
+         blocker's live start and end back into its plaintext columns only where the stored
+         fingerprint still matches the live blocker (CalendarConsultationOnceBlocker.isUnchanged);
+         a blocker moved since must keep blocking, so drop that snapshot instead and let the
+         counsellor create the one-off again over it; and
          session_appointment_summary also holds the count and last date of appointments the
          retention job already purged, which no appointment row can restore, so its rows must be
          kept or exported separately. -->

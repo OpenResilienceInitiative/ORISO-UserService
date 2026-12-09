@@ -31,6 +31,7 @@ at a time.
 | `APPOINTMENT_ENCRYPTION_MASTER_KEY` (only with `APPOINTMENT_ENCRYPTION_ENABLED=true`) | `MasterKey` | `IllegalStateException` naming the variable; also when not base64 or not 256 bits |
 | `APPOINTMENT_ENCRYPTION_MASTER_KEY_ID`, `APPOINTMENT_ENCRYPTION_PREVIOUS_MASTER_KEY(_ID)` (same condition) | `AppointmentKeyring.checkMasterKeys` at start | `IllegalStateException` when a stored data key, any version, is wrapped by a master key that is neither current nor previous, or does not open with the configured key |
 | `APPOINTMENT_ENCRYPTION_ROTATE_BEFORE` (optional, same condition) | `AppointmentKeyRotationScheduler` | `IllegalStateException` when not an ISO-8601 instant or in the future |
+| `APPOINTMENT_ENCRYPTION_RETIRED_KEY_GRACE` (optional, default `P2D`) | `AppointmentEncryptionMaintenance` | `IllegalStateException` when shorter than `P1D`. An old key version is removed only after this grace, and it must outlast the longest write transaction: a write seals its row with the newest version before it commits, and the removal sees only committed rows. ORISO writes last seconds (a lock wait ends after `innodb_lock_wait_timeout`, 50 s by MariaDB default), so the minimum of one day leaves ample room |
 | `SPRING_LIQUIBASE_ENABLED` / `ORISO_MIGRATIONS_EXTERNALLY_MANAGED` | `SchemaMigrationGuard` | `IllegalStateException`: changesets in the image would never be applied |
 | `SPRING_JPA_HIBERNATE_DDL_AUTO` | `SchemaMigrationGuard` | `IllegalStateException` unless the value is `validate` |
 
@@ -80,9 +81,14 @@ offered. While step 2 rolls out, replicas still on the old key and replicas on
 the new one disagree about the same one-off, so the offered slots can differ
 between requests. Nothing is lost: the one-off and its blockers stay stored.
 
-Recovery: once step 2 has finished on every replica, the counsellor releases
-each affected one-off over its blocker again, which stores fresh fingerprints
-under the new key. The one-offs still ahead that need it:
+Recovery: once step 2 has finished on every replica, the counsellor deletes
+each affected one-off and creates it again with "release over blockers"
+switched on, which stores fresh fingerprints under the new key. There is no
+way to refresh the release of an existing one-off: creating the same window
+again while the old one-off exists is refused as an overlap
+(`CalendarConsultationOnceService.create`). Deleting the one-off keeps the
+appointments already booked in it (`CalendarConsultationOnceService.delete`).
+The one-offs still ahead that need it:
 
 ```sql
 SELECT o.id, o.consultant_id, o.end_at
