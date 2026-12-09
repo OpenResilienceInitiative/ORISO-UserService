@@ -87,9 +87,11 @@ class AgencyOpenEnquiryMembershipTest {
         .isFalse();
   }
 
-  @Test
-  @DisplayName("FE#2710: the background fan-out of a direct room still joins the department")
-  void joinIfCurrentAdmitsADeferredCounsellorIntoAnOwnedDirectRoom() {
+  private final AgencySilentMembershipService matrix =
+      org.mockito.Mockito.mock(AgencySilentMembershipService.class);
+
+  private java.util.Optional<AgencySilentMembershipService.JoinAttempt> joinDeferredColleague(
+      Session room) {
     var consultants =
         org.mockito.Mockito.mock(
             de.caritas.cob.userservice.api.port.out.ConsultantRepository.class);
@@ -98,11 +100,9 @@ class AgencyOpenEnquiryMembershipTest {
             de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository.class);
     var sessions =
         org.mockito.Mockito.mock(de.caritas.cob.userservice.api.port.out.SessionRepository.class);
-    var matrix = org.mockito.Mockito.mock(AgencySilentMembershipService.class);
     var membership = new AgencyOpenEnquiryMembership(consultants, assignments, sessions, matrix);
     var colleague = new Consultant();
     colleague.setId("colleague");
-    var room = ownedDirectCase();
     org.mockito.Mockito.when(consultants.findActiveByIdForUpdate("colleague"))
         .thenReturn(java.util.Optional.of(colleague));
     org.mockito.Mockito.when(
@@ -110,14 +110,27 @@ class AgencyOpenEnquiryMembershipTest {
         .thenReturn(true);
     org.mockito.Mockito.when(sessions.findByIdForUpdate(1L))
         .thenReturn(java.util.Optional.of(room));
-    var joined = AgencySilentMembershipService.JoinAttempt.JOINED;
     org.mockito.Mockito.when(
             matrix.tryJoinConsultantIntoRoom(colleague, room.getMatrixRoomId(), "inviter-token"))
-        .thenReturn(joined);
+        .thenReturn(AgencySilentMembershipService.JoinAttempt.JOINED);
+    return membership.joinIfCurrent(
+        "colleague", AGENCY_ID, 1L, room.getMatrixRoomId(), "inviter-token");
+  }
 
-    assertThat(
-            membership.joinIfCurrent(
-                "colleague", AGENCY_ID, 1L, room.getMatrixRoomId(), "inviter-token"))
-        .contains(joined);
+  @Test
+  @DisplayName("FE#2710: the background fan-out of a direct room still joins the department")
+  void joinIfCurrentAdmitsADeferredCounsellorIntoAnOwnedDirectRoom() {
+    assertThat(joinDeferredColleague(ownedDirectCase()))
+        .contains(AgencySilentMembershipService.JoinAttempt.JOINED);
+  }
+
+  @Test
+  @DisplayName("US#1855: a deferred join never enters the room of a deleted session")
+  void joinIfCurrentSkipsADeletedSession() {
+    var deleted = ownedDirectCase();
+    deleted.setDeleteDate(java.time.LocalDateTime.now());
+
+    assertThat(joinDeferredColleague(deleted)).isEmpty();
+    org.mockito.Mockito.verifyNoInteractions(matrix);
   }
 }

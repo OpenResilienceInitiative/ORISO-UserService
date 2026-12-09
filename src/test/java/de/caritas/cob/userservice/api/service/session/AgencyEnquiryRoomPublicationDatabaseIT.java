@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteRateLimitedEx
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
+import de.caritas.cob.userservice.api.model.AgencyDepartmentMembershipTask;
 import de.caritas.cob.userservice.api.model.AgencyEnquiryRevocationTask;
 import de.caritas.cob.userservice.api.model.AgencyEnquiryRoomAttempt.InitialContact;
 import de.caritas.cob.userservice.api.model.AgencyEnquiryRoomAttempt.RequesterJoinPlan;
@@ -65,6 +66,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -791,6 +793,8 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
   void aFailedSeparateEnqueueLeavesTheCallersTransactionCommittable() {
     enquiry.setMatrixRoomId(ROOM);
     membershipWorker.enqueueInOwnTransaction(enquiry, MEMBER_ID, List.of(consultantId));
+    // The task table has no foreign key on the consultant, so any ID makes a distinct task.
+    var otherConsultantId = UUID.randomUUID().toString();
     var caller = new TransactionTemplate(transactionManager);
 
     caller.executeWithoutResult(
@@ -798,19 +802,23 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
           var user = users.findById(userId).orElseThrow();
           user.setEmail("committed-" + userId + "@example.invalid");
           users.save(user);
-          // The same task again violates the unique key.
+          // It runs while the caller's transaction is active: a different task is stored.
+          membershipWorker.enqueueInOwnTransaction(enquiry, MEMBER_ID, List.of(otherConsultantId));
+          // The same task again fails at the database, on the unique key.
           assertThatThrownBy(
                   () ->
                       membershipWorker.enqueueInOwnTransaction(
                           enquiry, MEMBER_ID, List.of(consultantId)))
-              .isInstanceOf(RuntimeException.class);
+              .isInstanceOf(DataIntegrityViolationException.class)
+              .hasStackTraceContaining("uk_department_join_session_room_consultant");
         });
 
     assertThat(users.findById(userId).orElseThrow().getEmail())
         .isEqualTo("committed-" + userId + "@example.invalid");
     assertThat(membershipTasks.findAll())
         .filteredOn(task -> enquiry.getId().equals(task.getSessionId()))
-        .hasSize(1);
+        .extracting(AgencyDepartmentMembershipTask::getConsultantId)
+        .containsExactlyInAnyOrder(consultantId, otherConsultantId);
 
     assertThatThrownBy(
             () ->

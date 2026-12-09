@@ -384,4 +384,37 @@ class AgencySilentMembershipServiceTest {
     assertEquals(1_000L, fanOut.retryAfterMs());
     assertEquals(List.of(), fanOut.contacts());
   }
+
+  @Test
+  @DisplayName("a contact from the first invite survives a throttled join and second invite")
+  void beforeRequester_keepsTheFirstContactWhenTheRetriedInviteIsThrottled() throws Exception {
+    var first = consultantWithAccount("a", "@a:example.org");
+    var second = consultantWithAccount("b", "@b:example.org");
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(first, second));
+    // The first invite reaches Synapse; the join is throttled; after the pause the invite is.
+    org.mockito.Mockito.doNothing()
+        .doThrow(new MatrixInviteRateLimitedException("limited", 2_500L))
+        .when(sessionRoomGateway)
+        .inviteUserOnce(ROOM_ID, "@a:example.org", AGENCY_TOKEN);
+    when(sessionRoomGateway.loginAsUser("@a:example.org")).thenReturn("consultant-token");
+    when(sessionRoomGateway.joinRoomOnce(ROOM_ID, "consultant-token"))
+        .thenThrow(new MatrixJoinRateLimitedException("limited", 1_000L));
+    var pause = org.mockito.Mockito.mock(MatrixRateLimitPause.class);
+    when(pause.pause(1_000L)).thenReturn(true);
+
+    var fanOut =
+        underTest.joinAgencyConsultantsBeforeRequester(
+            AGENCY_ID, ROOM_ID, AGENCY_TOKEN, Duration.ofSeconds(10), pause);
+
+    verify(pause).pause(1_000L);
+    verify(sessionRoomGateway, org.mockito.Mockito.times(2))
+        .inviteUserOnce(ROOM_ID, "@a:example.org", AGENCY_TOKEN);
+    assertEquals(0, fanOut.joined());
+    assertEquals(List.of(first, second), fanOut.deferred());
+    assertEquals(2_500L, fanOut.retryAfterMs());
+    assertEquals(
+        List.of(new AgencySilentMembershipService.InitialRoomContact("a", "@a:example.org")),
+        fanOut.contacts());
+  }
 }
