@@ -218,13 +218,45 @@ class AppointmentRetentionIT {
     entityManager.flush();
     entityManager.clear();
 
+    var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
     var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(dry.counts()).as("a dry run counts what the run deletes").isEqualTo(result.counts());
 
     assertThat(result.counts())
         .containsEntry("group_appointment_mail_outbox", 1L)
         .containsEntry("group_appointment_occurrence_state", 1L);
     assertThat(entityManager.find(GroupAppointmentMailOutbox.class, deferred.getId())).isNull();
     assertThat(entityManager.find(GroupAppointmentOccurrenceState.class, state.getId())).isNull();
+  }
+
+  /**
+   * The recorder does not count the appointments of a counsellor whose deletion has begun, and a
+   * paused or failed deletion can last long: they go after the normal period all the same, as
+   * retention comes first (ADR-042, review on #1883). Their counters go with the counsellor.
+   */
+  @Test
+  void uncountedAppointmentsOfACounsellorBeingDeletedShouldGoAfterTheNormalPeriod() {
+    var session = entityManager.find(Session.class, 1L);
+    session
+        .getConsultant()
+        .setDeleteDate(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC));
+    var old = appointment(session, NOW.minus(days(100)), Status.SCHEDULED, false, false);
+    var cancelled = appointment(session, NOW.minus(days(31)), Status.CANCELLED, false, false);
+    var recent = appointment(session, NOW.minus(days(80)), Status.SCHEDULED, false, false);
+    entityManager.flush();
+    entityManager.clear();
+
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+    entityManager.clear();
+
+    assertThat(result.counts())
+        .containsEntry("session_appointment.took_place", 1L)
+        .containsEntry("session_appointment.cancelled_or_declined", 1L);
+    assertThat(result.heldForStatistics()).as("not waiting for the statistics").isZero();
+    assertThat(entityManager.find(SessionAppointment.class, old.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, cancelled.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, recent.getId())).isNotNull();
   }
 
   private void seed() {

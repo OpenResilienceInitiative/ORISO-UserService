@@ -59,4 +59,15 @@ class AppointmentStatisticsSchedulerTest {
 
     verify(recorder, times(BACKLOG_BATCHES + 1)).recordBatch(any());
   }
+
+  /** A batch that never reports "nothing left" must not keep the application from starting. */
+  @Test
+  void startUpRun_Should_StopAtItsSafetyCap() {
+    when(recorder.recordBatch(any())).thenReturn(200);
+
+    scheduler.recordAllSettledAppointments();
+
+    verify(recorder, times(AppointmentStatisticsScheduler.MAX_BATCHES_AT_START_UP))
+        .recordBatch(any());
+  }
 }

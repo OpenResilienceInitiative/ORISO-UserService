@@ -27,6 +27,12 @@ public class AppointmentStatisticsScheduler {
   /** Ends one run on a backlog that keeps growing; the next run carries on. */
   private static final int MAX_BATCHES_PER_RUN = 500;
 
+  /**
+   * Safety net of the start-up run, far above any real backlog (20 million rows): should a batch
+   * ever keep reporting progress without the backlog shrinking, start-up still finishes.
+   */
+  static final int MAX_BATCHES_AT_START_UP = 100_000;
+
   private final AppointmentStatisticsRecorder recorder;
   private final TenantContextProvider tenantContextProvider;
   private final Clock clock;
@@ -42,31 +48,41 @@ public class AppointmentStatisticsScheduler {
   /**
    * Counts every settled appointment, without the cap of the scheduled run: the start-up purge
    * deletes only counted appointments, and must leave no old row behind before the first request,
-   * however large the backlog of a restored dump (review on #1883). Ends, because each batch marks
-   * the rows it picks up and the selection skips rows it cannot count.
+   * however large the backlog of a restored dump (review on #1883). It stops once a batch deals
+   * with no row: by the recorder's contract that leaves nothing but rows held back for a later run.
    */
   public void recordAllSettledAppointments() {
-    record(Integer.MAX_VALUE);
+    if (record(MAX_BATCHES_AT_START_UP) == MAX_BATCHES_AT_START_UP) {
+      log.warn(
+          "Appointment statistics: start-up recording stopped after {} batches with rows left;"
+              + " the scheduled runs carry on, the purge holds back what is not counted yet",
+          MAX_BATCHES_AT_START_UP);
+    }
   }
 
-  private void record(int maxBatches) {
+  /** Returns how many batches dealt with rows. */
+  private int record(int maxBatches) {
     if (!isTrue(enabled)) {
-      return;
+      return 0;
     }
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
     try {
       var now = Instant.now(clock);
       long rows = 0;
-      for (var batch = 0; batch < maxBatches; batch++) {
-        var looked = recorder.recordBatch(now);
-        rows += looked;
-        if (looked == 0) {
+      var batches = 0;
+      while (batches < maxBatches) {
+        // the rows the batch dealt with; 0 means no progress: nothing but held-back rows is left
+        var dealtWith = recorder.recordBatch(now);
+        if (dealtWith == 0) {
           break;
         }
+        rows += dealtWith;
+        batches++;
       }
       if (rows > 0) {
         log.info("Appointment statistics: {} settled appointments checked and counted", rows);
       }
+      return batches;
     } finally {
       TenantContext.clear();
     }

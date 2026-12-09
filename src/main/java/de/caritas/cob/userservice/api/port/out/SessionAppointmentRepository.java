@@ -231,7 +231,8 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    * as the statistics always did. Those of a counsellor whose deletion has begun wait: the deletion
    * removes the counsellor's counters, and counting now would create them again (review on #1883);
    * once the deletion has cleared the conversation's counsellor they are only marked, and a
-   * cancelled deletion lets them be counted as before.
+   * cancelled deletion lets them be counted as before. A deletion that lasts (paused, failed) does
+   * not keep them: the retention purge deletes them after their normal period.
    */
   @Query(
       "SELECT a.id FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
