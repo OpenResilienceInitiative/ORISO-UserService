@@ -113,6 +113,11 @@ class JpaDataKeyStoreIT {
     var store = new JpaDataKeyStore(repository, entityManager, transactionManager);
     store.insert(
         new StoredDataKey(44L, 1, new byte[60], "old", Instant.parse("2026-12-07T00:00:00Z")));
+    // Another tenant's version 1 under the same old master key must stay as it is.
+    var othersBytes = new byte[60];
+    othersBytes[0] = 7;
+    store.insert(
+        new StoredDataKey(45L, 1, othersBytes, "old", Instant.parse("2026-12-07T00:00:00Z")));
 
     assertThat(store.wrappedByOtherThan("new")).extracting(StoredDataKey::tenantId).contains(44L);
     var replacement = new byte[61];
@@ -124,5 +129,8 @@ class JpaDataKeyStoreIT {
     var stored = store.find(44L, 1).orElseThrow();
     assertThat(stored.masterKeyId()).isEqualTo("new");
     assertThat(stored.wrappedKey()).containsExactly(replacement);
+    var others = store.find(45L, 1).orElseThrow();
+    assertThat(others.masterKeyId()).as("other tenant untouched").isEqualTo("old");
+    assertThat(others.wrappedKey()).containsExactly(othersBytes);
   }
 }

@@ -46,7 +46,17 @@ each finish on every replica before the next:
 2. Swap them: the new key becomes current, the old one previous. Every
    replica, old or new, can now open keys under both, so the re-wrap and new
    keys are safe during this rollout.
-3. Once the nightly run logs nothing left to re-wrap, remove the previous key.
+3. Check the database before removing the previous key. The nightly log
+   only counts the keys it re-wrapped; it is no proof that none are left.
+   This query must return `0`:
+
+   ```sql
+   SELECT COUNT(*) FROM appointment_data_key
+   WHERE BINARY master_key_id <> BINARY '<current master key id>';
+   ```
+
+   Then remove the previous key. If the count stays above `0`, the
+   UserService log warns how many data keys failed to re-wrap.
 
 A replica that starts without a key it needs stops at start
 (`AppointmentKeyring.checkMasterKeys`) instead of failing reads later.
