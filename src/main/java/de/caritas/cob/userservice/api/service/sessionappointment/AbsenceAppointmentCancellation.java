@@ -144,9 +144,7 @@ public class AbsenceAppointmentCancellation {
     appointment.setStatus(
         appointment.getStatus() == Status.REQUESTED ? Status.DECLINED : Status.CANCELLED);
     notifications.createAppointmentCancelledForAbsenceNotification(appointment);
-    events.publishEvent(
-        new AbsenceCancellationMailSender.Mail(
-            appointment.getSession().getId(), appointment.getStartTime()));
+    events.publishEvent(new AbsenceCancellationMailSender.Mail(appointment.getSession().getId()));
     return true;
   }
 
