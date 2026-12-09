@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.calendar;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
 
 import com.neovisionaries.i18n.LanguageCode;
@@ -36,6 +37,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -243,11 +245,7 @@ class SelfBookingRaceMariaDbIT {
       release.countDown();
       pool.shutdownNow();
     }
-    var stored =
-        transaction.execute(
-            status ->
-                appointments.lockScheduledOfConsultantBetween(
-                    counsellor.getId(), Set.of(), slot.start(), slot.end()));
+    var stored = transaction.execute(status -> takingOfTheCounsellorIn(slot.start(), slot.end()));
     assertThat(stored).hasSize(1);
   }
 
@@ -362,11 +360,7 @@ class SelfBookingRaceMariaDbIT {
       release.countDown();
       pool.shutdownNow();
     }
-    var stored =
-        transaction.execute(
-            status ->
-                appointments.lockScheduledOfConsultantBetween(
-                    counsellor.getId(), Set.of(), slot.start(), slot.end()));
+    var stored = transaction.execute(status -> takingOfTheCounsellorIn(slot.start(), slot.end()));
     assertThat(stored)
         .extracting(SessionAppointment::getStatus)
         .containsExactly(SessionAppointment.Status.SCHEDULED);
@@ -421,11 +415,7 @@ class SelfBookingRaceMariaDbIT {
       release.countDown();
       pool.shutdownNow();
     }
-    var stored =
-        transaction.execute(
-            status ->
-                appointments.lockScheduledOfConsultantBetween(
-                    counsellor.getId(), Set.of(), slot.start(), slot.end()));
+    var stored = transaction.execute(status -> takingOfTheCounsellorIn(slot.start(), slot.end()));
     assertThat(stored)
         .extracting(SessionAppointment::getStatus)
         .containsExactly(SessionAppointment.Status.REQUESTED);
@@ -644,32 +634,29 @@ class SelfBookingRaceMariaDbIT {
 
     var pool = Executors.newSingleThreadExecutor();
     actingAs.set(counsellor.getId());
+    // The cancellation has read its conversation (at REPEATABLE READ its snapshot begins there);
+    // on its first permission check the recorder counts the earlier one and commits.
+    var counted = new java.util.concurrent.atomic.AtomicBoolean();
+    when(caller.isConsultant())
+        .thenAnswer(
+            invocation -> {
+              if (counsellor.getId().equals(actingAs.get()) && counted.compareAndSet(false, true)) {
+                CompletableFuture.runAsync(
+                        () ->
+                            Tenants.in(
+                                TENANT, () -> recorder.record(java.util.List.of(ids[1]), now)),
+                        pool)
+                    .get(15, TimeUnit.SECONDS);
+              }
+              return counsellor.getId().equals(actingAs.get());
+            });
     try {
-      Tenants.in(
-          TENANT,
-          () ->
-              transaction.executeWithoutResult(
-                  status -> {
-                    // The snapshot begins here, before the recorder counts the earlier one.
-                    new JdbcTemplate(dataSource)
-                        .queryForObject("SELECT COUNT(*) FROM session_appointment", Long.class);
-                    try {
-                      CompletableFuture.runAsync(
-                              () ->
-                                  Tenants.in(
-                                      TENANT,
-                                      () -> recorder.record(java.util.List.of(ids[1]), now)),
-                              pool)
-                          .get(15, TimeUnit.SECONDS);
-                    } catch (Exception failure) {
-                      throw new IllegalStateException(failure);
-                    }
-                    service.cancel(first.getId(), ids[0]);
-                  }));
+      Tenants.in(TENANT, () -> service.cancel(first.getId(), ids[0]));
     } finally {
       actingAs.remove();
       pool.shutdownNow();
     }
+    assertThat(counted).isTrue();
 
     var summary = transaction.execute(status -> summaries.findById(first.getId()).orElseThrow());
     assertThat(summary.getAppointmentCount()).isEqualTo(1);
@@ -818,6 +805,79 @@ class SelfBookingRaceMariaDbIT {
                         Long.class,
                         first.getId()));
     assertThat(stored).isEqualTo(1L);
+  }
+
+  /** The counsellor's appointments that take the window, read as the booking reads them. */
+  private List<SessionAppointment> takingOfTheCounsellorIn(Instant from, Instant to) {
+    return appointments
+        .lockTakingOfConsultantAndSession(counsellor.getId(), Set.of(), null)
+        .stream()
+        .filter(SessionAppointmentRepository.overlapping(from, to))
+        .toList();
+  }
+
+  /**
+   * The booking's one locking statement selects the conversations by a subquery: it must lock the
+   * appointment rows only, never the conversation rows it reads (review on #1884), which a handover
+   * or create() lock on their own.
+   */
+  @Test
+  void theBookingsLockingRead_Should_NotLockTheConversationRows() throws Exception {
+    transaction.executeWithoutResult(
+        status -> {
+          for (var session : new Session[] {first, second}) {
+            var upcoming = new SessionAppointment();
+            upcoming.setSession(sessions.findById(session.getId()).orElseThrow());
+            upcoming.setStatus(SessionAppointment.Status.SCHEDULED);
+            upcoming.setStartTime(Instant.now().plus(Duration.ofDays(2)));
+            upcoming.setEndTime(Instant.now().plus(Duration.ofDays(2)).plus(Duration.ofHours(1)));
+            upcoming.setKind(SessionAppointment.Kind.VIDEO);
+            appointments.save(upcoming);
+          }
+        });
+    var readCommitted = new TransactionTemplate(transactionManager);
+    readCommitted.setIsolationLevel(TransactionTemplate.ISOLATION_READ_COMMITTED);
+    var pool = Executors.newSingleThreadExecutor();
+    var locked = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    try {
+      var holder =
+          CompletableFuture.runAsync(
+              () ->
+                  readCommitted.executeWithoutResult(
+                      status -> {
+                        assertThat(
+                                appointments.lockTakingOfConsultantAndSession(
+                                    counsellor.getId(), Set.of(second.getId()), first.getId()))
+                            .hasSize(2);
+                        locked.countDown();
+                        await(release);
+                      }),
+              pool);
+      assertThat(locked.await(15, TimeUnit.SECONDS)).isTrue();
+      try (var connection = dataSource.getConnection();
+          var statement = connection.createStatement()) {
+        connection.setAutoCommit(false);
+        statement.execute("SET SESSION innodb_lock_wait_timeout = 1");
+        for (var session : new Session[] {first, second}) {
+          statement.execute("SELECT id FROM session WHERE id = " + session.getId() + " FOR UPDATE");
+        }
+        assertThatThrownBy(
+                () ->
+                    statement.execute(
+                        "SELECT id FROM session_appointment WHERE session_id = "
+                            + first.getId()
+                            + " FOR UPDATE"))
+            .as("the appointment rows are locked")
+            .hasMessageContaining("Lock wait timeout");
+        connection.rollback();
+      }
+      release.countDown();
+      holder.get(15, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
   }
 
   private static SessionAppointmentTimeDTO timeOf(FreeSlot slot) {

@@ -106,6 +106,34 @@ class AppointmentStatisticsRecorderIT {
   }
 
   /**
+   * More rows still ahead than one page holds, all before the settled one in id order (the end is
+   * encrypted and checked in memory, ADR-042 §4): the first page records nothing but moves the
+   * cursor on, and the run reaches the settled row behind (review on #1884).
+   */
+  @Test
+  void recordShouldPagePastMoreRowsStillAheadThanABatchHolds() {
+    for (int i = 0; i <= AppointmentStatisticsRecorder.BATCH_SIZE; i++) {
+      appointment("2026-08-01T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    }
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    flushAndClear();
+    var last = UUID.fromString("ffffffff-ffff-4fff-bfff-ffffffffffff");
+    entityManager
+        .createNativeQuery("UPDATE session_appointment SET id = :last WHERE id = :id")
+        .setParameter("last", last.toString())
+        .setParameter("id", past.getId().toString())
+        .executeUpdate();
+    flushAndClear();
+
+    var first = recorder.recordBatch(NOW, null);
+    assertThat(first.dealtWith()).isZero();
+    assertThat(first.exhausted()).isFalse();
+    recordAll();
+
+    assertThat(entityManager.find(SessionAppointment.class, last).isStatRecorded()).isTrue();
+  }
+
+  /**
    * The tenant's statistics switch cannot be read (TenantService down): the rows stay unmarked, so
    * the next run counts them once the switch is known again, and the batch reports no progress, so
    * the run ends instead of looping on them (#1881 review).
@@ -117,7 +145,10 @@ class AppointmentStatisticsRecorderIT {
     var cancelled = appointment("2026-07-20T10:00:00Z", Status.CANCELLED, Kind.PHONE);
     flushAndClear();
 
-    assertThat(recorder.recordBatch(NOW)).isZero();
+    var batch = recorder.recordBatch(NOW, null);
+    assertThat(batch.dealtWith()).isZero();
+    assertThat(batch.heldBack()).isEqualTo(2);
+    assertThat(batch.exhausted()).isTrue();
     flushAndClear();
 
     assertThat(counters.findAll()).isEmpty();
@@ -321,11 +352,11 @@ class AppointmentStatisticsRecorderIT {
         .setDeleteDate(LocalDateTime.parse("2026-07-10T00:00:00"));
     flushAndClear();
 
-    assertThat(recorder.recordBatch(NOW)).as("not picked up, so a drain ends").isZero();
-    assertThat(
-            appointments.findIdsToRecordInStatisticsAfter(
-                NOW, new UUID(0, 0), PageRequest.of(0, 10)))
-        .as("nor by the paging past held-back rows")
+    assertThat(recorder.recordBatch(NOW, null))
+        .as("not picked up, so a drain ends")
+        .isEqualTo(new AppointmentStatisticsRecorder.BatchResult(0, 0, null, true));
+    assertThat(appointments.findUnrecordedInStatisticsAfter(new UUID(0, 0), PageRequest.of(0, 10)))
+        .as("nor by the paging after an id")
         .isEmpty();
     flushAndClear();
     assertThat(counters.findAll()).isEmpty();
@@ -457,9 +488,12 @@ class AppointmentStatisticsRecorderIT {
   }
 
   private void recordAll() {
-    while (recorder.recordBatch(NOW) > 0) {
-      // until every settled appointment is recorded
-    }
+    String after = null;
+    AppointmentStatisticsRecorder.BatchResult batch;
+    do {
+      batch = recorder.recordBatch(NOW, after);
+      after = batch.lastIdReached();
+    } while (!batch.exhausted());
     flushAndClear();
   }
 

@@ -42,6 +42,7 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -92,6 +93,7 @@ public class SessionAppointmentService {
   private final AppointmentDelegationService delegation;
   private final AppointmentStatisticsRecorder statistics;
   private final SessionAppointmentSummaryRepository summaries;
+  private final PlatformTransactionManager transactionManager;
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
 
   @Transactional(readOnly = true)
@@ -165,7 +167,12 @@ public class SessionAppointmentService {
     return toDto(appointments.save(appointment));
   }
 
-  @Transactional
+  /**
+   * READ COMMITTED, as every path that retracts a counted appointment: the summary's last date is
+   * read again under the summary's lock and must see what the recorder committed meanwhile
+   * (CodeRabbit on #1884).
+   */
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SessionAppointmentDTO reschedule(
       Long sessionId, UUID appointmentId, SessionAppointmentTimeDTO time) {
     var session = sessionOfParticipant(sessionId);
@@ -182,7 +189,8 @@ public class SessionAppointmentService {
     return toDto(appointment);
   }
 
-  @Transactional
+  /** READ COMMITTED, as {@link #reschedule}. */
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SessionAppointmentDTO cancel(Long sessionId, UUID appointmentId) {
     var session = sessionOfCanceller(sessionId);
     var appointment = appointmentOf(session, appointmentId);
@@ -224,10 +232,14 @@ public class SessionAppointmentService {
    * a locking read, against the appointments another booking committed meanwhile. READ_COMMITTED:
    * the conversation is read before the lock, and at REPEATABLE READ that read would pin a snapshot
    * older than Sprechstunden or booking settings the counsellor changed under the same row lock
-   * meanwhile; every read after the lock must see them.
+   * meanwhile; every read after the lock must see them. Run again when a lock conflict aborts it
+   * ({@link LockConflictRetry}).
    */
-  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SessionAppointmentDTO book(Long sessionId, SessionAppointmentTimeDTO time) {
+    return LockConflictRetry.inReadCommitted(transactionManager, () -> bookOnce(sessionId, time));
+  }
+
+  private SessionAppointmentDTO bookOnce(Long sessionId, SessionAppointmentTimeDTO time) {
     var session = selfBookableSession(sessionId);
     if (time.getKind() == null || !SELF_BOOKABLE.contains(time.getKind())) {
       throw new BadRequestException("A booked appointment takes place by video or phone.");
@@ -245,17 +257,9 @@ public class SessionAppointmentService {
           "The start lies inside the lead time or beyond the booking horizon.",
           HttpStatusExceptionReason.SLOT_OUTSIDE_BOOKING_WINDOW);
     }
-    consultants.lockConsultant(consultantId);
-    // Then the conversation's row (review on #1884): two bookings of one conversation run one
-    // after another even when a handover between them makes them lock different counsellors, and
-    // also when the conversation has no appointment row to lock yet. Counsellor before
-    // conversation, as the enquiry revocations take them; a handover and create() take only the
-    // conversation's row, and no path locks a conversation before its counsellor.
-    sessions.findByIdForUpdate(session.getId());
-    // The appointment rows last, all in id order (see the repository): with ended rows locked as
-    // well (ADR-042 §4), two bookings with counsellors of mutual co-access must not each hold a
-    // row the other one waits for (CodeRabbit on #1884). The conversation's own rows are among
-    // them by its id, so a handover cannot hide them from the limit below.
+    lockCounsellorAndConversation(consultantId, session);
+    // The appointment rows last, in one statement (see the repository); the conversation's own
+    // rows are among them by its id.
     var locked =
         appointments.lockTakingOfConsultantAndSession(
             consultantId,
@@ -297,10 +301,15 @@ public class SessionAppointmentService {
    * locked first, as for a booking, and the time is checked again: it must still lie ahead and
    * nothing but the request itself may take it, also not a booking committed meanwhile.
    * READ_COMMITTED, as for {@link #book}: the locked rows are found by a plain read that must see
-   * what other transactions committed after the conversation was read.
+   * what other transactions committed after the conversation was read. Run again when a lock
+   * conflict aborts it ({@link LockConflictRetry}).
    */
-  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SessionAppointmentDTO confirm(Long sessionId, UUID appointmentId) {
+    return LockConflictRetry.inReadCommitted(
+        transactionManager, () -> confirmOnce(sessionId, appointmentId));
+  }
+
+  private SessionAppointmentDTO confirmOnce(Long sessionId, UUID appointmentId) {
     var session = sessionOfParticipant(sessionId);
     requireConversationsCounsellor(session);
     if (session.getConsultant() == null) {
@@ -309,10 +318,9 @@ public class SessionAppointmentService {
           HttpStatusExceptionReason.REQUESTED_TIME_TAKEN);
     }
     var consultantId = session.getConsultant().getId();
-    consultants.lockConsultant(consultantId);
     // Counsellor, conversation, then the taking rows with the request among them, as a booking
     // takes them (CodeRabbit on #1884).
-    sessions.findByIdForUpdate(session.getId());
+    lockCounsellorAndConversation(consultantId, session);
     var locked =
         appointments.lockTakingOfConsultantAndSession(
             consultantId,
@@ -335,6 +343,24 @@ public class SessionAppointmentService {
     }
     appointment.setStatus(Status.SCHEDULED);
     return toDto(appointment);
+  }
+
+  /**
+   * The counsellor's row, then the conversation's (review on #1884): two bookings of one
+   * conversation run one after another, also when it has no appointment row to lock yet. Counsellor
+   * before conversation, as the enquiry revocations take them; a handover and create() take only
+   * the conversation's row, and no path locks a conversation before its counsellor. The
+   * conversation was read before the locks: one handed over meanwhile is refused, since the
+   * counsellor locked is no longer its counsellor.
+   */
+  private void lockCounsellorAndConversation(String consultantId, Session session) {
+    consultants.lockConsultant(consultantId);
+    if (!sessions
+        .lockAndFindConsultantIdOf(session.getId())
+        .filter(consultantId::equals)
+        .isPresent()) {
+      throw new ConflictException("The conversation was handed over meanwhile.");
+    }
   }
 
   /** The counsellor of the conversation declines an advice seeker's request; the time is free. */

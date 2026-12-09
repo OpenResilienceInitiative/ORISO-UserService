@@ -8,7 +8,6 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import jakarta.persistence.LockModeType;
-import jakarta.persistence.QueryHint;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Comparator;
@@ -19,7 +18,6 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.jpa.repository.QueryHints;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,19 +43,6 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
           + "HAVING COUNT(a) > COALESCE((SELECT s.appointmentCount FROM SessionAppointmentSummary s "
           + "WHERE s.sessionId = a.session.id), 0) ORDER BY a.session.id")
   List<Long> findSessionsCountedBeyondTheirSummary(Pageable pageable);
-
-  /**
-   * The conversation's appointments as committed, read with a shared lock that skips rows another
-   * transaction holds (review on #1884): loaded first, so a later read of the conversation in the
-   * same transaction returns these instances with the latest committed state instead of the
-   * transaction's snapshot. A held row is skipped rather than waited for: its holder may be waiting
-   * for the summary lock the caller holds. Rows already in the caller's persistence context keep
-   * the state the caller gave them.
-   */
-  @Lock(LockModeType.PESSIMISTIC_READ)
-  @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2"))
-  @Query("SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId")
-  List<SessionAppointment> lockCommittedOfSessionSkippingHeld(@Param("sessionId") Long sessionId);
 
   default List<SessionAppointment> findNewestOfSession(Long sessionId, Pageable pageable) {
     return AppointmentTimeFilter.page(
@@ -221,82 +206,25 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    * #2287): scheduled and requested ones in their own conversations, scheduled ones in
    * conversations they hold co-access to, as their calendar shows them, and those of the
    * conversation {@code sessionId} by its id. A locking read sees what other transactions
-   * committed, which a plain read at REPEATABLE READ does not: the last check before a booking is
-   * stored must not miss the booking that won the race, also not one in a co-access conversation,
-   * whose booking locks another counsellor's row.
+   * committed: the last check before a booking is stored must not miss the booking that won the
+   * race, also not one in a co-access conversation, whose booking locks another counsellor's row.
    *
-   * <p>The conversation's own rows are found by its id as well: a handover committed after the
-   * caller read the conversation moves it away from the counsellor (review on #1884).
-   *
-   * <p>Lock order (CodeRabbit on #1884): the times are encrypted (ADR-042 §4), so ended rows are
-   * locked too and the window is checked in memory. The candidate ids are read without a lock, then
-   * the rows are locked by primary key in id order, which locks them in one deterministic order
-   * whatever plan the database picks, and without locking the conversation rows a join would lock
-   * as well. Candidates committed meanwhile are locked in a further round. A row is returned only
-   * while it is still scheduled or requested. Callers run at READ COMMITTED, so the candidate read
-   * sees what was committed.
+   * <p>One statement on this table alone (review on #1884): the conversations are selected by a
+   * subquery, which reads them without locking them, and the status is checked on the locked rows
+   * themselves. The times are encrypted (ADR-042 §4), so ended rows are locked too and the window
+   * is checked in memory. Two bookings can still lock rows in different orders; the database then
+   * aborts one, and the caller retries it ({@code LockConflictRetry}).
    */
-  default List<SessionAppointment> lockTakingOfConsultantAndSession(
-      String consultantId, Collection<Long> coAccessSessionIds, Long sessionId) {
-    var locked = new java.util.LinkedHashMap<UUID, SessionAppointment>();
-    for (int round = 0; round < 5; round++) {
-      var fresh =
-          findTakingIdsOfConsultantAndSession(consultantId, coAccessSessionIds, sessionId).stream()
-              .filter(id -> !locked.containsKey(id))
-              .toList();
-      if (fresh.isEmpty()) {
-        break;
-      }
-      lockByIds(fresh).forEach(a -> locked.put(a.getId(), a));
-    }
-    return locked.values().stream()
-        .filter(a -> a.getStatus() == Status.SCHEDULED || a.getStatus() == Status.REQUESTED)
-        .toList();
-  }
-
-  default List<SessionAppointment> lockTakingOfConsultant(
-      String consultantId, Collection<Long> coAccessSessionIds) {
-    return lockTakingOfConsultantAndSession(consultantId, coAccessSessionIds, null);
-  }
-
-  /** The candidates of {@link #lockTakingOfConsultantAndSession}, read without a lock. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query(
-      "SELECT a.id FROM SessionAppointment a JOIN a.session s WHERE "
-          + "(s.consultant.id = :consultantId AND a.status IN ('SCHEDULED', 'REQUESTED'))"
-          + " OR (s.id IN :coAccessSessionIds AND a.status = 'SCHEDULED')"
-          + " OR (s.id = :sessionId AND a.status IN ('SCHEDULED', 'REQUESTED'))")
-  List<UUID> findTakingIdsOfConsultantAndSession(
+      "SELECT a FROM SessionAppointment a WHERE (a.status IN ('SCHEDULED', 'REQUESTED') AND ("
+          + "a.session.id IN (SELECT s.id FROM Session s WHERE s.consultant.id = :consultantId)"
+          + " OR a.session.id = :sessionId))"
+          + " OR (a.status = 'SCHEDULED' AND a.session.id IN :coAccessSessionIds)")
+  List<SessionAppointment> lockTakingOfConsultantAndSession(
       @Param("consultantId") String consultantId,
       @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds,
       @Param("sessionId") Long sessionId);
-
-  /** Locks these rows by primary key, in id order. */
-  @Lock(LockModeType.PESSIMISTIC_WRITE)
-  @Query("SELECT a FROM SessionAppointment a WHERE a.id IN :ids ORDER BY a.id")
-  List<SessionAppointment> lockByIds(@Param("ids") Collection<UUID> ids);
-
-  default List<SessionAppointment> lockScheduledOfConsultantBetween(
-      String consultantId, Collection<Long> coAccessSessionIds, Instant from, Instant to) {
-    return lockTakingOfConsultant(consultantId, coAccessSessionIds).stream()
-        .filter(overlapping(from, to))
-        .toList();
-  }
-
-  /**
-   * The conversation's scheduled and requested appointments that have not ended, read with a lock:
-   * the self-booking limit counts what other transactions committed meanwhile (security review); a
-   * request waiting for the counsellor counts as well (ORISO-Frontend#2287), until its start: then
-   * it is expired.
-   */
-  @Lock(LockModeType.PESSIMISTIC_WRITE)
-  @Query(
-      "SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId "
-          + "AND a.status IN ('SCHEDULED', 'REQUESTED') ORDER BY a.id")
-  List<SessionAppointment> lockOnOfSession(@Param("sessionId") Long sessionId);
-
-  default List<SessionAppointment> lockUpcomingOfSession(Long sessionId, Instant now) {
-    return lockOnOfSession(sessionId).stream().filter(a -> isUpcoming(a, now)).toList();
-  }
 
   /**
    * The requests waiting for the counsellor of their conversation that overlap the window
@@ -372,60 +300,50 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   }
 
   /**
-   * UserService#1880: appointments whose outcome is settled and not yet in the statistics counters,
-   * scheduled ones that have ended and cancelled ones. Only appointments of a conversation count,
-   * as the statistics always did. Those of a counsellor whose deletion has begun wait: the deletion
+   * UserService#1880: candidates of the statistics counters, a page in id order: appointments not
+   * yet counted that are scheduled or cancelled. Only appointments of a conversation count, as the
+   * statistics always did. Those of a counsellor whose deletion has begun wait: the deletion
    * removes the counsellor's counters, and counting now would create them again (review on #1883);
    * once the deletion has cleared the conversation's counsellor they are only marked, and a
    * cancelled deletion lets them be counted as before. A deletion that lasts (paused, failed) does
    * not keep them: the retention purge deletes them after their normal period.
+   *
+   * <p>The end is encrypted (ADR-042 §4), so whether a scheduled one has ended is checked in memory
+   * by the caller; the page is bounded in SQL and paged by id, so rows not yet settled are read
+   * once per run, not once per batch (review on #1884).
    */
   @Query(
       "SELECT a FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
           + "WHERE a.statRecorded = false AND c.deleteDate IS NULL "
           + "AND a.status IN ('SCHEDULED', 'CANCELLED') ORDER BY a.id")
-  List<SessionAppointment> findUnrecordedInStatistics();
+  List<SessionAppointment> findUnrecordedInStatistics(Pageable pageable);
 
-  /**
-   * The ids of the settled appointments, a page of them in id order. The times are encrypted
-   * (ADR-042 §4): the candidates are loaded and the end checked in memory.
-   */
-  default List<UUID> findIdsToRecordInStatistics(Instant now, Pageable pageable) {
-    return settledIds(findUnrecordedInStatistics(), now, pageable);
-  }
-
-  /**
-   * Like {@link #findIdsToRecordInStatistics}, after the given id: pages past rows held back
-   * because their tenant's statistics switch could not be read. Skips a counsellor being deleted as
-   * well.
-   */
+  /** Like {@link #findUnrecordedInStatistics}, the page after the given id. */
   @Query(
       "SELECT a FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
           + "WHERE a.statRecorded = false AND c.deleteDate IS NULL AND a.id > :after "
           + "AND a.status IN ('SCHEDULED', 'CANCELLED') ORDER BY a.id")
-  List<SessionAppointment> findUnrecordedInStatisticsAfter(@Param("after") UUID after);
-
-  default List<UUID> findIdsToRecordInStatisticsAfter(Instant now, UUID after, Pageable pageable) {
-    return settledIds(findUnrecordedInStatisticsAfter(after), now, pageable);
-  }
-
-  private static List<UUID> settledIds(
-      List<SessionAppointment> candidates, Instant now, Pageable pageable) {
-    return candidates.stream()
-        .filter(a -> a.getStatus() == Status.CANCELLED || !a.getEndTime().isAfter(now))
-        .map(SessionAppointment::getId)
-        .limit(pageable.getPageSize())
-        .toList();
-  }
+  List<SessionAppointment> findUnrecordedInStatisticsAfter(
+      @Param("after") UUID after, Pageable pageable);
 
   /**
-   * UserService#1880: the tenants of these appointments' conversations, read without a lock, so the
-   * statistics switch of each can be looked up before the rows are locked.
+   * UserService#1880: the tenant and counsellor of each appointment's conversation, read without a
+   * lock, so the statistics switch of each tenant is looked up before any row is locked, and rows
+   * whose switch is unknown are never locked.
    */
   @Query(
-      "SELECT DISTINCT s.tenantId FROM SessionAppointment a JOIN a.session s "
-          + "WHERE a.id IN :ids AND s.tenantId IS NOT NULL")
-  List<Long> findTenantIdsOf(@Param("ids") Collection<UUID> ids);
+      "SELECT a.id AS id, s.tenantId AS tenantId, s.consultant.id AS consultantId "
+          + "FROM SessionAppointment a JOIN a.session s WHERE a.id IN :ids")
+  List<StatisticsOwner> findStatisticsOwnersOf(@Param("ids") Collection<UUID> ids);
+
+  /** See {@link #findStatisticsOwnersOf}. */
+  interface StatisticsOwner {
+    UUID getId();
+
+    Long getTenantId();
+
+    String getConsultantId();
+  }
 
   /**
    * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay

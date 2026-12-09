@@ -133,21 +133,12 @@ public class SessionAppointmentSummaryWriter {
 
   /**
    * The newest other counted appointment of the conversation that is still stored, if any, read
-   * after the summary lock is held and on the caller's own connection (CodeRabbit on #1884).
-   *
-   * <p>The caller's snapshot can predate an appointment the recorder counted while the caller
-   * waited for that lock; a retraction would then store too early a last date. So the
-   * conversation's rows are first read as committed, with a shared lock that skips rows another
-   * transaction holds, and then read again, which returns those same, current instances. A skipped
-   * row comes from the snapshot: its holder either has not counted it yet (the recorder updates the
-   * summary only under the lock held here), or is about to retract it under that lock and corrects
-   * the last date then. A row this transaction already has in its persistence context keeps the
-   * state this transaction gave it.
+   * after the summary lock is held (CodeRabbit on #1884). Every retracting path runs at READ
+   * COMMITTED, so this read sees what the recorder committed while the caller waited for the lock;
+   * the recorder changes a counted mark only under that lock.
    */
   private String lastCountedBesides(SessionAppointment appointment) {
-    var sessionId = appointment.getSession().getId();
-    appointments.lockCommittedOfSessionSkippingHeld(sessionId);
-    return appointments.findAllOfSession(sessionId).stream()
+    return appointments.findAllOfSession(appointment.getSession().getId()).stream()
         .filter(other -> !other.getId().equals(appointment.getId()))
         .filter(other -> other.isStatRecorded() && other.getStatus() == Status.SCHEDULED)
         .map(other -> dayOf(other).toString())

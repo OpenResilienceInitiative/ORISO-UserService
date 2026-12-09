@@ -9,11 +9,13 @@ import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointm
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -36,7 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * counters: its appointments are only marked, like the message statistics that are never counted
  * for it. Switching statistics on later does not count them retroactively. When the switch cannot
  * be read (TenantService unreachable), the appointments stay unmarked and the next run tries again,
- * so an outage never drops an opted-in tenant's counts; a batch pages past such held-back rows, so
+ * so an outage never drops an opted-in tenant's counts; the run pages past such held-back rows, so
  * they never stop the counting of other tenants. The switches are read outside the transaction that
  * locks the rows, so a slow TenantService never holds a row lock (#1881 review).
  *
@@ -76,42 +78,81 @@ public class AppointmentStatisticsRecorder {
   }
 
   /**
-   * Counts one batch of settled appointments.
+   * The outcome of one batch.
    *
-   * <p>Contract: returns how many rows the batch dealt with (counted, only marked, or found no
-   * longer settled once locked); each of them has left the set of rows to record. Rows whose
-   * tenant's statistics switch could not be read are held back, not counted in the result, and
-   * skipped: the batch pages past them by id until it deals with at least one row. So it returns 0
-   * only when nothing but held-back rows is left, and a caller that repeats it until it returns 0
-   * neither stops early nor loops on held-back rows; they are retried by the next run.
-   *
-   * <p>Not transactional itself: the switches are read first, then the rows are locked and recorded
-   * in a transaction of their own (joining the caller's, if there is one).
+   * @param dealtWith the rows the batch counted, only marked, or found no longer settled once
+   *     locked; each of them has left the set of rows to record
+   * @param heldBack settled rows left unlocked and unmarked because their tenant's statistics
+   *     switch could not be read; the next run tries them again
+   * @param lastIdReached the last candidate id the batch read, to pass to the next batch; {@code
+   *     null} when the page was empty
+   * @param exhausted no candidate is left after {@code lastIdReached}
    */
-  public int recordBatch(Instant now) {
+  public record BatchResult(int dealtWith, int heldBack, String lastIdReached, boolean exhausted) {}
+
+  /**
+   * Counts the settled appointments among one page of candidates after {@code afterId} ({@code
+   * null}: from the first). One call reads one page of at most {@link #BATCH_SIZE} candidates in id
+   * order; those not settled yet (ahead; the end is encrypted, ADR-042 §4, so this is checked in
+   * memory) and those whose tenant's statistics switch could not be read are left for a later run.
+   * A caller pages on with {@link BatchResult#lastIdReached()} until {@link
+   * BatchResult#exhausted()}, so every candidate is read once per run, however many are held back
+   * (review on #1884).
+   *
+   * <p>Not transactional itself: the tenants and their switches are read first, without a lock;
+   * then only the rows whose switch is known are locked and recorded in a transaction of their own
+   * (joining the caller's, if there is one), in conversation order, as the retention purge takes
+   * the conversation summaries (review on #1884).
+   */
+  public BatchResult recordBatch(Instant now, String afterId) {
     var page = PageRequest.of(0, BATCH_SIZE);
-    var heldBack = 0;
-    var ids = appointments.findIdsToRecordInStatistics(now, page);
-    while (!ids.isEmpty()) {
-      var switches = switchesOf(ids);
-      var batch = ids;
-      int dealtWith = transaction.execute(status -> recordLocked(batch, switches, now));
-      heldBack += batch.size() - dealtWith;
-      if (dealtWith > 0) {
-        logHeldBack(heldBack);
-        return dealtWith;
-      }
-      ids = appointments.findIdsToRecordInStatisticsAfter(now, batch.getLast(), page);
+    var candidates =
+        afterId == null
+            ? appointments.findUnrecordedInStatistics(page)
+            : appointments.findUnrecordedInStatisticsAfter(UUID.fromString(afterId), page);
+    if (candidates.isEmpty()) {
+      return new BatchResult(0, 0, afterId, true);
     }
-    logHeldBack(heldBack);
-    return 0;
+    var lastIdReached = candidates.getLast().getId().toString();
+    var exhausted = candidates.size() < BATCH_SIZE;
+    var settled =
+        candidates.stream()
+            .filter(a -> a.getStatus() == Status.CANCELLED || !a.getEndTime().isAfter(now))
+            .sorted(
+                Comparator.comparing((SessionAppointment a) -> a.getSession().getId())
+                    .thenComparing(SessionAppointment::getId))
+            .map(SessionAppointment::getId)
+            .toList();
+    if (settled.isEmpty()) {
+      return new BatchResult(0, 0, lastIdReached, exhausted);
+    }
+    var owners = appointments.findStatisticsOwnersOf(settled);
+    var switches = switchesOf(owners);
+    var heldBackIds =
+        owners.stream()
+            .filter(
+                owner ->
+                    owner.getTenantId() != null
+                        && owner.getConsultantId() != null
+                        && switches.get(owner.getTenantId()).isEmpty())
+            .map(SessionAppointmentRepository.StatisticsOwner::getId)
+            .collect(Collectors.toSet());
+    var toRecord = settled.stream().filter(id -> !heldBackIds.contains(id)).toList();
+    int dealtWith =
+        toRecord.isEmpty()
+            ? 0
+            : transaction.execute(status -> recordLocked(toRecord, switches, now));
+    return new BatchResult(dealtWith, settled.size() - toRecord.size(), lastIdReached, exhausted);
   }
 
   /** Read before any row is locked: the gate may ask the TenantService. */
-  private Map<Long, Optional<Boolean>> switchesOf(List<UUID> ids) {
+  private Map<Long, Optional<Boolean>> switchesOf(
+      List<SessionAppointmentRepository.StatisticsOwner> owners) {
     var switches = new HashMap<Long, Optional<Boolean>>();
-    for (var tenantId : appointments.findTenantIdsOf(ids)) {
-      switches.computeIfAbsent(tenantId, statisticsFeatureGate::switchOfTenant);
+    for (var owner : owners) {
+      if (owner.getTenantId() != null) {
+        switches.computeIfAbsent(owner.getTenantId(), statisticsFeatureGate::switchOfTenant);
+      }
     }
     return switches;
   }
@@ -127,21 +168,12 @@ public class AppointmentStatisticsRecorder {
     return dealtWith;
   }
 
-  private static void logHeldBack(int heldBack) {
-    if (heldBack > 0) {
-      log.warn(
-          "Appointment statistics: {} settled appointments held back because their tenant's"
-              + " statistics switch could not be read; they are retried by the next run",
-          heldBack);
-    }
-  }
-
   /**
    * Counts these appointments, as a batch does: the switches first, then each row locked and
-   * checked again in one transaction. Returns how many it dealt with.
+   * checked again in one transaction, in the given order. Returns how many it dealt with.
    */
   public int record(List<UUID> ids, Instant now) {
-    var switches = switchesOf(ids);
+    var switches = switchesOf(appointments.findStatisticsOwnersOf(ids));
     return transaction.execute(status -> recordLocked(ids, switches, now));
   }
 

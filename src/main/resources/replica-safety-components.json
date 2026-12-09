@@ -1671,7 +1671,7 @@
         "evidence": [
           {
             "contains": [
-              "recorder.record(due.subList(from, Math.min(limit, from + BATCH_SIZE)), now)"
+              "recorder.recordBatch(now, cursor)"
             ]
           },
           {
@@ -1756,6 +1756,21 @@
         "userservice.replica.local_state"
       ],
       "status": "safe"
+    },
+    {
+      "id": "appointment-statistics-cursor",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentstatistics/scheduler/AppointmentStatisticsScheduler.java",
+      "kind": "local-state",
+      "owner": "appointments",
+      "risk": "performance",
+      "components": [
+        "resumeAfter"
+      ],
+      "decision": "Retain locally: the id where this replica's last capped statistics run stopped, so its next run reads the candidates after it instead of the same first pages again (US#1880, review on #1884). Only a reading position: every row is locked and checked again before it is counted, so replicas at different positions never count one twice; a restart only makes the next run start from the first row.",
+      "signals": [
+        "userservice.replica.local_state"
+      ],
+      "status": "bounded"
     },
     {
       "id": "appointment-encryption-maintenance-scheduler",
