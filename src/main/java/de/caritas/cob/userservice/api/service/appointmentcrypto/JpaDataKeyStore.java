@@ -110,8 +110,10 @@ public class JpaDataKeyStore implements DataKeyStore {
   }
 
   @Override
-  public List<Long> tenantsWithKeys() {
-    return repository.tenantIds();
+  public List<NewestDataKey> newestPerTenant() {
+    return repository.newestPerTenant().stream()
+        .map(row -> new NewestDataKey(row.getTenantId(), row.getVersion(), row.getCreatedAt()))
+        .toList();
   }
 
   @Override

@@ -43,11 +43,12 @@ public class AppointmentKeyring {
   /** {@code previousMasterKey} may be null: no master key change in progress. */
   public AppointmentKeyring(
       MasterKey masterKey, MasterKey previousMasterKey, DataKeyStore store, Clock clock) {
-    if (previousMasterKey != null && sameIdInDatabase(previousMasterKey.id(), masterKey.id())) {
-      // The column compares without case and trailing spaces: the rewrap would not find them.
+    // Only the identical id is refused: every comparison of stored ids is byte for byte, in
+    // Java and in SQL, so ids the column's collation takes for one (case, accents, trailing
+    // spaces) stay apart.
+    if (previousMasterKey != null && previousMasterKey.id().equals(masterKey.id())) {
       throw new IllegalStateException(
-          "appointment.encryption.previous-master-key-id must differ from master-key-id, "
-              + "also ignoring case and trailing spaces");
+          "appointment.encryption.previous-master-key-id must differ from master-key-id");
     }
     this.masterKey = masterKey;
     this.previousMasterKey = previousMasterKey;
@@ -92,18 +93,22 @@ public class AppointmentKeyring {
    * Rotates every tenant whose newest key is older than {@code period}, or was made before {@code
    * rotateBefore} (set on suspicion of a leak); returns how many tenants got a new key. A tenant
    * that fails is retried at the next run and does not stop the others.
+   *
+   * <p>The newest versions are read once, for all tenants. A due tenant is checked again just
+   * before its rotation: a run that outlasts its task claim may meet a replica that took the run
+   * over and rotated the tenant already.
    */
   public int rotateDue(Instant now, Duration period, Instant rotateBefore) {
     var rotated = 0;
     var failed = 0;
     var reasons = new TreeSet<String>();
-    for (var tenantId : store.tenantsWithKeys()) {
+    for (var newest : store.newestPerTenant()) {
       try {
-        var created = store.newest(tenantId).orElseThrow().createdAt();
+        var created = newest.createdAt();
         var expired = created.isBefore(now.minus(period));
         var suspected = rotateBefore != null && created.isBefore(rotateBefore);
-        if (expired || suspected) {
-          rotate(tenantId);
+        if ((expired || suspected) && !rotatedSince(newest)) {
+          rotate(newest.tenantId());
           rotated++;
         }
       } catch (RuntimeException e) {
@@ -119,6 +124,13 @@ public class AppointmentKeyring {
           reasons);
     }
     return rotated;
+  }
+
+  private boolean rotatedSince(NewestDataKey seen) {
+    return store
+        .newestCommitted(seen.tenantId())
+        .map(committed -> committed.version() != seen.version())
+        .orElse(false);
   }
 
   /**
@@ -235,7 +247,7 @@ public class AppointmentKeyring {
   }
 
   public List<Long> tenants() {
-    return store.tenantsWithKeys();
+    return store.newestPerTenant().stream().map(NewestDataKey::tenantId).toList();
   }
 
   /**
@@ -278,9 +290,5 @@ public class AppointmentKeyring {
 
   private static String cacheKey(long tenantId, int version) {
     return tenantId + ":" + version;
-  }
-
-  private static boolean sameIdInDatabase(String a, String b) {
-    return a.stripTrailing().equalsIgnoreCase(b.stripTrailing());
   }
 }

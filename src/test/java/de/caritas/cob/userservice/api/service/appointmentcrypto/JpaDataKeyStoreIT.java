@@ -44,7 +44,11 @@ class JpaDataKeyStoreIT {
     keyring.rotate(41L);
 
     assertThat(store.newest(41L).orElseThrow().version()).isEqualTo(2);
-    assertThat(store.tenantsWithKeys()).contains(41L);
+    assertThat(store.newestPerTenant())
+        .as("one row per tenant, its newest version")
+        .filteredOn(newest -> newest.tenantId() == 41L)
+        .extracting(NewestDataKey::version)
+        .containsExactly(2);
     assertThat(cipher.decrypt(41L, "row", "kind", stored)).containsExactly(1, 2, 3);
     var cold =
         new AppointmentFieldCipher(
@@ -91,8 +95,8 @@ class JpaDataKeyStoreIT {
           }
 
           @Override
-          public java.util.List<Long> tenantIds() {
-            return repository.tenantIds();
+          public java.util.List<AppointmentDataKeyRepository.NewestVersion> newestPerTenant() {
+            return repository.newestPerTenant();
           }
 
           @Override

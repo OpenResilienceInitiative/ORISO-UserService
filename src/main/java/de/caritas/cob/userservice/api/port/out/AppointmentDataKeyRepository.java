@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.port.out;
 import de.caritas.cob.userservice.api.model.AppointmentDataKey;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.QueryHint;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Pageable;
@@ -51,8 +52,14 @@ public interface AppointmentDataKeyRepository
   @Query("SELECT k FROM AppointmentDataKey k ORDER BY k.tenantId, k.version")
   List<AppointmentDataKey> all();
 
-  @Query("SELECT DISTINCT k.tenantId FROM AppointmentDataKey k ORDER BY k.tenantId")
-  List<Long> tenantIds();
+  /** Each tenant's newest version, in one query (no query per tenant). */
+  @Query(
+      "SELECT k.tenantId AS tenantId, k.version AS version, k.createdAt AS createdAt"
+          + " FROM AppointmentDataKey k"
+          + " WHERE k.version = (SELECT MAX(n.version) FROM AppointmentDataKey n"
+          + " WHERE n.tenantId = k.tenantId)"
+          + " ORDER BY k.tenantId")
+  List<NewestVersion> newestPerTenant();
 
   @Query(
       "SELECT k.version FROM AppointmentDataKey k WHERE k.tenantId = :tenantId ORDER BY k.version")
@@ -63,7 +70,17 @@ public interface AppointmentDataKeyRepository
   @Query("DELETE FROM AppointmentDataKey k WHERE k.tenantId = :tenantId AND k.version = :version")
   int delete(@Param("tenantId") Long tenantId, @Param("version") Integer version);
 
-  @Query("SELECT k FROM AppointmentDataKey k WHERE k.masterKeyId <> :masterKeyId")
+  /**
+   * Compares the master key ids byte for byte: the column's collation would take ids that differ
+   * only in case, trailing spaces or characters it weighs alike (two emoji under {@code
+   * utf8mb4_general_ci}) for one, and the rewrap would skip keys of the previous master key. {@code
+   * BINARY(128)} holds any {@code VARCHAR(32)} in utf8mb4 and works in MariaDB and H2.
+   */
+  @Query(
+      value =
+          "SELECT * FROM appointment_data_key"
+              + " WHERE CAST(master_key_id AS BINARY(128)) <> CAST(:masterKeyId AS BINARY(128))",
+      nativeQuery = true)
   List<AppointmentDataKey> wrappedByOtherThan(@Param("masterKeyId") String masterKeyId);
 
   @Modifying
@@ -75,4 +92,14 @@ public interface AppointmentDataKeyRepository
       @Param("version") Integer version,
       @Param("wrappedKey") byte[] wrappedKey,
       @Param("masterKeyId") String masterKeyId);
+
+  /** A tenant's newest version and when it was made. */
+  interface NewestVersion {
+
+    Long getTenantId();
+
+    Integer getVersion();
+
+    Instant getCreatedAt();
+  }
 }

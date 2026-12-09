@@ -62,6 +62,71 @@ class AppointmentKeyRotationTest {
   }
 
   @Test
+  void findingTheDueTenantsShouldNotReadEachTenantsKeyOnItsOwn() {
+    var perTenantReads = new java.util.concurrent.atomic.AtomicInteger();
+    var allTenantReads = new java.util.concurrent.atomic.AtomicInteger();
+    var counting =
+        new InMemoryDataKeyStore() {
+          @Override
+          public synchronized java.util.Optional<StoredDataKey> newest(long tenantId) {
+            perTenantReads.incrementAndGet();
+            return super.newest(tenantId);
+          }
+
+          @Override
+          public synchronized java.util.Optional<StoredDataKey> newestCommitted(long tenantId) {
+            perTenantReads.incrementAndGet();
+            return super.newestCommitted(tenantId);
+          }
+
+          @Override
+          public synchronized java.util.Optional<StoredDataKey> find(long tenantId, int version) {
+            perTenantReads.incrementAndGet();
+            return super.find(tenantId, version);
+          }
+
+          @Override
+          public synchronized java.util.List<NewestDataKey> newestPerTenant() {
+            allTenantReads.incrementAndGet();
+            return super.newestPerTenant();
+          }
+        };
+    var onCounting = new AppointmentKeyring(masterKey, counting, CLOCK);
+    for (var tenantId = 1L; tenantId <= 5L; tenantId++) {
+      onCounting.current(tenantId);
+      onCounting.rotate(tenantId);
+      // Only the newest version counts: an old version 1 does not make the tenant due.
+      counting.age(tenantId, 1, NOW.minus(Duration.ofDays(800)));
+    }
+    perTenantReads.set(0);
+
+    assertThat(onCounting.rotateDue(NOW, Duration.ofDays(365), null)).isZero();
+    assertThat(perTenantReads).as("no query per tenant (N+1)").hasValue(0);
+    assertThat(allTenantReads).as("one query for all tenants").hasValue(1);
+  }
+
+  @Test
+  void aTenantAnotherReplicaRotatedDuringTheRunShouldNotBeRotatedAgain() {
+    // The run outlasted its task claim; another replica took over and rotated tenant 1 after
+    // this run had read the newest versions.
+    var takenOver =
+        new InMemoryDataKeyStore() {
+          @Override
+          public synchronized java.util.List<NewestDataKey> newestPerTenant() {
+            var seen = super.newestPerTenant();
+            new AppointmentKeyring(masterKey, this, CLOCK).rotate(1L);
+            return seen;
+          }
+        };
+    var onTakenOver = new AppointmentKeyring(masterKey, takenOver, CLOCK);
+    onTakenOver.current(1L);
+    takenOver.age(1L, 1, NOW.minus(Duration.ofDays(400)));
+
+    assertThat(onTakenOver.rotateDue(NOW, Duration.ofDays(365), null)).isZero();
+    assertThat(takenOver.newest(1L).orElseThrow().version()).isEqualTo(2);
+  }
+
+  @Test
   void theFirstKeyShouldBeFoundAlthoughTheCallersSnapshotPredatesIt() {
     // MariaDB REPEATABLE READ: the caller's first read fixes a snapshot without a key; the key
     // made in its own transaction is visible only to a fresh read (Codex review on #1884).
@@ -208,19 +273,30 @@ class AppointmentKeyRotationTest {
         .hasMessageContaining("previous-master-key");
   }
 
+  @Test
+  void aPreviousIdEqualToTheCurrentOneShouldBeRefused() {
+    assertThatThrownBy(() -> new AppointmentKeyring(masterKey, randomMasterKey("m1"), store, CLOCK))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("must differ from master-key-id");
+  }
+
   /**
-   * The database compares master key ids without case and trailing spaces: a previous id that
-   * differs from the current one only there would hide its data keys from the rewrap (review on
-   * #1882), so it is refused at start-up.
+   * Ids the column's collation takes for one (case, accents, trailing spaces) are compared byte for
+   * byte (review on #1882): a key of such a previous id is re-wrapped. The SQL side is proven by
+   * {@code AppointmentDataKeyMariaDbIT}.
    */
   @Test
-  void aPreviousIdThatTheDatabaseCannotTellApartShouldBeRefused() {
-    for (var previousId : new String[] {"M1", "m1 ", "M1  "}) {
-      assertThatThrownBy(
-              () -> new AppointmentKeyring(masterKey, randomMasterKey(previousId), store, CLOCK))
-          .as(previousId)
-          .isInstanceOf(IllegalStateException.class)
-          .hasMessageContaining("must differ from master-key-id");
+  void aPreviousIdDifferingOnlyInCaseAccentsOrTrailingSpacesShouldBeRewrapped() {
+    var pairs = new String[][] {{"M1", "m1"}, {"m1 ", "m1"}, {"schl\u00FCssel-2", "schlussel-2"}};
+    for (var pair : pairs) {
+      var own = new InMemoryDataKeyStore();
+      var previous = randomMasterKey(pair[0]);
+      new AppointmentKeyring(previous, own, CLOCK).current(1L);
+      var changed = new AppointmentKeyring(randomMasterKey(pair[1]), previous, own, CLOCK);
+      changed.checkMasterKeys();
+
+      assertThat(changed.rewrapUnderCurrentMasterKey()).as(pair[0]).isEqualTo(1);
+      assertThat(own.find(1L, 1).orElseThrow().masterKeyId()).isEqualTo(pair[1]);
     }
   }
 
