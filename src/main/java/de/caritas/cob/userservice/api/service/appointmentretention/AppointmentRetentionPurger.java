@@ -33,7 +33,7 @@ public class AppointmentRetentionPurger {
   private final PlatformTransactionManager transactionManager;
 
   /** One retention rule: the entity, a due condition over alias {@code e}, its cutoff parameter. */
-  private record Rule(String name, String entity, String due, Map<String, Object> parameters) {}
+  record Rule(String name, String entity, String due, Map<String, Object> parameters) {}
 
   public AppointmentRetentionResult purge(
       Instant now, AppointmentRetentionPeriods periods, boolean dryRun, int batchSize) {
@@ -60,7 +60,7 @@ public class AppointmentRetentionPurger {
                 now.minus(periods.cancelledOrDeclined()))));
   }
 
-  private List<Rule> rules(Instant now, AppointmentRetentionPeriods periods) {
+  List<Rule> rules(Instant now, AppointmentRetentionPeriods periods) {
     var cancelledCutoff = now.minus(periods.cancelledOrDeclined());
     return List.of(
         new Rule(
@@ -100,8 +100,10 @@ public class AppointmentRetentionPurger {
             "GroupAppointmentMailOutbox",
             "(e.status IN ('SENT', 'SUPPRESSED', 'UNCERTAIN') "
                 + "AND COALESCE(e.sentAt, e.claimedAt, e.createdAt) < :cutoff) "
-                // never reached a final status (crash while sending, deferred for good)
-                + "OR (e.status IN ('PENDING', 'SENDING') AND e.createdAt < :staleCutoff)",
+                // never reached a final status (crash while sending, deferred for good): judged by
+                // when it was due, so a reminder queued months ahead stays until it is sent
+                + "OR (e.status IN ('PENDING', 'SENDING') AND e.dueAtUtc < :staleCutoff "
+                + "AND e.nextAttemptAtUtc < :staleCutoff)",
             Map.of(
                 "cutoff",
                 utc(now.minus(periods.mailOutbox())),
@@ -117,7 +119,7 @@ public class AppointmentRetentionPurger {
   private long count(Rule rule) {
     var query =
         entityManager.createQuery(
-            "SELECT COUNT(e) FROM " + rule.entity() + " e WHERE " + rule.due(), Long.class);
+            "SELECT COUNT(e) FROM " + rule.entity() + " e WHERE (" + rule.due() + ")", Long.class);
     rule.parameters().forEach(query::setParameter);
     return query.getSingleResult();
   }
@@ -134,10 +136,10 @@ public class AppointmentRetentionPurger {
     }
   }
 
-  private int deleteBatch(Rule rule, int batchSize) {
+  int deleteBatch(Rule rule, int batchSize) {
     var select =
         entityManager.createQuery(
-            "SELECT e.id FROM " + rule.entity() + " e WHERE " + rule.due() + " ORDER BY e.id",
+            "SELECT e.id FROM " + rule.entity() + " e WHERE (" + rule.due() + ") ORDER BY e.id",
             Object.class);
     rule.parameters().forEach(select::setParameter);
     // Locked, so a row moved to a later time by a concurrent edit is not deleted from under it.
@@ -149,7 +151,7 @@ public class AppointmentRetentionPurger {
     // Attendees of a colleague appointment go by the foreign key's ON DELETE CASCADE.
     var delete =
         entityManager.createQuery(
-            "DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND " + rule.due());
+            "DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND (" + rule.due() + ")");
     rule.parameters().forEach(delete::setParameter);
     delete.setParameter("ids", ids);
     return delete.executeUpdate();

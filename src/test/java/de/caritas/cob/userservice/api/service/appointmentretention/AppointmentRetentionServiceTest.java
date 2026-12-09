@@ -65,6 +65,37 @@ class AppointmentRetentionServiceTest {
     assertThat(service.periods()).isEqualTo(AppointmentRetentionPeriods.defaults());
   }
 
+  /** Each configured field lands in its own period: a swap of two would fail here (review). */
+  @Test
+  void eachConfiguredPeriodShouldReachItsOwnComponent() {
+    var fields =
+        new String[] {
+          "tookPlace",
+          "cancelledOrDeclined",
+          "noticePendingExtra",
+          "moveProposalDecided",
+          "colleagueAppointment",
+          "blocker",
+          "mailOutbox",
+          "occurrenceState"
+        };
+    for (int i = 0; i < fields.length; i++) {
+      ReflectionTestUtils.setField(service, fields[i], Duration.ofDays(i + 1L));
+    }
+
+    assertThat(service.periods())
+        .isEqualTo(
+            new AppointmentRetentionPeriods(
+                Duration.ofDays(1),
+                Duration.ofDays(2),
+                Duration.ofDays(3),
+                Duration.ofDays(4),
+                Duration.ofDays(5),
+                Duration.ofDays(6),
+                Duration.ofDays(7),
+                Duration.ofDays(8)));
+  }
+
   @Test
   void runOnceShouldPurgeWithTheConfiguredModeWhenItHoldsTheClaim() {
     when(claims.tryClaimLease(eq(AppointmentRetentionService.TASK_NAME), any()))
@@ -86,6 +117,15 @@ class AppointmentRetentionServiceTest {
 
     assertThat(service.runAtStartUp()).isPresent();
     verifyNoInteractions(claims);
+  }
+
+  @Test
+  void aBatchSizeThatIsNotPositiveShouldStopTheStart() {
+    ReflectionTestUtils.setField(service, "batchSize", 0);
+
+    assertThatThrownBy(service::checkPeriods)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("batch-size");
   }
 
   @Test

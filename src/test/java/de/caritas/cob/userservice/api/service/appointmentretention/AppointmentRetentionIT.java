@@ -77,6 +77,51 @@ class AppointmentRetentionIT {
     assertThat(result.total()).isEqualTo(9);
   }
 
+  /**
+   * A reminder is queued when its occurrence is recorded, due a day before it starts: one queued
+   * months ahead stays PENDING that long and must not count as stuck (review on #1883). A row whose
+   * due time is twice the period past did get stuck and goes.
+   */
+  @Test
+  void aReminderQueuedMonthsAheadShouldStayUntilItIsDue() {
+    outbox(GroupAppointmentMailOutbox.Status.PENDING, NOW.minus(days(200)), NOW.plus(days(10)));
+    outbox(GroupAppointmentMailOutbox.Status.PENDING, NOW.minus(days(200)), NOW.minus(days(61)));
+    entityManager.flush();
+    entityManager.clear();
+
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(result.counts()).containsEntry("group_appointment_mail_outbox", 1L);
+    assertThat(
+            entityManager
+                .createQuery(
+                    "SELECT e.dueAtUtc FROM GroupAppointmentMailOutbox e", LocalDateTime.class)
+                .getResultList())
+        .containsExactly(LocalDateTime.ofInstant(NOW.plus(days(10)), ZoneOffset.UTC));
+  }
+
+  /**
+   * One batch deletes only the rows it selected and locked: the stuck-row branch of the outbox rule
+   * must not escape the id restriction and take the whole backlog at once (review on #1883).
+   */
+  @Test
+  void oneBatchShouldDeleteOnlyTheRowsItSelected() {
+    outbox(GroupAppointmentMailOutbox.Status.SENT, NOW.minus(days(31)));
+    for (int i = 0; i < 3; i++) {
+      outbox(GroupAppointmentMailOutbox.Status.PENDING, NOW.minus(days(61 + i)));
+    }
+    entityManager.flush();
+    entityManager.clear();
+
+    var outboxRule =
+        purger.rules(NOW, AppointmentRetentionPeriods.defaults()).stream()
+            .filter(rule -> rule.name().equals("group_appointment_mail_outbox"))
+            .findFirst()
+            .orElseThrow();
+
+    assertThat(purger.deleteBatch(outboxRule, 1)).isEqualTo(1);
+  }
+
   private void seed() {
     var session = entityManager.find(Session.class, 1L);
     // took place: 90 days after the end; only once counted in the statistics (#1880 cp 1)
@@ -197,7 +242,12 @@ class AppointmentRetentionIT {
   }
 
   private void outbox(GroupAppointmentMailOutbox.Status status, Instant sentAt) {
+    outbox(status, sentAt, sentAt);
+  }
+
+  private void outbox(GroupAppointmentMailOutbox.Status status, Instant sentAt, Instant due) {
     var at = LocalDateTime.ofInstant(sentAt, ZoneOffset.UTC);
+    var dueAt = LocalDateTime.ofInstant(due, ZoneOffset.UTC);
     entityManager.persist(
         GroupAppointmentMailOutbox.builder()
             .seriesId(1L)
@@ -205,11 +255,11 @@ class AppointmentRetentionIT {
             .occurrenceRevision(0)
             .eventType(GroupAppointmentMailOutbox.EventType.REMINDER)
             .recipientRole(GroupAppointmentMailOutbox.RecipientRole.PARTICIPANT)
-            .recipientId(status.name())
+            .recipientId(UUID.randomUUID().toString())
             .correlationId(UUID.randomUUID().toString())
             .timezone("Europe/Berlin")
-            .dueAtUtc(at)
-            .nextAttemptAtUtc(at)
+            .dueAtUtc(dueAt)
+            .nextAttemptAtUtc(dueAt)
             .failureCount(0)
             .status(status)
             .createdAt(at)
