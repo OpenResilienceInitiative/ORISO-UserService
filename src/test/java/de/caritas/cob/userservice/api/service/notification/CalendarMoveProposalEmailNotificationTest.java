@@ -9,7 +9,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
-import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,11 +23,7 @@ class CalendarMoveProposalEmailNotificationTest {
       new CalendarMoveProposalEmailNotification(sender);
   private final CalendarMoveProposalEmailNotification.Mail mail =
       new CalendarMoveProposalEmailNotification.Mail(
-          UUID.fromString("00000000-0000-0000-0000-000000000001"),
-          "owner",
-          "Proposer Name",
-          Instant.parse("2026-11-18T09:00:00Z"),
-          Instant.parse("2026-11-19T13:00:00Z"));
+          UUID.fromString("00000000-0000-0000-0000-000000000001"), "owner", "Proposer Name");
 
   @BeforeEach
   void openTransaction() {
