@@ -2,6 +2,8 @@ package de.caritas.cob.userservice.api.service.statistics;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.groups.Tuple.tuple;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
@@ -25,6 +27,7 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 /**
  * UserService#1880 checkpoint 1 (ADR-042 §3): the counsellor statistics move from counting
@@ -50,6 +53,7 @@ class AppointmentStatisticsRecorderIT {
   @Autowired private ConsultantStatisticsRepository liveCounts;
   @Autowired private ConsultantIdentityHasher hasher;
   @Autowired private EntityManager entityManager;
+  @MockitoBean private StatisticsFeatureGate statisticsFeatureGate;
 
   private Session own;
   private String consultantId;
@@ -59,6 +63,29 @@ class AppointmentStatisticsRecorderIT {
     own = entityManager.find(Session.class, 1L);
     own.setTenantId(TENANT_ID);
     consultantId = own.getConsultant().getId();
+    when(statisticsFeatureGate.isEnabledForTenant(any())).thenReturn(true);
+  }
+
+  /**
+   * A tenant that has not opted in to statistics keeps no appointment counters, not even from the
+   * backfill: the rows are only marked, so the scheduler does not pick them up again (Codex review
+   * on #1881).
+   */
+  @Test
+  void recordShouldOnlyMarkTheAppointmentsOfATenantWithoutStatistics() {
+    when(statisticsFeatureGate.isEnabledForTenant(TENANT_ID)).thenReturn(false);
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    var cancelled = appointment("2026-07-20T10:00:00Z", Status.CANCELLED, Kind.PHONE);
+    flushAndClear();
+
+    recordAll();
+
+    assertThat(counters.findAll()).isEmpty();
+    assertThat(recorded(past)).isTrue();
+    assertThat(recorded(cancelled)).isTrue();
+    assertThat(entityManager.find(SessionAppointment.class, past.getId()))
+        .extracting(SessionAppointment::getStatConsultantId)
+        .isNull();
   }
 
   @Test
