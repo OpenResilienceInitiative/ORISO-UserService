@@ -114,6 +114,15 @@ public class AppointmentStatisticsRecorder {
             .filter(candidate -> !isHeldBack(candidate, switches))
             .map(StatisticsCandidate::getId)
             .toList();
+    var heldBack =
+        candidates.stream()
+            .filter(candidate -> isHeldBack(candidate, switches))
+            .map(StatisticsCandidate::getId)
+            .toList();
+    if (!heldBack.isEmpty()) {
+      // the retention purge's statistics grace runs from the first hold-back (ADR-042, #1883)
+      appointments.markStatisticsHeldBack(heldBack, now);
+    }
     int dealtWith =
         recordable.isEmpty()
             ? 0
@@ -155,7 +164,9 @@ public class AppointmentStatisticsRecorder {
     var dealtWith = 0;
     for (var id : ids) {
       var locked = appointments.findByIdForUpdate(id);
-      if (locked.isEmpty() || !isSettled(locked.get(), now) || record(locked.get(), switches)) {
+      if (locked.isEmpty()
+          || !isSettled(locked.get(), now)
+          || record(locked.get(), switches, now)) {
         dealtWith++;
       }
     }
@@ -204,11 +215,15 @@ public class AppointmentStatisticsRecorder {
    * @return {@code false} if the row is left for a later run, because its tenant's statistics
    *     switch is unknown
    */
-  private boolean record(SessionAppointment appointment, Map<Long, Optional<Boolean>> switches) {
+  private boolean record(
+      SessionAppointment appointment, Map<Long, Optional<Boolean>> switches, Instant now) {
     var session = appointment.getSession();
     if (session.getConsultant() != null && session.getTenantId() != null) {
       var statisticsSwitch = switches.getOrDefault(session.getTenantId(), Optional.empty());
       if (statisticsSwitch.isEmpty()) {
+        if (appointment.getStatHeldSince() == null) {
+          appointment.setStatHeldSince(now);
+        }
         return false;
       }
       if (statisticsSwitch.get()) {
@@ -226,6 +241,7 @@ public class AppointmentStatisticsRecorder {
                     counter.cancelled() ? 0 : 1,
                     counter.cancelled() ? 1 : 0));
     appointment.setStatRecorded(true);
+    appointment.setStatHeldSince(null);
     return true;
   }
 

@@ -18,9 +18,9 @@ import java.time.Duration;
  * @param blocker blockers and imported busy times, including the note (30 days)
  * @param mailOutbox group appointment mail outbox rows after sending or final failure (30 days)
  * @param occurrenceState group occurrence state rows after the occurrence (90 days)
- * @param statisticsGrace how much longer a 1:1 appointment the statistics have not counted yet is
- *     kept past its period (7 days); after that it goes uncounted, so retention never waits for the
- *     statistics for ever (ADR-042, retention first)
+ * @param statisticsGrace how long a 1:1 appointment past its period may stay held back by the
+ *     statistics recorder, counted from the first hold-back (7 days); after that it goes uncounted,
+ *     so retention never waits for the statistics for ever (ADR-042, retention first)
  */
 public record AppointmentRetentionPeriods(
     Duration tookPlace,

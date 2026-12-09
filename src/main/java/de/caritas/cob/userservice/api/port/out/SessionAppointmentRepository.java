@@ -250,9 +250,10 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    * still stored be counted as before.
    *
    * <p>The retention purge does not wait for the statistics (ADR-042, retention comes first): a row
-   * not counted by the end of its retention period plus {@code appointment.retention.statistics-
-   * grace} is deleted uncounted, whatever kept it (deletion under way or later cancelled, tenant
-   * switch unreadable, tenant deleted), and its counts are lost.
+   * of a counsellor whose deletion has begun goes at its normal period, also when the deletion is
+   * cancelled later; a row held back (tenant switch unreadable, tenant deleted) goes once it is
+   * past its period and has been held back for {@code appointment.retention.statistics-grace} since
+   * {@code statHeldSince}. Their counts are lost.
    */
   @Query(
       "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
@@ -275,6 +276,18 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
           + "ORDER BY a.id")
   List<StatisticsCandidate> findToRecordInStatisticsAfter(
       @Param("now") Instant now, @Param("after") UUID after, Pageable pageable);
+
+  /**
+   * UserService#1880: notes when the recorder first held these appointments back (their tenant's
+   * statistics switch could not be read); a time already set stays. One bulk statement, no row read
+   * and locked first. The retention purge's statistics grace runs from this time.
+   */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statHeldSince = :now "
+          + "WHERE a.id IN :ids AND a.statHeldSince IS NULL")
+  int markStatisticsHeldBack(@Param("ids") Collection<UUID> ids, @Param("now") Instant now);
 
   /**
    * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay

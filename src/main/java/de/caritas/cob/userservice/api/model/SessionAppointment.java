@@ -113,4 +113,13 @@ public class SessionAppointment {
    */
   @Column(name = "stat_consultant_id", length = 36)
   private String statConsultantId;
+
+  /**
+   * When the statistics recorder first held the appointment back because its tenant's statistics
+   * switch could not be read; null when it never was, and cleared once it is counted. The retention
+   * purge deletes an uncounted appointment only after it has been held back for the statistics
+   * grace period (ADR-042, UserService#1880). Processing metadata, no personal data.
+   */
+  @Column(name = "stat_held_since")
+  private Instant statHeldSince;
 }
