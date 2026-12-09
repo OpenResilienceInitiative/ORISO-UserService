@@ -122,6 +122,62 @@ class AppointmentRetentionIT {
     assertThat(purger.deleteBatch(outboxRule, 1)).isEqualTo(1);
   }
 
+  /**
+   * An occurrence moved from long ago into next week and then cancelled has no effective start any
+   * more, so it looks as old as its original date. Its cancellation mail is still to be sent and
+   * needs the state; it stays until the mail is finished (review on #1883).
+   */
+  @Test
+  void aMovedThenCancelledOccurrenceShouldStayWhileItsCancellationMailIsPending() {
+    var state =
+        GroupAppointmentOccurrenceState.builder()
+            .seriesId(7L)
+            .occurrenceIndex(3)
+            .revision(2)
+            .originalStartUtc(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC))
+            .timezone("Europe/Berlin")
+            .status(GroupAppointmentOccurrenceState.Status.CANCELLED)
+            .build();
+    entityManager.persist(state);
+    var nowUtc = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+    var mail =
+        GroupAppointmentMailOutbox.builder()
+            .seriesId(7L)
+            .occurrenceIndex(3)
+            .occurrenceRevision(2)
+            .eventType(GroupAppointmentMailOutbox.EventType.CANCELLED)
+            .recipientRole(GroupAppointmentMailOutbox.RecipientRole.PARTICIPANT)
+            .recipientId(UUID.randomUUID().toString())
+            .correlationId(UUID.randomUUID().toString())
+            .scheduledStartUtc(nowUtc.plusDays(7))
+            .timezone("Europe/Berlin")
+            .dueAtUtc(nowUtc)
+            .nextAttemptAtUtc(nowUtc)
+            .failureCount(0)
+            .status(GroupAppointmentMailOutbox.Status.PENDING)
+            .createdAt(nowUtc)
+            .build();
+    entityManager.persist(mail);
+    entityManager.flush();
+    entityManager.clear();
+
+    var held = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(held.counts()).containsEntry("group_appointment_occurrence_state", 0L);
+    assertThat(entityManager.find(GroupAppointmentOccurrenceState.class, state.getId()))
+        .isNotNull();
+
+    entityManager
+        .find(GroupAppointmentMailOutbox.class, mail.getId())
+        .setStatus(GroupAppointmentMailOutbox.Status.SENT);
+    entityManager.flush();
+    entityManager.clear();
+
+    var sent = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(sent.counts()).containsEntry("group_appointment_occurrence_state", 1L);
+  }
+
   private void seed() {
     var session = entityManager.find(Session.class, 1L);
     // took place: 90 days after the end; only once counted in the statistics (#1880 cp 1)

@@ -228,11 +228,14 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   /**
    * UserService#1880: appointments whose outcome is settled and not yet in the statistics counters,
    * scheduled ones that have ended and cancelled ones. Only appointments of a conversation count,
-   * as the statistics always did.
+   * as the statistics always did. Those of a counsellor whose deletion has begun wait: the deletion
+   * removes the counsellor's counters, and counting now would create them again (review on #1883);
+   * once the deletion has cleared the conversation's counsellor they are only marked, and a
+   * cancelled deletion lets them be counted as before.
    */
   @Query(
-      "SELECT a.id FROM SessionAppointment a WHERE a.statRecorded = false "
-          + "AND a.session IS NOT NULL "
+      "SELECT a.id FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.statRecorded = false AND c.deleteDate IS NULL "
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
           + "ORDER BY a.id")
   List<UUID> findIdsToRecordInStatistics(@Param("now") Instant now, Pageable pageable);

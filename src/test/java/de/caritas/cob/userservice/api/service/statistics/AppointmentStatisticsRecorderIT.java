@@ -17,6 +17,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository.Ap
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -219,6 +220,34 @@ class AppointmentStatisticsRecorderIT {
 
     assertThat(counters.findAll()).isEmpty();
     assertThat(recorded(past)).isFalse();
+  }
+
+  /**
+   * The deletion of a counsellor removes their counters before it clears the conversations'
+   * counsellor: a batch in between must not create the counter again (review on #1883). The rows
+   * wait, so a cancelled deletion still counts them.
+   */
+  @Test
+  void recordShouldWaitForTheAppointmentsOfACounsellorBeingDeleted() {
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    entityManager
+        .find(Consultant.class, consultantId)
+        .setDeleteDate(LocalDateTime.parse("2026-07-10T00:00:00"));
+    flushAndClear();
+
+    assertThat(recorder.recordBatch(NOW)).as("not picked up, so a drain ends").isZero();
+    flushAndClear();
+    assertThat(counters.findAll()).isEmpty();
+    assertThat(recorded(past)).isFalse();
+
+    entityManager.find(Consultant.class, consultantId).setDeleteDate(null);
+    flushAndClear();
+    recordAll();
+
+    assertThat(counters.findAll())
+        .singleElement()
+        .extracting(c -> c.getConsultantHmac(), c -> c.getRealisedCount())
+        .containsExactly(hash(), 1);
   }
 
   /** A counsellor cancels an appointment that already took place: it moves to cancelled. */

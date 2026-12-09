@@ -36,14 +36,28 @@ public class AppointmentStatisticsScheduler {
 
   @Scheduled(cron = "${appointment.statistics.cron:0 */5 * * * ?}")
   public void recordSettledAppointments() {
+    record(MAX_BATCHES_PER_RUN);
+  }
+
+  /**
+   * Counts every settled appointment, without the cap of the scheduled run: the start-up purge
+   * deletes only counted appointments, and must leave no old row behind before the first request,
+   * however large the backlog of a restored dump (review on #1883). Ends, because each batch marks
+   * the rows it picks up and the selection skips rows it cannot count.
+   */
+  public void recordAllSettledAppointments() {
+    record(Integer.MAX_VALUE);
+  }
+
+  private void record(int maxBatches) {
     if (!isTrue(enabled)) {
       return;
     }
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
     try {
       var now = Instant.now(clock);
-      var rows = 0;
-      for (var batch = 0; batch < MAX_BATCHES_PER_RUN; batch++) {
+      long rows = 0;
+      for (var batch = 0; batch < maxBatches; batch++) {
         var looked = recorder.recordBatch(now);
         rows += looked;
         if (looked == 0) {

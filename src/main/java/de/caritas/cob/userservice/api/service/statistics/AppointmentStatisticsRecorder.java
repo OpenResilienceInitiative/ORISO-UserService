@@ -92,6 +92,11 @@ public class AppointmentStatisticsRecorder {
     if (appointment.isStatRecorded() || appointment.getSession() == null) {
       return false;
     }
+    // A counsellor being deleted loses their counters; counting now would create them again.
+    var counsellor = appointment.getSession().getConsultant();
+    if (counsellor != null && counsellor.getDeleteDate() != null) {
+      return false;
+    }
     return appointment.getStatus() == Status.CANCELLED
         || (appointment.getStatus() == Status.SCHEDULED && !appointment.getEndTime().isAfter(now));
   }

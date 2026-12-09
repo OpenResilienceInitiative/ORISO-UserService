@@ -23,7 +23,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>Guards: an appointment is deleted only once the statistics counters hold it (checkpoint 1), so
  * the counsellor statistics never change; a row whose auto-decline notice is still pending is kept
- * until the notice is claimed, at most {@code noticePendingExtra} longer.
+ * until the notice is claimed, at most {@code noticePendingExtra} longer; a group occurrence's
+ * state is kept while mail for it is still to be sent.
  */
 @Component
 @RequiredArgsConstructor
@@ -112,7 +113,13 @@ public class AppointmentRetentionPurger {
         new Rule(
             "group_appointment_occurrence_state",
             "GroupAppointmentOccurrenceState",
-            "COALESCE(e.effectiveStartUtc, e.originalStartUtc) < :cutoff",
+            "COALESCE(e.effectiveStartUtc, e.originalStartUtc) < :cutoff "
+                // A cancellation clears the effective start, so an occurrence moved from the past
+                // into the future and then cancelled looks old; its mail still needs the state
+                // to be sent. Kept while mail for it is unfinished; the outbox rule bounds that.
+                + "AND NOT EXISTS (SELECT 1 FROM GroupAppointmentMailOutbox o "
+                + "WHERE o.seriesId = e.seriesId AND o.occurrenceIndex = e.occurrenceIndex "
+                + "AND o.status IN ('PENDING', 'SENDING'))",
             Map.of("cutoff", utc(now.minus(periods.occurrenceState())))));
   }
 

@@ -16,8 +16,8 @@ import org.springframework.stereotype.Component;
  * once at start-up. Spring reports the application ready for traffic only after every {@link
  * ApplicationRunner} has finished, so after a database restore the old rows of the dump are gone
  * before the first request (restore runbook in ORISO-Helm). The start-up run first counts the
- * settled appointments into the statistics, because the purge holds back the ones not counted yet;
- * on the first start with the counters that is every stored appointment.
+ * settled appointments into the statistics, all of them however many, because the purge holds back
+ * the ones not counted yet; on the first start with the counters that is every stored appointment.
  */
 @Component
 @RequiredArgsConstructor
@@ -39,7 +39,7 @@ public class AppointmentRetentionScheduler implements ApplicationRunner {
   public void run(ApplicationArguments args) {
     if (runOnStartup) {
       // Sets and clears its own technical tenant context, so it runs outside run(...).
-      statistics.recordSettledAppointments();
+      statistics.recordAllSettledAppointments();
       run(retention::runAtStartUp);
     }
   }
