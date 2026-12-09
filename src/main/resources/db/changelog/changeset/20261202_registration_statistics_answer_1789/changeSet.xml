@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- ADR-040 decision 7: anonymous statistics rows, one per answer with the statistics use.
+       No session, user, account or Beratungsstelle; never free text. -->
+  <changeSet id="20261202-registration-statistics-answer-1789" author="oriso">
+    <createTable tableName="registration_statistics_answer">
+      <column name="id" type="BIGINT UNSIGNED" autoIncrement="true"><constraints primaryKey="true" nullable="false"/></column>
+      <column name="month" type="CHAR(7)"><constraints nullable="false"/></column>
+      <column name="topic_id" type="BIGINT"/>
+      <column name="tenant_id" type="BIGINT"/>
+      <column name="question_id" type="VARCHAR(160)"><constraints nullable="false"/></column>
+      <column name="question_version" type="INT"><constraints nullable="false"/></column>
+      <column name="option_ids" type="VARCHAR(1024)"><constraints nullable="false"/></column>
+      <column name="create_date" type="DATETIME"><constraints nullable="false"/></column>
+    </createTable>
+    <createIndex tableName="registration_statistics_answer" indexName="idx_registration_statistics_answer_month">
+      <column name="month"/>
+      <column name="question_id"/>
+    </createIndex>
+    <rollback><dropTable tableName="registration_statistics_answer"/></rollback>
+  </changeSet>
+</databaseChangeLog>

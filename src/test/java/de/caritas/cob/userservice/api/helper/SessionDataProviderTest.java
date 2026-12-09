@@ -334,4 +334,18 @@ class SessionDataProviderTest {
 
     return null;
   }
+
+  @Test
+  void anAgeInYearsFromACheckInIsNoAgeCode() throws Exception {
+    var signup =
+        new com.fasterxml.jackson.databind.ObjectMapper()
+            .readValue(
+                """
+                {"username":"years","age":"52","ageInYears":true}
+                """,
+                de.caritas.cob.userservice.api.adapters.web.dto.UserDTO.class);
+
+    assertNull(SessionDataProvider.fromUserDTO(signup).getAge());
+    assertEquals(52, signup.getUserAge());
+  }
 }

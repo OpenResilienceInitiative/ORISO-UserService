@@ -121,7 +121,10 @@ public class SessionDataProvider {
     String alias = StringUtils.stripToNull(userDTO.getDisplayName());
     return new SessionDataDTO()
         .displayName(alias)
-        .age(String.valueOf(userDTO.getUserAge()))
+        .age(
+            Boolean.TRUE.equals(userDTO.getAgeInYears())
+                ? null
+                : String.valueOf(userDTO.getUserAge()))
         .state(userDTO.getState());
   }
 }

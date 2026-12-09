@@ -53,6 +53,15 @@ public class TopicService {
     return controllerApi.getAllActiveTopics();
   }
 
+  /** The active topics with their names in {@code language} (de or en). */
+  public List<TopicDTO> getActiveTopicsIn(String language) {
+    TopicControllerApi controllerApi = topicServiceApiControllerFactory.createControllerApi();
+    addTenantHeaders(controllerApi.getApiClient());
+    controllerApi.getApiClient().addDefaultHeader(HttpHeaders.COOKIE, "lang=" + language);
+    var topics = controllerApi.getAllActiveTopics();
+    return topics == null ? List.of() : topics;
+  }
+
   /** Topics for a management tenant already checked by the caller. */
   public List<TopicDTO> getActiveTopicsForTenant(Long tenantId) {
     var controller = topicServiceApiControllerFactory.createScopedControllerApi();

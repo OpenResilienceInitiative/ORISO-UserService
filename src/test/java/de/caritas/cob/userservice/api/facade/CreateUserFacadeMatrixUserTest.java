@@ -109,6 +109,10 @@ class CreateUserFacadeMatrixUserTest {
                 de.caritas.cob.userservice.api.service.AskerEmailCollectionPolicy.class),
             org.mockito.Mockito.mock(
                 de.caritas.cob.userservice.api.service.SessionDataService.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.journey.RegistrationCheckIn.class),
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.journey.RegistrationAnswersService.class),
             temporaryAccountLinkResolver,
             temporaryAccountSettings,
             lifecycleEvents,

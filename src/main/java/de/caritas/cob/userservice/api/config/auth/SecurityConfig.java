@@ -236,7 +236,9 @@ public class SecurityConfig {
                     "/users/journeys/registration",
                     "/service/users/journeys/registration",
                     "/users/journeys/links/*",
-                    "/service/users/journeys/links/*")
+                    "/service/users/journeys/links/*",
+                    "/users/journeys/images/*",
+                    "/service/users/journeys/images/*")
                 .permitAll()
                 // #1662: a Gesprächskreis entry page reads the circle's guest account mode; the
                 // invite secret is the credential and GroupInviteRegistration checks it.
@@ -868,6 +870,15 @@ public class SecurityConfig {
                 // the layers within its reach (the controller narrows by AdminScope); only the
                 // platform admin writes platform journeys. Must precede the /useradmin/** rule.
                 .requestMatchers(
+                    "/useradmin/journeys/registration-entry",
+                    "/service/useradmin/journeys/registration-entry")
+                .access(this::isPlatformAdmin)
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/useradmin/journeys/images",
+                    "/service/useradmin/journeys/images")
+                .access(this::isPlatformAdmin)
+                .requestMatchers(
                     HttpMethod.PUT,
                     "/useradmin/journeys/platform/*",
                     "/service/useradmin/journeys/platform/*")
@@ -968,6 +979,12 @@ public class SecurityConfig {
                     "/service/users/calendar/colleague-appointments/{appointmentId}/decline",
                     "/users/calendar/auto-accept",
                     "/service/users/calendar/auto-accept")
+                .hasAuthority(CONSULTANT_DEFAULT)
+                // Which counsellor may read the check-in record is decided per session in
+                // RegistrationAnswersService (ADR-040 decision 6).
+                .requestMatchers(
+                    "/users/sessions/{sessionId:[0-9]+}/registration-answers",
+                    "/service/users/sessions/{sessionId:[0-9]+}/registration-answers")
                 .hasAuthority(CONSULTANT_DEFAULT)
                 // 1:1 appointments (ORISO-Frontend#1960): who may do what is decided per session in
                 // SessionAppointmentService.

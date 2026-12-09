@@ -48,7 +48,7 @@ public final class JourneyView {
 
   /** The journey fields an advice seeker's app needs; everything else stays with the editors. */
   private static final List<String> PUBLIC_JOURNEY_FIELDS =
-      List.of("id", "conversationType", "phases", "survey");
+      List.of("id", "conversationType", "phases", "survey", "handover");
 
   /**
    * Keeps only what the advice seeker's app needs (an allow-list of journey fields) and drops what
