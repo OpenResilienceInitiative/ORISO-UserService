@@ -286,6 +286,18 @@ class GroupModeratorPowerServiceTest {
   }
 
   @Test
+  void aRaiseOnRequestThatMatrixCannotConfirmAnswersBadGateway() {
+    stubLockedModerators();
+    when(matrixSynapseService.syncModeratorPower(anyString(), anyMap(), anyString()))
+        .thenReturn(false);
+
+    assertThatThrownBy(() -> service.raiseCurrentModeratorsOrFail(group()))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            failure -> assertThat(failure.getHttpStatus()).isEqualTo(HttpStatus.BAD_GATEWAY));
+  }
+
+  @Test
   void aGroupWithoutRoomHasNothingToRaiseOnRequest() {
     var withoutRoom = group();
     withoutRoom.setMatrixRoomId(null);

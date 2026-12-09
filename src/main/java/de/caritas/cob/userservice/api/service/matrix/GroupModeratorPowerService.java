@@ -263,6 +263,17 @@ public class GroupModeratorPowerService {
     }
   }
 
+  /**
+   * Like {@link #raiseCurrentModerators}, but answers {@code 502 Bad Gateway} when Matrix cannot
+   * confirm the levels.
+   */
+  public void raiseCurrentModeratorsOrFail(Chat chat) {
+    if (!raiseCurrentModerators(chat)) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.INTERNAL_CHAT_MEMBERSHIP_FAILED, HttpStatus.BAD_GATEWAY);
+    }
+  }
+
   private List<String> lockedModeratorMatrixUserIds(Long seriesId) {
     return moderatorMatrixUserIds(
         TenantContext.supplyAcrossTenants(

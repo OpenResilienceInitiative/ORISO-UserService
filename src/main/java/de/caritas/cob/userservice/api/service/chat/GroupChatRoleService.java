@@ -6,7 +6,6 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
-import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.facade.ChatConverter;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -26,7 +25,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -95,6 +93,9 @@ public class GroupChatRoleService {
    * before moderators held the Matrix level, Matrix refuses that until the levels are repaired.
    * Only raises, never lowers: demotions keep their own strict path.
    *
+   * <p>Not {@code @Transactional} on purpose: the raise reads the roles under the participant lock
+   * in its own transaction, and no row lock is held here while Matrix is called.
+   *
    * @throws ForbiddenException when the caller is not an owner or co-moderator of the group
    * @throws NotFoundException when the group does not exist
    * @throws CustomValidationHttpStatusException 502 when Matrix cannot confirm the levels
@@ -112,10 +113,7 @@ public class GroupChatRoleService {
         chatRepository
             .findById(seriesId)
             .orElseThrow(() -> new NotFoundException("Chat Series not found"));
-    if (!moderatorPower.raiseCurrentModerators(series)) {
-      throw new CustomValidationHttpStatusException(
-          HttpStatusExceptionReason.INTERNAL_CHAT_MEMBERSHIP_FAILED, HttpStatus.BAD_GATEWAY);
-    }
+    moderatorPower.raiseCurrentModeratorsOrFail(series);
   }
 
   /**
