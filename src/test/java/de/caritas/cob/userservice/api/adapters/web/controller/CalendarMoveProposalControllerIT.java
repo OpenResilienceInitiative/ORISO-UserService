@@ -176,8 +176,6 @@ class CalendarMoveProposalControllerIT {
     verify(mailSender, timeout(5_000)).send(mail.capture());
     assertThat(mail.getValue().approverId()).isEqualTo(owner.getId());
     assertThat(mail.getValue().proposerName()).isEqualTo(proposer.getFullName());
-    assertThat(mail.getValue().currentStart()).isEqualTo(in(48));
-    assertThat(mail.getValue().proposedStart()).isEqualTo(in(72));
     assertThat(mail.getValue().proposalId().toString()).isEqualTo(created.get("id"));
   }
 

@@ -208,7 +208,9 @@ public class EventNotificationService {
 
   /**
    * ORISO-Frontend#2500: tells the advice seeker in the app that an appointment does not take place
-   * because their counsellor is away. Only its time and the reason travel.
+   * because their counsellor is away. Only the appointment's id and the reason travel: the feed is
+   * stored in plaintext, so the time is not written here; the Frontend loads it through the
+   * appointment endpoint when it shows the card (ORISO-UserService#1874).
    */
   @Transactional
   public void createAppointmentCancelledForAbsenceNotification(SessionAppointment appointment) {
@@ -220,8 +222,6 @@ public class EventNotificationService {
     if (appointment.getId() != null) {
       params.put("appointmentId", appointment.getId().toString());
     }
-    params.put("startTime", appointment.getStartTime().toString());
-    params.put("endTime", appointment.getEndTime().toString());
     params.put("reason", "COUNSELLOR_ABSENT");
     createEvent(
         session.getUser().getUserId(),
