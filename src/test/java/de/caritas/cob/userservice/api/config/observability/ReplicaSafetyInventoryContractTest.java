@@ -96,7 +96,8 @@ class ReplicaSafetyInventoryContractTest {
           "calendar-visibility-policy-cache",
           "appointment-retention-scheduler",
           "appointment-statistics-scheduler",
-          "appointment-statistics-walk-cursor");
+          "appointment-statistics-walk-cursor",
+          "appointment-statistics-deferred-tenants");
 
   @Test
   void shouldInventoryEveryKnownReplicaLocalComponentWithAnActionableSignal() throws Exception {
