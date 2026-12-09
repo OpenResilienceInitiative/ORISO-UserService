@@ -178,6 +178,55 @@ class AppointmentRetentionIT {
     assertThat(sent.counts()).containsEntry("group_appointment_occurrence_state", 1L);
   }
 
+  /**
+   * A mail that keeps failing is deferred by at most an hour each time, so its next attempt never
+   * falls behind the cutoff. Judged by when it was due, it goes once that is twice the period past,
+   * and the occurrence state it kept goes in the same run (review on #1883).
+   */
+  @Test
+  void aRepeatedlyDeferredLongPastDueMailShouldGoWithItsOccurrenceStateInOneRun() {
+    var state =
+        GroupAppointmentOccurrenceState.builder()
+            .seriesId(8L)
+            .occurrenceIndex(4)
+            .revision(2)
+            .originalStartUtc(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC))
+            .timezone("Europe/Berlin")
+            .status(GroupAppointmentOccurrenceState.Status.CANCELLED)
+            .build();
+    entityManager.persist(state);
+    var nowUtc = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+    var due = LocalDateTime.ofInstant(NOW.minus(days(61)), ZoneOffset.UTC);
+    var deferred =
+        GroupAppointmentMailOutbox.builder()
+            .seriesId(8L)
+            .occurrenceIndex(4)
+            .occurrenceRevision(2)
+            .eventType(GroupAppointmentMailOutbox.EventType.CANCELLED)
+            .recipientRole(GroupAppointmentMailOutbox.RecipientRole.PARTICIPANT)
+            .recipientId(UUID.randomUUID().toString())
+            .correlationId(UUID.randomUUID().toString())
+            .scheduledStartUtc(nowUtc.plusDays(30))
+            .timezone("Europe/Berlin")
+            .dueAtUtc(due)
+            .nextAttemptAtUtc(nowUtc.plusHours(1))
+            .failureCount(500)
+            .status(GroupAppointmentMailOutbox.Status.PENDING)
+            .createdAt(due)
+            .build();
+    entityManager.persist(deferred);
+    entityManager.flush();
+    entityManager.clear();
+
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(result.counts())
+        .containsEntry("group_appointment_mail_outbox", 1L)
+        .containsEntry("group_appointment_occurrence_state", 1L);
+    assertThat(entityManager.find(GroupAppointmentMailOutbox.class, deferred.getId())).isNull();
+    assertThat(entityManager.find(GroupAppointmentOccurrenceState.class, state.getId())).isNull();
+  }
+
   private void seed() {
     var session = entityManager.find(Session.class, 1L);
     // took place: 90 days after the end; only once counted in the statistics (#1880 cp 1)

@@ -101,15 +101,19 @@ public class AppointmentRetentionPurger {
             "GroupAppointmentMailOutbox",
             "(e.status IN ('SENT', 'SUPPRESSED', 'UNCERTAIN') "
                 + "AND COALESCE(e.sentAt, e.claimedAt, e.createdAt) < :cutoff) "
-                // never reached a final status (crash while sending, deferred for good): judged by
-                // when it was due, so a reminder queued months ahead stays until it is sent
-                + "OR (e.status IN ('PENDING', 'SENDING') AND e.dueAtUtc < :staleCutoff "
-                + "AND e.nextAttemptAtUtc < :staleCutoff)",
+                // never reached a final status: judged by when it was due, so a reminder queued
+                // months ahead stays until it is sent. Not by the next attempt: a row that keeps
+                // failing is deferred again and again and would never go (review on #1883).
+                + "OR (e.status = 'PENDING' AND e.dueAtUtc < :staleCutoff) "
+                // claimed and never finished (crash while sending): judged by the claim
+                + "OR (e.status = 'SENDING' AND COALESCE(e.claimedAt, e.dueAtUtc) < :staleCutoff)",
             Map.of(
                 "cutoff",
                 utc(now.minus(periods.mailOutbox())),
                 "staleCutoff",
                 utc(now.minus(periods.mailOutbox()).minus(periods.mailOutbox())))),
+        // After the outbox rule: a state kept for unfinished mail goes in the same run as its
+        // stale mail.
         new Rule(
             "group_appointment_occurrence_state",
             "GroupAppointmentOccurrenceState",
