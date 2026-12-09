@@ -79,6 +79,40 @@ class AppointmentRetentionIT {
   }
 
   /**
+   * The candidates of a rule on encrypted times are loaded a page at a time (review on #1884): a
+   * full page of rows not yet due, all before the due one in id order, must not hide it.
+   */
+  @Test
+  void aRuleOnEncryptedTimesShouldReachTheDueRowBehindAFullPageOfCandidates() {
+    for (int i = 0; i < AppointmentRetentionPurger.CANDIDATE_PAGE; i++) {
+      blocker(NOW.plus(days(1)));
+    }
+    blocker(NOW.minus(days(3650)));
+    entityManager.flush();
+    entityManager.clear();
+    var due =
+        entityManager
+            .createQuery("SELECT b FROM CalendarBlocker b", CalendarBlocker.class)
+            .getResultList()
+            .stream()
+            .filter(b -> b.getEndTime().isBefore(NOW))
+            .findFirst()
+            .orElseThrow();
+    entityManager
+        .createNativeQuery(
+            "UPDATE calendar_blocker SET id = 'ffffffff-ffff-4fff-bfff-ffffffffffff' WHERE id = :id")
+        .setParameter("id", due.getId().toString())
+        .executeUpdate();
+    entityManager.clear();
+
+    var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
+    var real = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(dry.counts()).containsEntry("calendar_blocker", 1L);
+    assertThat(real.counts()).containsEntry("calendar_blocker", 1L);
+  }
+
+  /**
    * A reminder is queued when its occurrence is recorded, due a day before it starts: one queued
    * months ahead stays PENDING that long and must not count as stuck (review on #1883). A row whose
    * due time is twice the period past did get stuck and goes.

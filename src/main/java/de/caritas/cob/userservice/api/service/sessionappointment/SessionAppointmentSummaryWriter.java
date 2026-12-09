@@ -4,17 +4,20 @@ import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryRepository;
+import java.sql.Connection;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Objects;
 import java.util.TreeMap;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -22,6 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * statistics counters: an appointment that took place is added when the recorder counts it and
  * taken out again when it is retracted. Runs in the recorder's transaction.
  */
+@Slf4j
 @Service
 public class SessionAppointmentSummaryWriter {
 
@@ -135,9 +139,16 @@ public class SessionAppointmentSummaryWriter {
    * The newest other counted appointment of the conversation that is still stored, if any, read
    * after the summary lock is held (CodeRabbit on #1884). Every retracting path runs at READ
    * COMMITTED, so this read sees what the recorder committed while the caller waited for the lock;
-   * the recorder changes a counted mark only under that lock.
+   * the recorder changes a counted mark only under that lock. A path that does not is logged.
    */
   private String lastCountedBesides(SessionAppointment appointment) {
+    var isolation = TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
+    if (!Objects.equals(isolation, Connection.TRANSACTION_READ_COMMITTED)) {
+      // A retracting path joined a transaction of another isolation: the read below may miss what
+      // the recorder committed, and the last date may come out too early.
+      log.warn(
+          "Appointment summary: a retraction runs at isolation {}, not READ COMMITTED", isolation);
+    }
     return appointments.findAllOfSession(appointment.getSession().getId()).stream()
         .filter(other -> !other.getId().equals(appointment.getId()))
         .filter(other -> other.isStatRecorded() && other.getStatus() == Status.SCHEDULED)

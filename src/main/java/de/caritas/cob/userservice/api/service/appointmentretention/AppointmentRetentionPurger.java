@@ -50,6 +50,9 @@ public class AppointmentRetentionPurger {
   private final PlatformTransactionManager transactionManager;
   private final SessionAppointmentSummaryWriter summaries;
 
+  /** Candidates of a rule on encrypted times loaded and decrypted at a time. */
+  static final int CANDIDATE_PAGE = 500;
+
   /**
    * Mail {@code o} for the occurrence that is still to be sent and that the outbox rule does not
    * delete in this run (so a dry run counts what a real run deletes).
@@ -227,9 +230,9 @@ public class AppointmentRetentionPurger {
   long delete(Rule rule, int batchSize) {
     var transaction = new TransactionTemplate(transactionManager);
     if (rule.dueInMemory() != null) {
-      var due = transaction.execute(status -> dueIdsInMemory(rule));
+      var due = dueIdsInMemory(rule);
       long deleted = 0;
-      for (int from = 0; due != null && from < due.size(); from += batchSize) {
+      for (int from = 0; from < due.size(); from += batchSize) {
         var ids = due.subList(from, Math.min(due.size(), from + batchSize));
         Integer batch = transaction.execute(status -> deleteChecked(rule, ids));
         deleted += batch == null ? 0 : batch;
@@ -251,14 +254,48 @@ public class AppointmentRetentionPurger {
     }
   }
 
-  /** The ids due by a rule on encrypted times: the candidates are loaded and checked in memory. */
+  /**
+   * The ids due by a rule on encrypted times: the candidates are loaded and checked in memory, a
+   * page of {@link #CANDIDATE_PAGE} in id order at a time, each page in a read transaction of its
+   * own that leaves nothing behind in the persistence context (review on #1884): the candidates of
+   * a rule can be every upcoming appointment, so they are never all decrypted at once. Only the due
+   * ids are kept.
+   */
   private List<Object> dueIdsInMemory(Rule rule) {
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.setReadOnly(true);
+    var due = new ArrayList<Object>();
+    Object after = null;
+    do {
+      var from = after;
+      after = transaction.execute(status -> duePage(rule, from, due, status.isNewTransaction()));
+    } while (after != null);
+    return due;
+  }
+
+  /** Adds the due ids of one page to {@code due}; returns the cursor, {@code null} at the end. */
+  private Object duePage(Rule rule, Object after, List<Object> due, boolean ownTransaction) {
     var select =
         entityManager.createQuery(
-            "SELECT e FROM " + rule.entity() + " e WHERE (" + rule.due() + ") ORDER BY e.id",
+            "SELECT e FROM "
+                + rule.entity()
+                + " e WHERE ("
+                + rule.due()
+                + ")"
+                + (after == null ? "" : " AND e.id > :after")
+                + " ORDER BY e.id",
             Object.class);
     bind(select, rule.parameters());
-    return select.getResultList().stream().filter(rule.dueInMemory()).map(this::idOf).toList();
+    if (after != null) {
+      select.setParameter("after", after);
+    }
+    var rows = select.setMaxResults(CANDIDATE_PAGE).getResultList();
+    rows.stream().filter(rule.dueInMemory()).map(this::idOf).forEach(due::add);
+    var last = rows.isEmpty() ? null : idOf(rows.getLast());
+    if (ownTransaction) {
+      entityManager.clear();
+    }
+    return rows.size() < CANDIDATE_PAGE ? null : last;
   }
 
   /**
