@@ -238,6 +238,20 @@ class StatisticsFeatureGateTest {
     assertThat(gate.switchOfTenant(8L)).isEmpty();
   }
 
+  /**
+   * An empty body or another tenant's data says nothing about this tenant's switch: unknown, so the
+   * appointments are retried instead of marked as recorded without counters (#1881 review).
+   */
+  @Test
+  void switchOfTenant_isEmpty_when_theAnswerIsEmptyOrBelongsToAnotherTenant() {
+    when(tenantService.getRestrictedTenantDataFresh(3L)).thenReturn(null);
+    when(tenantService.getRestrictedTenantDataFresh(4L)).thenReturn(tenant(5L, false));
+
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    assertThat(gate.switchOfTenant(4L)).isEmpty();
+    assertThat(gate.isEnabledForTenant(3L)).isFalse();
+  }
+
   /** A 4xx stays unknown, but is asked about at the normal pace, not every 30 s. */
   @Test
   void switchOfTenant_remembersA4xxAsUnknown_forTheRegularMinute() {

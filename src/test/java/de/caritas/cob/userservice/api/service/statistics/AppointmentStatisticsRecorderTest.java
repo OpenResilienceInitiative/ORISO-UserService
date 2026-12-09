@@ -18,8 +18,10 @@ import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder.BatchResult;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -42,6 +44,7 @@ class AppointmentStatisticsRecorderTest {
 
   @Mock private SessionAppointmentRepository appointments;
   @Mock private ConsultantAppointmentStatRepository counters;
+  @Mock private ConsultantRepository consultants;
   @Mock private ConsultantIdentityHasher hasher;
   @Mock private StatisticsFeatureGate statisticsFeatureGate;
   @Mock private PlatformTransactionManager transactionManager;
@@ -55,6 +58,138 @@ class AppointmentStatisticsRecorderTest {
   @BeforeEach
   void setUp() {
     lenient().when(hasher.hash(anyString())).thenAnswer(call -> "hmac-" + call.getArgument(0));
+    lenient()
+        .when(consultants.findForAppointmentStatistics(anyString()))
+        .thenAnswer(call -> Optional.of(counsellor(call.getArgument(0))));
+  }
+
+  /**
+   * The counsellor's row is locked before the appointment, in the order of a booking, so the
+   * hard-delete claim serialises with the counting (#1881 review).
+   */
+  @Test
+  void recordBatch_locksTheCounsellor_beforeTheAppointment() {
+    var row = settled(7L);
+    givenPage(row);
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.of(true));
+
+    recorder.recordBatch(NOW, null);
+
+    var order = inOrder(consultants, appointments, counters);
+    order.verify(consultants).findForAppointmentStatistics("c7");
+    order.verify(appointments).findByIdForUpdate(row.getId());
+    order.verify(counters).add(eq("hmac-c7"), eq(7L), any(), eq("VIDEO"), eq(1), eq(0));
+  }
+
+  /**
+   * Once the counsellor is claimed for hard deletion, their appointment gets no counter and no id
+   * of theirs: it is marked for a deleted counsellor, so the deletion's cleanup cannot be outrun
+   * (#1881 review).
+   */
+  @Test
+  void recordBatch_countsNothing_forACounsellorClaimedForDeletion() {
+    var claimed = settled(7L);
+    var failed = settled(8L);
+    givenPage(claimed, failed);
+    var deleting = counsellor("c7");
+    deleting.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_IN_PROGRESS);
+    var retrying = counsellor("c8");
+    retrying.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
+    when(consultants.findForAppointmentStatistics("c7")).thenReturn(Optional.of(deleting));
+    when(consultants.findForAppointmentStatistics("c8")).thenReturn(Optional.of(retrying));
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.of(true));
+    when(statisticsFeatureGate.switchOfTenant(8L)).thenReturn(Optional.of(true));
+
+    assertThat(recorder.recordBatch(NOW, null).dealtWith()).isEqualTo(2);
+
+    for (var row : List.of(claimed, failed)) {
+      assertThat(row.isStatRecorded()).isTrue();
+      assertThat(row.getStatConsultantId()).isEqualTo(SessionAppointment.DELETED_COUNSELLOR);
+      // Recorded rows are in their conversation's summary, so a later retraction balances out.
+      verify(summaries).add(row, 1);
+    }
+    verify(counters, never()).add(anyString(), any(), any(), anyString(), anyInt(), anyInt());
+  }
+
+  /**
+   * A counsellor row the lock does not return (the tenant filter outside the technical context)
+   * says nothing about a deletion: the row waits instead of being marked for no one.
+   */
+  @Test
+  void recordBatch_holdsBackARow_whoseCounsellorCouldNotBeRead() {
+    var row = settled(7L);
+    givenPage(row);
+    when(consultants.findForAppointmentStatistics("c7")).thenReturn(Optional.empty());
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.of(true));
+
+    assertThat(recorder.recordBatch(NOW, null).heldBack()).isEqualTo(1);
+
+    assertThat(row.isStatRecorded()).isFalse();
+    assertThat(row.getStatConsultantId()).isNull();
+  }
+
+  /** A counsellor whose deletion can still be cancelled keeps being counted. */
+  @Test
+  void recordBatch_keepsCounting_aCounsellorPendingDeletion() {
+    var row = settled(7L);
+    givenPage(row);
+    var pending = counsellor("c7");
+    pending.setDeletionLifecycleState(DeletionLifecycleState.PENDING_DELETION);
+    when(consultants.findForAppointmentStatistics("c7")).thenReturn(Optional.of(pending));
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.of(true));
+
+    recorder.recordBatch(NOW, null);
+
+    assertThat(row.getStatConsultantId()).isEqualTo("c7");
+    verify(counters).add(eq("hmac-c7"), eq(7L), any(), eq("VIDEO"), eq(1), eq(0));
+  }
+
+  /**
+   * The conversation moved to another counsellor after the page was read: the locked counsellor is
+   * not the one to count for, so the row waits for the next walk.
+   */
+  @Test
+  void recordBatch_holdsBackARow_whoseConversationChangedCounsellorSinceThePageWasRead() {
+    var row = settled(7L);
+    givenPage(row);
+    var successor = new Consultant();
+    successor.setId("c-next");
+    when(appointments.findByIdForUpdate(row.getId()))
+        .thenAnswer(
+            call -> {
+              row.getSession().setConsultant(successor);
+              return Optional.of(row);
+            });
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.of(true));
+
+    var result = recorder.recordBatch(NOW, null);
+
+    assertThat(result.heldBack()).isEqualTo(1);
+    assertThat(row.isStatRecorded()).isFalse();
+    verify(counters, never()).add(anyString(), any(), any(), anyString(), anyInt(), anyInt());
+  }
+
+  /**
+   * A page stops asking the TenantService once its lookup budget is spent: the remaining tenants'
+   * rows are held back for the next walk, so a hanging TenantService cannot keep the shared
+   * scheduler thread (#1881 review).
+   */
+  @Test
+  void recordBatch_holdsBackTheTenantsLeft_once_theSwitchLookupBudgetIsSpent() {
+    var first = settled(7L);
+    var second = settled(8L);
+    givenPage(first, second);
+    var readings = new long[] {0L, 0L, java.time.Duration.ofSeconds(21).toNanos()};
+    var reading = new int[] {0};
+    recorder.ticker = () -> readings[Math.min(reading[0]++, readings.length - 1)];
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.of(true));
+
+    var result = recorder.recordBatch(NOW, null);
+
+    assertThat(result.dealtWith()).isEqualTo(1);
+    assertThat(result.heldBack()).isEqualTo(1);
+    assertThat(second.isStatRecorded()).isFalse();
+    verify(statisticsFeatureGate, never()).switchOfTenant(8L);
   }
 
   @Test
@@ -291,6 +426,13 @@ class AppointmentStatisticsRecorderTest {
     for (var row : rows) {
       lenient().when(appointments.findByIdForUpdate(row.getId())).thenReturn(Optional.of(row));
     }
+  }
+
+  private static Consultant counsellor(String id) {
+    var consultant = new Consultant();
+    consultant.setId(id);
+    consultant.setDeletionLifecycleState(DeletionLifecycleState.ACTIVE);
+    return consultant;
   }
 
   private record Owner(
