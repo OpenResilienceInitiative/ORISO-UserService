@@ -14,6 +14,8 @@ import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatReposito
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository.KindTotals;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository.AppointmentKindCount;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -54,6 +56,7 @@ class AppointmentStatisticsRecorderIT {
   @Autowired private ConsultantStatisticsRepository liveCounts;
   @Autowired private ConsultantIdentityHasher hasher;
   @Autowired private EntityManager entityManager;
+  @Autowired private SessionAppointmentRepository appointments;
   @MockitoBean private StatisticsFeatureGate statisticsFeatureGate;
 
   private Session own;
@@ -310,6 +313,59 @@ class AppointmentStatisticsRecorderIT {
 
     assertThat(counters.findAll()).isEmpty();
     assertThat(recorded(past)).isFalse();
+  }
+
+  /**
+   * The counsellor has been claimed for hard deletion, after their statistics were cleaned up or
+   * before: an appointment counted now gets no counter and no id of theirs (#1881 review).
+   */
+  @Test
+  void recordShouldCountNothingForACounsellorClaimedForHardDeletion() {
+    entityManager
+        .find(Consultant.class, consultantId)
+        .setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_IN_PROGRESS);
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    flushAndClear();
+
+    recordAll();
+
+    assertThat(counters.findAll()).isEmpty();
+    var loaded = entityManager.find(SessionAppointment.class, past.getId());
+    assertThat(loaded.isStatRecorded()).isTrue();
+    assertThat(loaded.getStatConsultantId()).isEqualTo(SessionAppointment.DELETED_COUNSELLOR);
+    assertThat(appointments.clearStatisticsCounsellor(consultantId)).isZero();
+  }
+
+  /**
+   * An appointment counted for a counsellor who took the conversation over from them stays out of
+   * the successor's statistics, also once the first counsellor is deleted (#1881 review).
+   */
+  @Test
+  void deletingACounsellorShouldNotMoveTheirAppointmentsIntoTheSuccessorsStatistics() {
+    appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    appointment("2026-07-05T10:00:00Z", Status.CANCELLED, Kind.CHAT);
+    flushAndClear();
+    recordAll();
+    var successor =
+        entityManager
+            .createQuery("SELECT c FROM Consultant c WHERE c.id <> :id", Consultant.class)
+            .setParameter("id", consultantId)
+            .setMaxResults(1)
+            .getSingleResult()
+            .getId();
+    entityManager
+        .find(Session.class, own.getId())
+        .setConsultant(entityManager.find(Consultant.class, successor));
+    flushAndClear();
+    var predecessor = consultantId;
+    consultantId = successor;
+    var before = statistics();
+
+    counters.deleteByConsultantHmac(hasher.hash(predecessor));
+    assertThat(appointments.clearStatisticsCounsellor(predecessor)).isEqualTo(2);
+    flushAndClear();
+
+    assertThat(statistics()).isEqualTo(before).isEmpty();
   }
 
   /** A counsellor cancels an appointment that already took place: it moves to cancelled. */

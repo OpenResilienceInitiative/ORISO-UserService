@@ -264,12 +264,15 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
 
   /**
    * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay
-   * marked as counted; a later retraction finds no counter to take them from.
+   * marked as counted, for no counsellor ({@link SessionAppointment#DELETED_COUNSELLOR}), so they
+   * are not counted live for the conversation's next counsellor either; a later retraction finds no
+   * counter to take them from.
    */
   @Transactional
   @Modifying
   @Query(
-      "UPDATE SessionAppointment a SET a.statConsultantId = NULL "
-          + "WHERE a.statConsultantId = :consultantId")
+      "UPDATE SessionAppointment a SET a.statConsultantId = '"
+          + SessionAppointment.DELETED_COUNSELLOR
+          + "' WHERE a.statConsultantId = :consultantId")
   int clearStatisticsCounsellor(@Param("consultantId") String consultantId);
 }

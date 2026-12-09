@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRe
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +29,10 @@ import org.springframework.stereotype.Component;
  * ends with a fresh one covering all ids, and each row is locked and checked again before it is
  * counted, so a cursor can delay a row but never skip or double-count it. The log names counts
  * only, never an appointment.
+ *
+ * <p>A run ends after {@code appointment.statistics.max-run-duration} as well: all scheduled jobs
+ * of the service share one scheduler thread, so the backfill must not keep it for minutes, for
+ * example from the one-minute appointment expiry (#1881 review). The next run carries on.
  */
 @Slf4j
 @Component
@@ -47,6 +52,9 @@ public class AppointmentStatisticsScheduler {
   @Value("${appointment.statistics.enabled:true}")
   private Boolean enabled;
 
+  @Value("${appointment.statistics.max-run-duration:PT1M}")
+  private Duration maxRunDuration = Duration.ofMinutes(1);
+
   @Scheduled(cron = "${appointment.statistics.cron:0 */5 * * * ?}")
   public void recordSettledAppointments() {
     if (!isTrue(enabled)) {
@@ -59,13 +67,16 @@ public class AppointmentStatisticsScheduler {
       var heldBack = 0;
       var exhausted = false;
       var failed = false;
-      for (var page = 0; page < MAX_PAGES_PER_RUN && !exhausted && !failed; page++) {
+      var stopAt = now.plus(maxRunDuration);
+      var outOfTime = false;
+      for (var page = 0; page < MAX_PAGES_PER_RUN && !exhausted && !failed && !outOfTime; page++) {
         try {
           var result = recorder.recordBatch(now, cursor.get());
           dealtWith += result.dealtWith();
           heldBack += result.heldBack();
           exhausted = result.exhausted();
           cursor.set(exhausted ? null : result.lastIdReached());
+          outOfTime = !Instant.now(clock).isBefore(stopAt);
         } catch (RuntimeException e) {
           // A walk stuck before a failing page would never end: start a fresh one next run, so the
           // rows before the page keep being counted.
@@ -81,8 +92,10 @@ public class AppointmentStatisticsScheduler {
       }
       if (!exhausted && !failed) {
         log.warn(
-            "Appointment statistics: run stopped after {} pages; the next run carries on",
-            MAX_PAGES_PER_RUN);
+            "Appointment statistics: run stopped at its {}; the next run carries on",
+            outOfTime
+                ? "time limit of " + maxRunDuration
+                : "limit of " + MAX_PAGES_PER_RUN + " pages");
       }
       if (dealtWith > 0) {
         log.info("Appointment statistics: {} settled appointments checked and counted", dealtWith);

@@ -1,11 +1,15 @@
 package de.caritas.cob.userservice.api.service.statistics;
 
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAppointmentStat;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository.StatisticsCandidate;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -14,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.LongSupplier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -50,6 +56,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>Safe with replicas: each row is locked and checked again before it is counted, so two
  * instances never count one appointment twice.
+ *
+ * <p>Safe with counsellor deletion (#1881 review): before the row, its counsellor's row is read
+ * with a shared lock, the lock the hard-delete claim waits for. A row counted before the claim is
+ * cleaned up by {@code DeleteConsultantMessageStatsAction}; once the claim is made, the row is
+ * marked for a deleted counsellor ({@link SessionAppointment#DELETED_COUNSELLOR}) and counted for
+ * no one, so no counter and no id of the deleted counsellor stays behind.
  */
 @Service
 public class AppointmentStatisticsRecorder {
@@ -59,18 +71,32 @@ public class AppointmentStatisticsRecorder {
 
   private final SessionAppointmentRepository appointments;
   private final ConsultantAppointmentStatRepository counters;
+  private final ConsultantRepository consultants;
   private final ConsultantIdentityHasher hasher;
   private final StatisticsFeatureGate statisticsFeatureGate;
   private final TransactionTemplate transaction;
 
+  /**
+   * How long one page may spend asking the TenantService for switches it does not know yet. The job
+   * shares the scheduler thread with the other jobs, and a hanging TenantService answers only after
+   * its read timeout: the tenants left over are held back for the next walk (#1881 review).
+   */
+  @Value("${appointment.statistics.switch-lookup-budget:PT20S}")
+  private Duration switchLookupBudget = Duration.ofSeconds(20);
+
+  /** Monotonic time for the lookup budget; replaced in tests. */
+  LongSupplier ticker = System::nanoTime;
+
   public AppointmentStatisticsRecorder(
       SessionAppointmentRepository appointments,
       ConsultantAppointmentStatRepository counters,
+      ConsultantRepository consultants,
       ConsultantIdentityHasher hasher,
       StatisticsFeatureGate statisticsFeatureGate,
       PlatformTransactionManager transactionManager) {
     this.appointments = appointments;
     this.counters = counters;
+    this.consultants = consultants;
     this.hasher = hasher;
     this.statisticsFeatureGate = statisticsFeatureGate;
     this.transaction = new TransactionTemplate(transactionManager);
@@ -110,10 +136,7 @@ public class AppointmentStatisticsRecorder {
     }
     var switches = switchesOf(candidates);
     var recordable =
-        candidates.stream()
-            .filter(candidate -> !isHeldBack(candidate, switches))
-            .map(StatisticsCandidate::getId)
-            .toList();
+        candidates.stream().filter(candidate -> !isHeldBack(candidate, switches)).toList();
     var dealtWith = recordEachInItsOwnTransaction(recordable, switches, now);
     return new BatchResult(
         dealtWith,
@@ -123,17 +146,17 @@ public class AppointmentStatisticsRecorder {
   }
 
   /**
-   * One transaction per row: it locks the row, then its counter, and commits before the next row is
-   * locked. Two replicas on different pages could otherwise each hold a row and wait for the
-   * counter the other holds while it waits for their next row (CodeRabbit on #1884). A row recorded
-   * before a later one fails stays recorded, with its counter; the failed one is retried by the
-   * next run.
+   * One transaction per row: it locks the row's counsellor (shared), the row, then its counter, and
+   * commits before the next row is locked. Two replicas on different pages could otherwise each
+   * hold a row and wait for the counter the other holds while it waits for their next row
+   * (CodeRabbit on #1884). A row recorded before a later one fails stays recorded, with its
+   * counter; the failed one is retried by the next run.
    */
   private int recordEachInItsOwnTransaction(
-      List<UUID> ids, Map<Long, Optional<Boolean>> switches, Instant now) {
+      List<StatisticsCandidate> rows, Map<Long, Optional<Boolean>> switches, Instant now) {
     var dealtWith = 0;
-    for (var id : ids) {
-      dealtWith += transaction.execute(status -> recordLocked(List.of(id), switches, now));
+    for (var row : rows) {
+      dealtWith += transaction.execute(status -> recordLocked(row, switches, now));
     }
     return dealtWith;
   }
@@ -149,30 +172,45 @@ public class AppointmentStatisticsRecorder {
         && switches.get(candidate.getTenantId()).isEmpty();
   }
 
-  /** Read before any row is locked: the gate may ask the TenantService. */
+  /**
+   * Read before any row is locked: the gate may ask the TenantService. Once the page has spent its
+   * {@link #switchLookupBudget}, the switches not read yet count as unknown, so their rows are held
+   * back for the next walk instead of keeping the scheduler thread.
+   */
   private Map<Long, Optional<Boolean>> switchesOf(List<StatisticsCandidate> candidates) {
     var switches = new HashMap<Long, Optional<Boolean>>();
+    var deadline = ticker.getAsLong() + switchLookupBudget.toNanos();
     for (var candidate : candidates) {
       if (candidate.getConsultantId() != null && candidate.getTenantId() != null) {
-        switches.computeIfAbsent(candidate.getTenantId(), statisticsFeatureGate::switchOfTenant);
+        switches.computeIfAbsent(
+            candidate.getTenantId(),
+            tenant ->
+                ticker.getAsLong() - deadline < 0
+                    ? statisticsFeatureGate.switchOfTenant(tenant)
+                    : Optional.empty());
       }
     }
     return switches;
   }
 
   /**
-   * @return the rows dealt with; a row whose conversation moved to a tenant without a known switch
-   *     since the page was read is held back
+   * The counsellor is locked before the row, in the order of a booking (counsellor, then the
+   * appointments), so the two never wait for each other in a cycle.
+   *
+   * @return 1 if the row was dealt with; 0 if it is held back: its conversation moved to another
+   *     counsellor, or to a tenant without a known switch, since the page was read
    */
-  private int recordLocked(List<UUID> ids, Map<Long, Optional<Boolean>> switches, Instant now) {
-    var dealtWith = 0;
-    for (var id : ids) {
-      var locked = appointments.findByIdForUpdate(id);
-      if (locked.isEmpty() || !isSettled(locked.get(), now) || record(locked.get(), switches)) {
-        dealtWith++;
-      }
+  private int recordLocked(
+      StatisticsCandidate row, Map<Long, Optional<Boolean>> switches, Instant now) {
+    var counsellor =
+        row.getConsultantId() == null
+            ? Optional.<Consultant>empty()
+            : consultants.findForAppointmentStatistics(row.getConsultantId());
+    var locked = appointments.findByIdForUpdate(row.getId());
+    if (locked.isEmpty() || !isSettled(locked.get(), now)) {
+      return 1;
     }
-    return dealtWith;
+    return record(locked.get(), row.getConsultantId(), counsellor, switches) ? 1 : 0;
   }
 
   /**
@@ -209,12 +247,28 @@ public class AppointmentStatisticsRecorder {
   }
 
   /**
+   * @param lockedCounsellorId the counsellor of the conversation when the page was read, whose row
+   *     is locked
    * @return {@code false} if the row is left for a later run, because its tenant's statistics
-   *     switch is unknown
+   *     switch is unknown or its conversation changed counsellor since the page was read
    */
-  private boolean record(SessionAppointment appointment, Map<Long, Optional<Boolean>> switches) {
+  private boolean record(
+      SessionAppointment appointment,
+      String lockedCounsellorId,
+      Optional<Consultant> lockedCounsellor,
+      Map<Long, Optional<Boolean>> switches) {
     var session = appointment.getSession();
     if (session.getConsultant() != null && session.getTenantId() != null) {
+      // Not read (the tenant filter hides it outside the technical context): wait, never guess.
+      if (!session.getConsultant().getId().equals(lockedCounsellorId)
+          || lockedCounsellor.isEmpty()) {
+        return false;
+      }
+      if (isBeingDeleted(lockedCounsellor)) {
+        appointment.setStatConsultantId(SessionAppointment.DELETED_COUNSELLOR);
+        appointment.setStatRecorded(true);
+        return true;
+      }
       var statisticsSwitch = switches.getOrDefault(session.getTenantId(), Optional.empty());
       if (statisticsSwitch.isEmpty()) {
         return false;
@@ -237,17 +291,28 @@ public class AppointmentStatisticsRecorder {
     return true;
   }
 
+  /** Claimed for hard deletion: their statistics are being deleted. */
+  private static boolean isBeingDeleted(Optional<Consultant> counsellor) {
+    var state = counsellor.orElseThrow().getDeletionLifecycleState();
+    return state == DeletionLifecycleState.HARD_DELETE_IN_PROGRESS
+        || state == DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE
+        || state == DeletionLifecycleState.HARD_DELETED;
+  }
+
   private record Counter(
       String hmac, Long tenantId, LocalDate day, String kind, boolean cancelled) {}
 
   /**
    * The counter of the counsellor the appointment was counted for. One without a counsellor or
-   * tenant is never in any counsellor's statistics, so it only gets its mark.
+   * tenant, or counted for a deleted counsellor, is in no counter, so it only gets its mark.
    */
   private Optional<Counter> counterOf(SessionAppointment appointment) {
     var session = appointment.getSession();
     var counsellor = appointment.getStatConsultantId();
-    if (session == null || counsellor == null || session.getTenantId() == null) {
+    if (session == null
+        || counsellor == null
+        || SessionAppointment.DELETED_COUNSELLOR.equals(counsellor)
+        || session.getTenantId() == null) {
       return Optional.empty();
     }
     return Optional.of(
