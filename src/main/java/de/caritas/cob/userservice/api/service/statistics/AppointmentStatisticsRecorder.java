@@ -22,9 +22,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
@@ -95,8 +95,13 @@ public class AppointmentStatisticsRecorder {
   /** Monotonic time for the lookup budget; replaced in tests. */
   LongSupplier ticker = System::nanoTime;
 
-  /** Tenants a page left unread for want of budget; asked first next time. */
-  private final Set<Long> deferredTenants = ConcurrentHashMap.newKeySet();
+  /**
+   * Tenants a page left unread for want of budget, each with the sequence number of its first
+   * deferral: asked first next time, longest-waiting first.
+   */
+  private final Map<Long, Long> deferredTenants = new ConcurrentHashMap<>();
+
+  private final AtomicLong deferralSequence = new AtomicLong();
 
   public AppointmentStatisticsRecorder(
       SessionAppointmentRepository appointments,
@@ -228,9 +233,12 @@ public class AppointmentStatisticsRecorder {
    * back for the next walk instead of keeping the scheduler thread.
    *
    * <p>A tenant left unread for want of budget is asked first on every later page that has rows of
-   * it, before the tenants that used the budget up. Otherwise slow tenants early in the id order
-   * would spend the budget on every walk and a responsive tenant behind them would never be read,
-   * so its rows would never be counted (#1881, #1883 review).
+   * it, before the tenants that used the budget up. The deferred tenants are asked in the order
+   * they were first deferred, and a tenant keeps its place while it stays unread, so every deferred
+   * tenant reaches the front of the queue within a bounded number of walks. Ordering them by the
+   * page instead would let slow tenants early in the id order spend the budget on every walk, and a
+   * responsive tenant behind them would never be read, so its rows would never be counted (#1881,
+   * #1883, #1884 review).
    */
   private Map<Long, Optional<Boolean>> switchesOf(List<StatisticsCandidate> candidates) {
     var tenants = new LinkedHashSet<Long>();
@@ -240,8 +248,13 @@ public class AppointmentStatisticsRecorder {
       }
     }
     var ordered = new ArrayList<Long>(tenants.size());
-    tenants.stream().filter(deferredTenants::contains).forEach(ordered::add);
-    tenants.stream().filter(tenant -> !deferredTenants.contains(tenant)).forEach(ordered::add);
+    tenants.stream()
+        .filter(deferredTenants::containsKey)
+        .sorted(
+            Comparator.comparingLong(
+                tenant -> deferredTenants.getOrDefault(tenant, Long.MAX_VALUE)))
+        .forEach(ordered::add);
+    tenants.stream().filter(tenant -> !deferredTenants.containsKey(tenant)).forEach(ordered::add);
     var switches = new HashMap<Long, Optional<Boolean>>();
     var deadline = ticker.getAsLong() + switchLookupBudget.toNanos();
     for (var tenant : ordered) {
@@ -249,7 +262,7 @@ public class AppointmentStatisticsRecorder {
         deferredTenants.remove(tenant);
         switches.put(tenant, statisticsFeatureGate.switchOfTenant(tenant));
       } else {
-        deferredTenants.add(tenant);
+        deferredTenants.putIfAbsent(tenant, deferralSequence.incrementAndGet());
         switches.put(tenant, Optional.empty());
       }
     }

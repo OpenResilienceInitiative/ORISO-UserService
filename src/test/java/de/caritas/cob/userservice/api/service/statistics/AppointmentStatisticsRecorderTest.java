@@ -216,6 +216,50 @@ class AppointmentStatisticsRecorderTest {
     assertThat(result.heldBack()).isEqualTo(1);
   }
 
+  /**
+   * Deferred tenants are asked in the order they were first deferred, so every one of them reaches
+   * the front within a bounded number of walks. Tenants 1 to 5 answer slowly and the budget covers
+   * two lookups; tenant 6 answers at once. Ordered by the page instead, the walks would ask [1,2],
+   * [3,4], then [1,2] again, and tenant 6 would never be read (#1884 review).
+   */
+  @Test
+  void recordBatch_reachesEveryBudgetDeferredTenant_inTheOrderTheyWereDeferred() {
+    var rows = new SessionAppointment[6];
+    for (var i = 0; i < 6; i++) {
+      rows[i] = settled((long) i + 1);
+    }
+    givenFirstPage(rows);
+    var clock = new long[] {0L};
+    recorder.ticker = () -> clock[0];
+    var asked = new ArrayList<Long>();
+    for (long tenant = 1; tenant <= 6; tenant++) {
+      var slow = tenant <= 5;
+      var id = tenant;
+      lenient()
+          .when(statisticsFeatureGate.switchOfTenant(id))
+          .thenAnswer(
+              invocation -> {
+                asked.add(id);
+                if (slow) {
+                  clock[0] += java.time.Duration.ofMillis(10_500).toNanos();
+                  return Optional.empty();
+                }
+                return Optional.of(true);
+              });
+    }
+
+    var walks = new ArrayList<List<Long>>();
+    for (var walk = 0; walk < 3; walk++) {
+      asked.clear();
+      recorder.recordBatch(NOW, null);
+      walks.add(List.copyOf(asked));
+    }
+
+    // Tenant 6 answers at once, so the third walk still has budget for the next deferred tenant.
+    assertThat(walks).containsExactly(List.of(1L, 2L), List.of(3L, 4L), List.of(5L, 6L, 1L));
+    assertThat(rows[5].isStatRecorded()).isTrue();
+  }
+
   private static java.util.function.LongSupplier budgetSpentAfterOneLookup() {
     var readings = new long[] {0L, 0L, java.time.Duration.ofSeconds(21).toNanos()};
     var reading = new int[] {0};
