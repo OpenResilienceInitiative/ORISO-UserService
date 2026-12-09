@@ -26,9 +26,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Guards: an appointment is deleted only once the statistics counters hold it (checkpoint 1), so
  * the counsellor statistics never change, unless its counsellor's deletion has begun: the recorder
  * does not count those, the deletion takes the counters anyway, and retention comes first
- * (ADR-042), so they go after the normal period too. A row whose auto-decline notice is still
- * pending is kept until the notice is claimed, at most {@code noticePendingExtra} longer; a group
- * occurrence's state is kept while mail for it is still to be sent and not itself due for deletion.
+ * (ADR-042), so they go uncounted after the normal period. Should the deletion be cancelled later,
+ * the counts of those rows are lost: a deliberate trade-off. A row whose auto-decline notice is
+ * still pending is kept until the notice is claimed, at most {@code noticePendingExtra} longer; a
+ * group occurrence's state is kept while mail for it is still to be sent and not itself due for
+ * deletion.
  */
 @Component
 @RequiredArgsConstructor
@@ -173,39 +175,60 @@ public class AppointmentRetentionPurger {
     return query.getSingleResult();
   }
 
-  private long delete(Rule rule, int batchSize) {
+  /**
+   * One batch: how many due rows it found and locked, how many of them it deleted (fewer when the
+   * rule's keep query kept some), and the highest id it found, where the next batch carries on.
+   */
+  record Batch(int found, int deleted, Object lastId) {}
+
+  long delete(Rule rule, int batchSize) {
     var transaction = new TransactionTemplate(transactionManager);
     long deleted = 0;
+    Object after = null;
     while (true) {
-      Integer batch = transaction.execute(status -> deleteBatch(rule, batchSize));
-      if (batch == null || batch == 0) {
+      var from = after;
+      var batch = transaction.execute(status -> deleteBatch(rule, batchSize, from));
+      if (batch == null || batch.found() == 0) {
         return deleted;
       }
-      deleted += batch;
+      deleted += batch.deleted();
+      // Pages on by id: rows kept in this batch are not selected again, so a batch kept whole
+      // neither ends the run early nor repeats for ever.
+      after = batch.lastId();
     }
   }
 
-  int deleteBatch(Rule rule, int batchSize) {
+  Batch deleteBatch(Rule rule, int batchSize, Object after) {
     var select =
         entityManager.createQuery(
-            "SELECT e.id FROM " + rule.entity() + " e WHERE (" + rule.due() + ") ORDER BY e.id",
+            "SELECT e.id FROM "
+                + rule.entity()
+                + " e WHERE ("
+                + rule.due()
+                + ")"
+                + (after == null ? "" : " AND e.id > :after")
+                + " ORDER BY e.id",
             Object.class);
     bind(select, rule.parameters());
+    if (after != null) {
+      select.setParameter("after", after);
+    }
     // Locked, so a row moved to a later time by a concurrent edit is not deleted from under it.
-    var ids =
-        new ArrayList<>(
-            select
-                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
-                .setMaxResults(batchSize)
-                .getResultList());
-    if (rule.keep() != null && !ids.isEmpty()) {
+    var found =
+        select.setLockMode(LockModeType.PESSIMISTIC_WRITE).setMaxResults(batchSize).getResultList();
+    if (found.isEmpty()) {
+      return new Batch(0, 0, after);
+    }
+    var lastId = found.getLast();
+    var ids = new ArrayList<>(found);
+    if (rule.keep() != null) {
       var keep = entityManager.createQuery(rule.keep(), Object.class);
       bind(keep, rule.parameters());
       keep.setParameter("ids", ids);
       ids.removeAll(keep.setLockMode(LockModeType.PESSIMISTIC_READ).getResultList());
     }
     if (ids.isEmpty()) {
-      return 0;
+      return new Batch(found.size(), 0, lastId);
     }
     // Attendees of a colleague appointment go by the foreign key's ON DELETE CASCADE.
     var delete =
@@ -213,7 +236,7 @@ public class AppointmentRetentionPurger {
             "DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND (" + rule.due() + ")");
     bind(delete, rule.parameters());
     delete.setParameter("ids", ids);
-    return delete.executeUpdate();
+    return new Batch(found.size(), delete.executeUpdate(), lastId);
   }
 
   /** Binds the parameters the query names; a rule's other parameters belong to its other query. */

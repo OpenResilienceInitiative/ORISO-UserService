@@ -119,7 +119,7 @@ class AppointmentRetentionIT {
             .findFirst()
             .orElseThrow();
 
-    assertThat(purger.deleteBatch(outboxRule, 1)).isEqualTo(1);
+    assertThat(purger.deleteBatch(outboxRule, 1, null).deleted()).isEqualTo(1);
   }
 
   /**
@@ -257,6 +257,68 @@ class AppointmentRetentionIT {
     assertThat(entityManager.find(SessionAppointment.class, old.getId())).isNull();
     assertThat(entityManager.find(SessionAppointment.class, cancelled.getId())).isNull();
     assertThat(entityManager.find(SessionAppointment.class, recent.getId())).isNotNull();
+  }
+
+  /**
+   * A batch whose rows the keep query keeps all is no reason to stop: the run pages past them by id
+   * and still deletes the due rows behind them (review on #1883).
+   */
+  @Test
+  void aBatchKeptWholeShouldNotEndTheRun() {
+    var kept = cancelledOccurrence(9L, 1);
+    var due = cancelledOccurrence(9L, 2);
+    var nowUtc = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+    entityManager.persist(
+        GroupAppointmentMailOutbox.builder()
+            .seriesId(9L)
+            .occurrenceIndex(1)
+            .occurrenceRevision(2)
+            .eventType(GroupAppointmentMailOutbox.EventType.CANCELLED)
+            .recipientRole(GroupAppointmentMailOutbox.RecipientRole.PARTICIPANT)
+            .recipientId(UUID.randomUUID().toString())
+            .correlationId(UUID.randomUUID().toString())
+            .scheduledStartUtc(nowUtc.plusDays(7))
+            .timezone("Europe/Berlin")
+            .dueAtUtc(nowUtc)
+            .nextAttemptAtUtc(nowUtc)
+            .failureCount(0)
+            .status(GroupAppointmentMailOutbox.Status.PENDING)
+            .createdAt(nowUtc)
+            .build());
+    entityManager.flush();
+    entityManager.clear();
+    var rule =
+        purger.rules(NOW, AppointmentRetentionPeriods.defaults()).stream()
+            .filter(r -> r.name().equals("group_appointment_occurrence_state"))
+            .findFirst()
+            .orElseThrow();
+    // as if the snapshot had missed the mail: only the locking keep query sees it
+    var staleSnapshot =
+        new AppointmentRetentionPurger.Rule(
+            rule.name(),
+            rule.entity(),
+            "COALESCE(e.effectiveStartUtc, e.originalStartUtc) < :cutoff",
+            rule.parameters(),
+            rule.keep());
+
+    assertThat(purger.delete(staleSnapshot, 1)).isEqualTo(1);
+    entityManager.clear();
+    assertThat(entityManager.find(GroupAppointmentOccurrenceState.class, kept.getId())).isNotNull();
+    assertThat(entityManager.find(GroupAppointmentOccurrenceState.class, due.getId())).isNull();
+  }
+
+  private GroupAppointmentOccurrenceState cancelledOccurrence(long series, int index) {
+    var state =
+        GroupAppointmentOccurrenceState.builder()
+            .seriesId(series)
+            .occurrenceIndex(index)
+            .revision(2)
+            .originalStartUtc(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC))
+            .timezone("Europe/Berlin")
+            .status(GroupAppointmentOccurrenceState.Status.CANCELLED)
+            .build();
+    entityManager.persist(state);
+    return state;
   }
 
   private void seed() {
