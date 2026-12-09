@@ -322,7 +322,27 @@ public class AppointmentRetentionPurger {
             "DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND (" + rule.due() + ")");
     bind(delete, rule.parameters());
     delete.setParameter("ids", ids);
-    return new Batch(found.size(), delete.executeUpdate(), lastId);
+    var deleted = delete.executeUpdate();
+    if ("CalendarBlocker".equals(rule.entity())) {
+      forgetReleasesOver(ids);
+    }
+    return new Batch(found.size(), deleted, lastId);
+  }
+
+  /**
+   * A one-off released over a blocker keeps the blocker's times as they were (ORISO-Frontend#2494).
+   * Those times go with the blocker: once it is gone there is nothing left to release over, and
+   * they must not outlive its retention period (CodeRabbit on #1884). The snapshot has no foreign
+   * key to the blocker, so it is deleted here; one whose blocker stayed is kept.
+   */
+  private void forgetReleasesOver(List<Object> blockerIds) {
+    entityManager
+        .createNativeQuery(
+            "DELETE FROM calendar_consultation_once_blocker WHERE blocker_id IN (:ids) "
+                + "AND NOT EXISTS (SELECT 1 FROM calendar_blocker b "
+                + "WHERE b.id = calendar_consultation_once_blocker.blocker_id)")
+        .setParameter("ids", blockerIds.stream().map(Object::toString).toList())
+        .executeUpdate();
   }
 
   /** Binds the parameters the query names; a rule's other parameters belong to its other query. */
