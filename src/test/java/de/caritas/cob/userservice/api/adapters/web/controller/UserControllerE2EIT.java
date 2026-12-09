@@ -1276,10 +1276,15 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     givenKeycloakRespondsOtpHasNotBeenSetup(consultant.getUsername());
 
     patchSidebarFlag("languageViaSidebar", false);
+    // Read back from the database, not the first-level cache.
+    entityManager.flush();
+    entityManager.clear();
     expectSidebarFlag("languageViaSidebar", false);
     expectDisplayViaSidebar(true);
 
     patchSidebarFlag("languageViaSidebar", true);
+    entityManager.flush();
+    entityManager.clear();
     expectSidebarFlag("languageViaSidebar", true);
   }
 
@@ -1371,10 +1376,15 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     givenKeycloakRespondsOtpHasNotBeenSetup(user.getUsername());
 
     patchSidebarFlag("languageViaSidebar", false);
+    // Read back from the database, not the first-level cache.
+    entityManager.flush();
+    entityManager.clear();
     expectSidebarFlag("languageViaSidebar", false);
     expectDisplayViaSidebar(true);
 
     patchSidebarFlag("languageViaSidebar", true);
+    entityManager.flush();
+    entityManager.clear();
     expectSidebarFlag("languageViaSidebar", true);
   }
 
