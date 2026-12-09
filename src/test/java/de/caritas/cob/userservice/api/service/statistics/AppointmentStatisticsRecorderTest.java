@@ -95,6 +95,24 @@ class AppointmentStatisticsRecorderTest {
     verify(counters).add(eq("hmac-c8"), eq(8L), any(), eq("VIDEO"), eq(1), eq(0));
   }
 
+  /** A row without a counsellor needs no switch: it is marked even while the switch is unknown. */
+  @Test
+  void recordBatch_marksARowWithoutCounsellor_evenWhileTheSwitchIsUnknown() {
+    var withoutCounsellor = settled(7L);
+    withoutCounsellor.getSession().setConsultant(null);
+    var withCounsellor = settled(7L);
+    givenFirstPage(withoutCounsellor, withCounsellor);
+    when(statisticsFeatureGate.switchOfTenant(7L)).thenReturn(Optional.empty());
+
+    var result = recorder.recordBatch(NOW, null);
+
+    assertThat(result.dealtWith()).isEqualTo(1);
+    assertThat(result.heldBack()).isEqualTo(1);
+    assertThat(withoutCounsellor.isStatRecorded()).isTrue();
+    assertThat(withCounsellor.isStatRecorded()).isFalse();
+    verify(appointments, never()).findByIdForUpdate(withCounsellor.getId());
+  }
+
   @Test
   void recordBatch_onlyMarksTheRowsOfATenantThatIsExplicitlyOff() {
     var off = settled(7L);
@@ -184,10 +202,15 @@ class AppointmentStatisticsRecorderTest {
   }
 
   private static StatisticsCandidate candidate(SessionAppointment row) {
-    return new Candidate(row.getId(), row.getSession().getTenantId());
+    var consultant = row.getSession().getConsultant();
+    return new Candidate(
+        row.getId(),
+        row.getSession().getTenantId(),
+        consultant == null ? null : consultant.getId());
   }
 
-  private record Candidate(UUID getId, Long getTenantId) implements StatisticsCandidate {}
+  private record Candidate(UUID getId, Long getTenantId, String getConsultantId)
+      implements StatisticsCandidate {}
 
   private static SessionAppointment settled(Long tenantId) {
     var consultant = new Consultant();

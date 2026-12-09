@@ -7,6 +7,7 @@ import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -16,17 +17,24 @@ import org.springframework.stereotype.Component;
 /**
  * Counts settled 1:1 appointments into the counsellor statistics' counters (ADR-042 §3,
  * UserService#1880). The first run after the deployment counts every stored appointment: the
- * one-off backfill. Each row is counted once, also with replicas running it at the same time. A run
- * walks the rows once with a cursor, so rows held back because their tenant's statistics switch
- * could not be read cost one visit per run and never stop the others. The log names counts only,
- * never an appointment.
+ * one-off backfill. Each row is counted once, also with replicas running it at the same time.
+ *
+ * <p>The rows are walked in id order with a cursor that a run stopped at its page cap hands to the
+ * next run, so a long stretch of rows held back (their tenant's statistics switch could not be
+ * read) never keeps the rows behind it from being reached. Once a walk is exhausted the next run
+ * starts a fresh one from the first id, which picks up rows that became settled behind the cursor
+ * meanwhile and retries the held-back ones; an instance also starts fresh. Every replica runs it
+ * with a cursor of its own (no claim): a cursor only decides where a replica looks next, every walk
+ * ends with a fresh one covering all ids, and each row is locked and checked again before it is
+ * counted, so a cursor can delay a row but never skip or double-count it. The log names counts
+ * only, never an appointment.
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class AppointmentStatisticsScheduler {
 
-  /** Pages (of any outcome) per run; the next run starts over and carries on. */
+  /** Pages (of any outcome) per run; the next run carries on from the cursor. */
   static final int MAX_PAGES_PER_RUN = 500;
 
   /**
@@ -37,6 +45,9 @@ public class AppointmentStatisticsScheduler {
    */
   static final int MAX_PAGES_AT_START_UP = 100_000;
 
+  /** Where the current walk stands; {@code null}: the next run starts a fresh walk. */
+  private final AtomicReference<String> cursor = new AtomicReference<>();
+
   private final AppointmentStatisticsRecorder recorder;
   private final TenantContextProvider tenantContextProvider;
   private final Clock clock;
@@ -46,7 +57,11 @@ public class AppointmentStatisticsScheduler {
 
   @Scheduled(cron = "${appointment.statistics.cron:0 */5 * * * ?}")
   public void recordSettledAppointments() {
-    record(MAX_PAGES_PER_RUN);
+    if (!record(MAX_PAGES_PER_RUN, cursor)) {
+      log.warn(
+          "Appointment statistics: run stopped after {} pages; the next run carries on",
+          MAX_PAGES_PER_RUN);
+    }
   }
 
   /**
@@ -54,9 +69,16 @@ public class AppointmentStatisticsScheduler {
    * purge deletes only counted appointments, and must leave no old row behind before the first
    * request, however large the backlog of a restored dump (review on #1883). Rows held back because
    * their tenant's statistics switch could not be read stay for the scheduled runs.
+   *
+   * <p>It walks fresh from the first id with a cursor of its own. A complete walk covered every id,
+   * so the scheduled runs start a fresh walk after it; one stopped at the cap hands its position on
+   * to them.
    */
   public void recordAllSettledAppointments() {
-    if (!record(MAX_PAGES_AT_START_UP)) {
+    var walk = new AtomicReference<String>();
+    var exhausted = record(MAX_PAGES_AT_START_UP, walk);
+    cursor.set(walk.get());
+    if (!exhausted) {
       log.warn(
           "Appointment statistics: start-up recording stopped after {} pages with rows left;"
               + " the scheduled runs carry on, the purge holds back what is not counted yet",
@@ -65,10 +87,11 @@ public class AppointmentStatisticsScheduler {
   }
 
   /**
-   * Walks the settled appointments with a cursor, at most {@code maxPages} pages. Returns whether
-   * the walk reached the end (or did not run because the recording is switched off).
+   * Walks the settled appointments on from {@code walk}, at most {@code maxPages} pages, and leaves
+   * in it where the walk stands ({@code null} once exhausted). Returns whether the walk reached the
+   * end (or did not run because the recording is switched off).
    */
-  private boolean record(int maxPages) {
+  private boolean record(int maxPages, AtomicReference<String> walk) {
     if (!isTrue(enabled)) {
       return true;
     }
@@ -78,13 +101,12 @@ public class AppointmentStatisticsScheduler {
       var dealtWith = 0L;
       var heldBack = 0L;
       var exhausted = false;
-      String cursor = null;
       for (var page = 0; page < maxPages && !exhausted; page++) {
-        var result = recorder.recordBatch(now, cursor);
+        var result = recorder.recordBatch(now, walk.get());
         dealtWith += result.dealtWith();
         heldBack += result.heldBack();
         exhausted = result.exhausted();
-        cursor = result.lastIdReached();
+        walk.set(exhausted ? null : result.lastIdReached());
       }
       if (dealtWith > 0) {
         log.info("Appointment statistics: {} settled appointments checked and counted", dealtWith);

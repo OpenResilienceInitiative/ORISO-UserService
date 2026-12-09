@@ -226,13 +226,16 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
       @Param("to") Instant to);
 
   /**
-   * UserService#1880: an appointment to record in the statistics counters, with the tenant of its
-   * conversation, read without a lock.
+   * UserService#1880: an appointment to record in the statistics counters, with the tenant and
+   * counsellor of its conversation, read without a lock.
    */
   interface StatisticsCandidate {
     UUID getId();
 
     Long getTenantId();
+
+    /** {@code null} for a conversation without a counsellor. */
+    String getConsultantId();
   }
 
   /**
@@ -252,9 +255,9 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    * switch unreadable, tenant deleted), and its counts are lost.
    */
   @Query(
-      "SELECT a.id AS id, s.tenantId AS tenantId FROM SessionAppointment a JOIN a.session s "
-          + "LEFT JOIN s.consultant c "
-          + "WHERE a.statRecorded = false AND c.deleteDate IS NULL "
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+          + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.statRecorded = false AND (c.id IS NULL OR c.deleteDate IS NULL) "
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
           + "ORDER BY a.id")
   List<StatisticsCandidate> findToRecordInStatistics(@Param("now") Instant now, Pageable pageable);
@@ -264,9 +267,10 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    * counsellor being deleted as well.
    */
   @Query(
-      "SELECT a.id AS id, s.tenantId AS tenantId FROM SessionAppointment a JOIN a.session s "
-          + "LEFT JOIN s.consultant c "
-          + "WHERE a.statRecorded = false AND c.deleteDate IS NULL AND a.id > :after "
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+          + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.statRecorded = false AND (c.id IS NULL OR c.deleteDate IS NULL) "
+          + "AND a.id > :after "
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
           + "ORDER BY a.id")
   List<StatisticsCandidate> findToRecordInStatisticsAfter(

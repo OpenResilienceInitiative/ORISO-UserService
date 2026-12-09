@@ -111,7 +111,7 @@ public class AppointmentStatisticsRecorder {
     var switches = switchesOf(candidates);
     var recordable =
         candidates.stream()
-            .filter(c -> c.getTenantId() == null || switches.get(c.getTenantId()).isPresent())
+            .filter(candidate -> !isHeldBack(candidate, switches))
             .map(StatisticsCandidate::getId)
             .toList();
     int dealtWith =
@@ -125,11 +125,22 @@ public class AppointmentStatisticsRecorder {
         candidates.size() < BATCH_SIZE);
   }
 
+  /**
+   * Like {@link #record}: only a row with a counsellor and a tenant needs the switch, so only such
+   * a row waits for an unknown one. A row without a counsellor is just marked.
+   */
+  private static boolean isHeldBack(
+      StatisticsCandidate candidate, Map<Long, Optional<Boolean>> switches) {
+    return candidate.getConsultantId() != null
+        && candidate.getTenantId() != null
+        && switches.get(candidate.getTenantId()).isEmpty();
+  }
+
   /** Read before any row is locked: the gate may ask the TenantService. */
   private Map<Long, Optional<Boolean>> switchesOf(List<StatisticsCandidate> candidates) {
     var switches = new HashMap<Long, Optional<Boolean>>();
     for (var candidate : candidates) {
-      if (candidate.getTenantId() != null) {
+      if (candidate.getConsultantId() != null && candidate.getTenantId() != null) {
         switches.computeIfAbsent(candidate.getTenantId(), statisticsFeatureGate::switchOfTenant);
       }
     }

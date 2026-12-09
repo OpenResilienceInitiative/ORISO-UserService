@@ -7,12 +7,14 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
 
 /**
  * Honours the per-organisation statistics switch ({@code featureStatisticsEnabled} of the tenant
@@ -23,9 +25,10 @@ import org.springframework.stereotype.Service;
  * <p>The gate is asked once per counted message on the notification worker, so the answer per
  * tenant is remembered for a minute (the same short-lived pattern as {@code
  * InternalGroupChatRecipientScopeResolver}); a switch-off therefore takes effect within a minute. A
- * failed lookup is remembered as "off" for half a minute only: it is never remembered as "on", and
- * a hanging TenantService is asked about once per period instead of once per message. The regular
- * tenant cache lives 24 hours and is not used, because it would keep counting that long.
+ * failed lookup is remembered as "off" for half a minute only (a 4xx answer for the regular
+ * minute): it is never remembered as "on", and a hanging TenantService is asked about once per
+ * period instead of once per message. The regular tenant cache lives 24 hours and is not used,
+ * because it would keep counting that long.
  *
  * <p>A caller that cannot afford to treat "unknown" as "off", because it marks its data as handled
  * for good, asks {@link #switchOfTenant} instead, which keeps the failure apart (UserService#1880).
@@ -45,6 +48,9 @@ public class StatisticsFeatureGate {
   private final @NonNull Clock clock;
   private final ConcurrentHashMap<Long, Remembered> remembered = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Long, Object> reading = new ConcurrentHashMap<>();
+
+  /** Tenants whose last answer was a 4xx, so that it is logged once, not every minute. */
+  private final Set<Long> refused = ConcurrentHashMap.newKeySet();
 
   @Value("${multitenancy.enabled:true}")
   private boolean multitenancy;
@@ -86,6 +92,18 @@ public class StatisticsFeatureGate {
       Duration keptFor = REMEMBERED_FOR;
       try {
         enabled = Optional.of(lookup(tenantId));
+        refused.remove(key);
+      } catch (HttpClientErrorException e) {
+        // A 4xx is an answer, but not a reliable "off" (see switchOfTenant): unknown, asked about
+        // at the normal pace and logged once until the tenant answers again.
+        if (refused.add(key)) {
+          log.info(
+              "TenantService answered {} for the statistics switch of tenant {}; not counting until"
+                  + " it answers",
+              e.getStatusCode().value(),
+              tenantId);
+        }
+        enabled = Optional.empty();
       } catch (RuntimeException e) {
         log.warn(
             "Could not read the statistics switch of tenant {}; not counting for now, asking"

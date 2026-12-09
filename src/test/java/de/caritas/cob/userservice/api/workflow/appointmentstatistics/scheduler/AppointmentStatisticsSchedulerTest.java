@@ -68,6 +68,26 @@ class AppointmentStatisticsSchedulerTest {
         .recordBatch(any(), any());
   }
 
+  /**
+   * A run stopped at its cap hands its cursor to the next run, so rows behind a long stretch of
+   * held-back rows are reached; after an exhausted walk the next run starts fresh (#1881 review).
+   */
+  @Test
+  void recordSettledAppointments_carriesTheCursorAcrossRuns_andStartsFreshAfterAnExhaustedWalk() {
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(0, 200, "z", false));
+    when(recorder.recordBatch(NOW, "z")).thenReturn(new BatchResult(0, 200, "z", false));
+
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(1)).recordBatch(eq(NOW), isNull());
+
+    when(recorder.recordBatch(NOW, "z")).thenReturn(new BatchResult(1, 0, "zz", true));
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(1)).recordBatch(eq(NOW), isNull());
+
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(2)).recordBatch(eq(NOW), isNull());
+  }
+
   @Test
   void recordSettledAppointments_doesNothing_whenDisabled() {
     setField(scheduler, "enabled", false);
@@ -106,5 +126,23 @@ class AppointmentStatisticsSchedulerTest {
 
     verify(recorder, times(AppointmentStatisticsScheduler.MAX_PAGES_AT_START_UP))
         .recordBatch(any(), any());
+  }
+
+  /**
+   * The start-up walk starts fresh from the first id whatever cursor a scheduled run left, and a
+   * complete walk leaves the scheduled runs to start fresh as well (review on #1883).
+   */
+  @Test
+  void recordAllSettledAppointments_walksFresh_andResetsTheScheduledCursorWhenComplete() {
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(0, 200, "m", false));
+    when(recorder.recordBatch(NOW, "m")).thenReturn(new BatchResult(0, 200, "m", false));
+    scheduler.recordSettledAppointments(); // leaves its cursor at "m"
+
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(1, 0, "z", true));
+    scheduler.recordAllSettledAppointments();
+    verify(recorder, times(2)).recordBatch(eq(NOW), isNull());
+
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(3)).recordBatch(eq(NOW), isNull());
   }
 }
