@@ -4,6 +4,7 @@ import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.over
 import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.select;
 import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.startsIn;
 
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import jakarta.persistence.LockModeType;
@@ -73,6 +74,15 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   @Query("SELECT a FROM SessionAppointment a WHERE a.id = :id AND a.session.id = :sessionId")
   Optional<SessionAppointment> findOfSessionForUpdate(
       @Param("id") UUID id, @Param("sessionId") Long sessionId);
+
+  /**
+   * The appointment's conversation, without loading the appointment itself: a caller that locks and
+   * changes the appointment later in the same transaction must get it from that locking read, not
+   * as a copy read earlier, whose statistics flag another replica may have changed meanwhile
+   * (CodeRabbit on #1884).
+   */
+  @Query("SELECT a.session FROM SessionAppointment a WHERE a.id = :id")
+  Optional<Session> findSessionOf(@Param("id") UUID id);
 
   /**
    * Locked like {@link #findOfSessionForUpdate}, by the appointment alone: a move proposal

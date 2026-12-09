@@ -17,6 +17,8 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Deletes the {@link ConsultantMessageStat} rows of a consultant. They are keyed by a pseudonym of
@@ -35,6 +37,7 @@ public class DeleteConsultantMessageStatsAction
   private final @NonNull ConsultantAppointmentStatRepository appointmentCounters;
   private final @NonNull ConsultantIdentityHasher consultantIdentityHasher;
   private final @NonNull SessionAppointmentRepository appointments;
+  private final @NonNull PlatformTransactionManager transactionManager;
 
   /**
    * Deletes the message counts of the {@link Consultant} being deleted.
@@ -45,9 +48,17 @@ public class DeleteConsultantMessageStatsAction
   public void execute(ConsultantDeletionWorkflowDTO actionTarget) {
     try {
       var consultantId = actionTarget.getConsultant().getId();
-      this.consultantMessageStatService.deleteForConsultant(consultantId);
-      this.appointmentCounters.deleteByConsultantHmac(consultantIdentityHasher.hash(consultantId));
-      this.appointments.clearStatisticsCounsellor(consultantId);
+      // One transaction (CodeRabbit on #1884): the workflow calls this outside one, and counters
+      // deleted while the appointments still name the consultant would stay that way when the
+      // last step fails.
+      new TransactionTemplate(transactionManager)
+          .executeWithoutResult(
+              status -> {
+                this.consultantMessageStatService.deleteForConsultant(consultantId);
+                this.appointmentCounters.deleteByConsultantHmac(
+                    consultantIdentityHasher.hash(consultantId));
+                this.appointments.clearStatisticsCounsellor(consultantId);
+              });
     } catch (Exception e) {
       log.error("UserService delete workflow error: ", e);
       actionTarget

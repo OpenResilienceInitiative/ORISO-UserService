@@ -34,6 +34,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -150,7 +151,7 @@ public class SessionAppointmentService {
     sessions.findByIdForUpdate(session.getId());
     var existing =
         appointments.findScheduledOfSessionAt(
-            session.getId(), time.getStartTime().toInstant(), time.getEndTime().toInstant());
+            session.getId(), storedInstant(time.getStartTime()), storedInstant(time.getEndTime()));
     if (!existing.isEmpty()) {
       var scheduled = existing.get(0);
       applyKind(scheduled, time);
@@ -245,8 +246,21 @@ public class SessionAppointmentService {
           HttpStatusExceptionReason.SLOT_OUTSIDE_BOOKING_WINDOW);
     }
     consultants.lockConsultant(consultantId);
+    // One locking read for every appointment row the booking needs: the times are encrypted
+    // (ADR-042 §4), so it locks ended rows too, and a second locking read of the conversation's own
+    // rows taken before it would let two bookings in conversations with mutual co-access each hold
+    // a row the other one waits for (CodeRabbit on #1884). The conversation is the counsellor's,
+    // so its scheduled and requested rows are among the counsellor's taking ones.
+    var locked =
+        appointments.lockTakingOfConsultant(
+            consultantId, caseHandovers.sessionIdsWithActiveCoAccess(consultantId));
     // One upcoming appointment per conversation: an asker cannot flood the counsellor's calendar.
-    if (!appointments.lockUpcomingOfSession(session.getId(), Instant.now()).isEmpty()) {
+    var now = Instant.now();
+    if (locked.stream()
+        .anyMatch(
+            a ->
+                session.getId().equals(a.getSession().getId())
+                    && SessionAppointmentRepository.isUpcoming(a, now))) {
       throw new ConflictException(
           "This conversation already has an upcoming appointment.",
           HttpStatusExceptionReason.SELF_BOOKING_LIMIT_REACHED);
@@ -256,8 +270,7 @@ public class SessionAppointmentService {
     // was first read with. Read first under the lock, every later read sees the committed times
     // (Codex review on #1884).
     var taken =
-        appointments.lockScheduledOfConsultantBetween(
-            consultantId, caseHandovers.sessionIdsWithActiveCoAccess(consultantId), start, end);
+        locked.stream().filter(SessionAppointmentRepository.overlapping(start, end)).toList();
     var offered = freeTime.offeredSlot(consultantId, start, end);
     if (offered.isEmpty() || !taken.isEmpty()) {
       throw new ConflictException("This time is not free any more.");
@@ -288,14 +301,17 @@ public class SessionAppointmentService {
     }
     var consultantId = session.getConsultant().getId();
     consultants.lockConsultant(consultantId);
+    // The counsellor's taking rows, the request among them, in one locking read before the
+    // request's own row lock, as a booking takes them (CodeRabbit on #1884).
+    var locked =
+        appointments.lockTakingOfConsultant(
+            consultantId, caseHandovers.sessionIdsWithActiveCoAccess(consultantId));
     var appointment = requestOf(session, appointmentId);
     var start = appointment.getStartTime();
     var end = appointment.getEndTime();
     var others =
-        appointments
-            .lockScheduledOfConsultantBetween(
-                consultantId, caseHandovers.sessionIdsWithActiveCoAccess(consultantId), start, end)
-            .stream()
+        locked.stream()
+            .filter(SessionAppointmentRepository.overlapping(start, end))
             .filter(other -> !other.getId().equals(appointment.getId()))
             .toList();
     if (!start.isAfter(Instant.now())
@@ -487,13 +503,22 @@ public class SessionAppointmentService {
 
   private void applyTime(SessionAppointment appointment, SessionAppointmentTimeDTO time) {
     requireValidTime(time);
-    appointment.setStartTime(time.getStartTime().toInstant());
-    appointment.setEndTime(time.getEndTime().toInstant());
+    appointment.setStartTime(storedInstant(time.getStartTime()));
+    appointment.setEndTime(storedInstant(time.getEndTime()));
+  }
+
+  /**
+   * In the precision the database keeps ({@code DATETIME(6)}): a repeated create must find the
+   * stored appointment by its time, and a finer request time would come back changed (CodeRabbit on
+   * #1884). Sealed values keep it too, so both ways of storing read back the same.
+   */
+  static Instant storedInstant(OffsetDateTime time) {
+    return time.toInstant().truncatedTo(ChronoUnit.MICROS);
   }
 
   private void requireValidTime(SessionAppointmentTimeDTO time) {
-    var start = time.getStartTime().toInstant();
-    var end = time.getEndTime().toInstant();
+    var start = storedInstant(time.getStartTime());
+    var end = storedInstant(time.getEndTime());
     if (!end.isAfter(start)) {
       throw new BadRequestException("The end of an appointment must be after its start.");
     }

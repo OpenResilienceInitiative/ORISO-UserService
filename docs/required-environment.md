@@ -61,6 +61,30 @@ each finish on every replica before the next:
 A replica that starts without a key it needs stops at start
 (`AppointmentKeyring.checkMasterKeys`) instead of failing reads later.
 
+**Effect on one-off Sprechstunden released over a blocker.** The keyed
+fingerprint that remembers which blocker gives way to a one-off
+(`BlockerFingerprint`) uses a key derived from the *current* master key, not
+from a data key. Step 2 changes that key and nothing re-fingerprints the stored
+blockers, so every stored fingerprint stops matching: from then on those
+blockers take their time again and the one-off's slots over them are no longer
+offered. While step 2 rolls out, replicas still on the old key and replicas on
+the new one disagree about the same one-off, so the offered slots can differ
+between requests. Nothing is lost: the one-off and its blockers stay stored.
+
+Recovery: once step 2 has finished on every replica, the counsellor releases
+each affected one-off over its blocker again, which stores fresh fingerprints
+under the new key. The one-offs still ahead that need it:
+
+```sql
+SELECT o.id, o.consultant_id, o.end_at
+FROM calendar_consultation_once o
+WHERE o.end_at > UTC_TIMESTAMP()
+  AND EXISTS (SELECT 1 FROM calendar_consultation_once_blocker b
+              WHERE b.once_id = o.id AND b.fingerprint IS NOT NULL);
+```
+
+Swap outside office hours and tell the affected counsellors beforehand.
+
 ### Public mail-link origins
 
 `PublicUrlStartupValidator` checks these before any bean is created and reports

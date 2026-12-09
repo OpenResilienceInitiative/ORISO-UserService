@@ -34,6 +34,7 @@ class DeleteConsultantMessageStatsActionTest {
   @Mock private ConsultantAppointmentStatRepository appointmentCounters;
   @Mock private ConsultantIdentityHasher consultantIdentityHasher;
   @Mock private SessionAppointmentRepository appointments;
+  @Mock private org.springframework.transaction.PlatformTransactionManager transactionManager;
 
   @Test
   void execute_Should_deleteTheMessageCountsOfTheConsultant() {
@@ -73,5 +74,34 @@ class DeleteConsultantMessageStatsActionTest {
     assertThat(error.getDeletionTargetType(), is(USER_CONTENT));
     assertThat(error.getIdentifier(), is("consultant-id"));
     assertThat(error.getTimestamp(), notNullValue());
+  }
+
+  /**
+   * CodeRabbit on #1884: the three deletions run in one transaction, so a failing last step rolls
+   * the deleted counters back instead of leaving appointments that name a consultant without them.
+   */
+  @Test
+  void execute_Should_rollBackEveryDeletion_When_theLastStepFails() {
+    Consultant consultant = new Consultant();
+    consultant.setId("consultant-id");
+    ConsultantDeletionWorkflowDTO workflowDTO =
+        new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
+    var status = org.mockito.Mockito.mock(org.springframework.transaction.TransactionStatus.class);
+    org.mockito.Mockito.when(transactionManager.getTransaction(org.mockito.ArgumentMatchers.any()))
+        .thenReturn(status);
+    org.mockito.Mockito.when(consultantIdentityHasher.hash("consultant-id"))
+        .thenReturn("pseudonym");
+    doThrow(new RuntimeException("db down"))
+        .when(this.appointments)
+        .clearStatisticsCounsellor("consultant-id");
+
+    this.deleteConsultantMessageStatsAction.execute(workflowDTO);
+
+    var order = org.mockito.Mockito.inOrder(transactionManager, appointmentCounters);
+    order.verify(transactionManager).getTransaction(org.mockito.ArgumentMatchers.any());
+    order.verify(appointmentCounters).deleteByConsultantHmac("pseudonym");
+    order.verify(transactionManager).rollback(status);
+    verify(transactionManager, org.mockito.Mockito.never()).commit(status);
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
   }
 }

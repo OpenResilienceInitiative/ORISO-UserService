@@ -212,10 +212,14 @@ public class AppointmentRetentionPurger {
       return 0;
     }
     // ADR-042 §5: the conversation summary keeps the date of a deleted appointment.
-    due.stream()
-        .filter(SessionAppointment.class::isInstance)
-        .map(SessionAppointment.class::cast)
-        .forEach(summaries::beforePurge);
+    var appointments =
+        due.stream()
+            .filter(SessionAppointment.class::isInstance)
+            .map(SessionAppointment.class::cast)
+            .toList();
+    if (!appointments.isEmpty()) {
+      summaries.beforePurge(appointments);
+    }
     return deleteIds(rule, due.stream().map(this::idOf).toList());
   }
 

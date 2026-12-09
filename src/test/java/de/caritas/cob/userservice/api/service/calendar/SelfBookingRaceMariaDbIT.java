@@ -136,6 +136,10 @@ class SelfBookingRaceMariaDbIT {
   @Autowired private CalendarBookingSettingRepository bookingSettings;
   @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private javax.sql.DataSource dataSource;
+  @Autowired private AppointmentStatisticsRecorder recorder;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryRepository summaries;
 
   @MockitoBean private AuthenticatedUser caller;
   @MockitoBean private CaseHandoverService caseHandovers;
@@ -537,6 +541,152 @@ class SelfBookingRaceMariaDbIT {
     } finally {
       release.countDown();
       pool.shutdownNow();
+    }
+  }
+
+  /**
+   * Two counsellors hold co-access to each other's conversation, and each conversation has an ended
+   * appointment. The times are encrypted since ADR-042, so the locking reads lock ended rows too.
+   * Two bookings, one with each counsellor, must not each lock their own conversation's rows first
+   * and then wait for the other's: the database would abort one as a deadlock (CodeRabbit on
+   * #1884). Both bookings are held at the same point and then go on together.
+   */
+  @Test
+  void bookingsWithTwoCounsellorsOfMutualCoAccess_Should_NotDeadlock() throws Exception {
+    transaction.executeWithoutResult(
+        status -> {
+          colleague = consultants.save(consultant());
+          colleaguesSession = sessions.save(session(users.save(user()), colleague));
+          for (int weekday = 0; weekday <= 6; weekday++) {
+            var row = new CalendarConsultationHours();
+            row.setConsultantId(colleague.getId());
+            row.setWeekday(weekday);
+            row.setStartTime(LocalTime.of(0, 0));
+            row.setEndTime(LocalTime.of(23, 30));
+            consultationHours.save(row);
+          }
+          var ended = Instant.now().minus(Duration.ofDays(1));
+          for (var session : new Session[] {first, colleaguesSession}) {
+            var past = new SessionAppointment();
+            past.setSession(sessions.findById(session.getId()).orElseThrow());
+            past.setStatus(SessionAppointment.Status.SCHEDULED);
+            past.setStartTime(ended);
+            past.setEndTime(ended.plus(Duration.ofHours(1)));
+            past.setKind(SessionAppointment.Kind.VIDEO);
+            appointments.save(past);
+          }
+        });
+    var now = Instant.now();
+    var ownSlot = freeTime.slots(counsellor.getId(), now, now.plus(Duration.ofDays(3))).get(0);
+    var colleaguesSlot =
+        freeTime.slots(colleague.getId(), now, now.plus(Duration.ofDays(3))).get(0);
+    // The first co-access lookup of each booking, inside its transaction and right after the
+    // counsellor's row lock, waits until the other booking got there as well.
+    var together = new java.util.concurrent.CyclicBarrier(2);
+    var held = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+    when(caseHandovers.sessionIdsWithActiveCoAccess(org.mockito.ArgumentMatchers.anyString()))
+        .thenAnswer(
+            invocation -> {
+              String consultantId = invocation.getArgument(0);
+              if (held.add(consultantId)) {
+                together.await(15, TimeUnit.SECONDS);
+              }
+              return consultantId.equals(counsellor.getId())
+                  ? Set.of(colleaguesSession.getId())
+                  : Set.of(first.getId());
+            });
+
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      var own = CompletableFuture.supplyAsync(() -> book(first, timeOf(ownSlot)), pool);
+      var colleagues =
+          CompletableFuture.supplyAsync(
+              () -> book(colleaguesSession, timeOf(colleaguesSlot)), pool);
+
+      assertThat(new String[] {stateOf(own, 30), stateOf(colleagues, 30)})
+          .containsExactly("booked", "booked");
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  /**
+   * A cancellation takes out the conversation's latest counted appointment while the recorder
+   * counts an earlier one and commits after the cancellation's snapshot began (CodeRabbit on
+   * #1884). The summary's last date must fall back to that earlier appointment, not to none.
+   */
+  @Test
+  void aCancellation_Should_SeeAnAppointmentCountedAfterItsSnapshotBegan() throws Exception {
+    var now = Instant.now();
+    var later = now.minus(Duration.ofDays(2));
+    var earlier = now.minus(Duration.ofDays(5));
+    var ids =
+        transaction.execute(
+            status -> {
+              var session = sessions.findById(first.getId()).orElseThrow();
+              var result = new UUID[2];
+              var starts = new Instant[] {later, earlier};
+              for (int i = 0; i < 2; i++) {
+                var ended = new SessionAppointment();
+                ended.setSession(session);
+                ended.setStatus(SessionAppointment.Status.SCHEDULED);
+                ended.setStartTime(starts[i]);
+                ended.setEndTime(starts[i].plus(Duration.ofHours(1)));
+                ended.setKind(SessionAppointment.Kind.VIDEO);
+                result[i] = appointments.save(ended).getId();
+              }
+              return result;
+            });
+    Tenants.in(TENANT, () -> recorder.record(java.util.List.of(ids[0]), now));
+
+    var pool = Executors.newSingleThreadExecutor();
+    actingAs.set(counsellor.getId());
+    try {
+      Tenants.in(
+          TENANT,
+          () ->
+              transaction.executeWithoutResult(
+                  status -> {
+                    // The snapshot begins here, before the recorder counts the earlier one.
+                    new JdbcTemplate(dataSource)
+                        .queryForObject("SELECT COUNT(*) FROM session_appointment", Long.class);
+                    try {
+                      CompletableFuture.runAsync(
+                              () ->
+                                  Tenants.in(
+                                      TENANT,
+                                      () -> recorder.record(java.util.List.of(ids[1]), now)),
+                              pool)
+                          .get(15, TimeUnit.SECONDS);
+                    } catch (Exception failure) {
+                      throw new IllegalStateException(failure);
+                    }
+                    service.cancel(first.getId(), ids[0]);
+                  }));
+    } finally {
+      actingAs.remove();
+      pool.shutdownNow();
+    }
+
+    var summary = transaction.execute(status -> summaries.findById(first.getId()).orElseThrow());
+    assertThat(summary.getAppointmentCount()).isEqualTo(1);
+    assertThat(summary.getLastDate())
+        .isEqualTo(earlier.atZone(java.time.ZoneId.of("Europe/Berlin")).toLocalDate().toString());
+  }
+
+  private static SessionAppointmentTimeDTO timeOf(FreeSlot slot) {
+    return new SessionAppointmentTimeDTO()
+        .startTime(slot.start().atOffset(ZoneOffset.UTC))
+        .endTime(slot.end().atOffset(ZoneOffset.UTC))
+        .kind(AppointmentKind.VIDEO);
+  }
+
+  /** The outcome, or the failure (a deadlock) as text, so both bookings are reported. */
+  private static String stateOf(CompletableFuture<String> booking, int seconds) {
+    try {
+      return booking.get(seconds, TimeUnit.SECONDS);
+    } catch (Exception failure) {
+      return failure.getCause() == null ? failure.toString() : failure.getCause().toString();
     }
   }
 

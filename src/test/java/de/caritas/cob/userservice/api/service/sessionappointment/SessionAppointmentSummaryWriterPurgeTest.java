@@ -1,0 +1,93 @@
+package de.caritas.cob.userservice.api.service.sessionappointment;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
+import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryRepository;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+
+/**
+ * CodeRabbit on #1884: a retention batch with several appointments of one conversation writes its
+ * summary once, with the latest of their dates, instead of once per appointment.
+ */
+@ExtendWith(MockitoExtension.class)
+class SessionAppointmentSummaryWriterPurgeTest {
+
+  @Mock private SessionAppointmentSummaryRepository summaries;
+  @Mock private SessionAppointmentRepository appointments;
+  @Mock private PlatformTransactionManager transactionManager;
+
+  @Test
+  void beforePurge_Should_WriteEachSummaryOnce_WithTheLatestCountedDate() {
+    var writer = new SessionAppointmentSummaryWriter(summaries, appointments, transactionManager);
+    var one = session(1L);
+    var two = session(2L);
+    var summaryOfOne = new SessionAppointmentSummary();
+    summaryOfOne.setPurgedLastDate("2026-01-05");
+    var summaryOfTwo = new SessionAppointmentSummary();
+    when(summaries.findForUpdate(1L)).thenReturn(Optional.of(summaryOfOne));
+    when(summaries.findForUpdate(2L)).thenReturn(Optional.of(summaryOfTwo));
+
+    writer.beforePurge(
+        List.of(
+            counted(one, "2026-03-10T10:00:00Z"),
+            counted(two, "2026-02-01T10:00:00Z"),
+            counted(one, "2026-04-20T10:00:00Z"),
+            notCounted(two, "2026-05-01T10:00:00Z"),
+            counted(one, "2026-01-02T10:00:00Z")));
+
+    verify(summaries, times(1)).createIfMissing(1L);
+    verify(summaries, times(1)).findForUpdate(1L);
+    verify(summaries, times(1)).createIfMissing(2L);
+    verify(summaries, times(1)).findForUpdate(2L);
+    assertThat(summaryOfOne.getPurgedLastDate()).isEqualTo("2026-04-20");
+    assertThat(summaryOfTwo.getPurgedLastDate())
+        .as("an appointment not counted leaves the date alone")
+        .isEqualTo("2026-02-01");
+  }
+
+  @Test
+  void beforePurge_Should_WriteNothing_WhenNoneWasCounted() {
+    var writer = new SessionAppointmentSummaryWriter(summaries, appointments, transactionManager);
+
+    writer.beforePurge(List.of(notCounted(session(3L), "2026-05-01T10:00:00Z")));
+
+    verify(summaries, never()).createIfMissing(3L);
+  }
+
+  private static Session session(Long id) {
+    var session = new Session();
+    session.setId(id);
+    return session;
+  }
+
+  private static SessionAppointment counted(Session session, String start) {
+    var appointment = notCounted(session, start);
+    appointment.setStatRecorded(true);
+    return appointment;
+  }
+
+  private static SessionAppointment notCounted(Session session, String start) {
+    var appointment = new SessionAppointment();
+    appointment.setSession(session);
+    appointment.setStatus(Status.SCHEDULED);
+    appointment.setStartTime(Instant.parse(start));
+    appointment.setEndTime(Instant.parse(start).plusSeconds(3600));
+    return appointment;
+  }
+}

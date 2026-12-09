@@ -6,10 +6,15 @@ import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryRepository;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.Objects;
+import java.util.TreeMap;
+import java.util.UUID;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -27,6 +32,7 @@ public class SessionAppointmentSummaryWriter {
   private final SessionAppointmentSummaryRepository summaries;
   private final SessionAppointmentRepository appointments;
   private final TransactionTemplate transaction;
+  private final TransactionTemplate committedRead;
 
   public SessionAppointmentSummaryWriter(
       SessionAppointmentSummaryRepository summaries,
@@ -35,6 +41,9 @@ public class SessionAppointmentSummaryWriter {
     this.summaries = summaries;
     this.appointments = appointments;
     this.transaction = new TransactionTemplate(transactionManager);
+    this.committedRead = new TransactionTemplate(transactionManager);
+    this.committedRead.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    this.committedRead.setReadOnly(true);
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
@@ -58,21 +67,33 @@ public class SessionAppointmentSummaryWriter {
   }
 
   /**
-   * The retention job is about to delete this appointment: its date is kept as the fallback for the
-   * last date, so retracting a later appointment cannot lose it. Runs in the job's transaction.
+   * The retention job is about to delete these appointments: the date of each counted one is kept
+   * as its conversation's fallback for the last date, so retracting a later appointment cannot lose
+   * it. One summary write per conversation, in conversation order, however many of its appointments
+   * go (CodeRabbit on #1884). Runs in the job's transaction.
    */
   @Transactional(propagation = Propagation.MANDATORY)
-  public void beforePurge(SessionAppointment appointment) {
-    var session = appointment.getSession();
-    if (session == null
-        || appointment.getStatus() != Status.SCHEDULED
-        || !appointment.isStatRecorded()) {
-      return;
+  public void beforePurge(Collection<SessionAppointment> purged) {
+    var latestPerSession = new TreeMap<Long, String>();
+    var tenantOfSession = new HashMap<Long, Long>();
+    for (var appointment : purged) {
+      var session = appointment.getSession();
+      if (session == null
+          || appointment.getStatus() != Status.SCHEDULED
+          || !appointment.isStatRecorded()) {
+        continue;
+      }
+      latestPerSession.merge(
+          session.getId(), dayOf(appointment).toString(), SessionAppointmentSummaryWriter::later);
+      tenantOfSession.put(session.getId(), session.getTenantId());
     }
-    summaries.createIfMissing(session.getId());
-    var summary = summaries.findForUpdate(session.getId()).orElseThrow();
-    summary.setTenantId(session.getTenantId());
-    summary.setPurgedLastDate(later(summary.getPurgedLastDate(), dayOf(appointment).toString()));
+    latestPerSession.forEach(
+        (sessionId, day) -> {
+          summaries.createIfMissing(sessionId);
+          var summary = summaries.findForUpdate(sessionId).orElseThrow();
+          summary.setTenantId(tenantOfSession.get(sessionId));
+          summary.setPurgedLastDate(later(summary.getPurgedLastDate(), day));
+        });
   }
 
   /**
@@ -116,9 +137,21 @@ public class SessionAppointmentSummaryWriter {
     return other == null || one.compareTo(other) >= 0 ? one : other;
   }
 
-  /** The newest other counted appointment of the conversation that is still stored, if any. */
+  /**
+   * The newest other counted appointment of the conversation that is still stored, if any. Each
+   * appointment as committed, read in a transaction of its own after the summary lock is held: the
+   * caller's snapshot can predate an appointment the recorder counted while the caller waited for
+   * that lock, and a retraction would then store too early a last date (CodeRabbit on #1884). The
+   * recorder counts under the same lock, so every count committed before it is seen. Rows this
+   * transaction stored and has not committed yet are taken as it sees them.
+   */
   private String lastCountedBesides(SessionAppointment appointment) {
-    return appointments.findAllOfSession(appointment.getSession().getId()).stream()
+    var sessionId = appointment.getSession().getId();
+    var stored = new HashMap<UUID, SessionAppointment>();
+    committedRead.executeWithoutResult(
+        status -> appointments.findAllOfSession(sessionId).forEach(a -> stored.put(a.getId(), a)));
+    appointments.findAllOfSession(sessionId).forEach(a -> stored.putIfAbsent(a.getId(), a));
+    return stored.values().stream()
         .filter(other -> !other.getId().equals(appointment.getId()))
         .filter(other -> other.isStatRecorded() && other.getStatus() == Status.SCHEDULED)
         .map(other -> dayOf(other).toString())

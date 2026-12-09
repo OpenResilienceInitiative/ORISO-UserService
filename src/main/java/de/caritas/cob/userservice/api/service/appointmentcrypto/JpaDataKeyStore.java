@@ -35,9 +35,18 @@ public class JpaDataKeyStore implements DataKeyStore {
     this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
+  /**
+   * A version missing from the caller's snapshot is read again in a transaction of its own: under
+   * REPEATABLE READ a locking read can hand the caller a row that another replica resealed with a
+   * version committed after the caller's snapshot began, and the caller's own read cannot see that
+   * version (CodeRabbit on #1884). Versions are only ever added, each committed on its own.
+   */
   @Override
   public Optional<StoredDataKey> find(long tenantId, int version) {
-    return repository.find(tenantId, version).map(JpaDataKeyStore::toStored);
+    return repository
+        .find(tenantId, version)
+        .or(() -> ownTransaction.execute(status -> repository.find(tenantId, version)))
+        .map(JpaDataKeyStore::toStored);
   }
 
   @Override
