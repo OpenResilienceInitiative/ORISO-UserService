@@ -58,12 +58,14 @@ each finish on every replica before the next:
    Then remove the previous key. The query compares bytes, as the re-wrap
    does: ids the column's collation takes for one (case, accents such as
    `schlüssel-2` and `schlussel-2`, trailing spaces) count as different.
-   If the count stays above `0` after a nightly run, look for the warning
-   "Appointment data keys not re-wrapped under the current master key"
-   with the number of keys that failed, or "Re-wrapping appointment data
-   keys failed" when the whole run failed. Without either warning, the run has not happened yet (it runs once
-   a night on one replica) or the remaining keys are wrapped by neither
-   configured master key, which stops every replica at its next start.
+   If the count stays above `0` after a scheduled run, look for the
+   warning "Appointment data keys not re-wrapped under the current master
+   key" with the number of keys that failed, or "Re-wrapping appointment
+   data keys failed" when the whole run failed. Without either warning,
+   the run has not happened yet (one replica runs it at each scheduled
+   run, `APPOINTMENT_ENCRYPTION_ROTATION_CRON`, default 04:00) or the
+   remaining keys are wrapped by neither configured master key, which
+   stops every replica at its next start.
 
 A replica that starts without a key it needs stops at start
 (`AppointmentKeyring.checkMasterKeys`) instead of failing reads later.

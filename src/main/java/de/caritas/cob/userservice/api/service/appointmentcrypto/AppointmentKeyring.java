@@ -92,6 +92,10 @@ public class AppointmentKeyring {
    * Rotates every tenant whose newest key is older than {@code period}, or was made before {@code
    * rotateBefore} (set on suspicion of a leak); returns how many tenants got a new key. A tenant
    * that fails is retried at the next run and does not stop the others.
+   *
+   * <p>The newest versions are read once, for all tenants. A due tenant is checked again just
+   * before its rotation: a run that outlasts its task claim may meet a replica that took the run
+   * over and rotated the tenant already.
    */
   public int rotateDue(Instant now, Duration period, Instant rotateBefore) {
     var rotated = 0;
@@ -102,7 +106,7 @@ public class AppointmentKeyring {
         var created = newest.createdAt();
         var expired = created.isBefore(now.minus(period));
         var suspected = rotateBefore != null && created.isBefore(rotateBefore);
-        if (expired || suspected) {
+        if ((expired || suspected) && !rotatedSince(newest)) {
           rotate(newest.tenantId());
           rotated++;
         }
@@ -119,6 +123,13 @@ public class AppointmentKeyring {
           reasons);
     }
     return rotated;
+  }
+
+  private boolean rotatedSince(NewestDataKey seen) {
+    return store
+        .newestCommitted(seen.tenantId())
+        .map(committed -> committed.version() != seen.version())
+        .orElse(false);
   }
 
   /**

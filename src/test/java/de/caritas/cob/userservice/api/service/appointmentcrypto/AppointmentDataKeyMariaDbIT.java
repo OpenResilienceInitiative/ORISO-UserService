@@ -29,8 +29,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * The appointment data key queries on the real MariaDB schema (UserService#1880, review of #1882):
- * master key ids the column's collation weighs alike stay apart, and the due-rotation check reads
- * every tenant's newest version at once.
+ * master key ids the column's collation weighs alike stay apart, and each tenant's newest version
+ * is found.
+ *
+ * <p>The start check and the re-wrap scan the whole table, so each test empties it: {@code
+ * LIQUIBASE_IT_DB_URL} must name a throwaway database, as the CI MariaDB contract does.
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -68,7 +71,7 @@ class AppointmentDataKeyMariaDbIT {
   @BeforeEach
   @AfterEach
   void removeKeys() {
-    jdbc.update("DELETE FROM appointment_data_key WHERE tenant_id IN (?, ?)", TENANT, OTHER_TENANT);
+    jdbc.update("DELETE FROM appointment_data_key");
     store = new JpaDataKeyStore(repository, entityManager, transactionManager);
   }
 
@@ -116,7 +119,7 @@ class AppointmentDataKeyMariaDbIT {
   }
 
   @Test
-  void theNewestVersionOfEveryTenantShouldBeReadInOneQuery() {
+  void newestPerTenantShouldReturnEachTenantsNewestVersion() {
     var keyring = new AppointmentKeyring(randomMasterKey("m1"), store, clock());
     keyring.current(TENANT);
     keyring.rotate(TENANT);

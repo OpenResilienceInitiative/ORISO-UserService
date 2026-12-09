@@ -64,12 +64,31 @@ class AppointmentKeyRotationTest {
   @Test
   void findingTheDueTenantsShouldNotReadEachTenantsKeyOnItsOwn() {
     var perTenantReads = new java.util.concurrent.atomic.AtomicInteger();
+    var allTenantReads = new java.util.concurrent.atomic.AtomicInteger();
     var counting =
         new InMemoryDataKeyStore() {
           @Override
           public synchronized java.util.Optional<StoredDataKey> newest(long tenantId) {
             perTenantReads.incrementAndGet();
             return super.newest(tenantId);
+          }
+
+          @Override
+          public synchronized java.util.Optional<StoredDataKey> newestCommitted(long tenantId) {
+            perTenantReads.incrementAndGet();
+            return super.newestCommitted(tenantId);
+          }
+
+          @Override
+          public synchronized java.util.Optional<StoredDataKey> find(long tenantId, int version) {
+            perTenantReads.incrementAndGet();
+            return super.find(tenantId, version);
+          }
+
+          @Override
+          public synchronized java.util.List<NewestDataKey> newestPerTenant() {
+            allTenantReads.incrementAndGet();
+            return super.newestPerTenant();
           }
         };
     var onCounting = new AppointmentKeyring(masterKey, counting, CLOCK);
@@ -83,6 +102,28 @@ class AppointmentKeyRotationTest {
 
     assertThat(onCounting.rotateDue(NOW, Duration.ofDays(365), null)).isZero();
     assertThat(perTenantReads).as("no query per tenant (N+1)").hasValue(0);
+    assertThat(allTenantReads).as("one query for all tenants").hasValue(1);
+  }
+
+  @Test
+  void aTenantAnotherReplicaRotatedDuringTheRunShouldNotBeRotatedAgain() {
+    // The run outlasted its task claim; another replica took over and rotated tenant 1 after
+    // this run had read the newest versions.
+    var takenOver =
+        new InMemoryDataKeyStore() {
+          @Override
+          public synchronized java.util.List<NewestDataKey> newestPerTenant() {
+            var seen = super.newestPerTenant();
+            new AppointmentKeyring(masterKey, this, CLOCK).rotate(1L);
+            return seen;
+          }
+        };
+    var onTakenOver = new AppointmentKeyring(masterKey, takenOver, CLOCK);
+    onTakenOver.current(1L);
+    takenOver.age(1L, 1, NOW.minus(Duration.ofDays(400)));
+
+    assertThat(onTakenOver.rotateDue(NOW, Duration.ofDays(365), null)).isZero();
+    assertThat(takenOver.newest(1L).orElseThrow().version()).isEqualTo(2);
   }
 
   @Test
@@ -246,15 +287,16 @@ class AppointmentKeyRotationTest {
    */
   @Test
   void aPreviousIdDifferingOnlyInCaseAccentsOrTrailingSpacesShouldBeRewrapped() {
-    for (var previousId : new String[] {"M1", "m1 "}) {
+    var pairs = new String[][] {{"M1", "m1"}, {"m1 ", "m1"}, {"schl\u00FCssel-2", "schlussel-2"}};
+    for (var pair : pairs) {
       var own = new InMemoryDataKeyStore();
-      var previous = randomMasterKey(previousId);
+      var previous = randomMasterKey(pair[0]);
       new AppointmentKeyring(previous, own, CLOCK).current(1L);
-      var changed = new AppointmentKeyring(masterKey, previous, own, CLOCK);
+      var changed = new AppointmentKeyring(randomMasterKey(pair[1]), previous, own, CLOCK);
       changed.checkMasterKeys();
 
-      assertThat(changed.rewrapUnderCurrentMasterKey()).as(previousId).isEqualTo(1);
-      assertThat(own.find(1L, 1).orElseThrow().masterKeyId()).isEqualTo("m1");
+      assertThat(changed.rewrapUnderCurrentMasterKey()).as(pair[0]).isEqualTo(1);
+      assertThat(own.find(1L, 1).orElseThrow().masterKeyId()).isEqualTo(pair[1]);
     }
   }
 
