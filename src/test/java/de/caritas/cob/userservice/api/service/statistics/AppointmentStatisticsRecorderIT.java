@@ -15,14 +15,18 @@ import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatReposito
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository.KindTotals;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository.AppointmentKindCount;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.service.appointmentretention.AppointmentRetentionPeriods;
 import de.caritas.cob.userservice.api.service.appointmentretention.AppointmentRetentionPurger;
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,6 +34,7 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
@@ -64,6 +69,7 @@ class AppointmentStatisticsRecorderIT {
   @Autowired private EntityManager entityManager;
   @Autowired private AppointmentRetentionPurger purger;
   @Autowired private SessionAppointmentSummaryWriter summaryWriter;
+  @Autowired private SessionAppointmentRepository appointments;
   @MockitoBean private StatisticsFeatureGate statisticsFeatureGate;
 
   private Session own;
@@ -74,7 +80,7 @@ class AppointmentStatisticsRecorderIT {
     own = entityManager.find(Session.class, 1L);
     own.setTenantId(TENANT_ID);
     consultantId = own.getConsultant().getId();
-    when(statisticsFeatureGate.isEnabledForTenant(any())).thenReturn(true);
+    when(statisticsFeatureGate.switchOfTenant(any())).thenReturn(Optional.of(true));
   }
 
   /**
@@ -84,7 +90,7 @@ class AppointmentStatisticsRecorderIT {
    */
   @Test
   void recordShouldOnlyMarkTheAppointmentsOfATenantWithoutStatistics() {
-    when(statisticsFeatureGate.isEnabledForTenant(TENANT_ID)).thenReturn(false);
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.of(false));
     var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
     var cancelled = appointment("2026-07-20T10:00:00Z", Status.CANCELLED, Kind.PHONE);
     flushAndClear();
@@ -97,6 +103,76 @@ class AppointmentStatisticsRecorderIT {
     assertThat(entityManager.find(SessionAppointment.class, past.getId()))
         .extracting(SessionAppointment::getStatConsultantId)
         .isNull();
+  }
+
+  /**
+   * The tenant's statistics switch cannot be read (TenantService down): the rows stay unmarked, so
+   * the next run counts them once the switch is known again, and the batch reports no progress, so
+   * the run ends instead of looping on them (#1881 review).
+   */
+  @Test
+  void recordShouldLeaveTheAppointmentsUnmarkedWhileTheStatisticsSwitchIsUnknown() {
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.empty());
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    var cancelled = appointment("2026-07-20T10:00:00Z", Status.CANCELLED, Kind.PHONE);
+    flushAndClear();
+
+    assertThat(recorder.recordBatch(NOW)).isZero();
+    flushAndClear();
+
+    assertThat(counters.findAll()).isEmpty();
+    assertThat(recorded(past)).isFalse();
+    assertThat(recorded(cancelled)).isFalse();
+
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.of(true));
+    recordAll();
+
+    assertThat(counters.findAll())
+        .extracting(c -> c.getKind(), c -> c.getRealisedCount(), c -> c.getCancelledCount())
+        .containsExactlyInAnyOrder(tuple("VIDEO", 1, 0), tuple("PHONE", 0, 1));
+    assertThat(recorded(past)).isTrue();
+    assertThat(recorded(cancelled)).isTrue();
+  }
+
+  /**
+   * More than a full batch of held-back rows sorts before the row of a reachable tenant: that row
+   * is still counted, and the run still ends (head-of-line blocking, #1881 review).
+   */
+  @Test
+  void recordShouldCountOtherTenantsBehindAFullPageOfHeldBackAppointments() {
+    when(statisticsFeatureGate.switchOfTenant(TENANT_ID)).thenReturn(Optional.empty());
+    var otherTenant = 2L;
+    var otherSession =
+        entityManager
+            .createQuery("SELECT s FROM Session s WHERE s.id <> :id", Session.class)
+            .setParameter("id", own.getId())
+            .setMaxResults(1)
+            .getSingleResult();
+    otherSession.setTenantId(otherTenant);
+    otherSession.setConsultant(own.getConsultant());
+    for (int i = 0; i <= AppointmentStatisticsRecorder.BATCH_SIZE; i++) {
+      var heldBack = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+      flushAndClear();
+      setId(heldBack, String.format("00000000-0000-0000-0000-%012d", i));
+    }
+    var behind = appointment("2026-07-03T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    behind.setSession(entityManager.find(Session.class, otherSession.getId()));
+    flushAndClear();
+    setId(behind, "ffffffff-ffff-ffff-ffff-ffffffffffff");
+
+    recordAll();
+
+    assertThat(counters.findAll())
+        .singleElement()
+        .extracting(c -> c.getTenantId(), c -> c.getKind(), c -> c.getRealisedCount())
+        .containsExactly(otherTenant, "PHONE", 1);
+    assertThat(
+            entityManager
+                .createQuery(
+                    "SELECT COUNT(a) FROM SessionAppointment a WHERE a.statRecorded = false",
+                    Long.class)
+                .getSingleResult())
+        .isEqualTo(AppointmentStatisticsRecorder.BATCH_SIZE + 1L);
   }
 
   @Test
@@ -232,6 +308,39 @@ class AppointmentStatisticsRecorderIT {
     assertThat(recorded(past)).isFalse();
   }
 
+  /**
+   * The deletion of a counsellor removes their counters before it clears the conversations'
+   * counsellor: a batch in between must not create the counter again (review on #1883). The rows
+   * wait, so a cancelled deletion still counts them.
+   */
+  @Test
+  void recordShouldWaitForTheAppointmentsOfACounsellorBeingDeleted() {
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    entityManager
+        .find(Consultant.class, consultantId)
+        .setDeleteDate(LocalDateTime.parse("2026-07-10T00:00:00"));
+    flushAndClear();
+
+    assertThat(recorder.recordBatch(NOW)).as("not picked up, so a drain ends").isZero();
+    assertThat(
+            appointments.findIdsToRecordInStatisticsAfter(
+                NOW, new UUID(0, 0), PageRequest.of(0, 10)))
+        .as("nor by the paging past held-back rows")
+        .isEmpty();
+    flushAndClear();
+    assertThat(counters.findAll()).isEmpty();
+    assertThat(recorded(past)).isFalse();
+
+    entityManager.find(Consultant.class, consultantId).setDeleteDate(null);
+    flushAndClear();
+    recordAll();
+
+    assertThat(counters.findAll())
+        .singleElement()
+        .extracting(c -> c.getConsultantHmac(), c -> c.getRealisedCount())
+        .containsExactly(hash(), 1);
+  }
+
   /** A counsellor cancels an appointment that already took place: it moves to cancelled. */
   @Test
   void retractShouldTakeARecordedAppointmentOutOfTheCountersAgain() {
@@ -360,6 +469,16 @@ class AppointmentStatisticsRecorderIT {
 
   private boolean recorded(SessionAppointment appointment) {
     return entityManager.find(SessionAppointment.class, appointment.getId()).isStatRecorded();
+  }
+
+  /** Fixes the row's id, so the order of the batches is known. */
+  private void setId(SessionAppointment appointment, String id) {
+    entityManager
+        .createNativeQuery("UPDATE session_appointment SET id = :id WHERE id = :old")
+        .setParameter("id", id)
+        .setParameter("old", appointment.getId().toString())
+        .executeUpdate();
+    flushAndClear();
   }
 
   private void flushAndClear() {

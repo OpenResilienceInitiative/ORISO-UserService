@@ -35,7 +35,7 @@ class AppointmentRetentionSchedulerTest {
     scheduler.run(new DefaultApplicationArguments());
 
     var order = inOrder(statistics, retention);
-    order.verify(statistics).recordSettledAppointments();
+    order.verify(statistics).recordAllSettledAppointments();
     order.verify(retention).runAtStartUp();
   }
 

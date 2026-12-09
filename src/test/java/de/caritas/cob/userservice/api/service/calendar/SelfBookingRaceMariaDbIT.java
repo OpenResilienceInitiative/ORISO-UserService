@@ -162,6 +162,9 @@ class SelfBookingRaceMariaDbIT {
     when(caller.isConsultant())
         .thenAnswer(invocation -> counsellor != null && counsellor.getId().equals(actingAs.get()));
     when(caller.getTenantId()).thenReturn(TENANT);
+    // The recorder reads each tenant's statistics switch first; off: rows are only marked.
+    when(statisticsFeatureGate.switchOfTenant(org.mockito.ArgumentMatchers.any()))
+        .thenReturn(java.util.Optional.of(false));
     transaction.executeWithoutResult(
         status -> {
           counsellor = consultants.save(consultant());

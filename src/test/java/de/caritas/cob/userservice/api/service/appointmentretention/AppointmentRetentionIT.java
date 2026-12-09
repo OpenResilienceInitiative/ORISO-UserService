@@ -123,6 +123,143 @@ class AppointmentRetentionIT {
     assertThat(purger.deleteBatch(outboxRule, 1)).isEqualTo(1);
   }
 
+  /**
+   * An occurrence moved from long ago into next week and then cancelled has no effective start any
+   * more, so it looks as old as its original date. Its cancellation mail is still to be sent and
+   * needs the state; it stays until the mail is finished (review on #1883).
+   */
+  @Test
+  void aMovedThenCancelledOccurrenceShouldStayWhileItsCancellationMailIsPending() {
+    var state =
+        GroupAppointmentOccurrenceState.builder()
+            .seriesId(7L)
+            .occurrenceIndex(3)
+            .revision(2)
+            .originalStartUtc(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC))
+            .timezone("Europe/Berlin")
+            .status(GroupAppointmentOccurrenceState.Status.CANCELLED)
+            .build();
+    entityManager.persist(state);
+    var nowUtc = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+    var mail =
+        GroupAppointmentMailOutbox.builder()
+            .seriesId(7L)
+            .occurrenceIndex(3)
+            .occurrenceRevision(2)
+            .eventType(GroupAppointmentMailOutbox.EventType.CANCELLED)
+            .recipientRole(GroupAppointmentMailOutbox.RecipientRole.PARTICIPANT)
+            .recipientId(UUID.randomUUID().toString())
+            .correlationId(UUID.randomUUID().toString())
+            .scheduledStartUtc(nowUtc.plusDays(7))
+            .timezone("Europe/Berlin")
+            .dueAtUtc(nowUtc)
+            .nextAttemptAtUtc(nowUtc)
+            .failureCount(0)
+            .status(GroupAppointmentMailOutbox.Status.PENDING)
+            .createdAt(nowUtc)
+            .build();
+    entityManager.persist(mail);
+    entityManager.flush();
+    entityManager.clear();
+
+    var held = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(held.counts()).containsEntry("group_appointment_occurrence_state", 0L);
+    assertThat(entityManager.find(GroupAppointmentOccurrenceState.class, state.getId()))
+        .isNotNull();
+
+    entityManager
+        .find(GroupAppointmentMailOutbox.class, mail.getId())
+        .setStatus(GroupAppointmentMailOutbox.Status.SENT);
+    entityManager.flush();
+    entityManager.clear();
+
+    var sent = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(sent.counts()).containsEntry("group_appointment_occurrence_state", 1L);
+  }
+
+  /**
+   * A mail that keeps failing is deferred by at most an hour each time, so its next attempt never
+   * falls behind the cutoff. Judged by when it was due, it goes once that is twice the period past,
+   * and the occurrence state it kept goes in the same run (review on #1883).
+   */
+  @Test
+  void aRepeatedlyDeferredLongPastDueMailShouldGoWithItsOccurrenceStateInOneRun() {
+    var state =
+        GroupAppointmentOccurrenceState.builder()
+            .seriesId(8L)
+            .occurrenceIndex(4)
+            .revision(2)
+            .originalStartUtc(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC))
+            .timezone("Europe/Berlin")
+            .status(GroupAppointmentOccurrenceState.Status.CANCELLED)
+            .build();
+    entityManager.persist(state);
+    var nowUtc = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+    var due = LocalDateTime.ofInstant(NOW.minus(days(61)), ZoneOffset.UTC);
+    var deferred =
+        GroupAppointmentMailOutbox.builder()
+            .seriesId(8L)
+            .occurrenceIndex(4)
+            .occurrenceRevision(2)
+            .eventType(GroupAppointmentMailOutbox.EventType.CANCELLED)
+            .recipientRole(GroupAppointmentMailOutbox.RecipientRole.PARTICIPANT)
+            .recipientId(UUID.randomUUID().toString())
+            .correlationId(UUID.randomUUID().toString())
+            .scheduledStartUtc(nowUtc.plusDays(30))
+            .timezone("Europe/Berlin")
+            .dueAtUtc(due)
+            .nextAttemptAtUtc(nowUtc.plusHours(1))
+            .failureCount(500)
+            .status(GroupAppointmentMailOutbox.Status.PENDING)
+            .createdAt(due)
+            .build();
+    entityManager.persist(deferred);
+    entityManager.flush();
+    entityManager.clear();
+
+    var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(dry.counts()).as("a dry run counts what the run deletes").isEqualTo(result.counts());
+
+    assertThat(result.counts())
+        .containsEntry("group_appointment_mail_outbox", 1L)
+        .containsEntry("group_appointment_occurrence_state", 1L);
+    assertThat(entityManager.find(GroupAppointmentMailOutbox.class, deferred.getId())).isNull();
+    assertThat(entityManager.find(GroupAppointmentOccurrenceState.class, state.getId())).isNull();
+  }
+
+  /**
+   * The recorder does not count the appointments of a counsellor whose deletion has begun, and a
+   * paused or failed deletion can last long: they go after the normal period all the same, as
+   * retention comes first (ADR-042, review on #1883). Their counters go with the counsellor.
+   */
+  @Test
+  void uncountedAppointmentsOfACounsellorBeingDeletedShouldGoAfterTheNormalPeriod() {
+    var session = entityManager.find(Session.class, 1L);
+    session
+        .getConsultant()
+        .setDeleteDate(LocalDateTime.ofInstant(NOW.minus(days(200)), ZoneOffset.UTC));
+    var old = appointment(session, NOW.minus(days(100)), Status.SCHEDULED, false, false);
+    var cancelled = appointment(session, NOW.minus(days(31)), Status.CANCELLED, false, false);
+    var recent = appointment(session, NOW.minus(days(80)), Status.SCHEDULED, false, false);
+    entityManager.flush();
+    entityManager.clear();
+
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+    entityManager.clear();
+
+    assertThat(result.counts())
+        .containsEntry("session_appointment.took_place", 1L)
+        .containsEntry("session_appointment.cancelled_or_declined", 1L);
+    assertThat(result.heldForStatistics()).as("not waiting for the statistics").isZero();
+    assertThat(entityManager.find(SessionAppointment.class, old.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, cancelled.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, recent.getId())).isNotNull();
+  }
+
   private void seed() {
     var session = entityManager.find(Session.class, 1L);
     // took place: 90 days after the end; only once counted in the statistics (#1880 cp 1)

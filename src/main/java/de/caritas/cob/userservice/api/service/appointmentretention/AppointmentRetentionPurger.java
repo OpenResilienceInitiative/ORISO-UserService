@@ -6,9 +6,11 @@ import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import jakarta.persistence.Query;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,8 +29,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * twice: the second finds no due rows. Only counts are returned, never content.
  *
  * <p>Guards: an appointment is deleted only once the statistics counters hold it (checkpoint 1), so
- * the counsellor statistics never change; a row whose auto-decline notice is still pending is kept
- * until the notice is claimed, at most {@code noticePendingExtra} longer.
+ * the counsellor statistics never change, unless its counsellor's deletion has begun: the recorder
+ * does not count those, the deletion takes the counters anyway, and retention comes first
+ * (ADR-042), so they go after the normal period too. A row whose auto-decline notice is still
+ * pending is kept until the notice is claimed, at most {@code noticePendingExtra} longer; a group
+ * occurrence's state is kept while mail for it is still to be sent and not itself due for deletion.
  */
 @Component
 @RequiredArgsConstructor
@@ -39,23 +44,46 @@ public class AppointmentRetentionPurger {
   private final SessionAppointmentSummaryWriter summaries;
 
   /**
-   * One retention rule: the entity, a due condition over alias {@code e} with its parameters, and
-   * for encrypted times (ADR-042 §4) a check in memory on the loaded rows.
+   * Appointment whose counsellor's deletion has begun: never counted (the recorder waits for the
+   * deletion), so it is not held back for the statistics either.
+   */
+  private static final String COUNSELLOR_BEING_DELETED =
+      "EXISTS (SELECT 1 FROM Session s JOIN s.consultant c "
+          + "WHERE s.id = e.session.id AND c.deleteDate IS NOT NULL)";
+
+  /**
+   * Mail {@code o} for the occurrence that is still to be sent and that the outbox rule does not
+   * delete in this run (so a dry run counts what a real run deletes).
+   */
+  private static final String UNFINISHED_MAIL =
+      "o.seriesId = e.seriesId AND o.occurrenceIndex = e.occurrenceIndex "
+          + "AND ((o.status = 'PENDING' AND o.dueAtUtc >= :staleCutoff) "
+          + "OR (o.status = 'SENDING' AND COALESCE(o.claimedAt, o.dueAtUtc) >= :staleCutoff))";
+
+  /**
+   * One retention rule: the entity, a due condition over alias {@code e} with its parameters, for
+   * encrypted times (ADR-042 §4) a check in memory on the loaded rows, and optionally a query for
+   * the ids among the locked {@code :ids} to keep after all, run as a locking read.
    */
   record Rule(
       String name,
       String entity,
       String due,
       Map<String, Object> parameters,
-      Predicate<Object> dueInMemory) {
+      Predicate<Object> dueInMemory,
+      String keep) {
 
     Rule(String name, String entity, String due, Map<String, Object> parameters) {
-      this(name, entity, due, parameters, null);
+      this(name, entity, due, parameters, null, null);
+    }
+
+    Rule(String name, String entity, String due, Map<String, Object> parameters, String keep) {
+      this(name, entity, due, parameters, null, keep);
     }
 
     static <T> Rule encrypted(
         String name, String entity, String due, Class<T> type, Predicate<T> dueInMemory) {
-      return new Rule(name, entity, due, Map.of(), row -> dueInMemory.test(type.cast(row)));
+      return new Rule(name, entity, due, Map.of(), row -> dueInMemory.test(type.cast(row)), null);
     }
   }
 
@@ -77,7 +105,8 @@ public class AppointmentRetentionPurger {
             "held",
             "SessionAppointment",
             "e.statRecorded = false AND e.session IS NOT NULL "
-                + "AND e.status IN ('SCHEDULED', 'CANCELLED')",
+                + "AND e.status IN ('SCHEDULED', 'CANCELLED') AND NOT "
+                + COUNSELLOR_BEING_DELETED,
             SessionAppointment.class,
             a ->
                 a.getEndTime()
@@ -93,18 +122,23 @@ public class AppointmentRetentionPurger {
     var pendingCutoff = cancelledCutoff.minus(periods.noticePendingExtra());
     var colleagueCutoff = now.minus(periods.colleagueAppointment());
     var blockerCutoff = now.minus(periods.blocker());
+    var staleCutoff = utc(now.minus(periods.mailOutbox()).minus(periods.mailOutbox()));
     return List.of(
         Rule.encrypted(
             "session_appointment.took_place",
             "SessionAppointment",
-            "e.status = 'SCHEDULED' AND (e.statRecorded = true OR e.session IS NULL)",
+            "e.status = 'SCHEDULED' AND (e.statRecorded = true OR e.session IS NULL OR "
+                + COUNSELLOR_BEING_DELETED
+                + ")",
             SessionAppointment.class,
             a -> a.getEndTime().isBefore(tookPlaceCutoff)),
         Rule.encrypted(
             "session_appointment.cancelled_or_declined",
             "SessionAppointment",
             "e.status IN ('CANCELLED', 'DECLINED') "
-                + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL)",
+                + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL OR "
+                + COUNSELLOR_BEING_DELETED
+                + ")",
             SessionAppointment.class,
             a ->
                 a.getEndTime().isBefore(cancelledCutoff)
@@ -131,20 +165,32 @@ public class AppointmentRetentionPurger {
             "GroupAppointmentMailOutbox",
             "(e.status IN ('SENT', 'SUPPRESSED', 'UNCERTAIN') "
                 + "AND COALESCE(e.sentAt, e.claimedAt, e.createdAt) < :cutoff) "
-                // never reached a final status (crash while sending, deferred for good): judged by
-                // when it was due, so a reminder queued months ahead stays until it is sent
-                + "OR (e.status IN ('PENDING', 'SENDING') AND e.dueAtUtc < :staleCutoff "
-                + "AND e.nextAttemptAtUtc < :staleCutoff)",
-            Map.of(
-                "cutoff",
-                utc(now.minus(periods.mailOutbox())),
-                "staleCutoff",
-                utc(now.minus(periods.mailOutbox()).minus(periods.mailOutbox())))),
+                // never reached a final status: judged by when it was due, so a reminder queued
+                // months ahead stays until it is sent. Not by the next attempt: a row that keeps
+                // failing is deferred again and again and would never go (review on #1883).
+                + "OR (e.status = 'PENDING' AND e.dueAtUtc < :staleCutoff) "
+                // claimed and never finished (crash while sending): judged by the claim
+                + "OR (e.status = 'SENDING' AND COALESCE(e.claimedAt, e.dueAtUtc) < :staleCutoff)",
+            Map.of("cutoff", utc(now.minus(periods.mailOutbox())), "staleCutoff", staleCutoff)),
+        // A cancellation clears the effective start, so an occurrence moved from the past into
+        // the future and then cancelled looks old; its mail still needs the state to be sent.
+        // Kept while such mail is unfinished; mail the outbox rule deletes does not keep it.
         new Rule(
             "group_appointment_occurrence_state",
             "GroupAppointmentOccurrenceState",
-            "COALESCE(e.effectiveStartUtc, e.originalStartUtc) < :cutoff",
-            Map.of("cutoff", utc(now.minus(periods.occurrenceState())))));
+            "COALESCE(e.effectiveStartUtc, e.originalStartUtc) < :cutoff "
+                + "AND NOT EXISTS (SELECT 1 FROM GroupAppointmentMailOutbox o WHERE "
+                + UNFINISHED_MAIL
+                + ")",
+            Map.of("cutoff", utc(now.minus(periods.occurrenceState())), "staleCutoff", staleCutoff),
+            // The NOT EXISTS above is a plain read from the snapshot of this transaction, which
+            // may be older than the commit the row lock waited for. The mail is queued while the
+            // state row is locked (GroupAppointmentMailQueue), so once the purge holds that lock,
+            // a locking read sees every mail committed for it.
+            "SELECT e.id FROM GroupAppointmentMailOutbox o JOIN GroupAppointmentOccurrenceState e "
+                + "ON "
+                + UNFINISHED_MAIL
+                + " WHERE e.id IN (:ids)"));
   }
 
   private long count(Rule rule) {
@@ -154,7 +200,7 @@ public class AppointmentRetentionPurger {
     var query =
         entityManager.createQuery(
             "SELECT COUNT(e) FROM " + rule.entity() + " e WHERE (" + rule.due() + ")", Long.class);
-    rule.parameters().forEach(query::setParameter);
+    bind(query, rule.parameters());
     return query.getSingleResult();
   }
 
@@ -186,7 +232,7 @@ public class AppointmentRetentionPurger {
         entityManager.createQuery(
             "SELECT e FROM " + rule.entity() + " e WHERE (" + rule.due() + ") ORDER BY e.id",
             Object.class);
-    rule.parameters().forEach(select::setParameter);
+    bind(select, rule.parameters());
     return select.getResultList().stream().filter(rule.dueInMemory()).map(this::idOf).toList();
   }
 
@@ -206,7 +252,7 @@ public class AppointmentRetentionPurger {
                 Object.class)
             .setLockMode(LockModeType.PESSIMISTIC_WRITE)
             .setParameter("ids", candidates);
-    rule.parameters().forEach(select::setParameter);
+    bind(select, rule.parameters());
     var due = select.getResultList().stream().filter(rule.dueInMemory()).toList();
     if (due.isEmpty()) {
       return 0;
@@ -240,10 +286,20 @@ public class AppointmentRetentionPurger {
         entityManager.createQuery(
             "SELECT e.id FROM " + rule.entity() + " e WHERE (" + rule.due() + ") ORDER BY e.id",
             Object.class);
-    rule.parameters().forEach(select::setParameter);
+    bind(select, rule.parameters());
     // Locked, so a row moved to a later time by a concurrent edit is not deleted from under it.
     var ids =
-        select.setLockMode(LockModeType.PESSIMISTIC_WRITE).setMaxResults(batchSize).getResultList();
+        new ArrayList<>(
+            select
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                .setMaxResults(batchSize)
+                .getResultList());
+    if (rule.keep() != null && !ids.isEmpty()) {
+      var keep = entityManager.createQuery(rule.keep(), Object.class);
+      bind(keep, rule.parameters());
+      keep.setParameter("ids", ids);
+      ids.removeAll(keep.setLockMode(LockModeType.PESSIMISTIC_READ).getResultList());
+    }
     if (ids.isEmpty()) {
       return 0;
     }
@@ -251,9 +307,18 @@ public class AppointmentRetentionPurger {
     var delete =
         entityManager.createQuery(
             "DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids) AND (" + rule.due() + ")");
-    rule.parameters().forEach(delete::setParameter);
+    bind(delete, rule.parameters());
     delete.setParameter("ids", ids);
     return delete.executeUpdate();
+  }
+
+  /** Binds the parameters the query names; a rule's other parameters belong to its other query. */
+  private static void bind(Query query, Map<String, Object> parameters) {
+    for (var parameter : query.getParameters()) {
+      if (parameters.containsKey(parameter.getName())) {
+        query.setParameter(parameter.getName(), parameters.get(parameter.getName()));
+      }
+    }
   }
 
   private static LocalDateTime utc(Instant instant) {
