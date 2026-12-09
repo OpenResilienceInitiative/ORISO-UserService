@@ -242,6 +242,28 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   List<UUID> findIdsToRecordInStatistics(@Param("now") Instant now, Pageable pageable);
 
   /**
+   * Like {@link #findIdsToRecordInStatistics}, after the given id: pages past rows held back
+   * because their tenant's statistics switch could not be read. Skips a counsellor being deleted as
+   * well.
+   */
+  @Query(
+      "SELECT a.id FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.statRecorded = false AND c.deleteDate IS NULL AND a.id > :after "
+          + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
+          + "ORDER BY a.id")
+  List<UUID> findIdsToRecordInStatisticsAfter(
+      @Param("now") Instant now, @Param("after") UUID after, Pageable pageable);
+
+  /**
+   * UserService#1880: the tenants of these appointments' conversations, read without a lock, so the
+   * statistics switch of each can be looked up before the rows are locked.
+   */
+  @Query(
+      "SELECT DISTINCT s.tenantId FROM SessionAppointment a JOIN a.session s "
+          + "WHERE a.id IN :ids AND s.tenantId IS NOT NULL")
+  List<Long> findTenantIdsOf(@Param("ids") Collection<UUID> ids);
+
+  /**
    * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay
    * marked as counted; a later retraction finds no counter to take them from.
    */
