@@ -115,15 +115,24 @@ held, the counter keeps it as held and the cancellation is never counted.
    marks:
 
    ```sql
+   START TRANSACTION;
    DELETE FROM consultant_appointment_stat;
    UPDATE session_appointment SET stat_recorded = b'0', stat_consultant_id = NULL
      WHERE stat_consultant_id IS NULL OR stat_consultant_id <> 'deleted';
+   COMMIT;
    ```
 
-   (rows marked `deleted` belong to deleted counsellors and must stay out of
-   every counter) and repeat steps 1 and 2. The next run counts everything again from the rows.
-   Appointments the retention job has deleted since are gone for good, with their
-   counts.
+   Run both statements in this one transaction and `ROLLBACK` if either fails:
+   counters deleted without their marks reset would leave the marked
+   appointments in neither the counters nor the row count. Rows marked `deleted`
+   belong to deleted counsellors and must stay out of every counter. Then repeat
+   steps 1 and 2. The next run counts everything again from the rows.
+
+   The reset changes history: an appointment is counted again under the
+   counsellor its conversation has at that moment, not the one it was first
+   counted for. After a handover, the earlier counsellor's statistics lose those
+   appointments and the current one's gain them. Appointments the retention job
+   has deleted since are gone for good, with their counts.
 
 ## Adding the next required variable
 
