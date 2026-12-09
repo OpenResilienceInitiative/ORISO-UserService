@@ -102,9 +102,8 @@ public class AppointmentStatisticsRecorder {
    * (review on #1884).
    *
    * <p>Not transactional itself: the tenants and their switches are read first, without a lock;
-   * then only the rows whose switch is known are locked and recorded in a transaction of their own
-   * (joining the caller's, if there is one), in conversation order, as the retention purge takes
-   * the conversation summaries (review on #1884).
+   * then only the rows whose switch is known are locked and recorded, each in a transaction of its
+   * own (joining the caller's, if there is one), in conversation order (review on #1884).
    */
   public BatchResult recordBatch(Instant now, String afterId) {
     var page = PageRequest.of(0, BATCH_SIZE);
@@ -148,11 +147,24 @@ public class AppointmentStatisticsRecorder {
       appointments.markStatisticsHeldBack(firstHeldBack, now);
     }
     var toRecord = settled.stream().filter(id -> !heldBackIds.contains(id)).toList();
-    int dealtWith =
-        toRecord.isEmpty()
-            ? 0
-            : transaction.execute(status -> recordLocked(toRecord, switches, now));
+    var dealtWith = recordEachInItsOwnTransaction(toRecord, switches, now);
     return new BatchResult(dealtWith, settled.size() - toRecord.size(), lastIdReached, exhausted);
+  }
+
+  /**
+   * One transaction per row: it locks the row, then its counter and its conversation summary, and
+   * commits before the next row is locked. Two replicas on different pages could otherwise each
+   * hold a row and wait for the counter or summary the other holds while it waits for their next
+   * row (CodeRabbit on #1884). A row recorded before a later one fails stays recorded, with its
+   * counter; the failed one is retried by the next run.
+   */
+  private int recordEachInItsOwnTransaction(
+      List<UUID> ids, Map<Long, Optional<Boolean>> switches, Instant now) {
+    var dealtWith = 0;
+    for (var id : ids) {
+      dealtWith += transaction.execute(status -> recordLocked(List.of(id), switches, now));
+    }
+    return dealtWith;
   }
 
   /**

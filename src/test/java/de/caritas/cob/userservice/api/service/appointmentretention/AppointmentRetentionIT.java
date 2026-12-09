@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import de.caritas.cob.userservice.api.model.CalendarBlocker;
 import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
+import de.caritas.cob.userservice.api.model.CalendarConsultationOnce;
+import de.caritas.cob.userservice.api.model.CalendarConsultationOnceBlocker;
 import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
 import de.caritas.cob.userservice.api.model.GroupAppointmentMailOutbox;
 import de.caritas.cob.userservice.api.model.GroupAppointmentOccurrenceState;
@@ -134,6 +136,36 @@ class AppointmentRetentionIT {
                     "SELECT e.dueAtUtc FROM GroupAppointmentMailOutbox e", LocalDateTime.class)
                 .getResultList())
         .containsExactly(LocalDateTime.ofInstant(NOW.plus(days(10)), ZoneOffset.UTC));
+  }
+
+  /**
+   * A one-off released over a blocker keeps the blocker's times. They go with the blocker when it
+   * passes its period; the snapshot of a blocker that stays is kept (CodeRabbit on #1884).
+   */
+  @Test
+  void theReleaseSnapshotOfADeletedBlockerShouldGoWithIt() {
+    var expired = blocker(NOW.minus(days(31)));
+    var kept = blocker(NOW.minus(days(29)));
+    var once = new CalendarConsultationOnce();
+    once.setConsultantId("consultant");
+    once.setStartAt(NOW.minus(days(32)));
+    once.setEndAt(NOW.minus(days(28)));
+    once.setOverBlocker(true);
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(expired));
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(kept));
+    entityManager.persist(once);
+    entityManager.flush();
+    entityManager.clear();
+
+    var result = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(result.counts()).containsEntry("calendar_blocker", 1L);
+    assertThat(
+            entityManager
+                .createNativeQuery("SELECT blocker_id FROM calendar_consultation_once_blocker")
+                .getResultList())
+        .extracting(Object::toString)
+        .containsExactly(kept.getId().toString());
   }
 
   /**
@@ -584,7 +616,7 @@ class AppointmentRetentionIT {
     entityManager.persist(appointment);
   }
 
-  private void blocker(Instant end) {
+  private CalendarBlocker blocker(Instant end) {
     var blocker = new CalendarBlocker();
     blocker.setConsultantId("consultant");
     blocker.setStartTime(end.minus(Duration.ofHours(1)));
@@ -593,6 +625,7 @@ class AppointmentRetentionIT {
     blocker.setSource(CalendarBlocker.Source.ORISO);
     blocker.setCreateDate(end.minus(days(10)));
     entityManager.persist(blocker);
+    return blocker;
   }
 
   private void outbox(GroupAppointmentMailOutbox.Status status, Instant sentAt) {

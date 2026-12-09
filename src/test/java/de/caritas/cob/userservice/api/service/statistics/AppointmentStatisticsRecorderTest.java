@@ -72,7 +72,15 @@ class AppointmentStatisticsRecorderTest {
     order.verify(statisticsFeatureGate).switchOfTenant(7L);
     order.verify(statisticsFeatureGate).switchOfTenant(8L);
     order.verify(transactionManager).getTransaction(any());
-    order.verify(appointments, times(3)).findByIdForUpdate(any());
+    order.verify(appointments).findByIdForUpdate(any());
+    // One transaction per row, committed before the next row is locked (CodeRabbit on #1884).
+    for (var row : List.of(first, second, third)) {
+      var perRow = inOrder(transactionManager, appointments);
+      perRow.verify(appointments).findByIdForUpdate(row.getId());
+      perRow.verify(transactionManager).commit(any());
+    }
+    verify(transactionManager, times(3)).getTransaction(any());
+    verify(statisticsFeatureGate, times(1)).switchOfTenant(7L);
     verify(statisticsFeatureGate, never()).isEnabledForTenant(any());
     verify(counters, times(3)).add(anyString(), any(), any(), anyString(), anyInt(), anyInt());
   }

@@ -73,22 +73,27 @@ public interface ConsultantStatisticsRepository extends Repository<Session, Long
   }
 
   /**
-   * The consultant's 1:1 appointments in the tenant that are not yet in the counters
-   * (UserService#1880), scheduled and cancelled: the ones still running or ahead and those settled
-   * in the last minutes. Their times are encrypted, so the period is checked in memory.
+   * The consultant's 1:1 appointments in the tenant that are in no counter (UserService#1880),
+   * scheduled and cancelled: the ones still running or ahead, those settled in the last minutes,
+   * and those marked without a counsellor (a tenant with statistics switched off), so marking a row
+   * never changes the counsellor's numbers. Their times are encrypted, so the period is checked in
+   * memory.
    */
   @Query(
       "SELECT a FROM SessionAppointment a JOIN a.session s "
           + "WHERE s.consultant.id = :consultantId AND s.tenantId = :tenantId "
-          + "AND a.status IN ('SCHEDULED', 'CANCELLED') AND a.statRecorded = false")
+          + "AND a.status IN ('SCHEDULED', 'CANCELLED') "
+          + "AND (a.statRecorded = false OR a.statConsultantId IS NULL)")
   List<SessionAppointment> findUnrecordedOfConsultant(
       @Param("consultantId") String consultantId, @Param("tenantId") Long tenantId);
 
   /**
    * Scheduled (not cancelled) 1:1 appointments of the consultant's own sessions whose start lies in
    * {@code [from, to)}, counted per kind (ORISO-Frontend#2299). Callers cap {@code to} at now to
-   * count only realised appointments. Only rows not yet in the counters (UserService#1880): the
-   * rest is read from {@link ConsultantAppointmentStatRepository}.
+   * count only realised appointments. Only rows not in any counter (UserService#1880): the rest is
+   * read from {@link ConsultantAppointmentStatRepository}. A row marked without a counsellor, for
+   * example in a tenant with statistics switched off, is in no counter and stays counted here, so
+   * marking it does not change the result.
    */
   default List<AppointmentKindCount> countUnrecordedRealisedByKindStartingIn(
       String consultantId, Long tenantId, Instant from, Instant to) {
@@ -104,7 +109,7 @@ public interface ConsultantStatisticsRepository extends Repository<Session, Long
 
   /**
    * Cancelled 1:1 appointments of the consultant's own sessions that would have started in the
-   * period and are not yet in the counters (UserService#1880).
+   * period and are not in any counter (UserService#1880), as above.
    */
   default long countUnrecordedCancelledStartingIn(
       String consultantId, Long tenantId, Instant from, Instant to) {
