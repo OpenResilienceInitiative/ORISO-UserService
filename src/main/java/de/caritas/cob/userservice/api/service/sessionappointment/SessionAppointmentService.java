@@ -25,6 +25,7 @@ import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.appointmentdelegation.AppointmentDelegationService;
 import de.caritas.cob.userservice.api.service.calendar.CounsellorFreeTime;
 import de.caritas.cob.userservice.api.service.calendar.FreeSlot.BookingMode;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -84,6 +85,7 @@ public class SessionAppointmentService {
   private final ConsultantRepository consultants;
   private final DirectInvitationMemberRepository invitationMembers;
   private final AppointmentDelegationService delegation;
+  private final AppointmentStatisticsRecorder statistics;
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
 
   @Transactional(readOnly = true)
@@ -141,6 +143,7 @@ public class SessionAppointmentService {
       throw new ConflictException(
           "Only a scheduled appointment is moved; a request is confirmed or declined first.");
     }
+    statistics.retract(appointment);
     applyTime(appointment, time);
     applyKind(appointment, time);
     return toDto(appointment);
@@ -150,7 +153,10 @@ public class SessionAppointmentService {
   public SessionAppointmentDTO cancel(Long sessionId, UUID appointmentId) {
     var session = sessionOfCanceller(sessionId);
     var appointment = appointmentOf(session, appointmentId);
-    if (appointment.getStatus() != Status.DECLINED) {
+    // A repeated cancel changes nothing: retracting again would move the counted cancellation to
+    // the conversation's current counsellor.
+    if (appointment.getStatus() != Status.DECLINED && appointment.getStatus() != Status.CANCELLED) {
+      statistics.retract(appointment);
       appointment.setStatus(Status.CANCELLED);
     }
     return toDto(appointment);
