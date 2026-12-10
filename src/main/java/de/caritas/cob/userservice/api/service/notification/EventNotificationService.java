@@ -5,6 +5,7 @@ import static java.util.Objects.nonNull;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.EventNotification;
 import de.caritas.cob.userservice.api.model.Session;
@@ -22,6 +23,7 @@ import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -55,6 +57,11 @@ public class EventNotificationService {
 
   private static final String SYSTEM_NOTIFICATION_PREFIX = "[SYSTEM_NOTIFICATION]";
   private static final long ACTIVE_VIEW_TTL_NANOS = Duration.ofSeconds(30).toNanos();
+
+  /** The sender name when nobody readable can be named (ADR-002 §2, #1201). */
+  private static final String UNKNOWN_SENDER_NAME = "Someone";
+
+  private static final UsernameTranscoder USERNAME_TRANSCODER = new UsernameTranscoder();
 
   private final @NonNull EventNotificationRepository eventNotificationRepository;
   private final @NonNull SessionRepository sessionRepository;
@@ -295,7 +302,7 @@ public class EventNotificationService {
             session.getId(),
             safeValue(previousName, "the previous supervisor")),
         serializeParams(params),
-        buildSessionActionPath(session),
+        buildSessionActionPathForRecipient(session, recipientUserId, null),
         session.getId(),
         session.getTenantId());
   }
@@ -1556,6 +1563,29 @@ public class EventNotificationService {
         tenantId);
   }
 
+  /** The dispatcher holds the appointment lock until the reminder claim and feed row commit. */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void recordPersonalReminder(
+      String key, String recipient, String title, String path, Long sessionId, Long tenantId) {
+    if (eventNotificationRepository.existsByRecipientUserIdAndDeduplicationKey(recipient, key)) {
+      return;
+    }
+    eventNotificationRepository.save(
+        buildEvent(
+            recipient,
+            "appointment.reminder",
+            CATEGORY_SYSTEM,
+            title,
+            title,
+            "{}",
+            path,
+            sessionId,
+            tenantId,
+            key));
+    // The signal service schedules its nudge after this transaction commits.
+    signalFeedUpdatedSafely(recipient);
+  }
+
   /** Called with the scheduler's lock transaction suspended. Only the writer uses a connection. */
   void createGroupReminderOnce(
       String deduplicationKey,
@@ -1714,7 +1744,7 @@ public class EventNotificationService {
    */
   private String resolveSenderName(String senderUserId) {
     if (senderUserId == null || senderUserId.isBlank()) {
-      return "Someone";
+      return UNKNOWN_SENDER_NAME;
     }
     return consultantRepository
         .findByIdAndDeleteDateIsNull(senderUserId)
@@ -1723,16 +1753,9 @@ public class EventNotificationService {
             () ->
                 userRepository
                     .findByUserIdAndDeleteDateIsNull(senderUserId)
-                    .map(
-                        user -> {
-                          String candidate = user.getUsername();
-                          if (looksEncoded(candidate)) {
-                            return "User";
-                          }
-                          return safeValue(candidate, "User");
-                        }))
+                    .flatMap(user -> askerUsernameOf(user.getUsername())))
         .or(() -> identityTombstoneService.resolveDisplayLabel(senderUserId))
-        .orElse("Someone");
+        .orElse(UNKNOWN_SENDER_NAME);
   }
 
   /**
@@ -1791,11 +1814,32 @@ public class EventNotificationService {
         : null;
   }
 
-  private boolean looksEncoded(String value) {
-    if (value == null || value.isBlank()) {
-      return false;
+  /**
+   * An advice seeker's name in a notification: their username, the User-ID handle such as {@code
+   * robbe_aven_9676} (Frank, 4 Dec 2026; ADR-039: the username is the advice seeker's only name).
+   * Stored usernames are encoded ({@code enc.<base32>}); the old rule turned every one of them into
+   * "User". Empty when the value cannot be decoded into a readable handle, or when it is an account
+   * handle (mail address, its {@code _at_} spelling, a Matrix id) — those are never shown, as in
+   * the Frontend's {@code askerNameOf}.
+   */
+  private Optional<String> askerUsernameOf(String stored) {
+    if (stored == null || stored.isBlank()) {
+      return Optional.empty();
     }
-    return value.startsWith("enc.") || value.matches("^[A-Za-z0-9+/=]{25,}$");
+    try {
+      String decoded = USERNAME_TRANSCODER.decodeUsername(stored.trim()).trim();
+      return Optional.of(decoded).filter(EventNotificationService::isReadableHandle);
+    } catch (IllegalArgumentException e) {
+      return Optional.empty();
+    }
+  }
+
+  private static boolean isReadableHandle(String value) {
+    return !value.isEmpty()
+        && !value.contains("@")
+        && !value.toLowerCase(Locale.ROOT).contains("_at_")
+        && !value.regionMatches(true, 0, "enc.", 0, 4)
+        && value.codePoints().noneMatch(c -> c < 0x20 || c == 0x7f || c == 0xfffd);
   }
 
   /**
