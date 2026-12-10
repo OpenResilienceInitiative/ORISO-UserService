@@ -502,6 +502,40 @@
       }
     },
     {
+      "id": "personal-appointment-reminders",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/sessionappointment/ReminderDispatch.java",
+      "kind": "scheduler",
+      "owner": "notifications",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "tick"
+      ],
+      "decision": "Scans can overlap. A unique reminder per participant is locked to claim each channel and appointment time before external handoff. Ambiguous sends are not retried.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "unique-claim-row",
+        "evidence": [
+          {
+            "contains": [
+              "LockModeType.PESSIMISTIC_WRITE",
+              "r.setMailStart(start);",
+              "r.setPushStart(start);"
+            ]
+          },
+          {
+            "source": "src/main/resources/db/changelog/changeset/20261202_personal_reminder_1844/changeSet.xml",
+            "contains": [
+              "uk_reminder_person"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "group-chat-reminder-scheduler",
       "source": "src/main/java/de/caritas/cob/userservice/api/workflow/groupchatreminder/scheduler/GroupChatReminderScheduler.java",
       "kind": "scheduler",
