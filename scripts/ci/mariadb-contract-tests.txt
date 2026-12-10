@@ -19,6 +19,7 @@ standard ConsultantAppointmentStatMariaDbIT
 standard DatabaseValueLogMaskingMariaDbIT
 standard ProvisioningCompensationMariaDbIT
 standard ScheduledTaskClaimMariaDbIT
+standard AppointmentDataKeyMariaDbIT
 standard HandshakeExpiryMariaDbIT
 standard SupportRoomClosureMariaDbIT
 standard TutorialProgressServiceMariaDbReplicaIT
