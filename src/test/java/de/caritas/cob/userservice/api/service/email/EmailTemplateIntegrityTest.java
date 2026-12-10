@@ -27,7 +27,7 @@ class EmailTemplateIntegrityTest {
     JsonNode manifest = new ObjectMapper().readTree(EMAILS.resolve("manifest.json").toFile());
     assertEquals(1, manifest.path("schemaVersion").asInt());
     assertEquals(
-        "9e847aa4b77bd1c92da5ad00bfeb2ab09541b4e6", manifest.path("frontendCommit").asText());
+        "c9955c6f3f2e2f6d79f6c2de99f29a21ecbe2d4a", manifest.path("frontendCommit").asText());
 
     Map<String, String> expected = new TreeMap<>();
     manifest

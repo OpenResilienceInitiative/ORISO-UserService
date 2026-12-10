@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -262,14 +263,16 @@ public class OrisoEmailRenderer {
 
   private RenderedEmail renderResolved(
       String templateId, Tone tone, Map<String, String> values, Map<String, String> fragments) {
-    values = withDerivedBrandColours(withOccasionOnUnsubscribeLink(templateId, values));
+    values =
+        withDataController(
+            withDerivedBrandColours(withOccasionOnUnsubscribeLink(templateId, values)));
     String html =
         substitute(
             withoutBlankSenderLines(
                 withoutBlankContactRows(
                     templateId,
                     withBrandColourRoles(
-                        withConditionalBlocks(read(templateId, tone, "html"), values, true)),
+                        withConditionalBlocks(read(templateId, tone, "html"), tone, values, true)),
                     values,
                     true),
                 values,
@@ -281,7 +284,7 @@ public class OrisoEmailRenderer {
             withoutBlankSenderLines(
                 withoutBlankContactRows(
                     templateId,
-                    withConditionalBlocks(read(templateId, tone, "txt"), values, false),
+                    withConditionalBlocks(read(templateId, tone, "txt"), tone, values, false),
                     values,
                     false),
                 values,
@@ -326,6 +329,29 @@ public class OrisoEmailRenderer {
    * through {@link OrisoEmailBrand} always do). A value map without a usable {@code primaryColor}
    * is left alone, so a placeholder stays visible as a bug report instead of a guessed colour.
    */
+  /**
+   * Who the invitation's data-protection notice names as the controller (US#1029): the sender
+   * organisation of the mail, or — when nobody entered one — the operator, then the platform, so
+   * the notice never starts with an empty subject. A caller that knows better passes {@code
+   * dataControllerName} itself.
+   */
+  private static final List<String> DATA_CONTROLLER_SOURCES =
+      List.of("orgName", "operatorName", "platformName", "offeringName");
+
+  private static Map<String, String> withDataController(Map<String, String> values) {
+    if (isNotBlank(values.get("dataControllerName"))) {
+      return values;
+    }
+    for (String source : DATA_CONTROLLER_SOURCES) {
+      if (isNotBlank(values.get(source))) {
+        Map<String, String> derived = new LinkedHashMap<>(values);
+        derived.put("dataControllerName", values.get(source));
+        return derived;
+      }
+    }
+    return values;
+  }
+
   private static Map<String, String> withDerivedBrandColours(Map<String, String> values) {
     String primary = EmailColors.normalize(values.get("primaryColor"));
     if (primary == null) {
@@ -449,7 +475,8 @@ public class OrisoEmailRenderer {
    * Runs before {@link #substitute}, so the placeholders inside the expanded markup are filled —
    * and escaped — like any other.
    */
-  private String withConditionalBlocks(String template, Map<String, String> values, boolean html) {
+  private String withConditionalBlocks(
+      String template, Tone tone, Map<String, String> values, boolean html) {
     boolean hasAction = isNotBlank(values.get("actionUrl"));
     double ratio = logoRatio(values);
     boolean wide = isNotBlank(values.get("logoUrl")) && ratio > 3;
@@ -470,7 +497,15 @@ public class OrisoEmailRenderer {
         .replace("{{ctaBlock}}", hasAction ? (html ? CTA_BLOCK_HTML : CTA_BLOCK_TEXT) : "")
         .replace(
             "{{assuranceBlock}}",
-            hasAction ? (html ? ASSURANCE_BLOCK_HTML : ASSURANCE_BLOCK_TEXT) : "");
+            hasAction ? (html ? ASSURANCE_BLOCK_HTML : ASSURANCE_BLOCK_TEXT) : "")
+        // US#1029: the Art. 14 GDPR / § 16 KDG notice belongs to an invitation only; a plain
+        // notice in the same frame ("contract signed") gets nothing. Its placeholders are filled
+        // and escaped by the substitution that follows, like every other block here.
+        .replace(
+            "{{dataNoticeBlock}}",
+            template.contains("{{dataNoticeBlock}}") && hasAction
+                ? fragment("data-notice." + tone.directory() + "." + (html ? "html" : "txt"))
+                : "");
   }
 
   private static double logoRatio(Map<String, String> values) {

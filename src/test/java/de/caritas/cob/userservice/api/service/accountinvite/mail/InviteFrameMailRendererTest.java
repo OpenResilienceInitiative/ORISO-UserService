@@ -70,6 +70,79 @@ class InviteFrameMailRendererTest {
     assertThat(mail.plainText()).contains("Einladung annehmen");
   }
 
+  /**
+   * US#1029: an invitation reaches someone whose name and address an administrator entered, so it
+   * must say who processes the data and why (Art. 14 GDPR / § 16 KDG), filled, in both parts.
+   */
+  @Test
+  void anInvitationCarriesTheDataProtectionNoticeNamingTheController() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    BrandedEmail mail =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(emailBrandingResolver)
+            .render("Einladung", "Hallo", ACCEPT_URL, 42L, "de");
+
+    assertThat(mail.html())
+        .contains("data-notice=\"art14\"")
+        .contains("Hinweis zum Datenschutz (Art. 14 DSGVO / § 16 KDG)")
+        .contains(SenderOrganisationFixture.PLATFORM_OWNER.name() + " hat uns Ihren Namen")
+        .contains("90 Tage")
+        .doesNotContain("{{");
+    assertThat(mail.plainText())
+        .contains("Hinweis zum Datenschutz (Art. 14 DSGVO / § 16 KDG)")
+        .contains(SenderOrganisationFixture.PLATFORM_OWNER.name() + " hat uns Ihren Namen")
+        .contains("Mehr dazu in der Datenschutzerklärung: http")
+        .doesNotContain("{{");
+  }
+
+  /** The same frame also carries plain notices ("contract signed"): no invitation, no notice. */
+  @Test
+  void aNoticeWithoutAnInvitationCarriesNoDataProtectionNotice() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    BrandedEmail mail =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(emailBrandingResolver)
+            .render("Vertrag unterzeichnet", "Danke", null, 42L, "de");
+
+    assertThat(mail.html()).doesNotContain("data-notice=").doesNotContain("{{");
+    assertThat(mail.plainText()).doesNotContain("Art. 14").doesNotContain("{{");
+  }
+
+  @Test
+  void theNoticeFollowsTheInvitationLanguage() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    BrandedEmail mail =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(emailBrandingResolver)
+            .render("Invitation", "Hello", ACCEPT_URL, 42L, "en");
+
+    assertThat(mail.html()).contains("Data protection notice (Art. 14 GDPR / § 16 KDG)");
+    assertThat(mail.plainText()).contains("Data protection notice (Art. 14 GDPR / § 16 KDG)");
+  }
+
+  /**
+   * A sender block nobody filled in must not leave the notice without a controller: the sentence
+   * then names the platform rather than starting with an empty subject.
+   */
+  @Test
+  void theNoticeStillNamesAControllerWhenNoSenderOrganisationIsConfigured() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    BrandedEmail mail =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(
+                emailBrandingResolver, SenderOrganisationFixture.nobody())
+            .render("Einladung", "Hallo", ACCEPT_URL, 42L, "de");
+
+    assertThat(mail.plainText())
+        .doesNotContain("\n hat uns")
+        .doesNotContain("ist .")
+        .containsPattern("\\S+ hat uns Ihren Namen");
+  }
+
   @Test
   void rejectsAnUnknownInvitationLanguage() {
     assertThatThrownBy(() -> InviteFrameMailRenderer.Labels.forLanguage("uk"))
