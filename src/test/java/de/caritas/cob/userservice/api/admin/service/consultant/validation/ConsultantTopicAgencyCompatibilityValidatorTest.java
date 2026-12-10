@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantAgencyTopicsDTO;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
@@ -264,6 +265,82 @@ class ConsultantTopicAgencyCompatibilityValidatorTest {
         () ->
             validator.validateTopicUpdateAgainstAssignedAgencies(
                 "consultant-id", List.of(3L), null));
+  }
+
+  /**
+   * The admin topic edit (ConsultantUpdateService) goes through resolveTopicUpdate. A counsellor
+   * without Träger who already sits in two Träger (data from before #1420) keeps their topic edit.
+   */
+  @Test
+  void resolveTopicUpdate_FlatTopics_AcceptsExistingTwoTraegerCounsellorWithoutTraeger() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L), consultantAgency(99L)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 99L)))
+        .thenReturn(
+            List.of(agency(10L, 1L, false, List.of(3L)), agency(99L, 2L, false, List.of(3L, 7L))));
+
+    var topicsByAgency =
+        validator.resolveTopicUpdate("consultant-id", List.of(3L, 7L), List.of(), null);
+
+    org.assertj.core.api.Assertions.assertThat(topicsByAgency)
+        .isEqualTo(java.util.Map.of(10L, java.util.Set.of(3L), 99L, java.util.Set.of(3L, 7L)));
+  }
+
+  @Test
+  void resolveTopicUpdate_TopicsByAgency_AcceptsExistingTwoTraegerCounsellorWithoutTraeger() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L), consultantAgency(99L)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 99L)))
+        .thenReturn(
+            List.of(agency(10L, 1L, false, List.of(3L)), agency(99L, 2L, false, List.of(7L))));
+
+    var topicsByAgency =
+        validator.resolveTopicUpdate(
+            "consultant-id",
+            null,
+            List.of(
+                new ConsultantAgencyTopicsDTO().agencyId(10L).topicIds(List.of(3L)),
+                new ConsultantAgencyTopicsDTO().agencyId(99L).topicIds(List.of(7L))),
+            null);
+
+    org.assertj.core.api.Assertions.assertThat(topicsByAgency)
+        .isEqualTo(java.util.Map.of(10L, java.util.Set.of(3L), 99L, java.util.Set.of(7L)));
+  }
+
+  /** A centre without tenant is not a Träger: Träger 1 held, tenantless centre added. */
+  @Test
+  void
+      validateCurrentTopicsAgainstAssignedAndAdditionalAgencies_AllowsTenantlessCentreNextToHeldTraeger() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 30L)))
+        .thenReturn(
+            List.of(agency(10L, 1L, false, List.of()), agency(30L, null, false, List.of())));
+
+    assertDoesNotThrow(
+        () ->
+            validator.validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+                "consultant-id", List.of(30L), null));
+  }
+
+  /** A centre without tenant is not a Träger: tenantless centre held, first Träger added. */
+  @Test
+  void
+      validateCurrentTopicsAgainstAssignedAndAdditionalAgencies_AllowsFirstTraegerNextToHeldTenantlessCentre() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(30L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(30L, 10L)))
+        .thenReturn(
+            List.of(agency(30L, null, false, List.of()), agency(10L, 1L, false, List.of())));
+
+    assertDoesNotThrow(
+        () ->
+            validator.validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+                "consultant-id", List.of(10L), null));
   }
 
   @Test
