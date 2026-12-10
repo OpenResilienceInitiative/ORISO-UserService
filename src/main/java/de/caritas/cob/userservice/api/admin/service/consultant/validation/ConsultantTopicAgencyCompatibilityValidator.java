@@ -39,13 +39,15 @@ public class ConsultantTopicAgencyCompatibilityValidator {
    */
   public Map<Long, Set<Long>> validateGrantTopicsAgainstSelectedAgencies(
       Collection<Long> topicIds, Collection<Long> agencyIds, Long tenantId) {
-    var agencies = validateTopicsCoveredByAgencies(topicIds, agencyIds, tenantId);
+    var agencies =
+        validateTopicsCoveredByAgencies(topicIds, agencyIds, tenantId, Change.ASSIGNMENT);
     return distributeOverOfferingAgencies(topicIds, agencies);
   }
 
   public void validateTopicUpdateAgainstAssignedAgencies(
       String consultantId, Collection<Long> topicIds, Long tenantId) {
-    validateTopicsCoveredByAgencies(topicIds, assignedAgencyIdsOf(consultantId), tenantId);
+    validateTopicsCoveredByAgencies(
+        topicIds, assignedAgencyIdsOf(consultantId), tenantId, Change.TOPICS_ONLY);
   }
 
   /**
@@ -66,7 +68,8 @@ public class ConsultantTopicAgencyCompatibilityValidator {
     if (topicsByAgency != null && !topicsByAgency.isEmpty()) {
       return resolvePerAgency(topicsByAgency, assignedAgencyIds, tenantId);
     }
-    var agencies = validateTopicsCoveredByAgencies(topicIds, assignedAgencyIds, tenantId);
+    var agencies =
+        validateTopicsCoveredByAgencies(topicIds, assignedAgencyIds, tenantId, Change.TOPICS_ONLY);
     if (topicIds == null) {
       return null;
     }
@@ -114,7 +117,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
     var agencyIds = List.copyOf(target.keySet());
     var agencies = agenciesFor(agencyIds);
     assertAllSelectedAgenciesResolved(agencyIds, agencies);
-    assertAgenciesBelongToTenant(agencies, tenantId);
+    assertAgenciesBelongToTenant(agencies, tenantId, Change.TOPICS_ONLY);
     agencies.forEach(
         agency -> {
           var offered = agency.getTopicIds() == null ? List.<Long>of() : agency.getTopicIds();
@@ -137,7 +140,8 @@ public class ConsultantTopicAgencyCompatibilityValidator {
     validateTopicsCoveredByAgencies(
         consultantTopicRepository.findTopicIdsByConsultantId(consultantId),
         selectedAgencyIds,
-        consultant.getTenantId());
+        consultant.getTenantId(),
+        Change.ASSIGNMENT);
   }
 
   public void validateCurrentTopicsAgainstAssignedAndAdditionalAgency(
@@ -153,11 +157,12 @@ public class ConsultantTopicAgencyCompatibilityValidator {
     validateTopicsCoveredByAgencies(
         consultantTopicRepository.findTopicIdsByConsultantId(consultantId),
         coveredAgencyIds,
-        tenantId);
+        tenantId,
+        Change.ASSIGNMENT);
   }
 
   private List<AgencyDTO> validateTopicsCoveredByAgencies(
-      Collection<Long> topicIds, Collection<Long> agencyIds, Long tenantId) {
+      Collection<Long> topicIds, Collection<Long> agencyIds, Long tenantId, Change change) {
     var selectedTopicIds = normalizedIds(topicIds);
     var selectedAgencyIds = normalizedIds(agencyIds);
     if (selectedAgencyIds.isEmpty()) {
@@ -171,7 +176,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
 
     var agencies = agenciesFor(selectedAgencyIds);
     assertAllSelectedAgenciesResolved(selectedAgencyIds, agencies);
-    assertAgenciesBelongToTenant(agencies, tenantId);
+    assertAgenciesBelongToTenant(agencies, tenantId, change);
 
     if (selectedTopicIds.isEmpty()) {
       return agencies;
@@ -263,8 +268,12 @@ public class ConsultantTopicAgencyCompatibilityValidator {
     }
   }
 
-  private void assertAgenciesBelongToTenant(List<AgencyDTO> agencies, Long tenantId) {
+  private void assertAgenciesBelongToTenant(
+      List<AgencyDTO> agencies, Long tenantId, Change change) {
     if (tenantId == null) {
+      if (change == Change.ASSIGNMENT) {
+        assertAgenciesBelongToOneTenant(agencies);
+      }
       return;
     }
     var mismatchingAgencyIds =
@@ -278,6 +287,39 @@ public class ConsultantTopicAgencyCompatibilityValidator {
               "Selected agency ids %s do not belong to consultant tenant %s",
               mismatchingAgencyIds, tenantId));
     }
+  }
+
+  /**
+   * ORISO-UserService#1420: a counsellor without a Träger (tenantId null) takes the Träger of the
+   * centres they are assigned to, so the centres they end up in must all belong to one Träger. The
+   * consultant row is not changed. Centres without a tenant (a single-tenant installation) do not
+   * count as a Träger, so such installations behave as before.
+   */
+  private void assertAgenciesBelongToOneTenant(List<AgencyDTO> agencies) {
+    var tenantIds =
+        agencies.stream()
+            .map(AgencyDTO::getTenantId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toCollection(TreeSet::new));
+    if (tenantIds.size() > 1) {
+      var agencyIds =
+          agencies.stream()
+              .filter(agency -> agency.getTenantId() != null)
+              .map(AgencyDTO::getId)
+              .sorted()
+              .toList();
+      throw new AgencyOutsideTenantException(
+          String.format(
+              "Agency ids %s belong to more than one Träger (tenant ids %s). A counsellor without"
+                  + " a Träger can only be assigned to counselling centres of one Träger.",
+              agencyIds, tenantIds));
+    }
+  }
+
+  /** Whether a validation guards a change of the counsellor's centres or only of their topics. */
+  private enum Change {
+    ASSIGNMENT,
+    TOPICS_ONLY
   }
 
   private List<Long> normalizedIds(Collection<Long> ids) {

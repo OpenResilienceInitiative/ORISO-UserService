@@ -1,0 +1,198 @@
+package de.caritas.cob.userservice.api.admin.service.consultant.create.agencyrelation;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.CreateConsultantAgencyDTO;
+import de.caritas.cob.userservice.api.admin.service.consultant.validation.AgencyOutsideTenantException;
+import de.caritas.cob.userservice.api.admin.service.consultant.validation.ConsultantTopicAgencyCompatibilityValidator;
+import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConsultantAgency;
+import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
+import de.caritas.cob.userservice.api.port.out.IdentityClient;
+import de.caritas.cob.userservice.api.port.out.IdentityRoleLookup;
+import de.caritas.cob.userservice.api.port.out.IdentityRoleUpdater;
+import de.caritas.cob.userservice.api.service.ConsultantAgencyService;
+import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
+
+/**
+ * ORISO-UserService#1420: a counsellor without a Träger (tenantId null) must not end up in the
+ * counselling centres of two Träger. Runs {@link ConsultantAgencyRelationCreatorService} against
+ * the real {@link ConsultantTopicAgencyCompatibilityValidator}, so the guard is proven on the path
+ * the admin API takes and not only on a mocked validator.
+ */
+@ExtendWith(MockitoExtension.class)
+class ConsultantAgencyRelationCreatorServiceNullTenantTest {
+
+  private static final String CONSULTANT_ID = "consultant-without-traeger";
+  private static final long TRAEGER_A = 7L;
+  private static final long TRAEGER_B = 8L;
+  private static final long CENTRE_A1 = 10L;
+  private static final long CENTRE_A2 = 11L;
+  private static final long CENTRE_B = 99L;
+  private static final long CENTRE_WITHOUT_TENANT_1 = 30L;
+  private static final long CENTRE_WITHOUT_TENANT_2 = 31L;
+
+  private static final Map<Long, AgencyDTO> AGENCIES =
+      Map.of(
+          CENTRE_A1, agency(CENTRE_A1, TRAEGER_A),
+          CENTRE_A2, agency(CENTRE_A2, TRAEGER_A),
+          CENTRE_B, agency(CENTRE_B, TRAEGER_B),
+          CENTRE_WITHOUT_TENANT_1, agency(CENTRE_WITHOUT_TENANT_1, null),
+          CENTRE_WITHOUT_TENANT_2, agency(CENTRE_WITHOUT_TENANT_2, null));
+
+  @Mock private ConsultantAgencyService consultantAgencyService;
+  @Mock private ConsultantRepository consultantRepository;
+  @Mock private AgencyService agencyService;
+  @Mock private IdentityClient identityClient;
+  @Mock private IdentityRoleLookup identityRoleLookup;
+  @Mock private IdentityRoleUpdater identityRoleUpdater;
+  @Mock private ConsultingTypeManager consultingTypeManager;
+  @Mock private ConsultantAgencyRelationFinalizer consultantAgencyRelationFinalizer;
+  @Mock private ConsultantAgencyRepository consultantAgencyRepository;
+  @Mock private ConsultantTopicRepository consultantTopicRepository;
+  @Mock private ApplicationEventPublisher eventPublisher;
+
+  private ConsultantAgencyRelationCreatorService service;
+  private final Consultant consultant = new Consultant();
+
+  @BeforeEach
+  void setUp() {
+    var validator =
+        new ConsultantTopicAgencyCompatibilityValidator(
+            agencyService,
+            consultantRepository,
+            consultantAgencyRepository,
+            consultantTopicRepository);
+    service =
+        new ConsultantAgencyRelationCreatorService(
+            consultantAgencyService,
+            consultantRepository,
+            agencyService,
+            identityClient,
+            identityRoleLookup,
+            identityRoleUpdater,
+            consultingTypeManager,
+            consultantAgencyRelationFinalizer,
+            validator,
+            eventPublisher);
+
+    consultant.setId(CONSULTANT_ID);
+    consultant.setTenantId(null);
+    when(consultantRepository.findByIdAndDeleteDateIsNull(CONSULTANT_ID))
+        .thenReturn(Optional.of(consultant));
+    when(consultantTopicRepository.findTopicIdsByConsultantId(CONSULTANT_ID)).thenReturn(List.of());
+    lenient()
+        .when(agencyService.getAgency(any()))
+        .thenAnswer(call -> AGENCIES.get(call.getArgument(0)));
+    lenient()
+        .when(agencyService.getAgenciesWithoutCaching(anyList()))
+        .thenAnswer(
+            call ->
+                ((List<Long>) call.getArgument(0))
+                    .stream().map(AGENCIES::get).filter(Objects::nonNull).toList());
+    lenient()
+        .when(consultingTypeManager.getConsultingTypeSettings(anyInt()))
+        .thenReturn(new ExtendedConsultingTypeResponseDTO());
+    lenient()
+        .when(consultantAgencyService.saveConsultantAgency(any(ConsultantAgency.class)))
+        .thenAnswer(call -> call.getArgument(0));
+  }
+
+  @Test
+  void refusesAssigningACounsellorWithoutTraegerInTraegerAToACentreOfTraegerB() {
+    givenAssignedCentres(CENTRE_A1);
+
+    var refusal =
+        assertThrows(AgencyOutsideTenantException.class, () -> prepare(CENTRE_B, Set.of(CENTRE_B)));
+
+    assertThat(refusal.getMessage()).contains("more than one Träger").contains("[7, 8]");
+    verify(consultantAgencyService, never()).saveConsultantAgency(any());
+  }
+
+  @Test
+  void refusesACombinedRequestThatSpansTwoTraeger() {
+    givenAssignedCentres();
+
+    assertThrows(
+        AgencyOutsideTenantException.class, () -> prepare(CENTRE_A1, Set.of(CENTRE_A1, CENTRE_B)));
+
+    verify(consultantAgencyService, never()).saveConsultantAgency(any());
+  }
+
+  @Test
+  void allowsTheFirstAssignmentOfACounsellorWithoutTraeger() {
+    givenAssignedCentres();
+
+    assertDoesNotThrow(() -> prepare(CENTRE_B, Set.of(CENTRE_B)));
+
+    verify(consultantAgencyService).saveConsultantAgency(any(ConsultantAgency.class));
+    assertThat(consultant.getTenantId()).isNull();
+  }
+
+  @Test
+  void allowsASecondCentreOfTheSameTraeger() {
+    givenAssignedCentres(CENTRE_A1);
+
+    assertDoesNotThrow(() -> prepare(CENTRE_A2, Set.of(CENTRE_A2)));
+
+    verify(consultantAgencyService).saveConsultantAgency(any(ConsultantAgency.class));
+  }
+
+  @Test
+  void keepsAssigningCentresWithoutTenantAsBeforeInASingleTenantInstallation() {
+    givenAssignedCentres(CENTRE_WITHOUT_TENANT_1);
+
+    assertDoesNotThrow(() -> prepare(CENTRE_WITHOUT_TENANT_2, Set.of(CENTRE_WITHOUT_TENANT_2)));
+
+    verify(consultantAgencyService).saveConsultantAgency(any(ConsultantAgency.class));
+  }
+
+  private void prepare(long agencyId, Set<Long> requestedAgencyIds) {
+    service.prepareConsultantAgencyRelation(
+        new CreateConsultantAgencyDTOInputAdapter(
+            CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(agencyId)) {
+          @Override
+          public Set<Long> getAdditionalAgencyIds() {
+            return requestedAgencyIds;
+          }
+        });
+  }
+
+  private void givenAssignedCentres(Long... agencyIds) {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(CONSULTANT_ID))
+        .thenReturn(
+            Arrays.stream(agencyIds)
+                .map(id -> ConsultantAgency.builder().agencyId(id).build())
+                .toList());
+  }
+
+  private static AgencyDTO agency(Long agencyId, Long tenantId) {
+    return new AgencyDTO().id(agencyId).tenantId(tenantId).consultingType(0).topicIds(List.of());
+  }
+}

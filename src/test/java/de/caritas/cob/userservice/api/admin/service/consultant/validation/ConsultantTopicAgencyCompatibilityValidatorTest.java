@@ -143,6 +143,87 @@ class ConsultantTopicAgencyCompatibilityValidatorTest {
                 "consultant-id", List.of(10L, 20L), 1L));
   }
 
+  /** ORISO-UserService#1420: already in Träger 1, the new centre belongs to Träger 2. */
+  @Test
+  void
+      validateCurrentTopicsAgainstAssignedAndAdditionalAgencies_RejectsSecondTraegerForCounsellorWithoutTraeger() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 99L)))
+        .thenReturn(List.of(agency(10L, 1L, false, List.of()), agency(99L, 2L, false, List.of())));
+
+    var exception =
+        assertThrows(
+            AgencyOutsideTenantException.class,
+            () ->
+                validator.validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+                    "consultant-id", List.of(99L), null));
+
+    assertTrue(exception.getMessage().contains("more than one Träger"));
+    assertTrue(exception.getMessage().contains("[1, 2]"));
+  }
+
+  @Test
+  void
+      validateCurrentTopicsAgainstAssignedAndAdditionalAgencies_AllowsSameTraegerForCounsellorWithoutTraeger() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 20L)))
+        .thenReturn(List.of(agency(10L, 1L, false, List.of()), agency(20L, 1L, false, List.of())));
+
+    assertDoesNotThrow(
+        () ->
+            validator.validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+                "consultant-id", List.of(20L), null));
+  }
+
+  @Test
+  void
+      validateGrantTopicsAgainstSelectedAgencies_RejectsSelectionSpanningTwoTraegerWithoutConsultantTraeger() {
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 99L)))
+        .thenReturn(List.of(agency(10L, 1L, false, List.of()), agency(99L, 2L, false, List.of())));
+
+    assertThrows(
+        AgencyOutsideTenantException.class,
+        () ->
+            validator.validateGrantTopicsAgainstSelectedAgencies(
+                List.of(), List.of(10L, 99L), null));
+  }
+
+  @Test
+  void validateGrantTopicsAgainstSelectedAgencies_AllowsAgenciesWithoutTenantInSingleTenantMode() {
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 20L)))
+        .thenReturn(
+            List.of(agency(10L, null, false, List.of(3L)), agency(20L, null, false, List.of(7L))));
+
+    assertDoesNotThrow(
+        () ->
+            validator.validateGrantTopicsAgainstSelectedAgencies(
+                List.of(3L, 7L), List.of(10L, 20L), null));
+  }
+
+  /**
+   * A topic edit does not change which Träger the counsellor is in, so a counsellor who already
+   * sits in two Träger (data from before #1420) can still have their topics edited.
+   */
+  @Test
+  void validateTopicUpdateAgainstAssignedAgencies_DoesNotRefuseExistingTwoTraegerCounsellor() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L), consultantAgency(99L)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 99L)))
+        .thenReturn(
+            List.of(agency(10L, 1L, false, List.of(3L)), agency(99L, 2L, false, List.of())));
+
+    assertDoesNotThrow(
+        () ->
+            validator.validateTopicUpdateAgainstAssignedAgencies(
+                "consultant-id", List.of(3L), null));
+  }
+
   @Test
   void validateGrantTopicsAgainstSelectedAgencies_ReadsAgenciesUncached() {
     when(agencyService.getAgenciesWithoutCaching(List.of(10L, 20L)))
