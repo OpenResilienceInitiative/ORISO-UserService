@@ -52,6 +52,15 @@ class MatrixSessionRoomGatewayTest {
   }
 
   @Test
+  void findActiveMembers_shouldAnswerFromTheRoomState() {
+    when(matrixSynapseService.findActiveRoomMembers("!room:matrix"))
+        .thenReturn(Optional.of(java.util.Set.of("@counsellor:matrix")));
+
+    assertThat(gateway.findActiveMembers("!room:matrix"))
+        .contains(java.util.Set.of("@counsellor:matrix"));
+  }
+
+  @Test
   void shouldTranslateMissingRoomTransportBodyToNull() throws Exception {
     when(matrixSynapseService.createRoom("name", "alias", "token"))
         .thenReturn(ResponseEntity.ok(null));

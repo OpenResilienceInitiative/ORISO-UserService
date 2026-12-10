@@ -209,6 +209,15 @@ public class Session implements TenantAware, SessionRoom {
   @Nullable
   private LocalDateTime teamReadOnlySince;
 
+  /**
+   * #1850: when the roster check of this direct room's department fan-out is due. Written with the
+   * room id, cleared once {@code AgencyEnquiryRevocations} has checked the fan-out against
+   * departures. Null for a room without a department fan-out, or one already checked.
+   */
+  @Column(name = "department_fanout_reconcile_due_at", columnDefinition = "datetime")
+  @Nullable
+  private LocalDateTime departmentFanOutReconcileDueAt;
+
   @Column(nullable = false, columnDefinition = "bit default false")
   private Boolean isConsultantDirectlySet;
 

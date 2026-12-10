@@ -145,6 +145,12 @@ public interface ConsultantRepository
   List<Consultant> findByMatrixUserId(String matrixUserId);
 
   /**
+   * Batched form of {@link #findByMatrixUserId}, soft-deleted rows included: #1850 maps the members
+   * of a room back to the counsellors behind them, whatever happened to their account since.
+   */
+  List<Consultant> findByMatrixUserIdIn(Collection<String> matrixUserIds);
+
+  /**
    * FE#2209 round 6: how many consultant rows of any tenant, soft-deleted ones included, hold this
    * Matrix id. Native, so the Hibernate tenant filter does not apply: a counsellor moved to another
    * tenant keeps their Matrix id and is still a counsellor.

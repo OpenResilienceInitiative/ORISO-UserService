@@ -463,6 +463,170 @@ class AgencyEnquiryRevocationsTest {
     verify(tasks).delete(task);
   }
 
+  /** #1850: the check is saved with the room id, so it outlives a failing in-request check. */
+  @Test
+  void aDirectRoomFanOutIsDueForItsRosterCheckAfterTheRetryDelay() {
+    var session = directRoom();
+
+    revocations.markDirectRoomFanOutUnreconciled(session);
+
+    assertThat(session.getDepartmentFanOutReconcileDueAt())
+        .isEqualTo(now().plus(AgencyEnquiryRevocations.RETRY_DELAY));
+  }
+
+  @Test
+  void aSuccessfulInRequestCheckMarksTheDirectRoomFanOutReconciled() {
+    var session = directRoom();
+    session.setDepartmentFanOutReconcileDueAt(now());
+
+    revocations.stageAfterDirectRoomFanOut(
+        session, List.of(new AgencySilentMembershipService.InitialRoomContact("c-0", "@c0:x")));
+
+    var order = inOrder(consultants, assignments, sessions);
+    order.verify(consultants).lockConsultant("c-0");
+    order.verify(assignments).findPublicationRevocationCandidates(any(), any(), any(), any());
+    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+  }
+
+  /**
+   * #1850: the in-request check failed, so no revocation task exists and the fan-out contacts are
+   * gone. The sweep reads who is in the room now and stages every member who left the agency; the
+   * same sweep then takes the departed counsellor out.
+   */
+  @Test
+  void theSweepRemovesADepartedCounsellorAnUncheckedDirectRoomFanOutLeftInTheRoom() {
+    var session = directRoom();
+    var owner = new Consultant();
+    owner.setId("direct-owner");
+    session.setConsultant(owner);
+    when(sessions.findDirectRoomFanOutsDue(
+            now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
+        .thenReturn(List.of(SESSION_ID));
+    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(rooms.findActiveMembers(ROOM))
+        .thenReturn(Optional.of(java.util.Set.of(MEMBER_ID, "@stays:x", "@asker:x")));
+    when(consultants.findByMatrixUserIdIn(any()))
+        .thenReturn(List.of(consultant(CONSULTANT_ID, MEMBER_ID), consultant("c-0", "@stays:x")));
+    var removed =
+        org.mockito.Mockito.mock(ConsultantAgencyRepository.PublicationRevocationCandidate.class);
+    when(removed.getConsultantId()).thenReturn(CONSULTANT_ID);
+    when(removed.getRelationId()).thenReturn(RELATION_ID);
+    when(assignments.findPublicationRevocationCandidates(
+            AGENCY_ID, java.util.Set.of(CONSULTANT_ID, "c-0"), SESSION_ID, ROOM))
+        .thenReturn(List.of(removed));
+    var stagedTask = new java.util.concurrent.atomic.AtomicReference<AgencyEnquiryRevocationTask>();
+    when(tasks.saveAll(any()))
+        .thenAnswer(
+            invocation -> {
+              Iterable<AgencyEnquiryRevocationTask> saved = invocation.getArgument(0);
+              var task = saved.iterator().next();
+              ReflectionTestUtils.setField(task, "id", TASK_ID);
+              stagedTask.set(task);
+              return saved;
+            });
+    when(tasks.dueIds(now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
+        .thenAnswer(ignored -> stagedTask.get() == null ? List.of() : List.of(TASK_ID));
+    when(tasks.findById(TASK_ID)).thenAnswer(ignored -> Optional.ofNullable(stagedTask.get()));
+    when(tasks.findByIdForUpdate(TASK_ID))
+        .thenAnswer(ignored -> Optional.ofNullable(stagedTask.get()));
+    when(transactionManager.getTransaction(any()))
+        .thenAnswer(ignored -> new SimpleTransactionStatus());
+    when(sessions.findByIdForUpdate(SESSION_ID)).thenReturn(Optional.of(session));
+    when(rooms.loginAsUser(MEMBER_ID)).thenReturn("member-token");
+    when(rooms.isConfirmedOutOfRoom(ROOM, MEMBER_ID)).thenReturn(false, true);
+
+    revocations.retryDue();
+
+    var order = inOrder(rooms, consultants, assignments, tasks, sessions);
+    order.verify(rooms).findActiveMembers(ROOM);
+    order.verify(consultants).lockConsultant("c-0");
+    order.verify(consultants).lockConsultant(CONSULTANT_ID);
+    order.verify(assignments).findPublicationRevocationCandidates(any(), any(), any(), any());
+    order.verify(tasks).saveAll(any());
+    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+    order.verify(rooms).leaveRoom(ROOM, "member-token");
+    assertThat(stagedTask.get().getMemberId()).isEqualTo(MEMBER_ID);
+    assertThat(stagedTask.get().getConsultantAgencyId()).isEqualTo(RELATION_ID);
+    verify(tasks).delete(stagedTask.get());
+  }
+
+  @Test
+  void aDirectRoomWhoseMembersCannotBeReadStaysUncheckedAndIsDueAgainLater() {
+    when(sessions.findDirectRoomFanOutsDue(
+            now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
+        .thenReturn(List.of(SESSION_ID));
+    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(directRoom()));
+    when(rooms.findActiveMembers(ROOM)).thenReturn(Optional.empty());
+    when(transactionManager.getTransaction(any()))
+        .thenAnswer(ignored -> new SimpleTransactionStatus());
+
+    revocations.retryDue();
+
+    verify(sessions)
+        .deferDirectRoomFanOutReconcile(
+            SESSION_ID, now().plus(AgencyEnquiryRevocations.RETRY_DELAY));
+    verify(sessions, never()).markDirectRoomFanOutReconciled(any(), any());
+    verify(tasks, never()).saveAll(any());
+  }
+
+  @Test
+  void aDirectRoomWithoutDepartedMembersIsMarkedReconciledWithoutATask() {
+    when(sessions.findDirectRoomFanOutsDue(
+            now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
+        .thenReturn(List.of(SESSION_ID));
+    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(directRoom()));
+    when(rooms.findActiveMembers(ROOM)).thenReturn(Optional.of(java.util.Set.of("@stays:x")));
+    when(consultants.findByMatrixUserIdIn(any()))
+        .thenReturn(List.of(consultant("c-0", "@stays:x")));
+    when(transactionManager.getTransaction(any()))
+        .thenAnswer(ignored -> new SimpleTransactionStatus());
+
+    revocations.retryDue();
+
+    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+    verify(tasks, never()).saveAll(any());
+  }
+
+  /** Rooms checked in the request, and rooms without a fan-out, are never selected. */
+  @Test
+  void aSweepWithoutUncheckedDirectRoomsReadsNoRoom() {
+    revocations.retryDue();
+
+    verify(sessions)
+        .findDirectRoomFanOutsDue(now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE));
+    verify(rooms, never()).findActiveMembers(any());
+    verify(sessions, never()).markDirectRoomFanOutReconciled(any(), any());
+  }
+
+  /** A failing selection of due rooms never stops the revocation tasks of the same sweep. */
+  @Test
+  void aFailingFanOutSelectionStillRunsTheRevocationTasks() {
+    var task = queuedTask();
+    ready(task);
+    when(sessions.findDirectRoomFanOutsDue(any(), any()))
+        .thenThrow(new IllegalStateException("lock wait timeout"));
+    when(sessions.findByIdForUpdate(SESSION_ID))
+        .thenReturn(Optional.of(enquiry(SESSION_ID, SessionStatus.NEW)));
+    when(rooms.removeUserFromRoom(ROOM, MEMBER_ID, OPERATOR_TOKEN)).thenReturn(true);
+
+    revocations.retryDue();
+
+    verify(tasks).delete(task);
+  }
+
+  private Session directRoom() {
+    var session = enquiry(SESSION_ID, SessionStatus.IN_PROGRESS);
+    session.setIsConsultantDirectlySet(true);
+    return session;
+  }
+
+  private static Consultant consultant(String id, String matrixUserId) {
+    var consultant = new Consultant();
+    consultant.setId(id);
+    consultant.setMatrixUserId(matrixUserId);
+    return consultant;
+  }
+
   private void ready(AgencyEnquiryRevocationTask task) {
     when(tasks.dueIds(now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
         .thenReturn(List.of(TASK_ID));

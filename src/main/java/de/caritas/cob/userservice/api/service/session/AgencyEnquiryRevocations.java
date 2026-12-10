@@ -47,6 +47,7 @@ public class AgencyEnquiryRevocations {
   static final int BATCH_SIZE = 8;
   private static final Duration BATCH_BUDGET = Duration.ofSeconds(30);
   private static final Duration RECOVERY_BUDGET = Duration.ofSeconds(15);
+  private static final Duration FAN_OUT_CHECK_BUDGET = Duration.ofSeconds(10);
 
   private final AgencyEnquiryRevocationTaskRepository tasks;
   private final ConsultantAgencyRepository assignments;
@@ -156,12 +157,29 @@ public class AgencyEnquiryRevocations {
     if (contacts.isEmpty()) {
       return;
     }
+    reconcileDirectRoomFanOut(session, contacts);
+  }
+
+  /**
+   * #1850: makes the roster check of a direct room's department fan-out due, to be saved with the
+   * room id. Until the check has run, {@link #retryDue} repeats it from the room's members.
+   */
+  public void markDirectRoomFanOutUnreconciled(Session session) {
+    session.setDepartmentFanOutReconcileDueAt(LocalDateTime.now(clock).plus(RETRY_DELAY));
+  }
+
+  /**
+   * Stages a revocation for every contact who has left the agency and marks the room's fan-out
+   * checked, in one transaction: either both commit or the check stays due.
+   */
+  private void reconcileDirectRoomFanOut(Session session, List<InitialRoomContact> contacts) {
     contacts.stream()
         .map(InitialRoomContact::consultantId)
         .distinct()
         .sorted()
         .forEach(consultants::lockConsultant);
     stageDuringPublication(session, contacts);
+    sessions.markDirectRoomFanOutReconciled(session.getId(), session.getMatrixRoomId());
   }
 
   private record RoomBinding(Long sessionId, String roomId) {}
@@ -205,6 +223,15 @@ public class AgencyEnquiryRevocations {
   }
 
   public void retryDue() {
+    // First, so the revocations this stages are carried out by the same sweep. Guarded, so a
+    // failure here never stops the revocation tasks below.
+    try {
+      reconcileDueDirectRoomFanOuts();
+    } catch (RuntimeException failure) {
+      log.warn(
+          "Could not check due direct-room department fan-outs ({})",
+          failure.getClass().getSimpleName());
+    }
     long startedAt = System.nanoTime();
     Map<Long, Optional<String>> agencyTokens = new HashMap<>();
     for (var id : tasks.dueIds(LocalDateTime.now(clock), PageRequest.of(0, BATCH_SIZE))) {
@@ -234,6 +261,83 @@ public class AgencyEnquiryRevocations {
       log.warn(
           "Could not purge erased enquiry room decisions ({})", failure.getClass().getSimpleName());
     }
+  }
+
+  /**
+   * #1850: a direct room whose in-request roster check failed has no revocation task, and the
+   * fan-out contacts are gone. The check is repeated from who is in the room now: every member who
+   * has left the agency since gets a revocation task, the same rule a departure applies to the
+   * agency's direct rooms ({@link #stage}). Its own, short budget, so a slow Matrix cannot starve
+   * the tasks or outlast the sweep's lease.
+   */
+  private void reconcileDueDirectRoomFanOuts() {
+    long startedAt = System.nanoTime();
+    for (var sessionId :
+        sessions.findDirectRoomFanOutsDue(
+            LocalDateTime.now(clock), PageRequest.of(0, BATCH_SIZE))) {
+      if (System.nanoTime() - startedAt >= FAN_OUT_CHECK_BUDGET.toNanos()) {
+        break;
+      }
+      try {
+        retryDirectRoomFanOut(sessionId);
+      } catch (RuntimeException failure) {
+        log.warn(
+            "Failed to check the department fan-out of direct-session room of session {} ({})",
+            sessionId,
+            failure.getClass().getSimpleName());
+        deferDirectRoomFanOut(sessionId);
+      }
+    }
+  }
+
+  private void retryDirectRoomFanOut(Long sessionId) {
+    var session = sessions.findById(sessionId).orElse(null);
+    if (session == null || isBlank(session.getMatrixRoomId())) {
+      return;
+    }
+    List<InitialRoomContact> contacts = List.of();
+    if (session.getAgencyId() != null) {
+      // Read Matrix outside the transaction, as the operator token above.
+      var members = rooms.findActiveMembers(session.getMatrixRoomId()).orElse(null);
+      if (members == null) {
+        log.warn(
+            "Could not read the members of the direct-session room of session {}; checking later",
+            sessionId);
+        deferDirectRoomFanOut(sessionId);
+        return;
+      }
+      contacts = members.isEmpty() ? List.of() : contactsAmong(members);
+    }
+    var checked = contacts;
+    inNewTransaction(() -> reconcileDirectRoomFanOut(session, checked));
+  }
+
+  private List<InitialRoomContact> contactsAmong(java.util.Set<String> members) {
+    return consultants.findByMatrixUserIdIn(members).stream()
+        .filter(consultant -> members.contains(consultant.getMatrixUserId()))
+        .map(consultant -> new InitialRoomContact(consultant.getId(), consultant.getMatrixUserId()))
+        .toList();
+  }
+
+  private void deferDirectRoomFanOut(Long sessionId) {
+    try {
+      inNewTransaction(
+          () ->
+              sessions.deferDirectRoomFanOutReconcile(
+                  sessionId, LocalDateTime.now(clock).plus(RETRY_DELAY)));
+    } catch (RuntimeException failure) {
+      log.warn(
+          "Could not defer the department fan-out check of session {} ({})",
+          sessionId,
+          failure.getClass().getSimpleName());
+    }
+  }
+
+  private void inNewTransaction(Runnable work) {
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    transaction.executeWithoutResult(status -> work.run());
   }
 
   private void attemptSafely(Long taskId, Map<Long, Optional<String>> agencyTokens) {

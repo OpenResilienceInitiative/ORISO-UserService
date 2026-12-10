@@ -102,6 +102,10 @@ public class DirectSessionMatrixRoomService {
       }
 
       session.setMatrixRoomId(roomId);
+      if (holdsDepartment(session)) {
+        // #1850: due with the room id, so a failed roster check below is repeated by the sweep.
+        revocations.markDirectRoomFanOutUnreconciled(session);
+      }
       sessionService.saveSession(session);
 
       var consultantToken = sessionRoomGateway.loginAsUser(consultant.getMatrixUserId());
@@ -197,7 +201,7 @@ public class DirectSessionMatrixRoomService {
       Session session, String roomId, Consultant owner, String ownerToken) {
     // Only a case that is read-only for colleagues gets them as silent members. A direct session
     // created before FE#2710 that is only now given its room stays a 1:1 room, as it was.
-    if (session.getAgencyId() == null || session.getTeamReadOnlySince() == null) {
+    if (!holdsDepartment(session)) {
       return DepartmentFanOut.NONE;
     }
     try {
@@ -229,11 +233,17 @@ public class DirectSessionMatrixRoomService {
     }
   }
 
+  private static boolean holdsDepartment(Session session) {
+    return session.getAgencyId() != null && session.getTeamReadOnlySince() != null;
+  }
+
   /**
    * The holding room reconciles its fan-out in its publication transaction; a direct room has none.
    * A counsellor removed from the agency while this request joined them would otherwise keep
    * reading the case, so the contacts are checked against the roster once the room id is committed.
-   * Best effort: a failure never costs the advice seeker their room.
+   * Best effort: a failure never costs the advice seeker their room. The check stays due on the
+   * session until it has run, so {@link AgencyEnquiryRevocations#retryDue} repeats a failed one
+   * from the room's members (#1850).
    */
   private void reconcileRosterDepartures(Session session, DepartmentFanOut fanOut) {
     if (fanOut.contacts().isEmpty()) {
@@ -245,7 +255,8 @@ public class DirectSessionMatrixRoomService {
             revocations.stageAfterDirectRoomFanOut(session, fanOut.contacts());
           } catch (RuntimeException ex) {
             log.error(
-                "Could not reconcile roster departures for direct-session room {} of session {}: {}",
+                "Could not reconcile roster departures for direct-session room {} of session {}"
+                    + " now; the revocation sweep repeats it: {}",
                 session.getMatrixRoomId(),
                 session.getId(),
                 ex.getClass().getSimpleName());

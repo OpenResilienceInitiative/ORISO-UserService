@@ -1624,6 +1624,60 @@ class MatrixSynapseServiceTest {
     assertThat(matrixSynapseService().isOutOfRoom(MATRIX_ROOM_ID, "@guest:example")).isEmpty();
   }
 
+  /** #1850: an invitee can still join and read, so invited counts as a member here. */
+  @Test
+  void findActiveRoomMembersReturnsJoinedAndInvitedMembersOnly() {
+    stubAdminLogin();
+    stubRoomState(
+        List.of(
+            Map.of("type", "m.room.create", "content", Map.of()),
+            memberEvent("@joined:example", "join"),
+            memberEvent("@invited:example", "invite"),
+            memberEvent("@left:example", "leave"),
+            memberEvent("@banned:example", "ban")));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID))
+        .contains(java.util.Set.of("@joined:example", "@invited:example"));
+  }
+
+  @Test
+  void findActiveRoomMembersIsUnknownWhenAMembershipCannotBeRead() {
+    stubAdminLogin();
+    stubRoomState(
+        List.of(
+            memberEvent("@joined:example", "join"),
+            Map.of("type", "m.room.member", "state_key", "@odd:example", "content", Map.of())));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
+  }
+
+  @Test
+  void findActiveRoomMembersIsUnknownWhenTheStateCannotBeRead() {
+    matrixConfig.setAdminUsername("");
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
+  }
+
+  @Test
+  void findActiveRoomMembersOfAConfirmedMissingRoomIsEmpty() {
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            org.mockito.ArgumentMatchers.argThat(uri -> uri.toString().contains("/state")),
+            eq(HttpMethod.GET),
+            any(HttpEntity.class),
+            eq(Map.class)))
+        .thenThrow(
+            HttpClientErrorException.create(
+                HttpStatus.NOT_FOUND,
+                "Not Found",
+                null,
+                "{\"errcode\":\"M_NOT_FOUND\"}".getBytes(StandardCharsets.UTF_8),
+                StandardCharsets.UTF_8));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID))
+        .contains(java.util.Set.of());
+  }
+
   @Test
   void isOutOfRoomCannotConfirmMalformedMembership() {
     stubAdminLogin();
