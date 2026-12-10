@@ -4712,6 +4712,13 @@ components:
         createDate:
           type: string
           example: 2021-05-11T15:29:37
+        liveChatDeletionDate:
+          type: string
+          example: 2021-05-13T15:00:00Z
+          description: >-
+            Only on a Live Chat in the counsellor's archive (ended or archived): when the anonymous
+            clean-up removes it at the latest (status change + user.anonymous.deleteworkflow
+            period, rounded up to the hourly run). Null otherwise. Additive.
         attachment:
           $ref: '#/components/schemas/SessionAttachmentDTO'
         videoCallMessageDTO:
