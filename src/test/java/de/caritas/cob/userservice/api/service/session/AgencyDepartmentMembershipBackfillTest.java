@@ -232,6 +232,24 @@ class AgencyDepartmentMembershipBackfillTest {
   }
 
   @Test
+  void anAttemptThatThrowsAfterTheLeaseExpiredLeavesTheTaskAlone() {
+    pendingTask();
+    when(tasks.findById(1L)).thenThrow(new IllegalStateException("lock wait timeout"));
+    doAnswer(
+            call -> {
+              call.<Runnable>getArgument(1).run();
+              return true;
+            })
+        .doReturn(false)
+        .when(claims)
+        .runIfHeld(eq(LEASE), any(Runnable.class));
+
+    worker.retryDue();
+
+    verify(tasks, never()).postponeAfterError(any(), any());
+  }
+
+  @Test
   void theLastFailedJoinGivesUpOnTheTask() {
     var task = pendingTask();
     for (int i = 1; i < AgencyDepartmentMembershipBackfill.MAX_ATTEMPTS; i++) {
@@ -310,7 +328,9 @@ class AgencyDepartmentMembershipBackfillTest {
     var due = dueTask(tenantId);
     when(tasks.dueTasks(eq(NOW), any())).thenReturn(List.of(due));
     when(tasks.findById(1L)).thenReturn(Optional.of(task));
-    doAnswer(
+    // Lenient: a test may replace this with a lease that expires partway through.
+    org.mockito.Mockito.lenient()
+        .doAnswer(
             call -> {
               call.<Runnable>getArgument(1).run();
               return true;
