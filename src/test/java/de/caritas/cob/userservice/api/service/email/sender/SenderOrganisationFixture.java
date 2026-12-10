@@ -82,6 +82,9 @@ public final class SenderOrganisationFixture {
     PlatformOperatorOrganisationClient platformClient =
         mock(PlatformOperatorOrganisationClient.class);
     lenient().when(platformClient.fetch()).thenReturn(Optional.ofNullable(platform));
+    lenient()
+        .when(platformClient.legalEntity())
+        .thenReturn(platform == null ? SenderOrganisation.NONE : platform);
     TraegerOrganisationClient traegerClient = mock(TraegerOrganisationClient.class);
     lenient()
         .when(traegerClient.fetch(any()))

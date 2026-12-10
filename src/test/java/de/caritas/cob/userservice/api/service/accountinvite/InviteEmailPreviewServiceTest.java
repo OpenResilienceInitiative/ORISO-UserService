@@ -336,4 +336,27 @@ class InviteEmailPreviewServiceTest {
     // for a mail that has no primary action (CodeRabbit, #1065)
     assertThat(preview.sampleAcceptUrl()).isNull();
   }
+
+  /**
+   * ORISO-UserService#1029: the preview shows the Art. 14 notice exactly for the kinds that are
+   * sent as invitations, so it never promises legal content the sent mail lacks, or the reverse.
+   */
+  @Test
+  void preview_Should_showThePrivacyNotice_onlyForInvitationKinds() {
+    for (InviteEmailTemplateKind kind : InviteEmailTemplateKind.values()) {
+      var preview =
+          previewService.preview(
+              new InviteEmailPreviewService.PreviewCommand(null, kind, null, null, null, "de"));
+      boolean invitation =
+          kind == InviteEmailTemplateKind.TENANT_INVITE
+              || kind == InviteEmailTemplateKind.COUNSELLOR_INVITE;
+
+      assertThat(preview.html().contains("Datenschutzhinweis"))
+          .as(kind.name())
+          .isEqualTo(invitation);
+      assertThat(preview.plainText().contains("Datenschutzhinweis"))
+          .as(kind.name())
+          .isEqualTo(invitation);
+    }
+  }
 }

@@ -1,10 +1,12 @@
 package de.caritas.cob.userservice.api.service.accountinvite.mail;
 
 import de.caritas.cob.userservice.api.exception.SmtpSendException;
+import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteFrameMailRenderer.InviteNotice;
 import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.RenderedEmail;
 import de.caritas.cob.userservice.api.service.email.PlatformSmtpSettingsProvider;
 import de.caritas.cob.userservice.api.service.email.layout.BrandedEmail;
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient;
+import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailDelivery;
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailRouteService;
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailRouteService.Mode;
 import java.time.Instant;
@@ -84,7 +86,14 @@ public class InviteMailDispatchService {
     BrandedEmail mail;
     try {
       smtp = mode == Mode.OWN ? null : resolveGlobalSmtpSettings();
-      mail = renderBrandedMail(subject, bodyContent, primaryActionUrl, tenantId, language);
+      // An account invitation carries the Art. 14 notice (#1029). Its controller follows the
+      // sender: a Träger that only has a reserved id has no own mail server and no own legal
+      // entity yet, so origin.tenantId() is null and the platform owner is named.
+      InviteNotice notice =
+          origin.purpose() == TenantSystemEmailDelivery.Purpose.ACCOUNT_INVITE
+              ? new InviteNotice(origin.tenantId())
+              : null;
+      mail = renderBrandedMail(subject, bodyContent, primaryActionUrl, tenantId, language, notice);
     } catch (SmtpSendException exception) {
       throw exception;
     } catch (RuntimeException exception) {
@@ -189,9 +198,14 @@ public class InviteMailDispatchService {
    * mails in a colour the product never uses.
    */
   public BrandedEmail renderBrandedMail(
-      String subject, String bodyContent, String primaryActionUrl, Long tenantId, String language) {
+      String subject,
+      String bodyContent,
+      String primaryActionUrl,
+      Long tenantId,
+      String language,
+      InviteNotice notice) {
     return inviteFrameMailRenderer.render(
-        subject, bodyContent, primaryActionUrl, tenantId, language);
+        subject, bodyContent, primaryActionUrl, tenantId, language, notice);
   }
 
   private InviteSmtpSettings resolveGlobalSmtpSettings() {

@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.model.AccountInvite;
 import de.caritas.cob.userservice.api.model.InviteEmailTemplate;
 import de.caritas.cob.userservice.api.port.out.InviteEmailTemplateRepository;
+import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteFrameMailRenderer.InviteNotice;
 import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteMailDispatchService;
 import de.caritas.cob.userservice.api.service.email.layout.BrandedEmail;
 import de.caritas.cob.userservice.api.service.notification.AdminPanelUrl;
@@ -121,9 +122,17 @@ public class InviteEmailPreviewService {
 
     // the signed notice links to the Admin panel, not to an invite accept route
     String primaryAction = kind == InviteEmailTemplateKind.DPA_SIGNED_NOTICE ? null : acceptUrl;
+    // Only the two invitation kinds are sent through the invite frame as invitations and carry the
+    // Art. 14 notice (#1029); the preview shows it for exactly those, so it never promises legal
+    // content the sent mail lacks. Without a reserved id here, the tenant stands for the sender.
+    InviteNotice notice =
+        kind == InviteEmailTemplateKind.TENANT_INVITE
+                || kind == InviteEmailTemplateKind.COUNSELLOR_INVITE
+            ? new InviteNotice(safe.tenantId())
+            : null;
     BrandedEmail mail =
         inviteMailDispatchService.renderBrandedMail(
-            renderedSubject, renderedBody, primaryAction, safe.tenantId(), language);
+            renderedSubject, renderedBody, primaryAction, safe.tenantId(), language, notice);
 
     return new InviteEmailPreview(
         template == null ? null : template.getId(),

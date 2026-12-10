@@ -182,14 +182,32 @@ class TraegerOrganisationClientTest {
   }
 
   @Test
-  void legalEntityIsEmpty_When_theTenantIsOnlyReservedOrThePlatform() {
+  void legalEntityIsEmpty_forNoTenantOrThePlatformTenant() {
+    assertThat(client.legalEntity(null)).isEmpty();
+    assertThat(client.legalEntity(0L)).isEmpty();
+    verifyNoInteractions(tenantControllerApi);
+  }
+
+  /**
+   * The caller passes no id for a Träger that is only reserved, so a 404 here is a stale id, not a
+   * Träger in the making: naming the operator instead would be wrong, so it fails.
+   */
+  @Test
+  void legalEntityFails_When_theTraegerDoesNotExist() {
     when(tenantControllerApi.getTenantById(anyLong()))
         .thenThrow(
             HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null));
 
-    assertThat(client.legalEntity(TRAEGER_ID)).isEmpty();
-    assertThat(client.legalEntity(null)).isEmpty();
-    assertThat(client.legalEntity(0L)).isEmpty();
+    assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void legalEntityFails_When_tenantServiceAnswersWithoutATenant() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID)).thenReturn(null);
+
+    assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID))
+        .isInstanceOf(IllegalStateException.class);
   }
 
   @Test

@@ -86,12 +86,37 @@ public class InviteFrameMailRenderer {
    */
   public BrandedEmail render(
       String subject, String bodyContent, String primaryActionUrl, Long tenantId, String language) {
-    return render(subject, bodyContent, primaryActionUrl, tenantId, Labels.forLanguage(language));
+    return render(subject, bodyContent, primaryActionUrl, tenantId, language, null);
+  }
+
+  /**
+   * As above; {@code notice} marks the mail as an invitation that carries the Art. 14 privacy
+   * notice, or is {@code null} for any other mail.
+   */
+  public BrandedEmail render(
+      String subject,
+      String bodyContent,
+      String primaryActionUrl,
+      Long tenantId,
+      String language,
+      InviteNotice notice) {
+    return render(
+        subject, bodyContent, primaryActionUrl, tenantId, Labels.forLanguage(language), notice);
   }
 
   /** As above, with the frame wording already chosen; lets a test reach every catalogue tone. */
   BrandedEmail render(
       String subject, String bodyContent, String primaryActionUrl, Long tenantId, Labels labels) {
+    return render(subject, bodyContent, primaryActionUrl, tenantId, labels, null);
+  }
+
+  BrandedEmail render(
+      String subject,
+      String bodyContent,
+      String primaryActionUrl,
+      Long tenantId,
+      Labels labels,
+      InviteNotice notice) {
     // Keep the invitation's labels in the same approved language as the template frame.
     labels = Labels.of(orisoEmailRenderer.deliveryTone(labels.tone()));
     EmailBranding branding = emailBrandingResolver.resolvePendingTenant(tenantId);
@@ -114,17 +139,18 @@ public class InviteFrameMailRenderer {
     if (actionUrl != null) {
       values.put("actionUrl", actionUrl);
     }
-    // The caller passing an action link is what makes this mail an invitation (see footerNote
-    // below). The notice follows that intent, not whether the link survived safeActionUrl: an
-    // invitation never goes out without it, even with an accept URL too malformed for a button.
-    if (!isBlank(primaryActionUrl)) {
+    // The caller says whether this mail is an invitation; the notice follows that intent, not
+    // whether an accept link survived safeActionUrl, so an invitation never goes out without it.
+    if (notice != null) {
       String controller =
           controllerLine(
-              tenantEmailBrandValues.controllerFor(tenantId), labels.unnamedController());
+              tenantEmailBrandValues.controllerFor(notice.controllerTenantId()),
+              labels.unnamedController());
       String privacyUrl = values.get("privacyUrl");
       fragments.put(
           OrisoEmailRenderer.INVITE_NOTICE_HTML,
-          privacyNoticeHtml(labels, controller, privacyUrl, branding.linkColor()));
+          privacyNoticeHtml(
+              labels, controller, privacyUrl, branding.linkColor(), actionUrl == null));
       fragments.put(
           OrisoEmailRenderer.INVITE_NOTICE_TEXT, privacyNoticeText(labels, controller, privacyUrl));
     }
@@ -154,6 +180,15 @@ public class InviteFrameMailRenderer {
   }
 
   /**
+   * Marks a mail as an invitation that carries the Art. 14 privacy notice (ORISO-UserService#1029).
+   *
+   * @param controllerTenantId the Träger whose legal entity the notice names as controller, or
+   *     {@code null} when there is no Träger yet (a platform invitation, or the first admin of a
+   *     Träger whose tenant is only reserved) and the platform owner entered the invitee
+   */
+  public record InviteNotice(Long controllerTenantId) {}
+
+  /**
    * The controller as the notice names it: name, address and contact line as entered for the Träger
    * (or, for a platform invitation, the platform owner). A brand or product name is never named as
    * controller; without an entered name the notice says "the organisation inviting you".
@@ -174,14 +209,17 @@ public class InviteFrameMailRenderer {
 
   /** One table row, styled like the frame's other fine print, placed after the call to action. */
   private static String privacyNoticeHtml(
-      Labels labels, String controller, String privacyUrl, String linkColor) {
-    return "<tr><td class=\"sp\" style=\"padding:28px 40px 0px 40px;"
+      Labels labels, String controller, String privacyUrl, String linkColor, boolean closesCard) {
+    // Without an action no assurance row follows to close the card, so this row does.
+    return "<tr><td class=\"sp\" style=\"padding:28px 40px "
+        + (closesCard ? "32px" : "0px")
+        + " 40px;"
         + "font-family:Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif;font-size:12px;"
         + "line-height:18px;color:#5c5555;word-break:break-word;\">"
         + "<div style=\"color:#1d1b1b;font-weight:600;font-size:13px;line-height:20px;\">"
         + escape(labels.privacyNoticeHeading())
         + "</div><div style=\"padding-top:2px;\">"
-        + escape(labels.privacyNoticeText().replace(CONTROLLER_TOKEN, controller))
+        + escape(withController(labels.privacyNoticeText(), controller))
         + "</div><div style=\"padding-top:6px;\"><a href=\""
         + escape(privacyUrl)
         + "\" style=\"color:"
@@ -194,12 +232,19 @@ public class InviteFrameMailRenderer {
   private static String privacyNoticeText(Labels labels, String controller, String privacyUrl) {
     return labels.privacyNoticeHeading()
         + "\n"
-        + labels.privacyNoticeText().replace(CONTROLLER_TOKEN, controller)
+        + withController(labels.privacyNoticeText(), controller)
         + "\n"
         + labels.privacyNoticeLinkLabel()
         + ": "
         + privacyUrl
         + "\n\n";
+  }
+
+  /** Fills in the controller; a name ending in "e.V." also ends the sentence, so no "e.V..". */
+  private static String withController(String text, String controller) {
+    String filled =
+        controller.endsWith(".") ? text.replace(CONTROLLER_TOKEN + ".", CONTROLLER_TOKEN) : text;
+    return filled.replace(CONTROLLER_TOKEN, controller);
   }
 
   private static String escape(String value) {

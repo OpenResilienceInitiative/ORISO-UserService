@@ -96,11 +96,11 @@ public class TraegerOrganisationClient {
    * (ORISO-UserService#1029). Unlike {@link #fetch}, only the entered legal name counts — a display
    * name is not a legal entity — and no value falls back to the platform owner's.
    *
-   * @return empty when there is no Träger yet (no id, the platform tenant, or a reserved id whose
-   *     tenant does not exist); otherwise the Träger's own data, with a {@code null} name when it
-   *     entered no legal name
-   * @throws IllegalStateException when the Träger exists but cannot be read: the invitation must
-   *     not go out naming the wrong controller, so it fails like any other preparation error
+   * @return empty for no id and for the platform tenant; otherwise the Träger's own data, with a
+   *     {@code null} name when it entered no legal name. A Träger that is only reserved is not
+   *     passed here at all (see {@code InviteMailDispatchService}).
+   * @throws IllegalStateException when the Träger cannot be read or does not exist: the invitation
+   *     must not go out naming the wrong controller, so it fails like any other preparation error
    */
   public Optional<SenderOrganisation> legalEntity(Long tenantId) {
     if (tenantId == null || TenantContext.TECHNICAL_TENANT_ID.equals(tenantId)) {
@@ -113,14 +113,12 @@ public class TraegerOrganisationClient {
     TenantDTO tenant;
     try {
       tenant = technicalUserApi().getTenantById(tenantId);
-    } catch (HttpClientErrorException.NotFound reservedOnly) {
-      return Optional.empty();
     } catch (RuntimeException exception) {
       throw new IllegalStateException(
           "Organisation data of tenant " + tenantId + " could not be read", exception);
     }
     if (tenant == null) {
-      return Optional.empty();
+      throw new IllegalStateException("Tenant " + tenantId + " returned no organisation data");
     }
     SenderOrganisation organisation =
         new SenderOrganisation(

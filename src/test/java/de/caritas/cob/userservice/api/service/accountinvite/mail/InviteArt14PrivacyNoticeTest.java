@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteFrameMailRenderer.InviteNotice;
 import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteFrameMailRenderer.Labels;
 import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.Tone;
 import de.caritas.cob.userservice.api.service.email.layout.BrandedEmail;
@@ -55,9 +56,19 @@ class InviteArt14PrivacyNoticeTest {
       String body,
       String action,
       Labels labels) {
+    return render(senders, tenantId, body, action, labels, new InviteNotice(tenantId));
+  }
+
+  private BrandedEmail render(
+      SenderOrganisationResolver senders,
+      Long tenantId,
+      String body,
+      String action,
+      Labels labels,
+      InviteNotice notice) {
     when(emailBrandingResolver.resolvePendingTenant(any())).thenReturn(traegerBranding());
     return InviteFrameMailRendererFixture.inviteFrameMailRenderer(emailBrandingResolver, senders)
-        .render("Einladung", body, action, tenantId, labels);
+        .render("Einladung", body, action, tenantId, labels, notice);
   }
 
   private BrandedEmail render(SenderOrganisationResolver senders, Labels labels) {
@@ -195,13 +206,31 @@ class InviteArt14PrivacyNoticeTest {
         .contains("A &amp; B &lt;script&gt;e.V.");
   }
 
-  /** A mail without an invite action (the DPA "contract signed" notice) is not an invitation. */
+  /** A mail that is not an invitation (the DPA "contract signed" notice) gets no notice. */
   @Test
-  void aMailWithoutAnInviteActionCarriesNoInviteNotice() {
-    BrandedEmail mail = render(traegerNamed("Träger Nord e.V."), TRAEGER_ID, "Hallo", null, GERMAN);
+  void aMailThatIsNotAnInvitationCarriesNoNotice() {
+    BrandedEmail withoutAction =
+        render(traegerNamed("Träger Nord e.V."), TRAEGER_ID, "Hallo", null, GERMAN, null);
+    BrandedEmail withAction =
+        render(traegerNamed("Träger Nord e.V."), TRAEGER_ID, "Hallo", ACCEPT_URL, GERMAN, null);
 
-    assertThat(mail.html()).doesNotContain(GERMAN.privacyNoticeHeading()).doesNotContain("{{");
-    assertThat(mail.plainText()).doesNotContain(GERMAN.privacyNoticeHeading());
+    assertThat(withoutAction.html())
+        .doesNotContain(GERMAN.privacyNoticeHeading())
+        .doesNotContain("{{");
+    assertThat(withoutAction.plainText()).doesNotContain(GERMAN.privacyNoticeHeading());
+    assertThat(withAction.html()).doesNotContain(GERMAN.privacyNoticeHeading());
+  }
+
+  /** A legal name ending in an abbreviation does not print a double full stop. */
+  @Test
+  void aLegalNameEndingInAnAbbreviationKeepsOneFullStop() {
+    BrandedEmail mail =
+        render(traeger(new SenderOrganisation("Caritasverband Nord e.V.", null, null)), GERMAN);
+
+    assertThat(noticeText(mail.plainText(), GERMAN))
+        .contains("Verantwortlich für die Verarbeitung: Caritasverband Nord e.V. Die Daten")
+        .doesNotContain("e.V..");
+    assertThat(noticeHtml(mail.html(), GERMAN)).doesNotContain("e.V..");
   }
 
   /**
@@ -211,7 +240,13 @@ class InviteArt14PrivacyNoticeTest {
   @Test
   void aReservedTraegerIdNamesThePlatformOwner() {
     BrandedEmail mail =
-        render(SenderOrganisationFixture.platformOwner(), 9_999L, "Hallo", ACCEPT_URL, GERMAN);
+        render(
+            SenderOrganisationFixture.platformOwner(),
+            9_999L,
+            "Hallo",
+            ACCEPT_URL,
+            GERMAN,
+            new InviteNotice(null));
 
     assertThat(noticeText(mail.plainText(), GERMAN))
         .contains("Verantwortlich für die Verarbeitung: ORISO, Betreiberweg 1");
@@ -242,7 +277,15 @@ class InviteArt14PrivacyNoticeTest {
         InviteFrameMailRendererFixture.inviteFrameMailRenderer(
             emailBrandingResolver, new SenderOrganisationResolver(platform, traeger));
 
-    assertThatThrownBy(() -> renderer.render("Einladung", "Hallo", ACCEPT_URL, TRAEGER_ID, GERMAN))
+    assertThatThrownBy(
+            () ->
+                renderer.render(
+                    "Einladung",
+                    "Hallo",
+                    ACCEPT_URL,
+                    TRAEGER_ID,
+                    GERMAN,
+                    new InviteNotice(TRAEGER_ID)))
         .isInstanceOf(IllegalStateException.class);
   }
 

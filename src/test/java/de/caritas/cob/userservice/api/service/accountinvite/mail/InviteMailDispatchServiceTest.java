@@ -190,4 +190,36 @@ class InviteMailDispatchServiceTest {
                 assertThat(exception.getDeliveryDisposition())
                     .isEqualTo(SmtpSendException.DeliveryDisposition.DELIVERY_UNCERTAIN));
   }
+
+  /** ORISO-UserService#1029: an account invitation carries the Art. 14 notice, other mails not. */
+  @Test
+  void anAccountInvitationCarriesThePrivacyNotice_aSignedNoticeDoesNot() {
+    givenNeutralBranding();
+    when(inviteMailTransport.send(any(), any(), any(), any(), any()))
+        .thenReturn(new InviteMailSendReceipt("to@example.org", Instant.now()));
+    InviteMailDispatchService service = service("smtp-user", "smtp-pass");
+
+    service.send(
+        "to@example.org",
+        "Einladung",
+        "Hallo",
+        "https://app.example.org/a",
+        null,
+        "de",
+        PLATFORM_INVITE);
+    service.send(
+        "to@example.org",
+        "Vertrag",
+        "Hallo",
+        null,
+        null,
+        "de",
+        InviteMailOrigin.platform(Purpose.DPA_SIGNED_NOTICE));
+
+    ArgumentCaptor<String> html = ArgumentCaptor.forClass(String.class);
+    verify(inviteMailTransport, org.mockito.Mockito.times(2))
+        .send(any(), any(), any(), html.capture(), anyString());
+    assertThat(html.getAllValues().get(0)).contains("Datenschutzhinweis");
+    assertThat(html.getAllValues().get(1)).doesNotContain("Datenschutzhinweis");
+  }
 }
