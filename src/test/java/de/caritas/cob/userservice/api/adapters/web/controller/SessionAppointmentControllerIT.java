@@ -67,11 +67,20 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 @AutoConfigureMockMvc
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@TestPropertySource(properties = {"multitenancy.enabled=true"})
+@TestPropertySource(
+    properties = {"multitenancy.enabled=true", "appointment.encryption.enabled=true"})
 @Import(TenantFixtures.class)
 @WithTenant(SessionAppointmentControllerIT.TENANT)
 @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT, AuthorityValue.USER_DEFAULT})
 class SessionAppointmentControllerIT {
+
+  @org.springframework.test.context.DynamicPropertySource
+  static void appointmentKey(org.springframework.test.context.DynamicPropertyRegistry properties) {
+    var bytes = new byte[32];
+    new java.security.SecureRandom().nextBytes(bytes);
+    var key = java.util.Base64.getEncoder().encodeToString(bytes);
+    properties.add("appointment.encryption.master-key", () -> key);
+  }
 
   static final long TENANT = 1L;
   private static final long OTHER_TENANT = 2L;
@@ -568,6 +577,7 @@ class SessionAppointmentControllerIT {
       firebase;
 
   @Autowired private org.springframework.jdbc.core.JdbcTemplate reminderDatabase;
+  @Autowired private jakarta.persistence.EntityManager reminderEntities;
 
   @Test
   void feedUsesAnOpaqueOccurrenceKeyAcrossRecipientsRetriesAndRecreatedReminders()
@@ -604,6 +614,97 @@ class SessionAppointmentControllerIT {
         .containsAll(firstKeys)
         .allMatch(key -> key.matches("personal-reminder:[0-9a-f]{64}"));
     assertThat(feedKeys(counsellor.getId())).containsExactlyInAnyOrderElementsOf(allKeys);
+  }
+
+  @Test
+  void scheduledScanDeliversDueAppointmentOnlyOnce() throws Exception {
+    actAsCounsellor(counsellor);
+    var id = createdAppointment(in(1), in(2));
+    savePushReminder("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder");
+    reminderDatabase.update(
+        "update personal_reminder set lead_minutes=61 where appointment_id=?", id);
+    dispatch.tick();
+    dispatch.tick();
+    assertThat(feedKeys(counsellor.getId())).hasSize(1);
+  }
+
+  @Test
+  void scanScrubsLegacyClaimsBeforeDueAndPreservesDatabaseMicrosecondIdentity() throws Exception {
+    actAsCounsellor(counsellor);
+    var start = in(1).plusNanos(127000);
+    var id = createdAppointment(start, in(2));
+    var url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+    savePushReminder(url);
+    actAsAsker(asker);
+    savePushReminder(url);
+    // The counsellor received this occurrence. The asker's claim predates a one-microsecond move.
+    for (var person : List.of(counsellor.getId(), asker.getUserId())) {
+      var claimed = person.equals(counsellor.getId()) ? start : start.minusNanos(1000);
+      // The previous release wrote these DATETIME(6) columns using Hibernate's Instant mapping.
+      new org.springframework.transaction.support.TransactionTemplate(reminderTransactions)
+          .executeWithoutResult(
+              status ->
+                  reminderEntities
+                      .createQuery(
+                          "update PersonalReminder r set r.pushStart=:claimed,r.mailStart=:claimed where r.appointment.id=:id and r.personId=:person")
+                      .setParameter("claimed", claimed)
+                      .setParameter("id", UUID.fromString(id))
+                      .setParameter("person", person)
+                      .executeUpdate());
+    }
+    dispatch.tick();
+    assertThat(
+            reminderDatabase.queryForObject(
+                "select count(*) from personal_reminder where appointment_id=? and (push_start is not null or mail_start is not null)",
+                Integer.class,
+                id))
+        .isZero();
+    assertThat(feedKeys(asker.getUserId())).isEmpty();
+    dispatch.publish(start.minusSeconds(900));
+    dispatch.publish(start.minusSeconds(899));
+    assertThat(feedKeys(counsellor.getId())).isEmpty();
+    assertThat(feedKeys(asker.getUserId())).hasSize(1);
+    assertThat(
+            reminderDatabase.queryForObject(
+                "select count(*) from personal_reminder where appointment_id=? and push_start is null and mail_start is null and push_claim is not null and mail_claim is not null",
+                Integer.class,
+                id))
+        .isEqualTo(2);
+  }
+
+  @Test
+  void legacyScrubFailureDoesNotHoldUpTheOtherParticipant() throws Exception {
+    actAsCounsellor(counsellor);
+    var start = in(1);
+    var id = createdAppointment(start, in(2));
+    var url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+    savePushReminder(url);
+    actAsAsker(asker);
+    savePushReminder(url);
+    var blocked =
+        reminderDatabase.queryForObject(
+            "select id from personal_reminder where appointment_id=? and person_id=?",
+            Long.class,
+            id,
+            counsellor.getId());
+    reminderDatabase.update(
+        "update personal_reminder set push_start=? where id=?",
+        java.sql.Timestamp.from(start.minusSeconds(30)),
+        blocked);
+    reminderDatabase.execute(
+        "alter table personal_reminder add constraint reject_test_claim check (id <> "
+            + blocked
+            + " or push_claim is null)");
+    try {
+      dispatch.publish(start.minusSeconds(900));
+      assertThat(feedKeys(asker.getUserId())).hasSize(1);
+      assertThat(feedKeys(counsellor.getId())).isEmpty();
+    } finally {
+      reminderDatabase.execute("alter table personal_reminder drop constraint reject_test_claim");
+    }
+    dispatch.publish(start.minusSeconds(899));
+    assertThat(feedKeys(asker.getUserId())).hasSize(1);
+    assertThat(feedKeys(counsellor.getId())).hasSize(1);
   }
 
   @Test
@@ -688,7 +789,7 @@ class SessionAppointmentControllerIT {
               org.mockito.ArgumentMatchers.any(UUID.class));
       assertThat(
               reminderDatabase.queryForObject(
-                  "select count(*) from personal_reminder where person_id = ? and push_start is not null",
+                  "select count(*) from personal_reminder where person_id = ? and push_claim is not null",
                   Integer.class,
                   asker.getUserId()))
           .isEqualTo(enabled ? 0 : 1);
@@ -981,12 +1082,15 @@ class SessionAppointmentControllerIT {
                               reminderDatabase.update(
                                   "update session_appointment set status='CANCELLED' where id=?",
                                   id);
-                          case "move" ->
-                              reminderDatabase.update(
-                                  "update session_appointment set start_time=?, end_time=? where id=?",
-                                  java.sql.Timestamp.from(in(4)),
-                                  java.sql.Timestamp.from(in(5)),
-                                  id);
+                          case "move" -> {
+                            var appointment =
+                                reminderEntities.find(
+                                    de.caritas.cob.userservice.api.model.SessionAppointment.class,
+                                    UUID.fromString(id));
+                            appointment.setStartTime(in(4));
+                            appointment.setEndTime(in(5));
+                            yield 1;
+                          }
                           case "remove" ->
                               reminderDatabase.update(
                                   "delete from personal_reminder where appointment_id=? and person_id=?",

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <changeSet id="20261210-personal-reminder-claims-1844" author="oriso">
+    <addColumn tableName="personal_reminder">
+      <column name="push_claim" type="VARCHAR(64)"/>
+      <column name="mail_claim" type="VARCHAR(64)"/>
+    </addColumn>
+    <!-- These keyed claims are the only record of a device/mail handoff after the online scrub. -->
+    <rollback><stop>Roll forward: an old dispatcher would resend opaque handoff claims.</stop></rollback>
+  </changeSet>
+</databaseChangeLog>
