@@ -5629,6 +5629,10 @@ components:
           type: boolean
           example: true
           description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
+        languageViaSidebar:
+          type: boolean
+          example: true
+          description: "Whether the language (Sprache) item is pinned in the navigation rail. Defaults to true."
         emailToggles:
           type: array
           uniqueItems: true
@@ -5697,6 +5701,10 @@ components:
           $ref: "#/components/schemas/UiPreferencesDTO"
         displayViaSidebar:
           description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
+          type: boolean
+          example: false
+        languageViaSidebar:
+          description: "Whether the language (Sprache) item is pinned in the navigation rail. Defaults to true."
           type: boolean
           example: false
         emailNotifications:
