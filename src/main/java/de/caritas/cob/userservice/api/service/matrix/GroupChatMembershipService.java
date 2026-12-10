@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteUserException;
+import de.caritas.cob.userservice.api.helper.ColleagueChatDisplayName;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.helper.MatrixIds;
 import de.caritas.cob.userservice.api.model.Chat;
@@ -427,6 +428,20 @@ public class GroupChatMembershipService {
    * @return the resolved human members, or an empty list when unknown / no human members
    */
   public List<ResolvedRoomMember> resolveHumanMembers(String matrixRoomId) {
+    return resolveHumanMembers(matrixRoomId, false);
+  }
+
+  /**
+   * As {@link #resolveHumanMembers(String)}, with the naming rule of the room's audience.
+   *
+   * @param matrixRoomId the Matrix room ID, may be blank
+   * @param colleagueOnly {@code true} only for an internal group chat of colleagues ({@link
+   *     ColleagueChatDisplayName#isColleagueOnly}): counsellors are then listed by name. Otherwise
+   *     an advice seeker may read the list, and a counsellor is shown under display name or
+   *     username, never the real name (ORISO-UserService#1203).
+   * @return the resolved human members, or an empty list when unknown / no human members
+   */
+  public List<ResolvedRoomMember> resolveHumanMembers(String matrixRoomId, boolean colleagueOnly) {
     if (isBlank(matrixRoomId)) {
       return List.of();
     }
@@ -440,16 +455,21 @@ public class GroupChatMembershipService {
     }
 
     return members.get().stream()
-        .map(this::resolveMember)
+        .map(member -> resolveMember(member, colleagueOnly))
         .filter(java.util.Objects::nonNull)
         .toList();
   }
 
   private ResolvedRoomMember resolveMember(String matrixUserId) {
+    return resolveMember(matrixUserId, false);
+  }
+
+  private ResolvedRoomMember resolveMember(String matrixUserId, boolean colleagueOnly) {
     // The caller already proved this exact MXID is in this room. Tenant filtering must not
     // silently drop a legitimately invited external participant during rotation or retention.
     try {
-      return TenantContext.supplyAcrossTenants(() -> resolveJoinedIdentity(matrixUserId));
+      return TenantContext.supplyAcrossTenants(
+          () -> resolveJoinedIdentity(matrixUserId, colleagueOnly));
     } catch (RuntimeException ambiguousOrUnavailable) {
       throw new CustomValidationHttpStatusException(
           de.caritas.cob.userservice.api.exception.httpresponses.customheader
@@ -458,7 +478,7 @@ public class GroupChatMembershipService {
     }
   }
 
-  private ResolvedRoomMember resolveJoinedIdentity(String matrixUserId) {
+  private ResolvedRoomMember resolveJoinedIdentity(String matrixUserId, boolean colleagueOnly) {
     var consultant = consultantRepository.findByMatrixUserIdAndDeleteDateIsNull(matrixUserId);
     var user = userRepository.findByMatrixUserIdAndDeleteDateIsNull(matrixUserId);
     if (consultant.isPresent() && user.isPresent())
@@ -470,8 +490,11 @@ public class GroupChatMembershipService {
           c.getId(),
           c.getUsername(),
           // Advice seekers read this list (/users/chat/{id}/members), so the public rule applies:
-          // display name or username, never the real name (ORISO-UserService#1203).
-          consultantDisplayNameResolver.resolveMatrixDisplayName(c),
+          // display name or username, never the real name (ORISO-UserService#1203). Colleagues
+          // among themselves see names.
+          colleagueOnly
+              ? ColleagueChatDisplayName.of(c)
+              : consultantDisplayNameResolver.resolveMatrixDisplayName(c),
           true,
           c.getAvatarKind() == null ? null : c.getAvatarKind().name(),
           c.getAvatarId());

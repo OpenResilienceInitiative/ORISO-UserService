@@ -339,6 +339,31 @@ class ChatServiceTest {
   }
 
   @Test
+  void getChatsForUserId_Should_ListColleaguesByName_InAnInternalGroupChatOfColleagues() {
+    // No advice seeker is in an internal group chat: colleagues keep seeing each other's names.
+    Chat internal = activeChatWithAgency();
+    internal.setConversationType(
+        de.caritas.cob.userservice.api.model.ConversationType.INTERNAL_GROUP);
+    when(chatRepository.findAssignedByUserId(USER_ID)).thenReturn(List.of(internal));
+    when(groupChatParticipantRepository.findBySeriesId(internal.getId()))
+        .thenReturn(
+            List.of(
+                GroupChatParticipant.builder()
+                    .consultantId("colleague")
+                    .role(ParticipantRole.PARTICIPANT)
+                    .build()));
+    Consultant colleague = Mockito.mock(Consultant.class);
+    when(colleague.getFirstName()).thenReturn("Carlo");
+    when(colleague.getLastName()).thenReturn("Colleague");
+    when(consultantService.getConsultant("colleague")).thenReturn(Optional.of(colleague));
+
+    List<UserSessionResponseDTO> result = chatService.getChatsForUserId(USER_ID);
+
+    assertEquals(
+        "Carlo Colleague", result.get(0).getChat().getParticipants().get(0).getDisplayName());
+  }
+
+  @Test
   void getChatsForUserId_Should_NeverFallBackToTheRealName_WhenDisplayNameIsEmpty() {
     // ORISO-UserService#1203: the participant list reaches the advice seeker's own chat list, so a
     // co-moderator without a public display name is listed under their username, not their name.

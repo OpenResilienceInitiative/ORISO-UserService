@@ -105,6 +105,10 @@ class RealNameDisplayGuardTest {
               "service/calendar/CalendarColleagueScope.java",
               "colleague calendar list (ADR-032), counsellors only"),
           Map.entry(
+              "helper/ColleagueChatDisplayName.java",
+              "names inside an internal group chat of colleagues, behind isColleagueOnly; every"
+                  + " chat an advice seeker can be in uses ConsultantDisplayNameResolver"),
+          Map.entry(
               "service/CaseHandoverService.java",
               "colleague picker of a case handover, counsellors only"),
           Map.entry(

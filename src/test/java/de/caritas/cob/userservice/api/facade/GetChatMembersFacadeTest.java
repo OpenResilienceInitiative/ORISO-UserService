@@ -9,7 +9,9 @@ import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -131,7 +133,7 @@ public class GetChatMembersFacadeTest {
     var chat = matrixChat();
     when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
     when(groupChatMembershipService.resolveMatrixRoomId(chat)).thenReturn(MATRIX_ROOM_ID);
-    when(groupChatMembershipService.resolveHumanMembers(MATRIX_ROOM_ID))
+    when(groupChatMembershipService.resolveHumanMembers(eq(MATRIX_ROOM_ID), anyBoolean()))
         .thenReturn(
             List.of(
                 new ResolvedRoomMember(
@@ -179,7 +181,8 @@ public class GetChatMembersFacadeTest {
     var chat = matrixChat();
     when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
     when(groupChatMembershipService.resolveMatrixRoomId(chat)).thenReturn(MATRIX_ROOM_ID);
-    when(groupChatMembershipService.resolveHumanMembers(MATRIX_ROOM_ID)).thenReturn(List.of());
+    when(groupChatMembershipService.resolveHumanMembers(eq(MATRIX_ROOM_ID), anyBoolean()))
+        .thenReturn(List.of());
 
     ChatMembersResponseDTO response = getChatMembersFacade.getChatMembers(CHAT_ID);
 
@@ -207,7 +210,7 @@ public class GetChatMembersFacadeTest {
     when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
     when(groupChatMembershipService.resolveMatrixRoomId(chat)).thenReturn(MATRIX_ROOM_ID);
     // enc.<hex> style encoding is decoded by the UsernameTranscoder; a plain username round-trips.
-    when(groupChatMembershipService.resolveHumanMembers(anyString()))
+    when(groupChatMembershipService.resolveHumanMembers(anyString(), anyBoolean()))
         .thenReturn(
             List.of(
                 new ResolvedRoomMember(
@@ -250,7 +253,7 @@ public class GetChatMembersFacadeTest {
     var chat = matrixChat();
     when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
     when(groupChatMembershipService.resolveMatrixRoomId(chat)).thenReturn(MATRIX_ROOM_ID);
-    when(groupChatMembershipService.resolveHumanMembers(MATRIX_ROOM_ID))
+    when(groupChatMembershipService.resolveHumanMembers(eq(MATRIX_ROOM_ID), anyBoolean()))
         .thenReturn(List.of(members));
   }
 

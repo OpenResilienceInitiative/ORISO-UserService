@@ -590,6 +590,23 @@ class GroupChatMembershipServiceTest {
   }
 
   @Test
+  void resolveHumanMembers_Should_ListColleaguesByName_InAnInternalGroupChatOfColleagues() {
+    // An internal group chat holds colleagues only; there they keep seeing each other's names.
+    when(matrixSynapseService.getRoomMembers(MATRIX_ROOM_ID))
+        .thenReturn(Optional.of(List.of(CONSULTANT_MATRIX_ID)));
+    when(consultantRepository.findByMatrixUserIdAndDeleteDateIsNull(CONSULTANT_MATRIX_ID))
+        .thenReturn(Optional.of(consultant));
+    when(consultant.getId()).thenReturn("consultant-id");
+    when(consultant.getDisplayName()).thenReturn(null);
+    when(consultant.getFirstName()).thenReturn("Jane");
+    when(consultant.getLastName()).thenReturn("Doe");
+
+    var resolved = groupChatMembershipService.resolveHumanMembers(MATRIX_ROOM_ID, true);
+
+    assertEquals("Jane Doe", resolved.get(0).displayName());
+  }
+
+  @Test
   void resolveHumanMembersRejectsAnAmbiguousMatrixIdentityInsteadOfChoosingTheFirstRole() {
     when(matrixSynapseService.getRoomMembers(MATRIX_ROOM_ID))
         .thenReturn(Optional.of(List.of("@ambiguous:synthetic.test")));
