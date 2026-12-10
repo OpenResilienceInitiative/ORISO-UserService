@@ -13,6 +13,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface SessionAppointmentRepository extends CrudRepository<SessionAppointment, UUID> {
 
@@ -223,4 +224,55 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
       @Param("consultantId") String consultantId,
       @Param("from") Instant from,
       @Param("to") Instant to);
+
+  /**
+   * UserService#1880: an appointment to record in the statistics counters, with the tenant and
+   * counsellor of its conversation, read without a lock.
+   */
+  interface StatisticsCandidate {
+    UUID getId();
+
+    Long getTenantId();
+
+    /** {@code null} for a conversation without a counsellor. */
+    String getConsultantId();
+  }
+
+  /**
+   * UserService#1880: appointments whose outcome is settled and not yet in the statistics counters,
+   * scheduled ones that have ended and cancelled ones, in id order. Only appointments of a
+   * conversation count, as the statistics always did. Read without a lock, so the statistics switch
+   * of each tenant can be looked up before any row is locked.
+   */
+  @Query(
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+          + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.statRecorded = false "
+          + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
+          + "ORDER BY a.id")
+  List<StatisticsCandidate> findToRecordInStatistics(@Param("now") Instant now, Pageable pageable);
+
+  /** Like {@link #findToRecordInStatistics}, the page after the given id (keyset cursor). */
+  @Query(
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+          + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.statRecorded = false AND a.id > :after "
+          + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
+          + "ORDER BY a.id")
+  List<StatisticsCandidate> findToRecordInStatisticsAfter(
+      @Param("now") Instant now, @Param("after") UUID after, Pageable pageable);
+
+  /**
+   * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay
+   * marked as counted, for no counsellor ({@link SessionAppointment#DELETED_COUNSELLOR}), so they
+   * are not counted live for the conversation's next counsellor either; a later retraction finds no
+   * counter to take them from.
+   */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statConsultantId = '"
+          + SessionAppointment.DELETED_COUNSELLOR
+          + "' WHERE a.statConsultantId = :consultantId")
+  int clearStatisticsCounsellor(@Param("consultantId") String consultantId);
 }

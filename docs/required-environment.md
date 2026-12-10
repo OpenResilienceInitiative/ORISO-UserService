@@ -133,6 +133,46 @@ the one that catches an entity change nobody wrote a changeset for, so the guard
 accepts no other value — `update` and `create` let Hibernate alter the schema
 behind Liquibase's back, and `none` skips the comparison entirely.
 
+### Rolling out the appointment statistics (#1880)
+
+`APPOINTMENT_STATISTICS_ENABLED` (default `true`) switches the job that counts
+settled appointments into the counsellor statistics' counters. A counted
+appointment carries a mark, and every later cancellation, reschedule or kind
+change takes it out of its counter again. Pods from before #1880 do not know the
+mark: if one of them cancels an appointment a new pod has already counted as
+held, the counter keeps it as held and the cancellation is never counted.
+
+1. Deploy the first release with #1880 with `APPOINTMENT_STATISTICS_ENABLED=false`.
+   The statistics stay correct meanwhile: they count every appointment not in a
+   counter from its row.
+2. Once no pod of the old release is running, set it to `true` (or remove it).
+   The first run counts all stored appointments; at most one minute per run, so
+   it can take several runs.
+3. Rolling back after step 2: the old release ignores the counters and counts
+   the rows, so its statistics are right. Before rolling forward again, reset the
+   counting, because the old release changed appointments without updating their
+   marks:
+
+   ```sql
+   START TRANSACTION;
+   DELETE FROM consultant_appointment_stat;
+   UPDATE session_appointment SET stat_recorded = b'0', stat_consultant_id = NULL
+     WHERE stat_consultant_id IS NULL OR stat_consultant_id <> 'deleted';
+   COMMIT;
+   ```
+
+   Run both statements in this one transaction and `ROLLBACK` if either fails:
+   counters deleted without their marks reset would leave the marked
+   appointments in neither the counters nor the row count. Rows marked `deleted`
+   belong to deleted counsellors and must stay out of every counter. Then repeat
+   steps 1 and 2. The next run counts everything again from the rows.
+
+   The reset changes history: an appointment is counted again under the
+   counsellor its conversation has at that moment, not the one it was first
+   counted for. After a handover, the earlier counsellor's statistics lose those
+   appointments and the current one's gain them. Appointments the retention job
+   has deleted since are gone for good, with their counts.
+
 ## Adding the next required variable
 
 All three variables in #1099 slipped through because nothing tied a new startup
