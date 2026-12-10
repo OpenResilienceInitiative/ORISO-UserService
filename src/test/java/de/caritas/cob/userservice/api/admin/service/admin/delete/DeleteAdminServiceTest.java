@@ -1,11 +1,14 @@
 package de.caritas.cob.userservice.api.admin.service.admin.delete;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
@@ -38,6 +41,7 @@ public class DeleteAdminServiceTest {
   /** ORISO-Admin#1534: a deleted agency admin is no longer anybody's contact person or deputy. */
   @Test
   void deleteAgencyAdmin_Should_removeTheAdminFromEveryContactPerson() {
+    givenAdmin(7L, Admin.AdminType.AGENCY);
     deleteAdminService.deleteAgencyAdmin(VALID_ADMIN_ID);
 
     verify(contactPersonReferences).forgetAdmin(VALID_ADMIN_ID);
@@ -46,6 +50,7 @@ public class DeleteAdminServiceTest {
   /** ORISO-Admin#1534: a deleted tenant admin is no longer anybody's contact person or deputy. */
   @Test
   void deleteTenantAdmin_Should_removeTheAdminFromEveryContactPerson() {
+    givenAdmin(3L, Admin.AdminType.TENANT);
     deleteAdminService.deleteTenantAdmin(VALID_ADMIN_ID);
 
     verify(contactPersonReferences).forgetAdmin(VALID_ADMIN_ID);
@@ -53,8 +58,8 @@ public class DeleteAdminServiceTest {
 
   @Test
   public void deleteAgencyAdmin_Should_deleteAdminAndRelation_When_adminIdIsProvided() {
-    // given
-    // when
+    givenAdmin(7L, Admin.AdminType.AGENCY);
+
     deleteAdminService.deleteAgencyAdmin(VALID_ADMIN_ID);
 
     // then
@@ -65,8 +70,7 @@ public class DeleteAdminServiceTest {
 
   @Test
   void deleteAgencyAdmin_Should_LeaveAnExecutedDeletionLogEntry_AfterTheAdminIsGone() {
-    when(adminRepository.findById(VALID_ADMIN_ID))
-        .thenReturn(Optional.of(adminOfTenant(7L, Admin.AdminType.AGENCY)));
+    givenAdmin(7L, Admin.AdminType.AGENCY);
 
     deleteAdminService.deleteAgencyAdmin(VALID_ADMIN_ID);
 
@@ -83,8 +87,7 @@ public class DeleteAdminServiceTest {
 
   @Test
   void deleteTenantAdmin_Should_LeaveAnExecutedDeletionLogEntry_AfterTheAdminIsGone() {
-    when(adminRepository.findById(VALID_ADMIN_ID))
-        .thenReturn(Optional.of(adminOfTenant(3L, Admin.AdminType.TENANT)));
+    givenAdmin(3L, Admin.AdminType.TENANT);
 
     deleteAdminService.deleteTenantAdmin(VALID_ADMIN_ID);
 
@@ -99,20 +102,47 @@ public class DeleteAdminServiceTest {
             DeletionAuditOutcome.EXECUTED);
   }
 
+  /**
+   * #1481: the id of a counsellor, an advice seeker or an admin of the other kind is no admin of
+   * the addressed kind. Nothing may be touched — above all not the login behind that id — and the
+   * caller gets 404, not 200.
+   */
   @Test
-  void deleteTenantAdmin_Should_StillLogTheDeletion_When_TheAdminRowIsAlreadyUnknown() {
-    deleteAdminService.deleteTenantAdmin(VALID_ADMIN_ID);
+  void deleteAgencyAdmin_Should_ThrowNotFoundAndTouchNothing_When_IdIsNoAgencyAdmin() {
+    assertThatThrownBy(() -> deleteAdminService.deleteAgencyAdmin(VALID_ADMIN_ID))
+        .isInstanceOf(NotFoundException.class);
 
-    verify(deletionAuditService)
-        .recordAsCurrentActor(
-            DeletionAuditTargetType.TENANT_ADMIN,
-            VALID_ADMIN_ID,
-            null,
-            DeletionAuditOutcome.EXECUTED);
+    verifyNothingTouched();
+  }
+
+  @Test
+  void deleteTenantAdmin_Should_ThrowNotFoundAndTouchNothing_When_IdIsNoTenantAdmin() {
+    assertThatThrownBy(() -> deleteAdminService.deleteTenantAdmin(VALID_ADMIN_ID))
+        .isInstanceOf(NotFoundException.class);
+
+    verifyNothingTouched();
+  }
+
+  /**
+   * #1481: the Träger-admin path must not remove an agency admin. Their admin_agency rows are only
+   * removed by the agency-admin path, so the row deletion would fail at commit after the login was
+   * already gone.
+   */
+  @Test
+  void deleteTenantAdmin_Should_ThrowNotFoundAndTouchNothing_When_IdIsAnAgencyAdmin() {
+    org.mockito.Mockito.lenient()
+        .when(adminRepository.findByIdAndType(VALID_ADMIN_ID, Admin.AdminType.AGENCY))
+        .thenReturn(Optional.of(adminOfTenant(7L, Admin.AdminType.AGENCY)));
+
+    assertThatThrownBy(() -> deleteAdminService.deleteTenantAdmin(VALID_ADMIN_ID))
+        .isInstanceOf(NotFoundException.class);
+
+    verifyNothingTouched();
   }
 
   @Test
   void deleteAgencyAdmin_Should_NotLog_When_TheIdentityRemovalFails() {
+    givenAdmin(7L, Admin.AdminType.AGENCY);
     org.mockito.Mockito.doThrow(new IllegalStateException("keycloak"))
         .when(identityAccountRemover)
         .deleteUser(VALID_ADMIN_ID);
@@ -121,6 +151,20 @@ public class DeleteAdminServiceTest {
         IllegalStateException.class, () -> deleteAdminService.deleteAgencyAdmin(VALID_ADMIN_ID));
 
     verify(deletionAuditService, never()).recordAsCurrentActor(any(), any(), any(), any());
+  }
+
+  private void givenAdmin(Long tenantId, Admin.AdminType type) {
+    when(adminRepository.findByIdAndType(VALID_ADMIN_ID, type))
+        .thenReturn(Optional.of(adminOfTenant(tenantId, type)));
+  }
+
+  private void verifyNothingTouched() {
+    verifyNoInteractions(
+        identityAccountRemover,
+        adminAgencyRepository,
+        contactPersonReferences,
+        deletionAuditService);
+    verify(adminRepository, never()).deleteById(any());
   }
 
   private static Admin adminOfTenant(Long tenantId, Admin.AdminType type) {
