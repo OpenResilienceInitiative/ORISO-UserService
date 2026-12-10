@@ -39,9 +39,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * </ul>
  *
  * <p>Wording: a stored {@link SupervisionNoticeTemplate} for the session language wins over the
- * built-in draft below. <b>The built-in wording is a draft until the data protection officer signs
- * it off</b> (ADR-008 leaves the disclosure wording to the DPO); fr/ru/ti/tr are machine-drafted
- * and need native review.
+ * built-in draft below and is marked {@code "wording":"STORED"}, so the web app shows it as sent;
+ * for the draft the app uses its own catalogue (reader's language and register). <b>The built-in
+ * wording is a draft until the data protection officer signs it off</b> (ADR-008 leaves the
+ * disclosure wording to the DPO); fr/ru/ti/tr are machine-drafted and need native review.
  */
 @Service
 @RequiredArgsConstructor
@@ -49,6 +50,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class SupervisionActiveNotice {
 
   public static final String TYPE = "SUPERVISION_ACTIVE";
+  static final String STORED_WORDING = "STORED";
   static final String AGENCY_NAME_PLACEHOLDER = "{{agencyName}}";
   private static final String FALLBACK_LANGUAGE = "de";
   private static final ObjectMapper JSON = new ObjectMapper();
@@ -172,9 +174,13 @@ public class SupervisionActiveNotice {
     var payload = new LinkedHashMap<String, Object>();
     payload.put("type", TYPE);
     payload.put("agencyName", agencyName);
-    payload.put(
-        "description",
-        templateFor(languageOf(session)).replace(AGENCY_NAME_PLACEHOLDER, agencyName));
+    Wording wording = wordingFor(languageOf(session));
+    payload.put("description", wording.text().replace(AGENCY_NAME_PLACEHOLDER, agencyName));
+    if (wording.stored()) {
+      // The app shows a stored (approved) wording as sent; the built-in draft it words in the
+      // reader's language and register itself.
+      payload.put("wording", STORED_WORDING);
+    }
     try {
       return MatrixSessionSystemMessageService.SYSTEM_NOTIFICATION_PREFIX
           + JSON.writeValueAsString(payload);
@@ -183,11 +189,19 @@ public class SupervisionActiveNotice {
     }
   }
 
-  private String templateFor(String language) {
+  /** The text for a language, and whether an operator stored it (else the built-in draft). */
+  private record Wording(String text, boolean stored) {
+    static Wording draft(String text) {
+      return new Wording(text, false);
+    }
+  }
+
+  private Wording wordingFor(String language) {
     return stored(language)
-        .or(() -> Optional.ofNullable(DEFAULT_TEMPLATES.get(language)))
-        .or(() -> stored(FALLBACK_LANGUAGE))
-        .orElse(DEFAULT_TEMPLATES.get(FALLBACK_LANGUAGE));
+        .map(text -> new Wording(text, true))
+        .or(() -> Optional.ofNullable(DEFAULT_TEMPLATES.get(language)).map(Wording::draft))
+        .or(() -> stored(FALLBACK_LANGUAGE).map(text -> new Wording(text, true)))
+        .orElseGet(() -> Wording.draft(DEFAULT_TEMPLATES.get(FALLBACK_LANGUAGE)));
   }
 
   private Optional<String> stored(String language) {

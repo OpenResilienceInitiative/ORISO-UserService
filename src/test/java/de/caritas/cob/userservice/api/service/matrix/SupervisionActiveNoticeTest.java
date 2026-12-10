@@ -204,6 +204,8 @@ class SupervisionActiveNoticeTest {
     verify(systemMessages).postSystemMessage(any(), body.capture(), anyBoolean());
     assertThat(payloadOf(body.getValue()).get("description"))
         .isEqualTo("Freigegeben: " + AGENCY_NAME + " liest.");
+    // The app shows a stored (approved) wording as sent; the built-in draft it words itself.
+    assertThat(payloadOf(body.getValue()).get("wording")).isEqualTo("STORED");
   }
 
   @ParameterizedTest
