@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.sessionappointment;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 
 /**
  * CodeRabbit on #1884: a retention batch with several appointments of one conversation writes its
@@ -88,6 +90,33 @@ class SessionAppointmentSummaryWriterPurgeTest {
     assertThat(summary.getAppointmentCount()).isEqualTo(3);
     assertThat(summary.getLastDate()).isEqualTo("2026-03-10");
     assertThat(summary.getPurgedLastDate()).isEqualTo("2026-03-10");
+  }
+
+  /**
+   * CodeRabbit on #1884: the counted appointments are read in a read-only READ COMMITTED
+   * transaction of their own, not in the purge's snapshot, so one another replica counted after the
+   * purge's first read is seen.
+   */
+  @Test
+  void beforePurge_Should_ReadTheCountedAppointmentsCommitted_NotInThePurgeSnapshot() {
+    var writer = new SessionAppointmentSummaryWriter(summaries, appointments, transactionManager);
+    var summary = new SessionAppointmentSummary();
+    when(summaries.findForUpdate(1L)).thenReturn(Optional.of(summary));
+    var purged = counted(session(1L), "2026-02-01T10:00:00Z");
+    when(appointments.findAllOfSession(1L)).thenReturn(List.of(purged));
+
+    writer.beforePurge(List.of(purged));
+
+    verify(transactionManager)
+        .getTransaction(
+            argThat(
+                definition ->
+                    definition.getPropagationBehavior()
+                            == TransactionDefinition.PROPAGATION_REQUIRES_NEW
+                        && definition.getIsolationLevel()
+                            == TransactionDefinition.ISOLATION_READ_COMMITTED
+                        && definition.isReadOnly()));
+    assertThat(summary.getAppointmentCount()).isEqualTo(1);
   }
 
   @Test

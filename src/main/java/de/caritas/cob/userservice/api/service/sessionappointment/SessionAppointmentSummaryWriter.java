@@ -16,6 +16,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -35,6 +36,7 @@ public class SessionAppointmentSummaryWriter {
   private final SessionAppointmentSummaryRepository summaries;
   private final SessionAppointmentRepository appointments;
   private final TransactionTemplate transaction;
+  private final TransactionTemplate committedRead;
 
   public SessionAppointmentSummaryWriter(
       SessionAppointmentSummaryRepository summaries,
@@ -43,6 +45,10 @@ public class SessionAppointmentSummaryWriter {
     this.summaries = summaries;
     this.appointments = appointments;
     this.transaction = new TransactionTemplate(transactionManager);
+    this.committedRead = new TransactionTemplate(transactionManager);
+    committedRead.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    committedRead.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    committedRead.setReadOnly(true);
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
@@ -95,7 +101,8 @@ public class SessionAppointmentSummaryWriter {
         (sessionId, day) -> {
           summaries.createIfMissing(sessionId);
           var summary = summaries.findForUpdate(sessionId).orElseThrow();
-          bringUpToStatistics(summary, sessionId);
+          // Read after the lock, outside the purge's snapshot (see bringUpToStatistics).
+          bringUpToStatistics(summary, committedRead.execute(status -> countedOf(sessionId)));
           summary.setTenantId(tenantOfSession.get(sessionId));
           summary.setPurgedLastDate(later(summary.getPurgedLastDate(), day));
         });
@@ -120,26 +127,50 @@ public class SessionAppointmentSummaryWriter {
 
   private boolean repair(Long sessionId) {
     summaries.createIfMissing(sessionId);
-    return bringUpToStatistics(summaries.findForUpdate(sessionId).orElseThrow(), sessionId);
+    var summary = summaries.findForUpdate(sessionId).orElseThrow();
+    // This transaction has made no plain read yet: its snapshot starts here, after the lock.
+    return bringUpToStatistics(summary, countedOf(sessionId));
   }
 
   /**
    * Raises a locked summary to the conversation's counted appointments still stored, if it counts
    * fewer; never lowers it. Returns whether it changed.
+   *
+   * <p>The count must be read after the summary lock and see every counting committed before it:
+   * the recorder marks a row counted and adds it to the summary under this same lock, and one still
+   * waiting for the lock adds itself after the caller commits. The repair reads it in its own
+   * transaction, whose snapshot starts at that read. The purge reads it in a read-only READ
+   * COMMITTED transaction of its own (CodeRabbit on #1884): its REPEATABLE READ snapshot is fixed
+   * by its earlier reads and would miss an appointment another replica counted in between; the
+   * summary would be set too low, and once the older rows are deleted nothing could find the
+   * difference again. Not a locking read: the recorder locks its appointment before the summary,
+   * and a shared lock on the conversation's rows taken after the summary would reverse that order.
+   * That read holds a second connection for a moment, never a lock.
    */
-  private boolean bringUpToStatistics(SessionAppointmentSummary summary, Long sessionId) {
+  private boolean bringUpToStatistics(SessionAppointmentSummary summary, Counted counted) {
+    if (counted == null || counted.count() <= summary.getAppointmentCount()) {
+      return false;
+    }
+    summary.setTenantId(counted.tenantId());
+    summary.setAppointmentCount(counted.count());
+    summary.setLastDate(later(summary.getLastDate(), counted.newestDay()));
+    return true;
+  }
+
+  private record Counted(int count, String newestDay, Long tenantId) {}
+
+  private Counted countedOf(Long sessionId) {
     var counted =
         appointments.findAllOfSession(sessionId).stream()
             .filter(a -> a.isStatRecorded() && a.getStatus() == Status.SCHEDULED)
             .toList();
-    if (counted.size() <= summary.getAppointmentCount()) {
-      return false;
+    if (counted.isEmpty()) {
+      return new Counted(0, null, null);
     }
-    summary.setTenantId(counted.get(0).getSession().getTenantId());
-    summary.setAppointmentCount(counted.size());
-    var newest = counted.stream().map(a -> dayOf(a).toString()).max(String::compareTo).orElse(null);
-    summary.setLastDate(later(summary.getLastDate(), newest));
-    return true;
+    return new Counted(
+        counted.size(),
+        counted.stream().map(a -> dayOf(a).toString()).max(String::compareTo).orElse(null),
+        counted.get(0).getSession().getTenantId());
   }
 
   private static String later(String one, String other) {

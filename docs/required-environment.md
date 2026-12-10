@@ -205,7 +205,15 @@ held, the counter keeps it as held and the cancellation is never counted.
    purge keeps an uncounted appointment for the statistics grace
    (`APPOINTMENT_RETENTION_STATISTICS_GRACE`, default 7 days, from
    when it was first held back), so these are recovered as long as a later run
-   reads them within that grace.
+   reads them within that grace. The grace applies only to appointments marked
+   as held back (`stat_held_since` set, which only an unreadable statistics
+   switch does). An uncounted appointment that was never marked, for example one
+   a failing page or the page cap left unread, gets no grace of its own: it is
+   due once it is older than its period plus the statistics grace plus
+   `APPOINTMENT_RETENTION_UNCOUNTED_CAP` (default 30 days), with the defaults
+   127 days after a scheduled appointment and 67 days after a cancelled one. The
+   next real purge then deletes it, and its count may not be recoverable. This
+   bound is intended (product owner decision, ADR-042: retention comes first).
 3. Only once the statistics have caught up set `APPOINTMENT_RETENTION_DRY_RUN=false`.
    Caught up means a full day in which none of these lines was logged:
    "Appointment statistics: run stopped at its limit", "Appointment statistics:
