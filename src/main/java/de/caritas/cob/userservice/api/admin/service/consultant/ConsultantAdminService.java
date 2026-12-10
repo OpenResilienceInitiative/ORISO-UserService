@@ -68,6 +68,8 @@ public class ConsultantAdminService {
   private final @NonNull SessionOwnershipService sessionOwnershipService;
   private final @NonNull CaseHandoverRequestRepository caseHandoverRequestRepository;
   private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
+  private final @NonNull de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure
+      callIdentityErasure;
   private final @NonNull LifecycleEventPublisher lifecycleEventPublisher;
 
   private final @NonNull AuthenticatedUser authenticatedUser;
@@ -322,6 +324,9 @@ public class ConsultantAdminService {
               var deletedSession = DeletedSession.of(session);
               caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
               sessionSupervisorRepository.deleteAllBySessionId(session.getId());
+              // #1627: call observations have no foreign key on the session; its call bindings
+              // go with the session row (ON DELETE CASCADE).
+              callIdentityErasure.eraseSessionCalls(java.util.List.of(session.getId()));
               sessionRepository.delete(session);
               // Sent after this transaction commits, like the asker deletion paths (ADR-034).
               lifecycleEventPublisher.sessionDeleted(deletedSession);

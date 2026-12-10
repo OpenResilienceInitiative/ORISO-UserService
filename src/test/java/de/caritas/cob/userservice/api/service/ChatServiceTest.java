@@ -80,6 +80,9 @@ class ChatServiceTest {
   @InjectMocks private ChatService chatService;
 
   @Mock
+  private de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure;
+
+  @Mock
   private de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyChatAccess;
 
   @org.junit.jupiter.api.BeforeEach
@@ -1002,6 +1005,18 @@ class ChatServiceTest {
             chatOccurrenceExceptionRepository, groupChatParticipantRepository, chatRepository);
     order.verify(chatOccurrenceExceptionRepository).deleteAll(exceptions);
     order.verify(groupChatParticipantRepository).deleteBySeriesId(77L);
+    order.verify(chatRepository).delete(chat);
+  }
+
+  @Test
+  void deleteChatRecords_Should_EraseTheCallsOfTheChat_BeforeTheChat() {
+    var chat = new Chat();
+    chat.setId(78L);
+
+    chatService.deleteChatRecords(chat);
+
+    var order = org.mockito.Mockito.inOrder(callIdentityErasure, chatRepository);
+    order.verify(callIdentityErasure).eraseChatCalls(78L);
     order.verify(chatRepository).delete(chat);
   }
 }

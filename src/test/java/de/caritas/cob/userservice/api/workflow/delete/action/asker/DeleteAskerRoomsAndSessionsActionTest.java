@@ -54,6 +54,9 @@ class DeleteAskerRoomsAndSessionsActionTest {
 
   @InjectMocks private DeleteAskerRoomsAndSessionsAction deleteAskerRoomsAndSessionsAction;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure;
+
   @Mock private SessionRepository sessionRepository;
 
   @Mock private SessionDataRepository sessionDataRepository;
@@ -398,5 +401,36 @@ class DeleteAskerRoomsAndSessionsActionTest {
                 first.getUser().getUserId(),
                 first.getAgencyId()));
     verify(this.lifecycleEventPublisher, times(1)).sessionDeleted(any());
+  }
+
+  @Test
+  void execute_Should_deleteTheCallObservationsOfTheSession_BeforeTheSession() {
+    Session session = new EasyRandom().nextObject(Session.class);
+    when(this.sessionRepository.findByUser(any())).thenReturn(singletonList(session));
+    AskerDeletionWorkflowDTO workflowDTO = new AskerDeletionWorkflowDTO(new User(), emptyList());
+
+    this.deleteAskerRoomsAndSessionsAction.execute(workflowDTO);
+
+    var order = org.mockito.Mockito.inOrder(callIdentityErasure, sessionRepository);
+    order.verify(callIdentityErasure).eraseSessionCalls(List.of(session.getId()));
+    order.verify(sessionRepository).delete(session);
+  }
+
+  @Test
+  void execute_Should_reportAFailedCallObservationDeletion() {
+    Session session = new EasyRandom().nextObject(Session.class);
+    when(this.sessionRepository.findByUser(any())).thenReturn(singletonList(session));
+    org.mockito.Mockito.doThrow(new IllegalStateException("db"))
+        .when(callIdentityErasure)
+        .eraseSessionCalls(any());
+    AskerDeletionWorkflowDTO workflowDTO =
+        new AskerDeletionWorkflowDTO(new User(), new java.util.ArrayList<>());
+
+    this.deleteAskerRoomsAndSessionsAction.execute(workflowDTO);
+
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+    assertThat(
+        workflowDTO.getDeletionWorkflowErrors().get(0).getReason(),
+        is("Unable to delete call observations for session"));
   }
 }

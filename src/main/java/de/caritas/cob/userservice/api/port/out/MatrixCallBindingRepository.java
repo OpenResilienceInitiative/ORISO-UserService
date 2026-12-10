@@ -84,4 +84,37 @@ public interface MatrixCallBindingRepository
 
   /** Calls of the given sessions, for the temporary-account cleanup (#1476). */
   java.util.List<MatrixCallBinding> findBySessionIdIn(java.util.Collection<Long> sessionIds);
+
+  /**
+   * #1627: the calls that name this Matrix id as caller, invitee, device, guest or admitting
+   * person, in id order (the order their row locks are taken in).
+   */
+  @org.springframework.data.jpa.repository.Query(
+      nativeQuery = true,
+      value =
+          "select b.id from matrix_call_binding b where b.caller_matrix_id = :matrixId"
+              + " union select i.binding_id from matrix_call_invitee i"
+              + " where i.matrix_user_id = :matrixId"
+              + " union select d.binding_id from matrix_call_device d"
+              + " where d.sender_matrix_id = :matrixId"
+              + " union select g.binding_id from matrix_call_guest g"
+              + " where g.matrix_user_id = :matrixId or g.admitted_by_matrix_id = :matrixId"
+              + " order by 1")
+  java.util.List<Long> findIdsNamingMatrixUser(
+      @org.springframework.data.repository.query.Param("matrixId") String matrixId);
+
+  /**
+   * #1627 retention: calls after {@code afterId} that ended before the cutoff and whose guest seats
+   * were all taken back, in id order. A running call (no end) and a call that still has a seat to
+   * take back are never selected.
+   */
+  @org.springframework.data.jpa.repository.Query(
+      "select b.id from MatrixCallBinding b where b.id > :afterId and b.endedAt < :cutoff"
+          + " and not exists (select g.id from MatrixCallGuest g"
+          + " where g.bindingId = b.id and g.revokedAt is null)"
+          + " order by b.id")
+  java.util.List<Long> findEndedBefore(
+      @org.springframework.data.repository.query.Param("cutoff") long cutoffMillis,
+      @org.springframework.data.repository.query.Param("afterId") long afterId,
+      org.springframework.data.domain.Pageable page);
 }

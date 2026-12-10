@@ -590,6 +590,8 @@ public class MatrixCallGuestService {
     for (String moderator :
         java.util.stream.Stream.of(binding.getCallerMatrixId(), guest.getAdmittedByMatrixId())
             .filter(value -> !blank(value))
+            // #1627: a deleted account's id was erased; there is nobody to log in as.
+            .filter(value -> !MatrixCallBinding.ERASED_IDENTITY.equals(value))
             .distinct()
             .toList()) {
       String candidate = matrix.loginAsUserAccessToken(moderator);

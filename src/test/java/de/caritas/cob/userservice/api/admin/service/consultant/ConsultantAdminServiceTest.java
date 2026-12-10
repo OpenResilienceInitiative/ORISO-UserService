@@ -49,6 +49,9 @@ public class ConsultantAdminServiceTest {
 
   @InjectMocks private ConsultantAdminService consultantAdminService;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure;
+
   @Mock private ConsultantRepository consultantRepository;
   @Mock private de.caritas.cob.userservice.api.picture.ConsultantPictureStore pictureStore;
 
@@ -361,10 +364,12 @@ public class ConsultantAdminServiceTest {
         inOrder(
             caseHandoverRequestRepository,
             sessionSupervisorRepository,
+            callIdentityErasure,
             sessionRepository,
             lifecycleEventPublisher);
     deletionOrder.verify(caseHandoverRequestRepository).deleteAllBySessionId(session.getId());
     deletionOrder.verify(sessionSupervisorRepository).deleteAllBySessionId(session.getId());
+    deletionOrder.verify(callIdentityErasure).eraseSessionCalls(List.of(77L));
     deletionOrder.verify(sessionRepository).delete(session);
     deletionOrder
         .verify(lifecycleEventPublisher)

@@ -99,8 +99,11 @@ class MatrixCallObservationIsolationTest {
     // running call from an advice seeker's start. It narrows the media gate (before, every member
     // got media for any call room); it never seats a guest and never passes a rule the gate's
     // other checks (membership, knock, Träger, account, settings) refuse.
+    // #1627: CallIdentityErasure only deletes the rows of a deleted account, chat or session; it
+    // neither reads nor grants anything.
     assertThat(holders)
         .containsExactly(
+            "CallIdentityErasure",
             "CallObservationRetentionService",
             "CounsellorStartedCall",
             "MatrixCallStateController",

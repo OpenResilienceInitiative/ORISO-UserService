@@ -69,6 +69,8 @@ public class ChatService {
           .GroupMatrixLifecycleCleanup
       participationHistory;
   private final @NonNull ChatAgencyRepository chatAgencyRepository;
+  private final @NonNull de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure
+      callIdentityErasure;
   private final @NonNull UserChatRepository userChatRepository;
   private final @NonNull ConsultantService consultantService;
   private final @NonNull GroupChatParticipantRepository groupChatParticipantRepository;
@@ -553,6 +555,9 @@ public class ChatService {
     chatOccurrenceExceptionRepository.deleteAll(
         chatOccurrenceExceptionRepository.findBySeries_Id(chat.getId()));
     groupChatParticipantRepository.deleteBySeriesId(chat.getId());
+    // #1627: the chat's call observations have no foreign key; its call bindings, with their
+    // guest seats, go with the chat row (ON DELETE CASCADE).
+    callIdentityErasure.eraseChatCalls(chat.getId());
     chatRepository.delete(chat);
   }
 

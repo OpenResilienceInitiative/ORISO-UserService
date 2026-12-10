@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
+import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
@@ -29,6 +30,7 @@ abstract class DeleteRoomsAndSessionAction {
   protected final @NonNull SessionTopicRepository sessionTopicRepository;
   protected final @NonNull TeamDiscussionRepository teamDiscussionRepository;
   protected final @NonNull TeamDiscussionPurgeService teamDiscussionPurgeService;
+  protected final @NonNull CallIdentityErasure callIdentityErasure;
 
   void deleteSessionData(Session session, List<DeletionWorkflowError> workflowErrors) {
     try {
@@ -119,6 +121,26 @@ abstract class DeleteRoomsAndSessionAction {
     }
   }
 
+  /**
+   * #1627: the call observations and ends of the session have no foreign key on it and would
+   * otherwise stay until the call retention; its call bindings go with the session row.
+   */
+  void deleteCallObservations(Session session, List<DeletionWorkflowError> workflowErrors) {
+    try {
+      this.callIdentityErasure.eraseSessionCalls(List.of(session.getId()));
+    } catch (Exception e) {
+      log.error("UserService delete workflow error: ", e);
+      workflowErrors.add(
+          DeletionWorkflowError.builder()
+              .deletionSourceType(ASKER)
+              .deletionTargetType(DeletionTargetType.DATABASE)
+              .identifier(String.valueOf(session.getId()))
+              .reason("Unable to delete call observations for session")
+              .timestamp(nowInUtc())
+              .build());
+    }
+  }
+
   protected boolean deleteSession(Session session, List<DeletionWorkflowError> workflowErrors) {
     try {
       this.sessionRepository.delete(session);
@@ -157,6 +179,7 @@ abstract class DeleteRoomsAndSessionAction {
     deleteSessionTopics(session, workflowErrors);
     deleteCaseHandoverRequests(session, workflowErrors);
     deleteTeamDiscussion(session, workflowErrors);
+    deleteCallObservations(session, workflowErrors);
     if (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore) {
       return false;
     }

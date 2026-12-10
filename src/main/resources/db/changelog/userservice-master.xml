@@ -337,4 +337,5 @@
   <include file="db/changelog/changeset/20261202_consultant_appointment_delegation_2712/changeSet.xml"/>
   <include file="db/changelog/changeset/20261204_event_notification_strip_appointment_times_1874/changeSet.xml"/>
   <include file="db/changelog/changeset/20261203_agency_department_membership_1855/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261210_call_identity_erasure_indexes_1627/changeSet.xml"/>
 </databaseChangeLog>

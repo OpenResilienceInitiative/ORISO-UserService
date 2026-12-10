@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- #1627: account and chat deletion delete a person's or chat's call observations and ends at
+       once. Without an index those deletes scan, and lock, the whole table while the deletion
+       transaction runs, which holds up call registrations in other rooms. The retention purge of
+       call bindings selects by end time. Indexes only; no data changes. -->
+  <changeSet id="20261210-idx-call-observation-creator-1627" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="matrix_call_observation"/>
+      <not><indexExists tableName="matrix_call_observation" indexName="idx_call_observation_creator"/></not>
+    </preConditions>
+    <createIndex tableName="matrix_call_observation" indexName="idx_call_observation_creator">
+      <column name="creator_matrix_id"/>
+    </createIndex>
+    <rollback><dropIndex tableName="matrix_call_observation" indexName="idx_call_observation_creator"/></rollback>
+  </changeSet>
+  <changeSet id="20261210-idx-call-observation-chat-1627" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="matrix_call_observation"/>
+      <not><indexExists tableName="matrix_call_observation" indexName="idx_call_observation_chat"/></not>
+    </preConditions>
+    <createIndex tableName="matrix_call_observation" indexName="idx_call_observation_chat">
+      <column name="chat_id"/>
+    </createIndex>
+    <rollback><dropIndex tableName="matrix_call_observation" indexName="idx_call_observation_chat"/></rollback>
+  </changeSet>
+  <changeSet id="20261210-idx-call-observation-session-1627" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="matrix_call_observation"/>
+      <not><indexExists tableName="matrix_call_observation" indexName="idx_call_observation_session"/></not>
+    </preConditions>
+    <createIndex tableName="matrix_call_observation" indexName="idx_call_observation_session">
+      <column name="session_id"/>
+    </createIndex>
+    <rollback><dropIndex tableName="matrix_call_observation" indexName="idx_call_observation_session"/></rollback>
+  </changeSet>
+  <changeSet id="20261210-idx-call-observation-end-actor-1627" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="matrix_call_observation_end"/>
+      <not><indexExists tableName="matrix_call_observation_end" indexName="idx_call_observation_end_actor"/></not>
+    </preConditions>
+    <createIndex tableName="matrix_call_observation_end" indexName="idx_call_observation_end_actor">
+      <column name="actor_matrix_id"/>
+    </createIndex>
+    <rollback><dropIndex tableName="matrix_call_observation_end" indexName="idx_call_observation_end_actor"/></rollback>
+  </changeSet>
+  <changeSet id="20261210-idx-call-observation-end-chat-1627" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="matrix_call_observation_end"/>
+      <not><indexExists tableName="matrix_call_observation_end" indexName="idx_call_observation_end_chat"/></not>
+    </preConditions>
+    <createIndex tableName="matrix_call_observation_end" indexName="idx_call_observation_end_chat">
+      <column name="chat_id"/>
+    </createIndex>
+    <rollback><dropIndex tableName="matrix_call_observation_end" indexName="idx_call_observation_end_chat"/></rollback>
+  </changeSet>
+  <changeSet id="20261210-idx-call-observation-end-session-1627" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="matrix_call_observation_end"/>
+      <not><indexExists tableName="matrix_call_observation_end" indexName="idx_call_observation_end_session"/></not>
+    </preConditions>
+    <createIndex tableName="matrix_call_observation_end" indexName="idx_call_observation_end_session">
+      <column name="session_id"/>
+    </createIndex>
+    <rollback><dropIndex tableName="matrix_call_observation_end" indexName="idx_call_observation_end_session"/></rollback>
+  </changeSet>
+  <changeSet id="20261210-idx-call-binding-ended-at-1627" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="matrix_call_binding"/>
+      <not><indexExists tableName="matrix_call_binding" indexName="idx_call_binding_ended_at"/></not>
+    </preConditions>
+    <createIndex tableName="matrix_call_binding" indexName="idx_call_binding_ended_at">
+      <column name="ended_at"/>
+    </createIndex>
+    <rollback><dropIndex tableName="matrix_call_binding" indexName="idx_call_binding_ended_at"/></rollback>
+  </changeSet>
+</databaseChangeLog>

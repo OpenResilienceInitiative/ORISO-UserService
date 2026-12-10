@@ -1,0 +1,120 @@
+package de.caritas.cob.userservice.api.service.matrix;
+
+import static org.apache.commons.lang3.StringUtils.isBlank;
+
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.MatrixCallBinding;
+import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixCallGuestRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixCallObservationEndRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixCallObservationRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
+import java.util.Collection;
+import java.util.List;
+import java.util.Objects;
+import lombok.NonNull;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Removes call identities when an account, a session or a chat is deleted (#1627), instead of
+ * leaving them to the retention purges.
+ *
+ * <p>An account's Matrix id is taken out of every call: its invitations and devices go, and where
+ * it started a call or admitted a guest the id becomes {@link MatrixCallBinding#ERASED_IDENTITY}.
+ * The other participants' entries stay. Its own guest seats go once they were taken back; a seat
+ * not yet taken back stays, because it is what the reconcile sweep uses to take the person out of
+ * the call room (also when the Matrix deactivation of the deletion failed), and the call-binding
+ * retention removes it later. Observations of finished calls the account registered and the ends it
+ * recorded are deleted; a call it registered that still runs keeps its observation for the other
+ * participants, with the creator erased.
+ *
+ * <p>The call bindings of a session or chat go with its row (foreign key {@code ON DELETE
+ * CASCADE}); observations have no foreign key and are deleted here.
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class CallIdentityErasure {
+
+  private final @NonNull MatrixCallBindingRepository bindings;
+  private final @NonNull MatrixCallGuestRepository guests;
+  private final @NonNull MatrixCallObservationRepository observations;
+  private final @NonNull MatrixCallObservationEndRepository ends;
+  private final @NonNull UserRepository users;
+  private final @NonNull ConsultantRepository consultants;
+
+  /**
+   * Takes a deleted account's Matrix id out of every call. Nothing happens while another account
+   * that is not deleted still carries the same Matrix id: the calls are that account's too.
+   *
+   * @param matrixId the deleted account's Matrix id
+   * @param accountId the deleted account's id, which does not count as another account
+   */
+  @Transactional
+  public void eraseMatrixUser(String matrixId, String accountId) {
+    if (isBlank(matrixId)) {
+      return;
+    }
+    if (usedByAnotherAccount(matrixId, accountId)) {
+      log.info("Call identity erasure skipped: the Matrix id belongs to another account too");
+      return;
+    }
+    // Lock order of the call code: each binding by primary key before its guest seats, and all
+    // bindings before observation and end rows.
+    for (Long bindingId : bindings.findIdsNamingMatrixUser(matrixId)) {
+      var binding = bindings.lockById(bindingId);
+      if (binding.isEmpty()) {
+        continue;
+      }
+      binding.get().forget(matrixId);
+      for (var guest : guests.lockByBindingId(bindingId)) {
+        if (matrixId.equals(guest.getMatrixUserId())) {
+          if (guest.getRevokedAt() != null) {
+            guests.delete(guest);
+          }
+        } else if (matrixId.equals(guest.getAdmittedByMatrixId())) {
+          guest.forgetAdmitter();
+        }
+      }
+    }
+    observations.deleteFinishedByCreatorMatrixId(matrixId, System.currentTimeMillis());
+    observations.eraseCreatorMatrixId(matrixId, MatrixCallBinding.ERASED_IDENTITY);
+    ends.deleteByActorMatrixId(matrixId);
+  }
+
+  /** Deletes the call observations and ends of the given sessions, which are being deleted. */
+  @Transactional
+  public void eraseSessionCalls(Collection<Long> sessionIds) {
+    if (sessionIds == null || sessionIds.isEmpty()) {
+      return;
+    }
+    observations.deleteBySessionIdIn(sessionIds);
+    ends.deleteBySessionIdIn(sessionIds);
+  }
+
+  /** Deletes the call observations and ends of a chat that is being deleted. */
+  @Transactional
+  public void eraseChatCalls(Long chatId) {
+    if (chatId == null) {
+      return;
+    }
+    observations.deleteByChatId(chatId);
+    ends.deleteByChatId(chatId);
+  }
+
+  private boolean usedByAnotherAccount(String matrixId, String accountId) {
+    var askers =
+        users.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(matrixId)).stream()
+            .map(User::getUserId);
+    var counsellors =
+        consultants.findAllByMatrixUserIdAndDeleteDateIsNull(matrixId).stream()
+            .map(Consultant::getId);
+    return java.util.stream.Stream.concat(askers, counsellors)
+        .anyMatch(id -> !Objects.equals(id, accountId));
+  }
+}
