@@ -28,8 +28,47 @@ at a time.
 |---|---|---|
 | `STATISTICS_MESSAGE_COUNT_HMAC_SECRET` | `ConsultantIdentityHasher` | `IllegalStateException` naming the variable |
 | `MATRIXRTC_CALL_POLICY_HMAC_SECRET` | `MatrixRtcCorrelationIdHasher` | `IllegalStateException` naming the variable |
+| `APPOINTMENT_ENCRYPTION_MASTER_KEY` (only with `APPOINTMENT_ENCRYPTION_ENABLED=true`) | `MasterKey` | `IllegalStateException` naming the variable; also when not base64 or not 256 bits |
+| `APPOINTMENT_ENCRYPTION_MASTER_KEY_ID`, `APPOINTMENT_ENCRYPTION_PREVIOUS_MASTER_KEY(_ID)` (same condition) | `AppointmentKeyring.checkMasterKeys` at start | `IllegalStateException` when a stored data key, any version, is wrapped by a master key that is neither current nor previous, or does not open with the configured key |
+| `APPOINTMENT_ENCRYPTION_ROTATE_BEFORE` (optional, same condition) | `AppointmentKeyRotationScheduler` | `IllegalStateException` when not an ISO-8601 instant or in the future |
 | `SPRING_LIQUIBASE_ENABLED` / `ORISO_MIGRATIONS_EXTERNALLY_MANAGED` | `SchemaMigrationGuard` | `IllegalStateException`: changesets in the image would never be applied |
 | `SPRING_JPA_HIBERNATE_DDL_AUTO` | `SchemaMigrationGuard` | `IllegalStateException` unless the value is `validate` |
+
+### Changing the appointment master key
+
+Every replica writes new data keys under its current master key, and the
+nightly run re-wraps old ones under it. A replica that does not know the
+new key cannot open those keys. Change the key in three rollouts and let
+each finish on every replica before the next:
+
+1. Add the new key as `APPOINTMENT_ENCRYPTION_PREVIOUS_MASTER_KEY(_ID)`.
+   The old key stays current, so nothing is written under the new one yet.
+2. Swap them: the new key becomes current, the old one previous. Every
+   replica, old or new, can now open keys under both, so the re-wrap and new
+   keys are safe during this rollout.
+3. Check the database before removing the previous key. The nightly log
+   only counts the keys it re-wrapped; it is no proof that none are left.
+   This query must return `0`:
+
+   ```sql
+   SELECT COUNT(*) FROM appointment_data_key
+   WHERE BINARY master_key_id <> BINARY '<current master key id>';
+   ```
+
+   Then remove the previous key. The query compares bytes, as the re-wrap
+   does: ids the column's collation takes for one (case, accents such as
+   `schlüssel-2` and `schlussel-2`, trailing spaces) count as different.
+   If the count stays above `0` after a scheduled run, look for the
+   warning "Appointment data keys not re-wrapped under the current master
+   key" with the number of keys that failed, or "Re-wrapping appointment
+   data keys failed" when the whole run failed. Without either warning,
+   the run has not happened yet (one replica runs it at each scheduled
+   run, `APPOINTMENT_ENCRYPTION_ROTATION_CRON`, default 04:00) or the
+   remaining keys are wrapped by neither configured master key, which
+   stops every replica at its next start.
+
+A replica that starts without a key it needs stops at start
+(`AppointmentKeyring.checkMasterKeys`) instead of failing reads later.
 
 ### Public mail-link origins
 
@@ -93,6 +132,46 @@ and drop the escape hatch.
 the one that catches an entity change nobody wrote a changeset for, so the guard
 accepts no other value — `update` and `create` let Hibernate alter the schema
 behind Liquibase's back, and `none` skips the comparison entirely.
+
+### Rolling out the appointment statistics (#1880)
+
+`APPOINTMENT_STATISTICS_ENABLED` (default `true`) switches the job that counts
+settled appointments into the counsellor statistics' counters. A counted
+appointment carries a mark, and every later cancellation, reschedule or kind
+change takes it out of its counter again. Pods from before #1880 do not know the
+mark: if one of them cancels an appointment a new pod has already counted as
+held, the counter keeps it as held and the cancellation is never counted.
+
+1. Deploy the first release with #1880 with `APPOINTMENT_STATISTICS_ENABLED=false`.
+   The statistics stay correct meanwhile: they count every appointment not in a
+   counter from its row.
+2. Once no pod of the old release is running, set it to `true` (or remove it).
+   The first run counts all stored appointments; at most one minute per run, so
+   it can take several runs.
+3. Rolling back after step 2: the old release ignores the counters and counts
+   the rows, so its statistics are right. Before rolling forward again, reset the
+   counting, because the old release changed appointments without updating their
+   marks:
+
+   ```sql
+   START TRANSACTION;
+   DELETE FROM consultant_appointment_stat;
+   UPDATE session_appointment SET stat_recorded = b'0', stat_consultant_id = NULL
+     WHERE stat_consultant_id IS NULL OR stat_consultant_id <> 'deleted';
+   COMMIT;
+   ```
+
+   Run both statements in this one transaction and `ROLLBACK` if either fails:
+   counters deleted without their marks reset would leave the marked
+   appointments in neither the counters nor the row count. Rows marked `deleted`
+   belong to deleted counsellors and must stay out of every counter. Then repeat
+   steps 1 and 2. The next run counts everything again from the rows.
+
+   The reset changes history: an appointment is counted again under the
+   counsellor its conversation has at that moment, not the one it was first
+   counted for. After a handover, the earlier counsellor's statistics lose those
+   appointments and the current one's gain them. Appointments the retention job
+   has deleted since are gone for good, with their counts.
 
 ## Adding the next required variable
 

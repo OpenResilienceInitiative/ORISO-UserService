@@ -26,6 +26,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.appointmentdelegation.AppointmentDelegationService;
 import de.caritas.cob.userservice.api.service.calendar.CounsellorFreeTime;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
@@ -58,6 +59,7 @@ class SessionAppointmentServiceCreateIdempotentTest {
   @Mock private ConsultantRepository consultants;
   @Mock private DirectInvitationMemberRepository invitationMembers;
   @Mock private AppointmentDelegationService delegation;
+  @Mock private AppointmentStatisticsRecorder statistics;
   @InjectMocks private SessionAppointmentService service;
 
   /** What the table holds: the mocked repository stores into it and answers from it. */
