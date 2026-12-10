@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -29,7 +30,9 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.archive.SessionArchiveService;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -62,6 +65,7 @@ class DirectInvitationServiceTest {
   @Mock private EventNotificationService notifications;
   @Mock private MatrixSessionSystemMessageService systemMessages;
   @Mock private SessionArchiveService archive;
+  @Mock private AppointmentStatisticsRecorder statistics;
 
   private DirectInvitationService service;
   private SessionAppointment appointment;
@@ -82,7 +86,8 @@ class DirectInvitationServiceTest {
             archive,
             Clock.systemUTC(),
             new DirectInvitationMemberships(
-                members, links, appointments, sessions, Clock.systemUTC()));
+                members, links, appointments, sessions, Clock.systemUTC()),
+            statistics);
     org.mockito.Mockito.lenient()
         .when(sessions.lockById(org.mockito.ArgumentMatchers.anyLong()))
         .thenAnswer(i -> Optional.of(i.<Long>getArgument(0)));
@@ -237,6 +242,41 @@ class DirectInvitationServiceTest {
     assertThat(sibling.getExpiresAt()).isEqualTo(start.plusHours(2).plusMinutes(30));
     assertThat(sibling.getScheduledAt()).isEqualTo(start);
     verify(links).save(sibling);
+  }
+
+  /**
+   * UserService#1880: a move takes a counted appointment out of the statistics counters first, as a
+   * reschedule does; it is counted anew on its new day once it has ended.
+   */
+  @Test
+  void change_Should_RetractTheAppointmentFromTheStatistics_When_ItMoves() {
+    when(links.findByAppointmentIdForUpdate(appointment.getId())).thenReturn(List.of(link));
+    var start = LocalDateTime.now(ZoneOffset.UTC).plusDays(3).withNano(0);
+    var oldStart = appointment.getStartTime();
+    var oldEnd = appointment.getEndTime();
+    var timesAtRetraction = new Instant[2];
+    doAnswer(
+            invocation -> {
+              SessionAppointment retracted = invocation.getArgument(0);
+              timesAtRetraction[0] = retracted.getStartTime();
+              timesAtRetraction[1] = retracted.getEndTime();
+              return null;
+            })
+        .when(statistics)
+        .retract(appointment);
+
+    service.change(link, start, start.plusHours(1), null);
+
+    // Retracted on the old day: after the move it would take from the new day's counter.
+    assertThat(timesAtRetraction).containsExactly(oldStart, oldEnd);
+    assertThat(appointment.getStartTime()).isNotEqualTo(oldStart);
+  }
+
+  @Test
+  void change_Should_NotTouchTheStatistics_When_OnlyTheValidityChanges() {
+    service.change(link, null, null, 120);
+
+    verify(statistics, org.mockito.Mockito.never()).retract(org.mockito.ArgumentMatchers.any());
   }
 
   /** An invitation from a 1:1 moves that 1:1's appointment: a finished 1:1 refuses, as a move. */

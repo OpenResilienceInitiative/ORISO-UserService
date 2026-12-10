@@ -15,11 +15,14 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
+import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository.KindTotals;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository.AppointmentKindCount;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -42,6 +45,8 @@ class ConsultantStatisticsServiceTest {
 
   @Mock private ConsultantStatisticsRepository consultantStatisticsRepository;
   @Mock private ConsultantMessageStatService consultantMessageStatService;
+  @Mock private ConsultantAppointmentStatRepository appointmentCounters;
+  @Mock private ConsultantIdentityHasher consultantIdentityHasher;
 
   private AuthenticatedUser authenticatedUser;
   private ConsultantStatisticsService service;
@@ -55,6 +60,8 @@ class ConsultantStatisticsServiceTest {
     service =
         new ConsultantStatisticsService(
             consultantStatisticsRepository,
+            appointmentCounters,
+            consultantIdentityHasher,
             consultantMessageStatService,
             authenticatedUser,
             Clock.fixed(NOW, ZoneOffset.UTC));
@@ -200,7 +207,7 @@ class ConsultantStatisticsServiceTest {
   @Test
   void buildStatisticsShouldCountRealisedAppointmentsByKindUpToNowInBerlinTime() {
     var julyStartBerlin = Instant.parse("2026-06-30T22:00:00Z");
-    when(consultantStatisticsRepository.countScheduledAppointmentsByKindStartingIn(
+    when(consultantStatisticsRepository.countUnrecordedRealisedByKindStartingIn(
             CONSULTANT_ID, TENANT_ID, julyStartBerlin, NOW))
         .thenReturn(
             List.of(
@@ -209,7 +216,7 @@ class ConsultantStatisticsServiceTest {
                 kindCount(Kind.ONSITE, 1L),
                 kindCount(Kind.CHAT, 4L),
                 kindCount(null, 5L)));
-    when(consultantStatisticsRepository.countCancelledAppointmentsStartingIn(
+    when(consultantStatisticsRepository.countUnrecordedCancelledStartingIn(
             CONSULTANT_ID, TENANT_ID, julyStartBerlin, Instant.parse("2026-07-31T22:00:00Z")))
         .thenReturn(6L);
 
@@ -224,12 +231,58 @@ class ConsultantStatisticsServiceTest {
     assertThat(statistics.breakdown()).isNull();
   }
 
+  /**
+   * UserService#1880: settled appointments come from the counters, the rest from the rows not yet
+   * counted; both add up per kind, and UNKNOWN counts in the total only.
+   */
+  @Test
+  void buildStatisticsShouldAddTheCountersToTheAppointmentsNotYetCounted() {
+    var julyStartBerlin = Instant.parse("2026-06-30T22:00:00Z");
+    lenient().when(consultantIdentityHasher.hash(CONSULTANT_ID)).thenReturn("pseudonym");
+    when(appointmentCounters.sumInPeriod(
+            "pseudonym", TENANT_ID, LocalDate.parse("2026-07-01"), LocalDate.parse("2026-07-31")))
+        .thenReturn(
+            List.of(totals("VIDEO", 10L, 1L), totals("UNKNOWN", 2L, 0L), totals("PHONE", 0L, 3L)));
+    when(consultantStatisticsRepository.countUnrecordedRealisedByKindStartingIn(
+            CONSULTANT_ID, TENANT_ID, julyStartBerlin, NOW))
+        .thenReturn(List.of(kindCount(Kind.VIDEO, 1L)));
+    when(consultantStatisticsRepository.countUnrecordedCancelledStartingIn(
+            CONSULTANT_ID, TENANT_ID, julyStartBerlin, Instant.parse("2026-07-31T22:00:00Z")))
+        .thenReturn(2L);
+
+    var statistics = service.buildStatistics("2026-07-01", "2026-07-31", null);
+
+    assertThat(statistics.numberOfAppointments()).isEqualTo(13L);
+    assertThat(statistics.numberOfVideoAppointments()).isEqualTo(11L);
+    assertThat(statistics.numberOfPhoneAppointments()).isZero();
+    assertThat(statistics.numberOfCancelledAppointments()).isEqualTo(6L);
+  }
+
+  private static KindTotals totals(String kind, long realised, long cancelled) {
+    return new KindTotals() {
+      @Override
+      public String getKind() {
+        return kind;
+      }
+
+      @Override
+      public Long getRealised() {
+        return realised;
+      }
+
+      @Override
+      public Long getCancelled() {
+        return cancelled;
+      }
+    };
+  }
+
   @Test
   void buildStatisticsShouldNotCountFuturePeriodsAsRealised() {
     service.buildStatistics("2026-08-01", "2026-08-31", null);
 
     verify(consultantStatisticsRepository, never())
-        .countScheduledAppointmentsByKindStartingIn(any(), any(), any(), any());
+        .countUnrecordedRealisedByKindStartingIn(any(), any(), any(), any());
   }
 
   @Test
