@@ -3221,6 +3221,80 @@ paths:
             transient conflict and the request may still be open.
       security:
         - Bearer: []
+  /users/sessions/supervision/returns:
+    get:
+      tags: [session-supervisor-controller]
+      summary: Lists temporary supervisor swaps awaiting the authenticated consultant's decision
+      operationId: pendingSupervisorReturns
+      x-internal: true
+      security: [{Bearer: []}]
+      responses:
+        200:
+          description: Active stand-ins for the caller
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, sessionId, standInName]
+                  properties:
+                    id: {type: integer, format: int64}
+                    sessionId: {type: integer, format: int64}
+                    standInName: {type: string}
+  /users/sessions/{sessionId}/supervisors/{supervisorId}/return:
+    put:
+      tags: [session-supervisor-controller]
+      summary: Answers a pending return as the previous supervisor
+      operationId: answerSupervisorReturn
+      x-internal: true
+      security: [{Bearer: []}]
+      parameters:
+        - {name: sessionId, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: supervisorId, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: {type: string, enum: [take_back, later, keep_permanent]}
+      responses:
+        204: {description: Decision accepted}
+        400: {description: Invalid decision or ineligible supervisor}
+        404: {description: No pending return for the caller}
+  /users/sessions/{sessionId}/supervisors/{supervisorId}:
+    put:
+      tags: [session-supervisor-controller]
+      summary: Replaces one active supervisor
+      operationId: replaceSessionSupervisor
+      x-internal: true
+      security: [{Bearer: []}]
+      parameters:
+        - {name: sessionId, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: supervisorId, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [supervisorConsultantId]
+              properties:
+                supervisorConsultantId: {type: string}
+                temporary: {type: boolean, default: false}
+                notifyClient: {type: boolean, default: true}
+                reasonCode: {type: string}
+                notes: {type: string}
+      responses:
+        200:
+          description: New supervisor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSupervisorResponseDTO'
   /users/sessions/{sessionId}/supervisors:
     get:
       tags:
@@ -5629,6 +5703,10 @@ components:
           type: boolean
           example: true
           description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
+        languageViaSidebar:
+          type: boolean
+          example: true
+          description: "Whether the language (Sprache) item is pinned in the navigation rail. Defaults to true."
         emailToggles:
           type: array
           uniqueItems: true
@@ -5697,6 +5775,10 @@ components:
           $ref: "#/components/schemas/UiPreferencesDTO"
         displayViaSidebar:
           description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
+          type: boolean
+          example: false
+        languageViaSidebar:
+          description: "Whether the language (Sprache) item is pinned in the navigation rail. Defaults to true."
           type: boolean
           example: false
         emailNotifications:

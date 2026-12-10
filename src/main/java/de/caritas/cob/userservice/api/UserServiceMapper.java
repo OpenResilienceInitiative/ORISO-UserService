@@ -57,6 +57,7 @@ public class UserServiceMapper {
     map.put("matrixUserId", user.getMatrixUserId());
     map.put("preferredLanguage", user.getLanguageCode().toString());
     map.put("displayViaSidebar", user.getDisplayViaSidebar());
+    map.put("languageViaSidebar", user.getLanguageViaSidebar());
 
     return map;
   }
@@ -77,6 +78,7 @@ public class UserServiceMapper {
     map.put("liveChatViaSidebar", consultant.getLiveChatViaSidebar());
     map.put("uiPreferences", consultant.getUiPreferences());
     map.put("displayViaSidebar", consultant.getDisplayViaSidebar());
+    map.put("languageViaSidebar", consultant.getLanguageViaSidebar());
     map.put("matrixUserId", consultant.getMatrixUserId());
     map.put("preferredLanguage", consultant.getLanguageCode().toString());
     map.put("publicSlug", consultant.getPublicSlug());
@@ -433,6 +435,9 @@ public class UserServiceMapper {
     if (patchMap.containsKey("displayViaSidebar")) {
       consultant.setDisplayViaSidebar((Boolean) patchMap.get("displayViaSidebar"));
     }
+    if (patchMap.containsKey("languageViaSidebar")) {
+      consultant.setLanguageViaSidebar((Boolean) patchMap.get("languageViaSidebar"));
+    }
     if (patchMap.containsKey("avatarKind") || patchMap.containsKey("avatarId")) {
       patchConsultantAvatar(consultant, patchMap);
     }
@@ -494,6 +499,9 @@ public class UserServiceMapper {
     }
     if (patchMap.containsKey("displayViaSidebar")) {
       adviceSeeker.setDisplayViaSidebar((Boolean) patchMap.get("displayViaSidebar"));
+    }
+    if (patchMap.containsKey("languageViaSidebar")) {
+      adviceSeeker.setLanguageViaSidebar((Boolean) patchMap.get("languageViaSidebar"));
     }
     if (patchMap.containsKey("preferredLanguage")) {
       var preferredLanguage = (String) patchMap.get("preferredLanguage");

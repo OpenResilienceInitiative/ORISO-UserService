@@ -899,8 +899,8 @@ class InternalSubsetChatHttpIT {
         () ->
             database.update(
                 "INSERT INTO session_supervisor (session_id, supervisor_consultant_id,"
-                    + " added_by_consultant_id, added_date, is_active, matrix_room_id)"
-                    + " VALUES (?, ?, ?, NOW(), 1, ?)",
+                    + " added_by_consultant_id, added_date, is_active, is_temporary, matrix_room_id)"
+                    + " VALUES (?, ?, ?, NOW(), 1, false, ?)",
                 sessionId,
                 sameCentre.getId(),
                 creator.getId(),
@@ -932,8 +932,8 @@ class InternalSubsetChatHttpIT {
         () ->
             database.update(
                 "INSERT INTO session_supervisor (session_id, supervisor_consultant_id,"
-                    + " added_by_consultant_id, added_date, is_active, matrix_room_id)"
-                    + " VALUES (?, ?, ?, NOW(), 1, ?)",
+                    + " added_by_consultant_id, added_date, is_active, is_temporary, matrix_room_id)"
+                    + " VALUES (?, ?, ?, NOW(), 1, false, ?)",
                 sessionId,
                 sameCentre.getId(),
                 creator.getId(),
@@ -1350,8 +1350,8 @@ class InternalSubsetChatHttpIT {
               "UPDATE session SET consultant_id = ? WHERE id = ?", sameCentre.getId(), sessionId);
           database.update(
               "INSERT INTO session_supervisor (session_id, supervisor_consultant_id,"
-                  + " added_by_consultant_id, added_date, is_active, matrix_room_id)"
-                  + " VALUES (?, ?, ?, NOW(), 1, ?)",
+                  + " added_by_consultant_id, added_date, is_active, is_temporary, matrix_room_id)"
+                  + " VALUES (?, ?, ?, NOW(), 1, false, ?)",
               sessionId,
               sameCentre.getId(),
               creator.getId(),

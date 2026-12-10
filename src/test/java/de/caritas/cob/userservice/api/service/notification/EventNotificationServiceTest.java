@@ -18,6 +18,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.EventNotification;
@@ -48,8 +49,12 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.InjectMocks;
@@ -905,6 +910,33 @@ class EventNotificationServiceTest {
   // ---------------------------------------------------------------------------
   // createSupervisorAssignedNotification
   // ---------------------------------------------------------------------------
+
+  @Test
+  void replacementLinksTheAdviceSeekerToTheUserView() {
+    var session = sessionMock();
+    var owner = new de.caritas.cob.userservice.api.model.Consultant();
+    owner.setId("owner");
+    when(session.getConsultant()).thenReturn(owner);
+    eventNotificationService.createSupervisorReplacedNotification(
+        session, "client", "Patty", "Selma");
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    assertEquals(
+        "/sessions/user/view/!room-1:matrix.example/100", eventCaptor.getValue().getActionPath());
+  }
+
+  @Test
+  void replacementLinksTheAssignedCounsellorToTheConsultantView() {
+    var session = sessionMock();
+    var owner = new de.caritas.cob.userservice.api.model.Consultant();
+    owner.setId("owner");
+    when(session.getConsultant()).thenReturn(owner);
+    eventNotificationService.createSupervisorReplacedNotification(
+        session, "owner", "Patty", "Selma");
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    assertEquals(
+        "/sessions/consultant/sessionView/!room-1:matrix.example/100",
+        eventCaptor.getValue().getActionPath());
+  }
 
   @Test
   void createSupervisorAssignedNotification_setsParamsAndConsultantActionPath() throws Exception {
@@ -1888,6 +1920,54 @@ class EventNotificationServiceTest {
 
     verify(eventNotificationRepository).save(eventCaptor.capture());
     assertThat(eventCaptor.getValue().getParams()).contains("carol-user");
+  }
+
+  /*
+   * Frank, 4 Dec 2026: no "Anon"/"User" placeholder. Asker usernames are stored encoded
+   * (enc.<base32>), so the old "looks encoded → User" rule named every advice seeker "User" in
+   * the counsellor's notification. The decoded User-ID handle is the name; an account handle or
+   * an unreadable value is never shown.
+   */
+  @ParameterizedTest
+  @MethodSource("senderUsernames")
+  void resolveSenderName_showsTheUsernameButNeverAnAccountHandle(String stored, String expected) {
+    Session session = sessionMock();
+    User user = mock(User.class);
+    when(user.getUserId()).thenReturn("asker-1");
+    when(session.getUser()).thenReturn(user);
+    when(sessionRepository.findByMatrixRoomId("!room-1:matrix.example"))
+        .thenReturn(Optional.of(session));
+    User senderUser = mock(User.class);
+    when(senderUser.getUsername()).thenReturn(stored);
+    when(consultantRepository.findByIdAndDeleteDateIsNull("asker-sender"))
+        .thenReturn(Optional.empty());
+    when(userRepository.findByUserIdAndDeleteDateIsNull("asker-sender"))
+        .thenReturn(Optional.of(senderUser));
+
+    eventNotificationService.createMessageNotificationFromRoom(
+        "!room-1:matrix.example", "asker-sender", "msg");
+
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    String params = eventCaptor.getValue().getParams();
+    assertThat(params).contains("\"senderName\":\"" + expected + "\"");
+  }
+
+  static Stream<Arguments> senderUsernames() {
+    UsernameTranscoder transcoder = new UsernameTranscoder();
+    return Stream.of(
+        Arguments.of("anon_7", "anon_7"),
+        Arguments.of(transcoder.encodeUsername("robbe_aven_9676"), "robbe_aven_9676"),
+        Arguments.of(transcoder.encodeUsername("anon_7"), "anon_7"),
+        Arguments.of("Schneeeulewilhelmineausdemnorden", "Schneeeulewilhelmineausdemnorden"),
+        Arguments.of(transcoder.encodeUsername("kim@example.org"), "Someone"),
+        Arguments.of(transcoder.encodeUsername("kim_at_example.org"), "Someone"),
+        Arguments.of(transcoder.encodeUsername("@kim:matrix.example"), "Someone"),
+        Arguments.of(
+            "enc."
+                + transcoder.base32EncodeAndReplacePlaceholder(
+                    transcoder.encodeUsername("kim"), "."),
+            "Someone"),
+        Arguments.of("enc.!!!!", "Someone"));
   }
 
   @Test
