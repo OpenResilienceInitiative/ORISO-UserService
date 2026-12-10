@@ -7,6 +7,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface AgencyDepartmentMembershipTaskRepository
     extends JpaRepository<AgencyDepartmentMembershipTask, Long> {
@@ -31,4 +32,15 @@ public interface AgencyDepartmentMembershipTaskRepository
       WHERE t.sessionId = :sessionId AND t.roomId = :roomId AND t.retryAt < :retryAt
       """)
   void deferRoom(Long sessionId, String roomId, LocalDateTime retryAt);
+
+  /** In a transaction of its own: the attempt it follows has rolled back. */
+  @Transactional
+  @Modifying
+  @Query(
+      """
+      UPDATE AgencyDepartmentMembershipTask t
+      SET t.attempts = t.attempts + 1, t.retryAt = :retryAt
+      WHERE t.id = :id
+      """)
+  void postponeAfterError(Long id, LocalDateTime retryAt);
 }

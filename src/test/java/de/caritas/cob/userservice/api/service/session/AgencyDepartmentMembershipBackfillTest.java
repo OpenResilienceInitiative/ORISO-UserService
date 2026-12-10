@@ -161,7 +161,78 @@ class AgencyDepartmentMembershipBackfillTest {
   }
 
   @Test
-  void theFifthFailedJoinGivesUpOnTheTask() {
+  void theFailureBackoffIsCapped() {
+    var task = pendingTask();
+    for (int i = 1; i < AgencyDepartmentMembershipBackfill.MAX_ATTEMPTS - 1; i++) {
+      task.retryAt(NOW);
+    }
+    failingJoin();
+
+    worker.retryDue();
+
+    org.assertj.core.api.Assertions.assertThat(task.getRetryAt())
+        .isEqualTo(
+            NOW.plusNanos(AgencyDepartmentMembershipBackfill.MAX_FAILURE_BACKOFF_MS * 1_000_000));
+    verify(tasks, never()).delete(any());
+  }
+
+  @Test
+  void aThrottledJoinWaitsTheServerDelayAndHoldsBackTheWholeRoom() {
+    var task = pendingTask();
+    joinAnswering(JoinAttempt.throttled(3_300L, true));
+
+    worker.retryDue();
+
+    var nextTry = NOW.plusNanos(3_300L * 1_000_000);
+    org.assertj.core.api.Assertions.assertThat(task.getAttempts()).isEqualTo(1);
+    org.assertj.core.api.Assertions.assertThat(task.getRetryAt()).isEqualTo(nextTry);
+    verify(tasks).deferRoom(SESSION, ROOM, nextTry);
+    verify(tasks, never()).delete(any());
+    verify(readOnly, never()).reenforceAfterCommitIfMarked(any());
+  }
+
+  @Test
+  void anExcessiveServerDelayIsCapped() {
+    var task = pendingTask();
+    joinAnswering(JoinAttempt.throttled(333_000L, false));
+
+    worker.retryDue();
+
+    var nextTry =
+        NOW.plusNanos(AgencyDepartmentMembershipBackfill.MAX_RATE_LIMIT_WAIT_MS * 1_000_000);
+    org.assertj.core.api.Assertions.assertThat(task.getRetryAt()).isEqualTo(nextTry);
+    verify(tasks).deferRoom(SESSION, ROOM, nextTry);
+  }
+
+  @Test
+  void theLastThrottledJoinGivesUpAndStillHoldsBackTheRoom() {
+    var task = pendingTask();
+    for (int i = 1; i < AgencyDepartmentMembershipBackfill.MAX_ATTEMPTS; i++) {
+      task.retryAt(NOW);
+    }
+    joinAnswering(JoinAttempt.throttled(1_000L, true));
+
+    worker.retryDue();
+
+    verify(tasks).delete(task);
+    verify(tasks).deferRoom(SESSION, ROOM, NOW.plusSeconds(1));
+  }
+
+  @Test
+  void anAttemptThatThrowsIsCountedAndPostponed() {
+    pendingTask();
+    when(tasks.findById(1L)).thenThrow(new IllegalStateException("lock wait timeout"));
+
+    worker.retryDue();
+
+    verify(tasks)
+        .postponeAfterError(
+            1L, NOW.plusNanos(AgencyDepartmentMembershipBackfill.ERROR_BACKOFF_MS * 1_000_000));
+    verifyNoInteractions(matrix, membership, readOnly);
+  }
+
+  @Test
+  void theLastFailedJoinGivesUpOnTheTask() {
     var task = pendingTask();
     for (int i = 1; i < AgencyDepartmentMembershipBackfill.MAX_ATTEMPTS; i++) {
       task.retryAt(NOW);
@@ -194,6 +265,10 @@ class AgencyDepartmentMembershipBackfillTest {
   }
 
   private void failingJoin() {
+    joinAnswering(JoinAttempt.FAILED);
+  }
+
+  private void joinAnswering(JoinAttempt answer) {
     var owner = new Consultant();
     owner.setMatrixUserId("@owner:example.org");
     var session = new Session();
@@ -209,8 +284,7 @@ class AgencyDepartmentMembershipBackfillTest {
         .thenReturn(true);
     when(sessions.findByIdForUpdate(SESSION)).thenReturn(Optional.of(session));
     when(matrix.loginAsUser(owner.getMatrixUserId())).thenReturn("owner-token");
-    when(membership.tryJoinConsultantIntoRoom(colleague, ROOM, "owner-token"))
-        .thenReturn(JoinAttempt.FAILED);
+    when(membership.tryJoinConsultantIntoRoom(colleague, ROOM, "owner-token")).thenReturn(answer);
   }
 
   private DueTask dueTask() {

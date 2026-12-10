@@ -306,6 +306,8 @@ class AgencySilentMembershipServiceTest {
     assertEquals(true, attempt.rateLimited());
     assertEquals(1_234L, attempt.retryAfterMs());
     verify(sessionRoomGateway, never()).joinRoomOnce(anyString(), anyString());
+    // A refused invite changed nothing, so the membership is not asked for again.
+    verify(sessionRoomGateway, never()).isJoinedMember(anyString(), anyString());
   }
 
   @Test
@@ -386,20 +388,16 @@ class AgencySilentMembershipServiceTest {
   }
 
   @Test
-  @DisplayName("a contact from the first invite survives a throttled join and second invite")
-  void beforeRequester_keepsTheFirstContactWhenTheRetriedInviteIsThrottled() throws Exception {
+  @DisplayName("after a throttled join the retry joins without inviting a second time")
+  void beforeRequester_retriesOnlyTheJoinAfterAThrottledJoin() throws Exception {
     var first = consultantWithAccount("a", "@a:example.org");
-    var second = consultantWithAccount("b", "@b:example.org");
     when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
-        .thenReturn(List.of(first, second));
-    // The first invite reaches Synapse; the join is throttled; after the pause the invite is.
-    org.mockito.Mockito.doNothing()
-        .doThrow(new MatrixInviteRateLimitedException("limited", 2_500L))
-        .when(sessionRoomGateway)
-        .inviteUserOnce(ROOM_ID, "@a:example.org", AGENCY_TOKEN);
+        .thenReturn(List.of(first));
     when(sessionRoomGateway.loginAsUser("@a:example.org")).thenReturn("consultant-token");
+    // The invite reaches Synapse; the join is throttled once and succeeds after the pause.
     when(sessionRoomGateway.joinRoomOnce(ROOM_ID, "consultant-token"))
-        .thenThrow(new MatrixJoinRateLimitedException("limited", 1_000L));
+        .thenThrow(new MatrixJoinRateLimitedException("limited", 1_000L))
+        .thenReturn(true);
     var pause = org.mockito.Mockito.mock(MatrixRateLimitPause.class);
     when(pause.pause(1_000L)).thenReturn(true);
 
@@ -408,8 +406,39 @@ class AgencySilentMembershipServiceTest {
             AGENCY_ID, ROOM_ID, AGENCY_TOKEN, Duration.ofSeconds(10), pause);
 
     verify(pause).pause(1_000L);
-    verify(sessionRoomGateway, org.mockito.Mockito.times(2))
+    verify(sessionRoomGateway, org.mockito.Mockito.times(1))
         .inviteUserOnce(ROOM_ID, "@a:example.org", AGENCY_TOKEN);
+    verify(sessionRoomGateway, org.mockito.Mockito.times(2))
+        .joinRoomOnce(ROOM_ID, "consultant-token");
+    assertEquals(1, fanOut.joined());
+    assertEquals(List.of(), fanOut.deferred());
+    assertEquals(
+        List.of(new AgencySilentMembershipService.InitialRoomContact("a", "@a:example.org")),
+        fanOut.contacts());
+  }
+
+  @Test
+  @DisplayName("a contact from the first invite survives a join that stays throttled")
+  void beforeRequester_keepsTheContactWhenTheJoinStaysThrottled() throws Exception {
+    var first = consultantWithAccount("a", "@a:example.org");
+    var second = consultantWithAccount("b", "@b:example.org");
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(first, second));
+    when(sessionRoomGateway.loginAsUser("@a:example.org")).thenReturn("consultant-token");
+    when(sessionRoomGateway.joinRoomOnce(ROOM_ID, "consultant-token"))
+        .thenThrow(
+            new MatrixJoinRateLimitedException("limited", 1_000L),
+            new MatrixJoinRateLimitedException("limited", 2_500L));
+    var pause = org.mockito.Mockito.mock(MatrixRateLimitPause.class);
+    when(pause.pause(1_000L)).thenReturn(true);
+
+    var fanOut =
+        underTest.joinAgencyConsultantsBeforeRequester(
+            AGENCY_ID, ROOM_ID, AGENCY_TOKEN, Duration.ofSeconds(10), pause);
+
+    verify(sessionRoomGateway, org.mockito.Mockito.times(1))
+        .inviteUserOnce(ROOM_ID, "@a:example.org", AGENCY_TOKEN);
+    verify(sessionRoomGateway, never()).inviteUserOnce(ROOM_ID, "@b:example.org", AGENCY_TOKEN);
     assertEquals(0, fanOut.joined());
     assertEquals(List.of(first, second), fanOut.deferred());
     assertEquals(2_500L, fanOut.retryAfterMs());

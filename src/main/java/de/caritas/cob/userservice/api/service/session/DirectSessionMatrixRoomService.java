@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import de.caritas.cob.userservice.api.service.consultant.ConsultantChatIdentityService;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService.DepartmentFanOut;
+import java.time.Duration;
 import java.util.Set;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +42,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @RequiredArgsConstructor
 @Slf4j
 public class DirectSessionMatrixRoomService {
+
+  /**
+   * How long the background worker leaves a new room to the request that created it: long enough
+   * for the advice seeker's invite and the joins that follow it.
+   */
+  static final Duration REQUEST_HEAD_START = Duration.ofSeconds(10);
 
   private final @NonNull SessionRoomGateway sessionRoomGateway;
   private final @NonNull ConsultantRepository consultantRepository;
@@ -197,10 +204,18 @@ public class DirectSessionMatrixRoomService {
     }
     var inviterId = owner.getMatrixUserId();
     var consultantIds = fanOut.deferred().stream().map(Consultant::getId).toList();
+    // Stored before the advice seeker's invite, the tasks would be due at once and the worker
+    // would compete with this request for the room's invite allowance. After a commit the request
+    // has made its Matrix calls already.
+    var headStart =
+        TransactionSynchronizationManager.isSynchronizationActive()
+            ? Duration.ZERO
+            : REQUEST_HEAD_START;
     Runnable store =
         () -> {
           try {
-            departmentMembershipBackfill.enqueueInOwnTransaction(session, inviterId, consultantIds);
+            departmentMembershipBackfill.enqueueInOwnTransaction(
+                session, inviterId, consultantIds, headStart);
           } catch (RuntimeException ex) {
             log.error(
                 "Could not store deferred department joins for direct-session room {} of session {}: {}",

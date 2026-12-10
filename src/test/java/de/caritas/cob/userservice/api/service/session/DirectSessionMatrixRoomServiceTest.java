@@ -376,7 +376,8 @@ class DirectSessionMatrixRoomServiceTest {
         .joinAgencyConsultantsWithoutWaiting(
             eq(AGENCY_ID), eq(ROOM_ID), eq("con-tok"), any(), eq(java.util.Set.of("con-1")));
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
-    verify(departmentMembershipBackfill, never()).enqueueInOwnTransaction(any(), any(), any());
+    verify(departmentMembershipBackfill, never())
+        .enqueueInOwnTransaction(any(), any(), any(), any());
   }
 
   @Test
@@ -395,10 +396,15 @@ class DirectSessionMatrixRoomServiceTest {
         org.mockito.Mockito.inOrder(
             rateLimitPause, departmentMembershipBackfill, sessionRoomGateway, sessionService);
     order.verify(rateLimitPause).pause(3_000L);
-    // Stored before the advice seeker's invite, so a restart in between keeps them (#1856).
+    // Stored before the advice seeker's invite, so a restart in between keeps them (#1856), and
+    // due only after the request's own Matrix calls, so the worker does not take their allowance.
     order
         .verify(departmentMembershipBackfill)
-        .enqueueInOwnTransaction(session, CONSULTANT_MXID, java.util.List.of("con-2"));
+        .enqueueInOwnTransaction(
+            session,
+            CONSULTANT_MXID,
+            java.util.List.of("con-2"),
+            DirectSessionMatrixRoomService.REQUEST_HEAD_START);
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
   }
 
@@ -411,7 +417,7 @@ class DirectSessionMatrixRoomServiceTest {
         .thenReturn(fanOut(10, java.util.List.of(deferred), 0L));
     org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
         .when(departmentMembershipBackfill)
-        .enqueueInOwnTransaction(any(), any(), any());
+        .enqueueInOwnTransaction(any(), any(), any(), any());
 
     service.provisionRoomForDirectSession(session, consultant);
 
@@ -432,14 +438,15 @@ class DirectSessionMatrixRoomServiceTest {
         .thenReturn(fanOut(10, java.util.List.of(deferred), 0L));
     org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
         .when(departmentMembershipBackfill)
-        .enqueueInOwnTransaction(any(), any(), any());
+        .enqueueInOwnTransaction(any(), any(), any(), any());
 
     org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
     try {
       service.provisionRoomForDirectSession(session, consultant);
 
       verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
-      verify(departmentMembershipBackfill, never()).enqueueInOwnTransaction(any(), any(), any());
+      verify(departmentMembershipBackfill, never())
+          .enqueueInOwnTransaction(any(), any(), any(), any());
 
       org.springframework.transaction.support.TransactionSynchronizationManager
           .getSynchronizations()
@@ -449,8 +456,10 @@ class DirectSessionMatrixRoomServiceTest {
           .clearSynchronization();
     }
 
+    // After the commit the request has made its Matrix calls, so the tasks are due at once.
     verify(departmentMembershipBackfill)
-        .enqueueInOwnTransaction(session, CONSULTANT_MXID, java.util.List.of("con-2"));
+        .enqueueInOwnTransaction(
+            session, CONSULTANT_MXID, java.util.List.of("con-2"), java.time.Duration.ZERO);
     verify(departmentMembershipBackfill, never()).enqueue(any(), any(), any());
   }
 

@@ -180,7 +180,9 @@ public class AgencySilentMembershipService {
       if (attempt.rateLimited()
           && attempt.retryAfterMs() < Duration.ofNanos(deadline - System.nanoTime()).toMillis()
           && waitForInvite.test(attempt.retryAfterMs())) {
-        attempt = joinIntoRoom(consultant, roomId, agencyToken, false);
+        // A throttled join left the invitation in place. Only a refused invite is sent again,
+        // so the retry does not spend the invite allowance twice.
+        attempt = joinIntoRoom(consultant, roomId, agencyToken, false, attempt.inviteRateLimited());
       }
       // An invite or join failure can be ambiguous. Keep the exact actor for the binding check,
       // except when Synapse explicitly refused the invite with a rate limit.
@@ -215,7 +217,10 @@ public class AgencySilentMembershipService {
   public JoinAttempt tryJoinConsultantIntoRoom(
       Consultant consultant, String roomId, String agencyToken) {
     var attempt = joinIntoRoom(consultant, roomId, agencyToken, false);
+    // A refused invite changed nothing, so the membership is what it was: do not ask Synapse
+    // again while it throttles and the caller holds its row locks.
     if (!attempt.joined()
+        && !attempt.inviteRateLimited()
         && !isBlank(consultant.getMatrixUserId())
         && sessionRoomGateway.isJoinedMember(roomId, consultant.getMatrixUserId())) {
       return JoinAttempt.JOINED;
@@ -243,6 +248,15 @@ public class AgencySilentMembershipService {
 
   private JoinAttempt joinIntoRoom(
       Consultant consultant, String roomId, String agencyToken, boolean waitOnRateLimit) {
+    return joinIntoRoom(consultant, roomId, agencyToken, waitOnRateLimit, true);
+  }
+
+  private JoinAttempt joinIntoRoom(
+      Consultant consultant,
+      String roomId,
+      String agencyToken,
+      boolean waitOnRateLimit,
+      boolean invite) {
     try {
       var matrixUserId = ensureMatrixAccount(consultant);
       if (isBlank(matrixUserId)) {
@@ -252,7 +266,9 @@ public class AgencySilentMembershipService {
       }
 
       try {
-        if (waitOnRateLimit) {
+        if (!invite) {
+          log.debug("Consultant {} is invited to room {} already", matrixUserId, roomId);
+        } else if (waitOnRateLimit) {
           sessionRoomGateway.inviteUser(roomId, matrixUserId, agencyToken);
         } else {
           sessionRoomGateway.inviteUserOnce(roomId, matrixUserId, agencyToken);

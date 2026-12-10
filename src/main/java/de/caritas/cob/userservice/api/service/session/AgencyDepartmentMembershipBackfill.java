@@ -30,9 +30,18 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 public class AgencyDepartmentMembershipBackfill {
 
-  static final int MAX_ATTEMPTS = 5;
+  /**
+   * With the capped backoff below, a task survives roughly twenty minutes of failures before it is
+   * given up, so a Matrix restart or a short outage does not cost the department its membership.
+   */
+  static final int MAX_ATTEMPTS = 12;
+
   static final long MAX_RATE_LIMIT_WAIT_MS = 60_000L;
   static final long INITIAL_FAILURE_BACKOFF_MS = 2_000L;
+  static final long MAX_FAILURE_BACKOFF_MS = 300_000L;
+
+  /** Wait after an attempt that threw, so one broken task is not retried on every sweep. */
+  static final long ERROR_BACKOFF_MS = 30_000L;
 
   /**
    * Tenant 1 owns the session rows written before tenants existed ({@link
@@ -55,7 +64,7 @@ public class AgencyDepartmentMembershipBackfill {
   /** Joins the caller's transaction, so the tasks commit or roll back with its room binding. */
   @Transactional
   public void enqueue(Session session, String inviterId, List<String> consultantIds) {
-    store(session, inviterId, consultantIds);
+    store(session, inviterId, consultantIds, Duration.ZERO);
   }
 
   /**
@@ -66,14 +75,26 @@ public class AgencyDepartmentMembershipBackfill {
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void enqueueInOwnTransaction(
       Session session, String inviterId, List<String> consultantIds) {
-    store(session, inviterId, consultantIds);
+    store(session, inviterId, consultantIds, Duration.ZERO);
   }
 
-  private void store(Session session, String inviterId, List<String> consultantIds) {
+  /**
+   * As {@link #enqueueInOwnTransaction(Session, String, List)}, first tried after {@code
+   * headStart}. For a request that stores the tasks while it still has Matrix calls of its own to
+   * make in the room: the worker must not spend the invite allowance those calls need.
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public void enqueueInOwnTransaction(
+      Session session, String inviterId, List<String> consultantIds, Duration headStart) {
+    store(session, inviterId, consultantIds, headStart);
+  }
+
+  private void store(
+      Session session, String inviterId, List<String> consultantIds, Duration headStart) {
     if (consultantIds.isEmpty()) {
       return;
     }
-    var now = LocalDateTime.now(clock);
+    var now = LocalDateTime.now(clock).plus(headStart);
     tasks.saveAll(
         consultantIds.stream()
             .distinct()
@@ -126,7 +147,24 @@ public class AgencyDepartmentMembershipBackfill {
             "Department membership task {} remains pending ({})",
             task.getId(),
             failure.getClass().getSimpleName());
+        postponeAfterError(task.getId());
       }
+    }
+  }
+
+  /**
+   * The attempt's transaction rolled back, so the task is unchanged. Count the attempt and move it
+   * out of the way, or it would head every following sweep.
+   */
+  private void postponeAfterError(Long id) {
+    try {
+      tasks.postponeAfterError(
+          id, LocalDateTime.now(clock).plus(Duration.ofMillis(ERROR_BACKOFF_MS)));
+    } catch (RuntimeException failure) {
+      log.warn(
+          "Department membership task {} could not be postponed ({})",
+          id,
+          failure.getClass().getSimpleName());
     }
   }
 
@@ -138,6 +176,12 @@ public class AgencyDepartmentMembershipBackfill {
 
     var outcome = tryJoin(task);
     if (outcome.isEmpty()) {
+      log.info(
+          "Department membership task {} dropped: consultant {} is no longer entitled to room {} of session {}",
+          task.getId(),
+          task.getConsultantId(),
+          task.getRoomId(),
+          task.getSessionId());
       tasks.delete(task);
       return;
     }
@@ -152,10 +196,12 @@ public class AgencyDepartmentMembershipBackfill {
     long waitMs =
         result.rateLimited()
             ? Math.min(result.retryAfterMs(), MAX_RATE_LIMIT_WAIT_MS)
-            : INITIAL_FAILURE_BACKOFF_MS << task.getAttempts();
+            : Math.min(
+                INITIAL_FAILURE_BACKOFF_MS << Math.min(task.getAttempts(), 16),
+                MAX_FAILURE_BACKOFF_MS);
     var nextTry = LocalDateTime.now(clock).plus(Duration.ofMillis(waitMs));
     int attempts = task.getAttempts() + 1;
-    if (attempts == MAX_ATTEMPTS) {
+    if (attempts >= MAX_ATTEMPTS) {
       log.error(
           "Department membership remains incomplete for session {}, room {}, consultant {} after {} attempts",
           task.getSessionId(),
