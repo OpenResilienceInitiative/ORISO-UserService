@@ -114,10 +114,12 @@ public class OrisoEmailRenderer {
   private static final String ASSURANCE_BLOCK_TEXT = "-".repeat(64) + "\n{{assurance}}";
 
   /**
-   * Fragment slots for the invitation's privacy notice (ORISO-UserService#1029), placed after the
-   * call to action and before the assurance block, so the notice follows the button instead of
-   * pushing it down. They ride on the same condition as {@link #ASSURANCE_BLOCK_HTML}; a caller
-   * that passes no notice gets nothing in them.
+   * Fragment slots for the invitation's privacy notice (ORISO-UserService#1029), placed where
+   * {@code {{assuranceBlock}}} stands — after the call to action and before the assurance line — so
+   * the notice follows the button instead of pushing it down. Unlike the assurance line they do not
+   * depend on the action: whether a mail is an invitation is the caller's decision, and a caller
+   * that passes no notice gets nothing in them. The names are reserved: as fragments they win over
+   * a value of the same name.
    */
   public static final String INVITE_NOTICE_HTML = "inviteNoticeHtml";
 
@@ -259,7 +261,7 @@ public class OrisoEmailRenderer {
    * ordinary value — belongs in {@code values}, where it is escaped.
    *
    * @param fragments placeholder name → verbatim replacement; the caller is responsible for the
-   *     safety of what it puts in here
+   *     safety of what it puts in here. A fragment wins over a value of the same name.
    */
   public RenderedEmail render(
       String templateId, Tone tone, Map<String, String> values, Map<String, String> fragments) {
@@ -486,11 +488,9 @@ public class OrisoEmailRenderer {
         .replace("{{ctaBlock}}", hasAction ? (html ? CTA_BLOCK_HTML : CTA_BLOCK_TEXT) : "")
         .replace(
             "{{assuranceBlock}}",
-            hasAction
-                ? (html
-                    ? "{{" + INVITE_NOTICE_HTML + "}}" + ASSURANCE_BLOCK_HTML
-                    : "{{" + INVITE_NOTICE_TEXT + "}}" + ASSURANCE_BLOCK_TEXT)
-                : "");
+            html
+                ? "{{" + INVITE_NOTICE_HTML + "}}" + (hasAction ? ASSURANCE_BLOCK_HTML : "")
+                : "{{" + INVITE_NOTICE_TEXT + "}}" + (hasAction ? ASSURANCE_BLOCK_TEXT : ""));
   }
 
   private static double logoRatio(Map<String, String> values) {

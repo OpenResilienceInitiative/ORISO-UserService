@@ -1,7 +1,9 @@
 package de.caritas.cob.userservice.api.service.accountinvite.mail;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteFrameMailRenderer.Labels;
@@ -9,10 +11,13 @@ import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.Tone;
 import de.caritas.cob.userservice.api.service.email.layout.BrandedEmail;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBranding;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
+import de.caritas.cob.userservice.api.service.email.sender.PlatformOperatorOrganisationClient;
 import de.caritas.cob.userservice.api.service.email.sender.SenderOrganisation;
 import de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationFixture;
 import de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationResolver;
+import de.caritas.cob.userservice.api.service.email.sender.TraegerOrganisationClient;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -197,6 +202,48 @@ class InviteArt14PrivacyNoticeTest {
 
     assertThat(mail.html()).doesNotContain(GERMAN.privacyNoticeHeading()).doesNotContain("{{");
     assertThat(mail.plainText()).doesNotContain(GERMAN.privacyNoticeHeading());
+  }
+
+  /**
+   * The first admin of a new Träger is invited before its tenant exists: the reserved id has no
+   * Träger yet, so the platform owner — who entered the invitee — is named.
+   */
+  @Test
+  void aReservedTraegerIdNamesThePlatformOwner() {
+    BrandedEmail mail =
+        render(SenderOrganisationFixture.platformOwner(), 9_999L, "Hallo", ACCEPT_URL, GERMAN);
+
+    assertThat(noticeText(mail.plainText(), GERMAN))
+        .contains("Verantwortlich für die Verarbeitung: ORISO, Betreiberweg 1");
+  }
+
+  /** An invitation whose accept URL is too malformed for a button still carries the notice. */
+  @Test
+  void anInvitationWithAMalformedAcceptUrlStillCarriesTheNotice() {
+    BrandedEmail mail =
+        render(traegerNamed("Träger Nord e.V."), TRAEGER_ID, "Hallo", "/onboarding/accept", GERMAN);
+
+    assertThat(mail.html()).containsOnlyOnce(GERMAN.privacyNoticeHeading()).doesNotContain("{{");
+    assertThat(mail.plainText()).containsOnlyOnce(GERMAN.privacyNoticeHeading());
+  }
+
+  /**
+   * When the Träger cannot be read, the invitation fails instead of naming the wrong controller.
+   */
+  @Test
+  void failsWhenTheControllerCannotBeResolved() {
+    PlatformOperatorOrganisationClient platform = mock(PlatformOperatorOrganisationClient.class);
+    when(platform.fetch()).thenReturn(Optional.of(SenderOrganisationFixture.PLATFORM_OWNER));
+    TraegerOrganisationClient traeger = mock(TraegerOrganisationClient.class);
+    when(traeger.fetch(TRAEGER_ID)).thenReturn(Optional.empty());
+    when(traeger.legalEntity(TRAEGER_ID)).thenThrow(new IllegalStateException("unreadable"));
+    when(emailBrandingResolver.resolvePendingTenant(any())).thenReturn(traegerBranding());
+    InviteFrameMailRenderer renderer =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(
+            emailBrandingResolver, new SenderOrganisationResolver(platform, traeger));
+
+    assertThatThrownBy(() -> renderer.render("Einladung", "Hallo", ACCEPT_URL, TRAEGER_ID, GERMAN))
+        .isInstanceOf(IllegalStateException.class);
   }
 
   /** The notice's own table row, from its heading to the end of that row. */

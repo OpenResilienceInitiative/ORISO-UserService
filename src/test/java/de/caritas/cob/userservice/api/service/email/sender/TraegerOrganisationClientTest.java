@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.email.sender;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -151,5 +152,53 @@ class TraegerOrganisationClientTest {
     assertThat(client.fetch(null)).isEmpty();
     assertThat(client.fetch(0L)).isEmpty();
     verifyNoInteractions(identityAuthentication);
+  }
+
+  // --- The controller an invitation's privacy notice names (ORISO-UserService#1029) ---
+
+  @Test
+  void legalEntityUsesOnlyTheLegalName_withTheTraegersOwnAddressAndContact() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(
+            new TenantDTO()
+                .id(TRAEGER_ID)
+                .name("Caritas Nord")
+                .legalName("Caritasverband Nord e.V.")
+                .address("Nordstraße 5, Kiel")
+                .contactEmail("info@caritas-nord.example"));
+
+    assertThat(client.legalEntity(TRAEGER_ID))
+        .contains(
+            new SenderOrganisation(
+                "Caritasverband Nord e.V.", "Nordstraße 5, Kiel", "info@caritas-nord.example"));
+  }
+
+  @Test
+  void legalEntityHasNoName_When_theTraegerEnteredOnlyADisplayName() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(new TenantDTO().id(TRAEGER_ID).name("Online-Beratung Nord").legalName(" "));
+
+    assertThat(client.legalEntity(TRAEGER_ID)).contains(SenderOrganisation.NONE);
+  }
+
+  @Test
+  void legalEntityIsEmpty_When_theTenantIsOnlyReservedOrThePlatform() {
+    when(tenantControllerApi.getTenantById(anyLong()))
+        .thenThrow(
+            HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null));
+
+    assertThat(client.legalEntity(TRAEGER_ID)).isEmpty();
+    assertThat(client.legalEntity(null)).isEmpty();
+    assertThat(client.legalEntity(0L)).isEmpty();
+  }
+
+  @Test
+  void legalEntityFails_When_theTraegerCannotBeRead() {
+    when(tenantControllerApi.getTenantById(anyLong()))
+        .thenThrow(
+            HttpClientErrorException.create(HttpStatus.FORBIDDEN, "Forbidden", null, null, null));
+
+    assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID))
+        .isInstanceOf(IllegalStateException.class);
   }
 }

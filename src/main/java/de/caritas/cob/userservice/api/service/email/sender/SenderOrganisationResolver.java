@@ -40,20 +40,19 @@ public class SenderOrganisationResolver {
 
   /**
    * The organisation an invitation's privacy notice names as controller (ORISO-UserService#1029).
-   * Unlike {@link #forTenant}, a Träger's missing values are <em>not</em> filled in from the
-   * platform owner: the operator processes a Träger's data on its behalf and must never be named as
-   * that Träger's controller. A Träger without its own name therefore yields {@link
-   * SenderOrganisation#NONE}, and so does a tenant that does not exist yet.
    *
-   * @param tenantId the Träger the invitation is for, or {@code null} for a platform invitation
+   * <ul>
+   *   <li>No Träger yet — a platform invitation, or the first admin of a Träger whose tenant is
+   *       only reserved: the platform owner, who entered the invitee.
+   *   <li>An existing Träger: its own legal entity only. Unlike {@link #forTenant}, nothing is
+   *       filled in from the platform owner — the operator processes a Träger's data on its behalf
+   *       and must never be named as that Träger's controller — so a Träger without a legal name
+   *       yields a {@code null} name, which the notice words without naming anyone.
+   * </ul>
+   *
+   * @throws IllegalStateException when the Träger exists but cannot be read
    */
   public SenderOrganisation controllerFor(Long tenantId) {
-    if (tenantId == null) {
-      return platform();
-    }
-    return traeger
-        .fetch(tenantId)
-        .filter(own -> own.name() != null)
-        .orElse(SenderOrganisation.NONE);
+    return traeger.legalEntity(tenantId).orElseGet(this::platform);
   }
 }

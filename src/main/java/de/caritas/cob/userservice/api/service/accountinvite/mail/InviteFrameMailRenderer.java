@@ -113,7 +113,11 @@ public class InviteFrameMailRenderer {
     fragments.put("bodyText", bodyText);
     if (actionUrl != null) {
       values.put("actionUrl", actionUrl);
-      // An action link is what makes this mail an invitation (see footerNote below).
+    }
+    // The caller passing an action link is what makes this mail an invitation (see footerNote
+    // below). The notice follows that intent, not whether the link survived safeActionUrl: an
+    // invitation never goes out without it, even with an accept URL too malformed for a button.
+    if (!isBlank(primaryActionUrl)) {
       String controller =
           controllerLine(
               tenantEmailBrandValues.controllerFor(tenantId), labels.unnamedController());

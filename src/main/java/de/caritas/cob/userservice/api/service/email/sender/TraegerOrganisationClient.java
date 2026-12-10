@@ -39,6 +39,7 @@ public class TraegerOrganisationClient {
   private final IdentityClientConfig identityClientConfig;
   private final TenantAdminServiceApiControllerFactory controllerFactory;
   private final Map<Long, Cached> cache = new ConcurrentHashMap<>();
+  private final Map<Long, Cached> legalCache = new ConcurrentHashMap<>();
 
   public TraegerOrganisationClient(
       @NonNull SecurityHeaderSupplier securityHeaderSupplier,
@@ -88,6 +89,46 @@ public class TraegerOrganisationClient {
           exception);
       return Optional.empty();
     }
+  }
+
+  /**
+   * The Träger as the legal entity an invitation's privacy notice names as controller
+   * (ORISO-UserService#1029). Unlike {@link #fetch}, only the entered legal name counts — a display
+   * name is not a legal entity — and no value falls back to the platform owner's.
+   *
+   * @return empty when there is no Träger yet (no id, the platform tenant, or a reserved id whose
+   *     tenant does not exist); otherwise the Träger's own data, with a {@code null} name when it
+   *     entered no legal name
+   * @throws IllegalStateException when the Träger exists but cannot be read: the invitation must
+   *     not go out naming the wrong controller, so it fails like any other preparation error
+   */
+  public Optional<SenderOrganisation> legalEntity(Long tenantId) {
+    if (tenantId == null || TenantContext.TECHNICAL_TENANT_ID.equals(tenantId)) {
+      return Optional.empty();
+    }
+    Cached cached = legalCache.get(tenantId);
+    if (cached != null && System.nanoTime() - cached.expiresAtNanos() < 0) {
+      return Optional.of(cached.organisation());
+    }
+    TenantDTO tenant;
+    try {
+      tenant = technicalUserApi().getTenantById(tenantId);
+    } catch (HttpClientErrorException.NotFound reservedOnly) {
+      return Optional.empty();
+    } catch (RuntimeException exception) {
+      throw new IllegalStateException(
+          "Organisation data of tenant " + tenantId + " could not be read", exception);
+    }
+    if (tenant == null) {
+      return Optional.empty();
+    }
+    SenderOrganisation organisation =
+        new SenderOrganisation(
+            tenant.getLegalName(),
+            tenant.getAddress(),
+            SenderOrganisation.contactLine(tenant.getContactEmail(), tenant.getContactPhone()));
+    legalCache.put(tenantId, new Cached(organisation, System.nanoTime() + CACHE_TTL.toNanos()));
+    return Optional.of(organisation);
   }
 
   private TenantControllerApi technicalUserApi() {

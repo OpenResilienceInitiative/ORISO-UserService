@@ -87,6 +87,13 @@ public final class SenderOrganisationFixture {
         .when(traegerClient.fetch(any()))
         .thenAnswer(
             invocation -> Optional.ofNullable(traeger.get(invocation.<Long>getArgument(0))));
+    lenient()
+        .when(traegerClient.legalEntity(any()))
+        .thenAnswer(
+            invocation -> {
+              Long id = invocation.getArgument(0);
+              return id == null ? Optional.empty() : Optional.ofNullable(traeger.get(id));
+            });
     return new SenderOrganisationResolver(platformClient, traegerClient);
   }
 }
