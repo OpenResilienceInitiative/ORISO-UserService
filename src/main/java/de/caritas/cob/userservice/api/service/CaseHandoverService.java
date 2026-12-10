@@ -1294,9 +1294,10 @@ public class CaseHandoverService {
    * The colleagues this session may actually be offered to.
    *
    * <p>It applies exactly the rule {@link #createOffer} enforces — same tenant, present, inside the
-   * session's department (its agency AND an overlapping topic), neither the current owner nor a
-   * previous one — so the picker can no longer show a name whose offer the very next request
-   * rejects with a 403. Only the active owner may ask; a colleague browsing someone else's case
+   * session's department (its agency AND an overlapping topic), not the current owner — so the
+   * picker can no longer show a name whose offer the very next request rejects with a 403. A
+   * previous owner is listed too: a case can be handed back, just as it can be taken back with a
+   * request (FE#2851). Only the active owner may ask; a colleague browsing someone else's case
    * learns nothing about who could take it.
    */
   @Transactional(readOnly = true)
@@ -1310,9 +1311,6 @@ public class CaseHandoverService {
     if (session.getAgencyId() == null) {
       return List.of();
     }
-
-    // One query for the whole session instead of wasPreviousOwner() per candidate.
-    Set<String> previousOwnerIds = grantedPreviousOwnerIds(sessionId);
 
     Map<String, Consultant> byId = new LinkedHashMap<>();
     consultantAgencyRepository
@@ -1329,7 +1327,6 @@ public class CaseHandoverService {
             .filter(candidate -> Objects.equals(session.getTenantId(), candidate.getTenantId()))
             .filter(candidate -> !candidate.isAbsent())
             .filter(candidate -> isInRequesterDepartment(session, candidate))
-            .filter(candidate -> !previousOwnerIds.contains(candidate.getId()))
             .toList();
     if (eligible.isEmpty()) {
       return List.of();
@@ -1392,21 +1389,6 @@ public class CaseHandoverService {
               .trim();
     }
     return decodeUsername(isBlank(name) ? consultant.getUsername() : name);
-  }
-
-  private Set<String> grantedPreviousOwnerIds(Long sessionId) {
-    List<CaseHandoverRequest> requests = caseHandoverRequestRepository.findBySessionId(sessionId);
-    if (requests == null) {
-      return Set.of();
-    }
-    return requests.stream()
-        .filter(request -> hasGrantedAccess(request.getStatus()))
-        .filter(request -> effectiveAccessType(request) == AccessType.TAKEOVER)
-        .map(CaseHandoverRequest::getPreviousConsultant)
-        .filter(Objects::nonNull)
-        .map(Consultant::getId)
-        .filter(Objects::nonNull)
-        .collect(Collectors.toSet());
   }
 
   @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -1490,10 +1472,6 @@ public class CaseHandoverService {
         true,
         current -> {
           CaseHandoverReason reason = findReason(current, session, reasonCode, false);
-          if (wasPreviousOwner(sessionId, recipient)) {
-            throw new ConflictException(
-                "Previous-owner reclaim is not supported for case handover");
-          }
           if (accessType(reason.getCode()) == AccessType.CO_ACCESS || !isAccessAllowed(reason)) {
             throw new ForbiddenException("Selected handover reason does not allow access");
           }
@@ -2280,10 +2258,6 @@ public class CaseHandoverService {
     if (currentRecipient.isAbsent() || !isInRequesterDepartment(session, currentRecipient)) {
       throw new ForbiddenException("Recipient is no longer eligible for this case");
     }
-    if (request.getDirection() == Direction.PUSH
-        && wasPreviousOwner(session.getId(), currentRecipient)) {
-      throw new ConflictException("Previous-owner reclaim is not supported for case handover");
-    }
     return currentRecipient;
   }
 
@@ -2415,19 +2389,6 @@ public class CaseHandoverService {
                     && requester != null
                     && !Objects.equals(requester.getId(), request.getRequesterConsultant().getId()))
         .findFirst();
-  }
-
-  private boolean wasPreviousOwner(Long sessionId, Consultant requester) {
-    List<CaseHandoverRequest> previous =
-        caseHandoverRequestRepository.findByPreviousConsultantId(requester.getId());
-    return previous != null
-        && previous.stream()
-            .anyMatch(
-                request ->
-                    request.getSession() != null
-                        && Objects.equals(request.getSession().getId(), sessionId)
-                        && hasGrantedAccess(request.getStatus())
-                        && effectiveAccessType(request) == AccessType.TAKEOVER);
   }
 
   private boolean hasAlreadyGrantedOrTakenOver(Session session, CaseHandoverRequest request) {

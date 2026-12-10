@@ -70,6 +70,16 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   @Query(value = "SELECT id FROM session WHERE id = :id FOR UPDATE", nativeQuery = true)
   Optional<Long> lockById(@Param("id") Long id);
 
+  /**
+   * The committed owner's Matrix ID, read as a scalar so a managed Session cached earlier in the
+   * same persistence context cannot hide a reassignment (US#1855).
+   */
+  @Query(
+      value =
+          "SELECT c.matrix_user_id FROM session s JOIN consultant c ON c.consultant_id = s.consultant_id WHERE s.id = :id",
+      nativeQuery = true)
+  Optional<String> findOwnerMatrixUserIdById(@Param("id") Long id);
+
   /** Scalar lock avoids returning an earlier managed Session snapshot after remote call lookup. */
   @Query(
       value =
