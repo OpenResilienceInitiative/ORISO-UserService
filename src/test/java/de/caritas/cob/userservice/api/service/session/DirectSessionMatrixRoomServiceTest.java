@@ -376,7 +376,8 @@ class DirectSessionMatrixRoomServiceTest {
         .joinAgencyConsultantsWithoutWaiting(
             eq(AGENCY_ID), eq(ROOM_ID), eq("con-tok"), any(), eq(java.util.Set.of("con-1")));
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
-    verify(departmentMembershipBackfill, never()).schedule(any(), any(), any(), any(), any());
+    verify(departmentMembershipBackfill, never())
+        .enqueueInOwnTransaction(any(), any(), any(), any());
   }
 
   @Test
@@ -391,11 +392,75 @@ class DirectSessionMatrixRoomServiceTest {
 
     service.provisionRoomForDirectSession(session, consultant);
 
-    var order = org.mockito.Mockito.inOrder(rateLimitPause, sessionRoomGateway, sessionService);
+    var order =
+        org.mockito.Mockito.inOrder(
+            rateLimitPause, departmentMembershipBackfill, sessionRoomGateway, sessionService);
     order.verify(rateLimitPause).pause(3_000L);
+    // Stored before the advice seeker's invite, so a restart in between keeps them (#1856), and
+    // due only after the request's own Matrix calls, so the worker does not take their allowance.
+    order
+        .verify(departmentMembershipBackfill)
+        .enqueueInOwnTransaction(
+            session,
+            CONSULTANT_MXID,
+            java.util.List.of("con-2"),
+            DirectSessionMatrixRoomService.REQUEST_HEAD_START);
     order.verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+  }
+
+  @Test
+  void aFailedEnqueueStillInvitesTheAdviceSeeker() throws Exception {
+    var deferred = new Consultant();
+    deferred.setId("con-2");
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(fanOut(10, java.util.List.of(deferred), 0L));
+    org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
+        .when(departmentMembershipBackfill)
+        .enqueueInOwnTransaction(any(), any(), any(), any());
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+  }
+
+  /**
+   * #1856: inside an appointment's transaction the new session is not committed yet, so the
+   * deferred joins are stored after its commit, in a transaction of their own; a failure there
+   * never reaches the caller.
+   */
+  @Test
+  void insideATransactionTheDeferredJoinsAreStoredAfterItsCommit() throws Exception {
+    var deferred = new Consultant();
+    deferred.setId("con-2");
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(fanOut(10, java.util.List.of(deferred), 0L));
+    org.mockito.Mockito.doThrow(new IllegalStateException("db down"))
+        .when(departmentMembershipBackfill)
+        .enqueueInOwnTransaction(any(), any(), any(), any());
+
+    org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+    try {
+      service.provisionRoomForDirectSession(session, consultant);
+
+      verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
+      verify(departmentMembershipBackfill, never())
+          .enqueueInOwnTransaction(any(), any(), any(), any());
+
+      org.springframework.transaction.support.TransactionSynchronizationManager
+          .getSynchronizations()
+          .forEach(org.springframework.transaction.support.TransactionSynchronization::afterCommit);
+    } finally {
+      org.springframework.transaction.support.TransactionSynchronizationManager
+          .clearSynchronization();
+    }
+
+    // After the commit the request has made its Matrix calls, so the tasks are due at once.
     verify(departmentMembershipBackfill)
-        .schedule(AGENCY_ID, 1L, ROOM_ID, CONSULTANT_MXID, java.util.List.of(deferred));
+        .enqueueInOwnTransaction(
+            session, CONSULTANT_MXID, java.util.List.of("con-2"), java.time.Duration.ZERO);
+    verify(departmentMembershipBackfill, never()).enqueue(any(), any(), any());
   }
 
   /**
