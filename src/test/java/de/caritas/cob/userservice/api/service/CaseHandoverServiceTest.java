@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -3893,6 +3894,94 @@ class CaseHandoverServiceTest {
     // ADR-002: the cover counsellor keeps their Matrix membership; the curtain re-hides them.
     verify(matrixSynapseService, never()).removeUserFromRoom(any(), any(), any());
     verify(sessionSupervisorFacade).attachStandingSupervisorIfAssigned(123L, previous);
+  }
+
+  /**
+   * ORISO-Frontend#2934: the advice seeker is told the case is back with the original counsellor,
+   * with the same card and event as a takeover. The card goes out only once the reclaim commits.
+   */
+  @Test
+  void reclaim_tellsTheAdviceSeekerAfterCommitWithTheTakeoverCardAndEvent() {
+    var takeover = givenGrantedTakeover("COUNSELLOR_IS_ILL");
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      caseHandoverService.reclaim(123L);
+
+      verify(matrixSessionSystemMessageService, never())
+          .postCaseHandoverGrantedMessage(any(), any(), any(), any());
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(TransactionSynchronization::afterCommit);
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    var metadata =
+        ArgumentCaptor.forClass(MatrixSessionSystemMessageService.GrantedAccessMetadata.class);
+    verify(matrixSessionSystemMessageService, times(1))
+        .postCaseHandoverGrantedMessage(
+            eq(session), eq("Previous Counsellor"), anyString(), metadata.capture());
+    assertNull(metadata.getValue().requestId());
+    verify(eventNotificationService)
+        .createEvent(
+            eq("asker"),
+            eq("case.handover.granted"),
+            eq(EventNotificationService.CATEGORY_SYSTEM),
+            eq("New counsellor took over your case"),
+            anyString(),
+            any(),
+            any(),
+            eq(123L),
+            eq(7L));
+    verify(caseHandoverEmailNotification).clientInformedOfReclaim(takeover);
+  }
+
+  @Test
+  void reclaim_thatRollsBackPostsNoChatCard() {
+    givenGrantedTakeover("COUNSELLOR_IS_ILL");
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      caseHandoverService.reclaim(123L);
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    verify(matrixSessionSystemMessageService, never())
+        .postCaseHandoverGrantedMessage(any(), any(), any(), any());
+  }
+
+  /** ORISO-Frontend#2934: a direct reassign tells the advice seeker like a takeover does. */
+  @Test
+  void notifyClientOfReassignment_postsTheTakeoverCardAndEventForTheNewOwner() {
+    session.setConsultant(requester);
+
+    caseHandoverService.notifyClientOfReassignment(session, requester);
+
+    verify(matrixSessionSystemMessageService, times(1))
+        .postCaseHandoverGrantedMessage(
+            eq(session), eq("Requesting Counsellor"), anyString(), any());
+    verify(eventNotificationService)
+        .createEvent(
+            eq("asker"),
+            eq("case.handover.granted"),
+            eq(EventNotificationService.CATEGORY_SYSTEM),
+            eq("New counsellor took over your case"),
+            anyString(),
+            any(),
+            any(),
+            eq(123L),
+            eq(7L));
+    verifyNoInteractions(caseHandoverEmailNotification);
+  }
+
+  @Test
+  void notifyClientOfReassignment_neverFailsTheSavedReassignment() {
+    doThrow(new IllegalStateException("event store down"))
+        .when(eventNotificationService)
+        .createEvent(any(), any(), any(), any(), any(), any(), any(), any(), any());
+
+    assertDoesNotThrow(() -> caseHandoverService.notifyClientOfReassignment(session, requester));
   }
 
   @ParameterizedTest
