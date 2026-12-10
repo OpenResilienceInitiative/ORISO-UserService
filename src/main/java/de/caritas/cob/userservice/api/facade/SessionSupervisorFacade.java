@@ -65,8 +65,9 @@ public class SessionSupervisorFacade {
   private final @NonNull ConversationFeatureGate conversationFeatureGate;
 
   /**
-   * ORISO-Frontend#1315 (ADR-008 addendum 2026-09-05): standing supervision cannot be switched off
-   * by the advice seeker, so she is told in her room instead — once per session, best-effort.
+   * ORISO-Frontend#1315 (ADR-008 addendum 2026-09-05): standing supervision is not offered as an
+   * opt-out in the app, so the advice seeker is told in her room instead — once per session,
+   * best-effort. (The legacy opt-out endpoint below stays until the supervision epic removes it.)
    */
   private final @NonNull SupervisionActiveNotice supervisionActiveNotice;
 
@@ -798,6 +799,14 @@ public class SessionSupervisorFacade {
       return;
     }
     try {
+      if (sessionSupervisorRepository
+          .findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(sessionId, standingSupervisorId)
+          .isPresent()) {
+        // Already reading along (a re-assignment within the same team, or a case supervised
+        // before FE#1315): nothing to attach, but the advice seeker may not have been told yet.
+        announceSupervision(sessionId);
+        return;
+      }
       addSupervisor(
           sessionId,
           standingSupervisorId,

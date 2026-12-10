@@ -104,7 +104,10 @@ public class SupervisionActiveNotice {
    */
   public void announce(Long sessionId) {
     try {
-      if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      // Only a real transaction can still roll the attach back. An empty synchronization scope
+      // (e.g. @Transactional(NEVER) on the accept endpoint) committed the attach already, and a
+      // later failure there would skip afterCommit and leave her untold.
+      if (TransactionSynchronizationManager.isActualTransactionActive()) {
         TransactionSynchronizationManager.registerSynchronization(
             new TransactionSynchronization() {
               @Override
@@ -137,12 +140,16 @@ public class SupervisionActiveNotice {
       }
       sendAttempted = true;
       if (!systemMessages.postSystemMessage(session, body, true)) {
-        log.warn("Supervision notice for session {} was not accepted by Matrix", sessionId);
-        release(sessionId);
+        // Kept claimed: the Matrix client reports a read timeout after Synapse stored the event
+        // the same way as a refusal, so "not accepted" may still mean "she has it". At most once
+        // wins over at least once here.
+        log.warn(
+            "Supervision notice for session {} may not have reached the room; not retried",
+            sessionId);
       }
     } catch (RuntimeException exception) {
-      // A send that threw may still have reached the room: keep the claim then, rather than risk
-      // telling her twice. Before the send nothing reached her, so the claim is given back.
+      // Once the send was attempted the claim stays, for the same reason. Before it nothing
+      // reached her, so the claim is given back and the next successful attach may tell her.
       if (claimed && !sendAttempted) {
         release(sessionId);
       }

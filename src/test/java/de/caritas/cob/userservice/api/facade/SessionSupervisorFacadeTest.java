@@ -677,6 +677,23 @@ class SessionSupervisorFacadeTest {
   }
 
   @Test
+  void attachStandingSupervisorIfAssigned_Should_announce_whenTheSupervisorAlreadyReadsAlong()
+      throws Exception {
+    // A case supervised before the notice existed, re-assigned within the same team: the standing
+    // supervisor is already on it. Nothing new is attached, but she is told (the notice itself
+    // keeps it to one per session).
+    addedBy.setAssignedSupervisorId(SUPERVISOR_ID);
+    when(sessionSupervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
+            SESSION_ID, SUPERVISOR_ID))
+        .thenReturn(Optional.of(SessionSupervisor.builder().isActive(true).build()));
+
+    facade.attachStandingSupervisorIfAssigned(SESSION_ID, addedBy);
+
+    verify(sessionSupervisorRepository, never()).save(any());
+    verify(supervisionActiveNotice).announce(SESSION_ID);
+  }
+
+  @Test
   void attachStandingSupervisorIfAssigned_Should_notAnnounce_whenNoStandingSupervisorIsAssigned() {
     addedBy.setAssignedSupervisorId(null);
 

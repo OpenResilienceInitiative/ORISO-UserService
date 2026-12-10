@@ -78,6 +78,7 @@ class SupervisionActiveNoticeTest {
     if (TransactionSynchronizationManager.isSynchronizationActive()) {
       TransactionSynchronizationManager.clearSynchronization();
     }
+    TransactionSynchronizationManager.setActualTransactionActive(false);
   }
 
   @Test
@@ -119,13 +120,14 @@ class SupervisionActiveNoticeTest {
   }
 
   @Test
-  void announce_Should_neverThrow_andReleaseTheClaim_whenMatrixRefusesTheMessage() {
+  void announce_Should_neverThrow_andKeepTheClaim_whenMatrixDoesNotConfirmTheMessage() {
+    // The Matrix client turns a read timeout after Synapse stored the event into the same "error"
+    // as a refusal. Releasing here could tell her twice; at most once wins.
     when(systemMessages.postSystemMessage(any(), anyString(), anyBoolean())).thenReturn(false);
 
     assertThatCode(() -> notice.announce(SESSION_ID)).doesNotThrowAnyException();
 
-    // Nothing reached the room, so the next successful attach may still tell her.
-    verify(sessionRepository).releaseSupervisionActiveNotice(SESSION_ID);
+    verify(sessionRepository, never()).releaseSupervisionActiveNotice(any());
   }
 
   @Test
@@ -164,6 +166,7 @@ class SupervisionActiveNoticeTest {
   void announce_Should_waitForTheCommit_whenATransactionIsActive() {
     // The supervisor row must be committed before she is told: a rolled-back attach tells nobody.
     TransactionSynchronizationManager.initSynchronization();
+    TransactionSynchronizationManager.setActualTransactionActive(true);
 
     notice.announce(SESSION_ID);
 
@@ -174,6 +177,18 @@ class SupervisionActiveNoticeTest {
 
     synchronization.afterCommit();
 
+    verify(systemMessages).postSystemMessage(eq(session), anyString(), eq(true));
+  }
+
+  @Test
+  void announce_Should_postAtOnce_inAnEmptySynchronizationScope() {
+    // @Transactional(NEVER) on the accept endpoint opens a scope without a transaction: the attach
+    // is already committed, and a later failure in that scope would skip afterCommit.
+    TransactionSynchronizationManager.initSynchronization();
+
+    notice.announce(SESSION_ID);
+
+    assertThat(TransactionSynchronizationManager.getSynchronizations()).isEmpty();
     verify(systemMessages).postSystemMessage(eq(session), anyString(), eq(true));
   }
 
