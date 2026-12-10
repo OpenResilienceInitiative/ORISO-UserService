@@ -28,8 +28,47 @@ at a time.
 |---|---|---|
 | `STATISTICS_MESSAGE_COUNT_HMAC_SECRET` | `ConsultantIdentityHasher` | `IllegalStateException` naming the variable |
 | `MATRIXRTC_CALL_POLICY_HMAC_SECRET` | `MatrixRtcCorrelationIdHasher` | `IllegalStateException` naming the variable |
+| `APPOINTMENT_ENCRYPTION_MASTER_KEY` (only with `APPOINTMENT_ENCRYPTION_ENABLED=true`) | `MasterKey` | `IllegalStateException` naming the variable; also when not base64 or not 256 bits |
+| `APPOINTMENT_ENCRYPTION_MASTER_KEY_ID`, `APPOINTMENT_ENCRYPTION_PREVIOUS_MASTER_KEY(_ID)` (same condition) | `AppointmentKeyring.checkMasterKeys` at start | `IllegalStateException` when a stored data key, any version, is wrapped by a master key that is neither current nor previous, or does not open with the configured key |
+| `APPOINTMENT_ENCRYPTION_ROTATE_BEFORE` (optional, same condition) | `AppointmentKeyRotationScheduler` | `IllegalStateException` when not an ISO-8601 instant or in the future |
 | `SPRING_LIQUIBASE_ENABLED` / `ORISO_MIGRATIONS_EXTERNALLY_MANAGED` | `SchemaMigrationGuard` | `IllegalStateException`: changesets in the image would never be applied |
 | `SPRING_JPA_HIBERNATE_DDL_AUTO` | `SchemaMigrationGuard` | `IllegalStateException` unless the value is `validate` |
+
+### Changing the appointment master key
+
+Every replica writes new data keys under its current master key, and the
+nightly run re-wraps old ones under it. A replica that does not know the
+new key cannot open those keys. Change the key in three rollouts and let
+each finish on every replica before the next:
+
+1. Add the new key as `APPOINTMENT_ENCRYPTION_PREVIOUS_MASTER_KEY(_ID)`.
+   The old key stays current, so nothing is written under the new one yet.
+2. Swap them: the new key becomes current, the old one previous. Every
+   replica, old or new, can now open keys under both, so the re-wrap and new
+   keys are safe during this rollout.
+3. Check the database before removing the previous key. The nightly log
+   only counts the keys it re-wrapped; it is no proof that none are left.
+   This query must return `0`:
+
+   ```sql
+   SELECT COUNT(*) FROM appointment_data_key
+   WHERE BINARY master_key_id <> BINARY '<current master key id>';
+   ```
+
+   Then remove the previous key. The query compares bytes, as the re-wrap
+   does: ids the column's collation takes for one (case, accents such as
+   `schlüssel-2` and `schlussel-2`, trailing spaces) count as different.
+   If the count stays above `0` after a scheduled run, look for the
+   warning "Appointment data keys not re-wrapped under the current master
+   key" with the number of keys that failed, or "Re-wrapping appointment
+   data keys failed" when the whole run failed. Without either warning,
+   the run has not happened yet (one replica runs it at each scheduled
+   run, `APPOINTMENT_ENCRYPTION_ROTATION_CRON`, default 04:00) or the
+   remaining keys are wrapped by neither configured master key, which
+   stops every replica at its next start.
+
+A replica that starts without a key it needs stops at start
+(`AppointmentKeyring.checkMasterKeys`) instead of failing reads later.
 
 ### Public mail-link origins
 

@@ -97,6 +97,8 @@ class ReplicaSafetyInventoryContractTest {
           "calendar-visibility-policy-cache",
           "appointment-retention-scheduler",
           "appointment-statistics-scheduler",
+          "appointment-key-rotation-scheduler",
+          "appointment-data-key-cache",
           "appointment-statistics-walk-cursor",
           "appointment-statistics-deferred-tenants");
 
