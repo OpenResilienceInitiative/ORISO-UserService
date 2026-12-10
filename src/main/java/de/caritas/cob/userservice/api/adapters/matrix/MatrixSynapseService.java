@@ -371,7 +371,8 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     try {
       return java.util.Optional.ofNullable(readAdminUserOrFail(matrixUserId));
     } catch (IllegalStateException ex) {
-      log.warn("Could not read the Matrix admin view of a user: {}", ex.getMessage());
+      log.warn(
+          "Could not read the Matrix admin view of a user: {}", redactor.scrub(ex.getMessage()));
       return java.util.Optional.empty();
     }
   }
