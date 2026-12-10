@@ -851,8 +851,9 @@ public class UserController implements UsersApi {
 
   @Override
   public ResponseEntity<GroupChatJoinRequestStatusDTO> createChatSeriesJoinRequest(
-      Long seriesId, String inviteToken) {
-    return groupChatJoinRequestDelegate.knock(seriesId, inviteToken);
+      Long seriesId, String xInviteToken, String inviteToken) {
+    return groupChatJoinRequestDelegate.knock(
+        seriesId, GroupChatInviteTokenTransport.resolve(xInviteToken, inviteToken));
   }
 
   @Override
@@ -919,12 +920,16 @@ public class UserController implements UsersApi {
    * Assign a chat, resolved using its Matrix room ID or stable numeric series ID.
    *
    * @param matrixRoomId Matrix room ID or stable numeric series ID (required)
-   * @param inviteToken secret part of the invite link, required with a numeric series ID
+   * @param xInviteToken secret part of the invite link, required with a numeric series ID; wins
+   *     over the query parameter (ORISO-Frontend#1684)
+   * @param inviteToken deprecated query transport of the same secret
    * @return {@link ResponseEntity} containing {@link HttpStatus}
    */
   @Override
-  public ResponseEntity<Void> assignChat(String matrixRoomId, String inviteToken) {
-    return userChatControllerDelegate.assignChat(matrixRoomId, inviteToken);
+  public ResponseEntity<Void> assignChat(
+      String matrixRoomId, String xInviteToken, String inviteToken) {
+    return userChatControllerDelegate.assignChat(
+        matrixRoomId, GroupChatInviteTokenTransport.resolve(xInviteToken, inviteToken));
   }
 
   /**

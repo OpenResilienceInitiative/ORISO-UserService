@@ -61,6 +61,47 @@ class GroupInviteContextControllerTest {
         .andExpect(status().isForbidden());
   }
 
+  /** ORISO-Frontend#1684: the secret travels in X-Invite-Token, not in the logged URL. */
+  @Test
+  void theSecretIsReadFromTheInviteTokenHeader() throws Exception {
+    when(registration.publicGuestAccountMode(600L, 70L, "secret"))
+        .thenReturn(GuestAccountMode.GUEST_CHOOSES);
+
+    mvc.perform(
+            get("/users/chat/600/invite-context")
+                .param("agencyId", "70")
+                .header("X-Invite-Token", "secret"))
+        .andExpect(status().isOk())
+        .andExpect(
+            content()
+                .json(
+                    "{\"guestAccountMode\":\"GUEST_CHOOSES\"}",
+                    org.springframework.test.json.JsonCompareMode.STRICT));
+  }
+
+  @Test
+  void theHeaderSecretWinsOverTheQuerySecret() throws Exception {
+    when(registration.publicGuestAccountMode(600L, 70L, "secret"))
+        .thenReturn(GuestAccountMode.PERMANENT);
+    when(registration.publicGuestAccountMode(600L, 70L, "guessed"))
+        .thenThrow(
+            new CustomValidationHttpStatusException(
+                HttpStatusExceptionReason.GROUP_INVITE_INVALID, HttpStatus.FORBIDDEN));
+
+    mvc.perform(
+            get("/users/chat/600/invite-context")
+                .param("agencyId", "70")
+                .param("inviteToken", "secret")
+                .header("X-Invite-Token", "guessed"))
+        .andExpect(status().isForbidden());
+    mvc.perform(
+            get("/users/chat/600/invite-context")
+                .param("agencyId", "70")
+                .param("inviteToken", "guessed")
+                .header("X-Invite-Token", "secret"))
+        .andExpect(status().isOk());
+  }
+
   @Test
   void theSecretAndTheAgencyAreRequired() throws Exception {
     mvc.perform(get("/users/chat/600/invite-context").param("agencyId", "70"))
