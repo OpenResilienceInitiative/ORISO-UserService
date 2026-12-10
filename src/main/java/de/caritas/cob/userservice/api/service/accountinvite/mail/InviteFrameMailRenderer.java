@@ -11,10 +11,12 @@ import de.caritas.cob.userservice.api.service.email.layout.BrandedEmail;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBranding;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
 import de.caritas.cob.userservice.api.service.email.layout.EmailContentSanitizer;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
 import lombok.NonNull;
 import org.springframework.stereotype.Component;
+import org.springframework.web.util.HtmlUtils;
 
 /**
  * Renders an operator-authored invite mail inside the ORISO e-mail frame.
@@ -36,6 +38,12 @@ import org.springframework.stereotype.Component;
  * every fallback the invite path needs, including "the tenant does not exist yet". The overlay
  * itself lives in {@link TenantEmailBrandValues}, shared with the DPA signing mail, so there is
  * exactly one implementation of tenant branding in the service rather than two that can disagree.
+ *
+ * <p><b>Why every invitation carries a privacy notice (ORISO-UserService#1029).</b> An invitee's
+ * name and e-mail address were entered by an administrator, often through the CSV import, so the
+ * invitee is told who processes them, why, where they came from, which rights they have and where
+ * the full privacy policy is (Art. 14 GDPR / KDG). The notice is added here, after the authored
+ * body, and not to the operator's template: editing or emptying a template cannot remove it.
  */
 @Component
 public class InviteFrameMailRenderer {
@@ -44,6 +52,9 @@ public class InviteFrameMailRenderer {
   static final String TEMPLATE_ID = "einladung-freitext";
 
   private static final int PREHEADER_LENGTH = 120;
+
+  /** Stands for the controller's name in {@link Labels#privacyNoticeText()}. */
+  static final String CONTROLLER_TOKEN = "{controller}";
 
   private final EmailBrandingResolver emailBrandingResolver;
   private final EmailContentSanitizer sanitizer;
@@ -95,6 +106,11 @@ public class InviteFrameMailRenderer {
     String actionUrl = safeActionUrl(primaryActionUrl);
     if (actionUrl != null) {
       values.put("actionUrl", actionUrl);
+      // An action link is what makes this mail an invitation (see footerNote below).
+      String controller = controllerName(values);
+      String privacyUrl = values.get("privacyUrl");
+      bodyHtml += privacyNoticeHtml(labels, controller, privacyUrl, branding.linkColor());
+      bodyText += privacyNoticeText(labels, controller, privacyUrl);
     }
     // Without an action this frame carries a notice, not an invitation (the "contract signed"
     // mail is one): {{assuranceBlock}} then drops the "do not pass this link on" line, and the
@@ -120,6 +136,47 @@ public class InviteFrameMailRenderer {
             values.get("primaryColor"),
             values.get("primaryTextColor"),
             image ? BrandedEmail.LogoRendering.IMAGE : BrandedEmail.LogoRendering.TEXT_WORDMARK));
+  }
+
+  /**
+   * The organisation that entered the invitee's data: the sender organisation of the footer (the
+   * Träger's own data over the platform owner's), or the brand name when nobody entered any.
+   */
+  private static String controllerName(Map<String, String> values) {
+    String organisation = values.get("orgName");
+    return isBlank(organisation) ? values.get("platformName") : organisation.trim();
+  }
+
+  private static String privacyNoticeHtml(
+      Labels labels, String controller, String privacyUrl, String linkColor) {
+    return "<div style=\"margin-top:24px;padding-top:16px;border-top:1px solid #e0dada;"
+        + "font-size:13px;line-height:20px;color:#5c5555;\">"
+        + "<div style=\"font-weight:600;color:#1d1b1b;\">"
+        + escape(labels.privacyNoticeHeading())
+        + "</div><div style=\"padding-top:4px;\">"
+        + escape(labels.privacyNoticeText().replace(CONTROLLER_TOKEN, controller))
+        + "</div><div style=\"padding-top:4px;\"><a href=\""
+        + escape(privacyUrl)
+        + "\" style=\"color:"
+        + escape(linkColor)
+        + ";text-decoration:underline;\">"
+        + escape(labels.privacyNoticeLinkLabel())
+        + "</a></div></div>";
+  }
+
+  private static String privacyNoticeText(Labels labels, String controller, String privacyUrl) {
+    return "\n\n"
+        + labels.privacyNoticeHeading()
+        + "\n"
+        + labels.privacyNoticeText().replace(CONTROLLER_TOKEN, controller)
+        + "\n"
+        + labels.privacyNoticeLinkLabel()
+        + ": "
+        + privacyUrl;
+  }
+
+  private static String escape(String value) {
+    return HtmlUtils.htmlEscape(value, StandardCharsets.UTF_8.name());
   }
 
   /** The hidden line mail clients show next to the subject in the inbox list. */
@@ -149,7 +206,11 @@ public class InviteFrameMailRenderer {
    * catalogue but no invite reaches them yet.
    *
    * <p>{@code assurance} and {@code invitationNote} are only true of a mail with an action link;
-   * {@code neutralNote} is the footer line for one without.
+   * {@code neutralNote} is the footer line for one without. The {@code privacyNotice*} wording is
+   * the invitation's Art. 14 notice; {@code privacyNoticeText} names the controller through {@link
+   * InviteFrameMailRenderer#CONTROLLER_TOKEN}. German and English are the source drafts awaiting
+   * legal review; the other languages are translations of them, released with the same review
+   * status as their catalogue locale.
    */
   record Labels(
       Tone tone,
@@ -157,7 +218,10 @@ public class InviteFrameMailRenderer {
       String fallbackHint,
       String assurance,
       String invitationNote,
-      String neutralNote) {
+      String neutralNote,
+      String privacyNoticeHeading,
+      String privacyNoticeText,
+      String privacyNoticeLinkLabel) {
 
     private static final Labels GERMAN =
         new Labels(
@@ -168,7 +232,10 @@ public class InviteFrameMailRenderer {
                 + " weiter.",
             "Diese E-Mail gehört zu Ihrer Einladung und lässt sich nicht abbestellen. Bitte antworten"
                 + " Sie nicht darauf.",
-            "Diese E-Mail wurde automatisch versendet. Bitte antworten Sie nicht darauf.");
+            "Diese E-Mail wurde automatisch versendet. Bitte antworten Sie nicht darauf.",
+            "Datenschutzhinweis",
+            "{controller} hat Ihren Namen und Ihre E-Mail-Adresse hier eingetragen, um Sie auf diese Plattform einzuladen. Verantwortlich für die Verarbeitung ist {controller}. Die Daten werden nur verwendet, um Ihnen diese Einladung zu senden und, wenn Sie sie annehmen, Ihr Konto einzurichten. Sie haben das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung und Widerspruch sowie das Recht, sich bei der zuständigen Datenschutzaufsicht zu beschweren. Alles Weitere, auch zur Speicherdauer und zum Datenschutzbeauftragten, steht in der Datenschutzerklärung.",
+            "Datenschutzerklärung");
 
     private static final Labels GERMAN_INFORMAL =
         new Labels(
@@ -179,7 +246,10 @@ public class InviteFrameMailRenderer {
                 + " weiter.",
             "Diese E-Mail gehört zu deiner Einladung und lässt sich nicht abbestellen. Bitte"
                 + " antworte nicht darauf.",
-            "Diese E-Mail wurde automatisch versendet. Bitte antworte nicht darauf.");
+            "Diese E-Mail wurde automatisch versendet. Bitte antworte nicht darauf.",
+            "Datenschutzhinweis",
+            "{controller} hat deinen Namen und deine E-Mail-Adresse hier eingetragen, um dich auf diese Plattform einzuladen. Verantwortlich für die Verarbeitung ist {controller}. Die Daten werden nur verwendet, um dir diese Einladung zu senden und, wenn du sie annimmst, dein Konto einzurichten. Du hast das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung und Widerspruch sowie das Recht, dich bei der zuständigen Datenschutzaufsicht zu beschweren. Alles Weitere, auch zur Speicherdauer und zum Datenschutzbeauftragten, steht in der Datenschutzerklärung.",
+            "Datenschutzerklärung");
 
     private static final Labels ENGLISH =
         new Labels(
@@ -189,7 +259,10 @@ public class InviteFrameMailRenderer {
             "We will never ask for your password by email. Do not pass this link on to anyone.",
             "This email is part of your invitation and cannot be unsubscribed from. Please do not"
                 + " reply to it.",
-            "This email was sent automatically. Please do not reply to it.");
+            "This email was sent automatically. Please do not reply to it.",
+            "Privacy notice",
+            "{controller} entered your name and email address here to invite you to this platform. {controller} is the controller responsible for this processing. The data is used only to send you this invitation and, if you accept it, to set up your account. You have the right of access, rectification, erasure, restriction of processing and objection, and the right to lodge a complaint with the competent data protection supervisory authority. Everything else, including how long the data is kept and how to reach the data protection officer, is in the privacy policy.",
+            "Privacy policy");
 
     private static final Labels FRENCH =
         new Labels(
@@ -198,7 +271,10 @@ public class InviteFrameMailRenderer {
             "Si le bouton ne fonctionne pas, copiez ce lien dans votre navigateur :",
             "Nous ne vous demanderons jamais votre mot de passe par e-mail. Ne transmettez ce lien à personne.",
             "Cet e-mail fait partie de votre invitation et ne peut pas être désactivé. Merci de ne pas y répondre.",
-            "Cet e-mail a été envoyé automatiquement. Merci de ne pas y répondre.");
+            "Cet e-mail a été envoyé automatiquement. Merci de ne pas y répondre.",
+            "Information sur la protection des données",
+            "{controller} a saisi ici votre nom et votre adresse e-mail pour vous inviter sur cette plateforme. {controller} est responsable de ce traitement. Les données servent uniquement à vous envoyer cette invitation et, si vous l’acceptez, à créer votre compte. Vous disposez d’un droit d’accès, de rectification, d’effacement, de limitation du traitement et d’opposition, ainsi que du droit d’introduire une réclamation auprès de l’autorité de contrôle compétente. Tout le reste, notamment la durée de conservation et le contact du délégué à la protection des données, figure dans la politique de confidentialité.",
+            "Politique de confidentialité");
 
     private static final Labels RUSSIAN =
         new Labels(
@@ -207,7 +283,10 @@ public class InviteFrameMailRenderer {
             "Если кнопка не работает, скопируйте эту ссылку в браузер:",
             "Мы никогда не запрашиваем ваш пароль по электронной почте. Никому не передавайте эту ссылку.",
             "Это письмо связано с вашим приглашением, и от него нельзя отписаться. Пожалуйста, не отвечайте на него.",
-            "Это письмо отправлено автоматически. Пожалуйста, не отвечайте на него.");
+            "Это письмо отправлено автоматически. Пожалуйста, не отвечайте на него.",
+            "Уведомление о защите данных",
+            "Ваше имя и адрес электронной почты внесены сюда организацией {controller}, чтобы пригласить вас на эту платформу. Ответственный за обработку данных — {controller}. Данные используются только для отправки этого приглашения и, если вы его примете, для создания вашей учётной записи. Вы имеете право на доступ, исправление, удаление, ограничение обработки и возражение, а также право подать жалобу в компетентный надзорный орган по защите данных. Всё остальное, в том числе срок хранения и контакты уполномоченного по защите данных, указано в политике конфиденциальности.",
+            "Политика конфиденциальности");
 
     private static final Labels TIGRINYA =
         new Labels(
@@ -216,7 +295,10 @@ public class InviteFrameMailRenderer {
             "እታ መጠወቒ እንተዘይሰሪሓ፣ ነዚ መላግቦ ናብ መርበብ መርኣዪኹም ቅድሑዎ፦",
             "ብኢመይል ምስጢራዊ ቃልኩም ፈጺምና ኣይንሓትትን። ነዚ መላግቦ ንኻልእ ሰብ ኣይትሃቡዎ።",
             "እዛ ኢመይል ናይ ዕድመኹም ኣካል እያ፣ ምስራዛ ኣይከኣልን። በጃኹም ኣይትምልሱላ።",
-            "እዛ ኢመይል ብራስ ሰዲድናያ። በጃኹም ኣይትምልሱላ።");
+            "እዛ ኢመይል ብራስ ሰዲድናያ። በጃኹም ኣይትምልሱላ።",
+            "ሓበሬታ ብዛዕባ ሓለዋ ውልቃዊ ሓበሬታ",
+            "{controller} ናብዚ መድረኽ ንምዕዳምኩም ስምኩምን ኣድራሻ ኢመይልኩምን ኣብዚ ኣእትዩ። ነዚ ምስራሕ ሓበሬታ ሓላፍነት ዝወስድ {controller} እዩ። እዚ ሓበሬታ ነዚ ዕድመ ንምልኣኽን፣ እንተ ተቐቢልኩምዎ ድማ ሕሳብኩም ንምኽፋትን ጥራይ እዩ ዝጥቀመሉ። ሓበሬታ ናይ ምርካብ፣ ናይ ምእራም፣ ናይ ምድምሳስ፣ ምስራሑ ናይ ምድራት ከምኡውን ናይ ምቅዋም መሰል ኣለኩም፣ ከምኡ’ውን ናብቲ ብዛዕባ ሓለዋ ሓበሬታ ዝምልከቶ ተቖጻጻሪ ኣካል ናይ ምጥርዓን መሰል ኣለኩም። ካልእ ኩሉ፣ ንኣብነት ሓበሬታ ክንደይ ግዜ ከም ዝዕቀብን ምስ ሓላፊ ሓለዋ ሓበሬታ ከመይ ከም እትራኸቡን፣ ኣብ ፖሊሲ ብሕትውና ይርከብ።",
+            "ፖሊሲ ብሕትውና");
 
     private static final Labels TURKISH =
         new Labels(
@@ -225,7 +307,10 @@ public class InviteFrameMailRenderer {
             "Düğme çalışmazsa bu bağlantıyı tarayıcınıza kopyalayın:",
             "Şifrenizi hiçbir zaman e-postayla istemeyiz. Bu bağlantıyı kimseyle paylaşmayın.",
             "Bu e-posta davetinizin bir parçasıdır ve abonelikten çıkılamaz. Lütfen yanıtlamayın.",
-            "Bu e-posta otomatik olarak gönderildi. Lütfen yanıtlamayın.");
+            "Bu e-posta otomatik olarak gönderildi. Lütfen yanıtlamayın.",
+            "Veri koruma bilgilendirmesi",
+            "{controller}, sizi bu platforma davet etmek için adınızı ve e-posta adresinizi buraya girdi. Bu işlemeden sorumlu: {controller}. Veriler yalnızca size bu daveti göndermek ve daveti kabul ederseniz hesabınızı oluşturmak için kullanılır. Erişim, düzeltme, silme, işlemenin kısıtlanması ve itiraz haklarınız ile yetkili veri koruma denetim makamına şikâyette bulunma hakkınız vardır. Saklama süresi ve veri koruma görevlisine nasıl ulaşacağınız dahil diğer tüm bilgiler gizlilik politikasında yer alır.",
+            "Gizlilik politikası");
 
     static Labels of(Tone tone) {
       return switch (tone) {
