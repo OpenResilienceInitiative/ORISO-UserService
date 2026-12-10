@@ -142,6 +142,46 @@ class CaseHandoverEmailNotificationTest {
     verifyNoInteractions(sender);
   }
 
+  // ORISO-Frontend#2934: a reclaim mails the advice seeker under the takeover's own consent rule.
+  @Test
+  void reclaimOfAnOptOutOrNoneTakeoverInformsTheAdviceSeeker() {
+    var optOut = request(Status.RECLAIMED, AccessType.TAKEOVER);
+    optOut.setClientConsent(CaseHandoverConsentMode.OPT_OUT);
+    var none = request(Status.RECLAIMED, AccessType.TAKEOVER);
+    none.setId(13L);
+    none.setClientConsent(CaseHandoverConsentMode.NONE);
+    transaction.executeWithoutResult(
+        status -> {
+          notification.clientInformedOfReclaim(optOut);
+          notification.clientInformedOfReclaim(none);
+        });
+    var sent = ArgumentCaptor.forClass(CaseHandoverEmailNotification.Mail.class);
+    verify(sender, times(2)).send(sent.capture());
+    assertThat(sent.getAllValues())
+        .allSatisfy(
+            mail -> {
+              assertThat(mail.outcome())
+                  .isEqualTo(CaseHandoverEmailNotification.Outcome.CLIENT_INFORMED);
+              assertThat(mail.recipientUserId()).isEqualTo("asker-id");
+            });
+  }
+
+  @Test
+  void reclaimOfAnOptInTakeoverOrOfAnUnreclaimedRequestMailsNobody() {
+    var optIn = request(Status.RECLAIMED, AccessType.TAKEOVER);
+    optIn.setClientConsent(CaseHandoverConsentMode.OPT_IN);
+    var stillGranted = request(Status.GRANTED, AccessType.TAKEOVER);
+    stillGranted.setId(13L);
+    stillGranted.setClientConsent(CaseHandoverConsentMode.NONE);
+    transaction.executeWithoutResult(
+        status -> {
+          notification.clientInformedOfReclaim(optIn);
+          notification.clientInformedOfReclaim(stillGranted);
+          notification.clientInformedOfReclaim(null);
+        });
+    verifyNoInteractions(sender);
+  }
+
   @Test
   void adviceSeekerWithoutUsableEmailIsInformedInAppOnly() {
     var request = request(Status.GRANTED, AccessType.TAKEOVER);

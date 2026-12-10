@@ -129,7 +129,7 @@ public class CaseHandoverService {
   private static final String OUTCOME_RECLAIMED = "RECLAIMED";
 
   /** ADR-002: "counsellor left" has no reclaim. ASSIGNMENT_ENDED is its successor (#1245). */
-  private static final Set<String> PERMANENT_HANDOVER_REASONS =
+  static final Set<String> PERMANENT_HANDOVER_REASONS =
       Set.of("COUNSELLOR_LEFT", "ASSIGNMENT_ENDED");
 
   private static final String CO_ACCESS_EXPIRY_TASK = "case-handover-co-access-expiry";
@@ -1294,9 +1294,10 @@ public class CaseHandoverService {
    * The colleagues this session may actually be offered to.
    *
    * <p>It applies exactly the rule {@link #createOffer} enforces — same tenant, present, inside the
-   * session's department (its agency AND an overlapping topic), neither the current owner nor a
-   * previous one — so the picker can no longer show a name whose offer the very next request
-   * rejects with a 403. Only the active owner may ask; a colleague browsing someone else's case
+   * session's department (its agency AND an overlapping topic), not the current owner — so the
+   * picker can no longer show a name whose offer the very next request rejects with a 403. A
+   * previous owner is listed too: a case can be handed back, just as it can be taken back with a
+   * request (FE#2851). Only the active owner may ask; a colleague browsing someone else's case
    * learns nothing about who could take it.
    */
   @Transactional(readOnly = true)
@@ -1310,9 +1311,6 @@ public class CaseHandoverService {
     if (session.getAgencyId() == null) {
       return List.of();
     }
-
-    // One query for the whole session instead of wasPreviousOwner() per candidate.
-    Set<String> previousOwnerIds = grantedPreviousOwnerIds(sessionId);
 
     Map<String, Consultant> byId = new LinkedHashMap<>();
     consultantAgencyRepository
@@ -1329,7 +1327,6 @@ public class CaseHandoverService {
             .filter(candidate -> Objects.equals(session.getTenantId(), candidate.getTenantId()))
             .filter(candidate -> !candidate.isAbsent())
             .filter(candidate -> isInRequesterDepartment(session, candidate))
-            .filter(candidate -> !previousOwnerIds.contains(candidate.getId()))
             .toList();
     if (eligible.isEmpty()) {
       return List.of();
@@ -1392,21 +1389,6 @@ public class CaseHandoverService {
               .trim();
     }
     return decodeUsername(isBlank(name) ? consultant.getUsername() : name);
-  }
-
-  private Set<String> grantedPreviousOwnerIds(Long sessionId) {
-    List<CaseHandoverRequest> requests = caseHandoverRequestRepository.findBySessionId(sessionId);
-    if (requests == null) {
-      return Set.of();
-    }
-    return requests.stream()
-        .filter(request -> hasGrantedAccess(request.getStatus()))
-        .filter(request -> effectiveAccessType(request) == AccessType.TAKEOVER)
-        .map(CaseHandoverRequest::getPreviousConsultant)
-        .filter(Objects::nonNull)
-        .map(Consultant::getId)
-        .filter(Objects::nonNull)
-        .collect(Collectors.toSet());
   }
 
   @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -1490,10 +1472,6 @@ public class CaseHandoverService {
         true,
         current -> {
           CaseHandoverReason reason = findReason(current, session, reasonCode, false);
-          if (wasPreviousOwner(sessionId, recipient)) {
-            throw new ConflictException(
-                "Previous-owner reclaim is not supported for case handover");
-          }
           if (accessType(reason.getCode()) == AccessType.CO_ACCESS || !isAccessAllowed(reason)) {
             throw new ForbiddenException("Selected handover reason does not allow access");
           }
@@ -1852,6 +1830,10 @@ public class CaseHandoverService {
     takeover.setAuditOutcome(OUTCOME_RECLAIMED);
     takeover.setResolvedAt(now);
     caseHandoverRequestRepository.save(takeover);
+    // ORISO-Frontend#2934: the advice seeker is told the case is back with the original counsellor,
+    // the same way as a takeover, and mailed under the takeover's consent rule.
+    notifyClientOwnerChangedWithoutRequest(session, original);
+    caseHandoverEmailNotification.clientInformedOfReclaim(takeover);
     if (isReadOnlyCase(session)) {
       // The takeover left the returning owner at reader level. Only the cover counsellor still
       // holds a level that may raise them, so the cover is not lowered to member level here: the
@@ -2280,10 +2262,6 @@ public class CaseHandoverService {
     if (currentRecipient.isAbsent() || !isInRequesterDepartment(session, currentRecipient)) {
       throw new ForbiddenException("Recipient is no longer eligible for this case");
     }
-    if (request.getDirection() == Direction.PUSH
-        && wasPreviousOwner(session.getId(), currentRecipient)) {
-      throw new ConflictException("Previous-owner reclaim is not supported for case handover");
-    }
     return currentRecipient;
   }
 
@@ -2415,19 +2393,6 @@ public class CaseHandoverService {
                     && requester != null
                     && !Objects.equals(requester.getId(), request.getRequesterConsultant().getId()))
         .findFirst();
-  }
-
-  private boolean wasPreviousOwner(Long sessionId, Consultant requester) {
-    List<CaseHandoverRequest> previous =
-        caseHandoverRequestRepository.findByPreviousConsultantId(requester.getId());
-    return previous != null
-        && previous.stream()
-            .anyMatch(
-                request ->
-                    request.getSession() != null
-                        && Objects.equals(request.getSession().getId(), sessionId)
-                        && hasGrantedAccess(request.getStatus())
-                        && effectiveAccessType(request) == AccessType.TAKEOVER);
   }
 
   private boolean hasAlreadyGrantedOrTakenOver(Session session, CaseHandoverRequest request) {
@@ -3322,29 +3287,22 @@ public class CaseHandoverService {
                                     request.getMaxAccessDurationMinutes(),
                                     resolveSessionLanguage(session)))
                         : renderClientCopy(clientCopy.grantedDescription(), requesterName));
-    postGrantedChatSystemMessage(session, requesterName, clientDescription, request);
+    notifyClientOwnerChanged(
+        session,
+        requesterName,
+        clientDescription,
+        new MatrixSessionSystemMessageService.GrantedAccessMetadata(
+            request.getId(), request.getClientConsent(), effectiveAccessType(request)),
+        // A takeover raises the new owner's room power level only after the commit; the card is
+        // posted as that owner, so it has to follow the raise (registration order) or Matrix
+        // answers 403 and the advice seeker is never told (ORISO-Frontend#2934).
+        !coAccess);
     // #1010 task 1a: the explanation is counsellor-written free text that can reference case
     // content. It is no longer copied into the notification, which kept it in plaintext for good;
     // the handover-request API serves it on demand instead.
     String params =
         eventNotificationService.buildCaseHandoverParams(
             session, requesterName, request.getReasonCode(), reasonLabelOf(request), null);
-
-    if (session.getUser() != null && session.getUser().getUserId() != null) {
-      String clientParams =
-          eventNotificationService.buildCaseHandoverParams(
-              session, requesterName, null, null, null, null, effectiveAccessType(request).name());
-      eventNotificationService.createEvent(
-          session.getUser().getUserId(),
-          "case.handover.granted",
-          EventNotificationService.CATEGORY_SYSTEM,
-          coAccess ? "Time-limited case review granted" : "New counsellor took over your case",
-          clientDescription,
-          clientParams,
-          buildAskerSessionActionPath(session),
-          session.getId(),
-          session.getTenantId());
-    }
 
     if (requester != null && requester.getId() != null) {
       eventNotificationService.createEvent(
@@ -3385,18 +3343,86 @@ public class CaseHandoverService {
   }
 
   /**
+   * ORISO-Frontend#2934: a direct reassign of a case that already had a counsellor tells the advice
+   * seeker the same way a takeover does. There is no handover request, so no consent mode and no
+   * e-mail. Never fails the reassignment, which has already been saved.
+   */
+  public void notifyClientOfReassignment(Session session, Consultant newOwner) {
+    try {
+      notifyClientOwnerChangedWithoutRequest(session, newOwner);
+    } catch (RuntimeException notificationFailure) {
+      log.warn(
+          "Advice seeker of session {} could not be told about the reassignment: {}",
+          session.getId(),
+          notificationFailure.getMessage());
+    }
+  }
+
+  /**
+   * ORISO-Frontend#2934: the advice seeker learns of an owner change that did not come from a grant
+   * (reclaim, direct reassign) through the same card and event as a takeover. The card carries no
+   * handover metadata, since no request is being granted here.
+   */
+  private void notifyClientOwnerChangedWithoutRequest(Session session, Consultant newOwner) {
+    String newOwnerName = resolveConsultantName(newOwner);
+    notifyClientOwnerChanged(
+        session,
+        newOwnerName,
+        renderClientCopy(resolveClientHandoverCopy(session).grantedDescription(), newOwnerName),
+        new MatrixSessionSystemMessageService.GrantedAccessMetadata(
+            null, null, AccessType.TAKEOVER),
+        true);
+  }
+
+  /**
+   * ORISO-Frontend#2934: what the advice seeker is told whenever the case owner changes: the
+   * designed chat card, posted as the new owner, and the in-app event. {@code chatAfterCommit}
+   * posts the card only once the owner change is committed, so a rolled-back change leaves no card;
+   * the event is a row in the same transaction and rolls back with it.
+   */
+  private void notifyClientOwnerChanged(
+      Session session,
+      String newOwnerName,
+      String clientDescription,
+      MatrixSessionSystemMessageService.GrantedAccessMetadata metadata,
+      boolean chatAfterCommit) {
+    if (chatAfterCommit) {
+      runAfterCommit(
+          () -> postGrantedChatSystemMessage(session, newOwnerName, clientDescription, metadata));
+    } else {
+      postGrantedChatSystemMessage(session, newOwnerName, clientDescription, metadata);
+    }
+    if (session.getUser() == null || session.getUser().getUserId() == null) {
+      return;
+    }
+    boolean coAccess = metadata.accessType() == AccessType.CO_ACCESS;
+    String clientParams =
+        eventNotificationService.buildCaseHandoverParams(
+            session, newOwnerName, null, null, null, null, metadata.accessType().name());
+    eventNotificationService.createEvent(
+        session.getUser().getUserId(),
+        "case.handover.granted",
+        EventNotificationService.CATEGORY_SYSTEM,
+        coAccess ? "Time-limited case review granted" : "New counsellor took over your case",
+        clientDescription,
+        clientParams,
+        buildAskerSessionActionPath(session),
+        session.getId(),
+        session.getTenantId());
+  }
+
+  /**
    * Posts the designed in-chat system notification ("new counsellor took over your case") into the
    * session's Matrix room. Emission failures must never fail the handover itself.
    */
   private void postGrantedChatSystemMessage(
-      Session session, String requesterName, String description, CaseHandoverRequest request) {
+      Session session,
+      String requesterName,
+      String description,
+      MatrixSessionSystemMessageService.GrantedAccessMetadata metadata) {
     try {
       matrixSessionSystemMessageService.postCaseHandoverGrantedMessage(
-          session,
-          requesterName,
-          description,
-          new MatrixSessionSystemMessageService.GrantedAccessMetadata(
-              request.getId(), request.getClientConsent(), effectiveAccessType(request)));
+          session, requesterName, description, metadata);
     } catch (RuntimeException exception) {
       log.warn(
           "Case-handover system message for session {} could not be posted: {}",

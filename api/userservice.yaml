@@ -316,7 +316,7 @@ paths:
               schema: {$ref: '#/components/schemas/CallKnockDTO'}
         '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
         '404': {description: No knock on one of the caller's conversations with this id}
-        '409': {description: The knock was already declined or cancelled}
+        '409': {description: 'The knock was already declined or cancelled, or (X-Reason CALL_KNOCK_NOT_WAITING, ORISO-Frontend#2357) its waiting page has not asked for it for 90 s, so the person is not let in'}
   /users/call-knocks/{knockId}/decline:
     post:
       tags: [direct-link-controller]
@@ -368,6 +368,7 @@ paths:
       tags: [direct-link-controller]
       operationId: getOwnCallKnock
       summary: 'The state of the caller''s own knock, for the waiting room [Authorization: Role: user]'
+      description: 'ORISO-Frontend#2357. Asking for a pending knock marks the person as still waiting: poll it every few seconds while waiting. A pending knock not asked for in 90 s (direct-links.knock.seen-seconds) drops off GET /users/call-knocks and cannot be admitted; it stays pending and is listed again on the next poll.'
       security:
         - Bearer: [ ]
       parameters:
@@ -3512,6 +3513,26 @@ paths:
         '204': { description: Role changed }
         '401': { description: UNAUTHORIZED - no/invalid Keycloak token }
         '403': { description: Caller is not an Owner }
+  /users/chat-series/{seriesId}/moderator-power:
+    post:
+      tags: [chat-series-controller]
+      operationId: repairChatSeriesModeratorPower
+      summary: >
+        Gives every owner and co-moderator of the group the Matrix moderator level in its room, so
+        each of them may lift any blur (ORISO-Frontend#2322). Idempotent; never lowers a level.
+      security:
+        - Bearer: [ ]
+      parameters:
+        - name: seriesId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '204': { description: Every moderator holds the Matrix moderator level }
+        '401': { description: UNAUTHORIZED - no/invalid Keycloak token }
+        '403': { description: Caller is not an Owner or Co-Moderator }
+        '404': { description: Chat Series not found }
+        '502': { description: Matrix could not confirm the levels }
   /users/chat-series/consultants:
     get:
       tags: [chat-series-controller]
@@ -4691,6 +4712,13 @@ components:
         createDate:
           type: string
           example: 2021-05-11T15:29:37
+        liveChatDeletionDate:
+          type: string
+          example: 2021-05-13T15:00:00Z
+          description: >-
+            Only on a Live Chat in the counsellor's archive (ended or archived): when the anonymous
+            clean-up removes it at the latest (status change + user.anonymous.deleteworkflow
+            period, rounded up to the hourly run). Null otherwise. Additive.
         attachment:
           $ref: '#/components/schemas/SessionAttachmentDTO'
         videoCallMessageDTO:
@@ -5601,6 +5629,10 @@ components:
           type: boolean
           example: true
           description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
+        languageViaSidebar:
+          type: boolean
+          example: true
+          description: "Whether the language (Sprache) item is pinned in the navigation rail. Defaults to true."
         emailToggles:
           type: array
           uniqueItems: true
@@ -5669,6 +5701,10 @@ components:
           $ref: "#/components/schemas/UiPreferencesDTO"
         displayViaSidebar:
           description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
+          type: boolean
+          example: false
+        languageViaSidebar:
+          description: "Whether the language (Sprache) item is pinned in the navigation rail. Defaults to true."
           type: boolean
           example: false
         emailNotifications:

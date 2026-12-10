@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -1834,31 +1835,36 @@ class CaseHandoverServiceTest {
     verify(caseHandoverRequestRepository, never()).save(any());
   }
 
+  /** FE#2851: the case goes back to a previous owner like to any other colleague. */
   @Test
-  void createOffer_rejectsReturningCaseToAPreviousOwner() {
+  void createOffer_offersTheCaseBackToAPreviousOwner() {
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
     session.setConsultant(requester);
+    givenAnEarlierTakeoverFrom(recipient);
     when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
-    when(caseHandoverRequestRepository.findByPreviousConsultantId("recipient"))
-        .thenReturn(
-            List.of(
-                CaseHandoverRequest.builder()
-                    .session(session)
-                    .status(CaseHandoverRequest.Status.GRANTED)
-                    .build()));
 
-    assertThrows(
-        de.caritas.cob.userservice.api.exception.httpresponses.ConflictException.class,
-        () ->
-            caseHandoverService.createOffer(
-                123L,
-                "recipient",
-                "UNPLANNED_ABSENCE",
-                null,
-                0L,
-                UUID.fromString("82703c1d-536d-4f2e-9d49-ad18742a46a3")));
+    CaseHandoverStatus result =
+        caseHandoverService.createOffer(
+            123L,
+            "recipient",
+            "UNPLANNED_ABSENCE",
+            null,
+            0L,
+            UUID.fromString("82703c1d-536d-4f2e-9d49-ad18742a46a3"));
 
-    verify(caseHandoverRequestRepository, never()).save(any());
+    assertEquals("PENDING_RECIPIENT_ACCEPTANCE", result.getStatus());
+    assertEquals("recipient", result.getRecipientConsultantId());
+    verify(caseHandoverRequestRepository).save(any(CaseHandoverRequest.class));
+  }
+
+  /** The case once moved from {@code previousOwner} to the current owner through a takeover. */
+  private void givenAnEarlierTakeoverFrom(Consultant previousOwner) {
+    CaseHandoverRequest takeover = grantedRequest(requester);
+    takeover.setPreviousConsultant(previousOwner);
+    takeover.setAccessType(CaseHandoverRequest.AccessType.TAKEOVER);
+    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(takeover));
+    when(caseHandoverRequestRepository.findByPreviousConsultantId(previousOwner.getId()))
+        .thenReturn(List.of(takeover));
   }
 
   @Test
@@ -2542,6 +2548,30 @@ class CaseHandoverServiceTest {
     assertEquals("GRANTED", replay.getStatus());
     assertEquals(recipient, session.getConsultant());
     verify(sessionOwnershipService, times(1))
+        .updateOwner(eq(session), eq(recipient), eq(SessionStatus.IN_PROGRESS), any());
+  }
+
+  /** FE#2851: a previous owner who accepts an offer owns the case again, as after a request. */
+  @Test
+  void resolveRecipientDecision_previousOwnerAcceptsAnOfferAndOwnsTheCaseAgain() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    CaseHandoverRequest request =
+        pushRequest(recipient, UUID.fromString("3f6d1c84-5f1e-4a0b-9d0e-2a8c7b6e5d41"));
+    session.setConsultant(requester);
+    givenAnEarlierTakeoverFrom(recipient);
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(recipient);
+    when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
+    when(authenticatedUser.getUserId()).thenReturn(recipient.getId());
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(501L, 123L))
+        .thenReturn(Optional.of(request));
+    when(caseHandoverRequestRepository.findByIdAndSessionIdForUpdate(501L, 123L))
+        .thenReturn(Optional.of(request));
+
+    CaseHandoverStatus granted = caseHandoverService.resolveRecipientDecision(123L, 501L, true);
+
+    assertEquals("GRANTED", granted.getStatus());
+    assertEquals(recipient, session.getConsultant());
+    verify(sessionOwnershipService)
         .updateOwner(eq(session), eq(recipient), eq(SessionStatus.IN_PROGRESS), any());
   }
 
@@ -3893,6 +3923,94 @@ class CaseHandoverServiceTest {
     // ADR-002: the cover counsellor keeps their Matrix membership; the curtain re-hides them.
     verify(matrixSynapseService, never()).removeUserFromRoom(any(), any(), any());
     verify(sessionSupervisorFacade).attachStandingSupervisorIfAssigned(123L, previous);
+  }
+
+  /**
+   * ORISO-Frontend#2934: the advice seeker is told the case is back with the original counsellor,
+   * with the same card and event as a takeover. The card goes out only once the reclaim commits.
+   */
+  @Test
+  void reclaim_tellsTheAdviceSeekerAfterCommitWithTheTakeoverCardAndEvent() {
+    var takeover = givenGrantedTakeover("COUNSELLOR_IS_ILL");
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      caseHandoverService.reclaim(123L);
+
+      verify(matrixSessionSystemMessageService, never())
+          .postCaseHandoverGrantedMessage(any(), any(), any(), any());
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(TransactionSynchronization::afterCommit);
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    var metadata =
+        ArgumentCaptor.forClass(MatrixSessionSystemMessageService.GrantedAccessMetadata.class);
+    verify(matrixSessionSystemMessageService, times(1))
+        .postCaseHandoverGrantedMessage(
+            eq(session), eq("Previous Counsellor"), anyString(), metadata.capture());
+    assertNull(metadata.getValue().requestId());
+    verify(eventNotificationService)
+        .createEvent(
+            eq("asker"),
+            eq("case.handover.granted"),
+            eq(EventNotificationService.CATEGORY_SYSTEM),
+            eq("New counsellor took over your case"),
+            anyString(),
+            any(),
+            any(),
+            eq(123L),
+            eq(7L));
+    verify(caseHandoverEmailNotification).clientInformedOfReclaim(takeover);
+  }
+
+  @Test
+  void reclaim_thatRollsBackPostsNoChatCard() {
+    givenGrantedTakeover("COUNSELLOR_IS_ILL");
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      caseHandoverService.reclaim(123L);
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    verify(matrixSessionSystemMessageService, never())
+        .postCaseHandoverGrantedMessage(any(), any(), any(), any());
+  }
+
+  /** ORISO-Frontend#2934: a direct reassign tells the advice seeker like a takeover does. */
+  @Test
+  void notifyClientOfReassignment_postsTheTakeoverCardAndEventForTheNewOwner() {
+    session.setConsultant(requester);
+
+    caseHandoverService.notifyClientOfReassignment(session, requester);
+
+    verify(matrixSessionSystemMessageService, times(1))
+        .postCaseHandoverGrantedMessage(
+            eq(session), eq("Requesting Counsellor"), anyString(), any());
+    verify(eventNotificationService)
+        .createEvent(
+            eq("asker"),
+            eq("case.handover.granted"),
+            eq(EventNotificationService.CATEGORY_SYSTEM),
+            eq("New counsellor took over your case"),
+            anyString(),
+            any(),
+            any(),
+            eq(123L),
+            eq(7L));
+    verifyNoInteractions(caseHandoverEmailNotification);
+  }
+
+  @Test
+  void notifyClientOfReassignment_neverFailsTheSavedReassignment() {
+    doThrow(new IllegalStateException("event store down"))
+        .when(eventNotificationService)
+        .createEvent(any(), any(), any(), any(), any(), any(), any(), any(), any());
+
+    assertDoesNotThrow(() -> caseHandoverService.notifyClientOfReassignment(session, requester));
   }
 
   @ParameterizedTest
@@ -5987,15 +6105,16 @@ class CaseHandoverServiceTest {
   }
 
   @Test
-  void listEligibleRecipients_leavesOutAPreviousOwnerBecauseReclaimIsRejected() {
+  void listEligibleRecipients_listsAPreviousOwnerSoTheCaseCanBeHandedBack() {
     givenOwnerAsksForRecipients();
     Consultant returning = departmentColleague("returning", "Returning Colleague", 5L);
     givenAgencyRoster(requester, returning);
-    CaseHandoverRequest granted = grantedRequest(requester);
-    granted.setPreviousConsultant(returning);
-    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(granted));
+    givenAnEarlierTakeoverFrom(returning);
 
-    assertTrue(caseHandoverService.listEligibleRecipients(123L).isEmpty());
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(1, recipients.size());
+    assertEquals("returning", recipients.get(0).getConsultantId());
   }
 
   @Test
@@ -6228,6 +6347,39 @@ class CaseHandoverServiceTest {
         .setUserPowerLevel("!room:matrix", "@requester:matrix", 100, "previous-token");
     verify(matrixSynapseService, never())
         .setUserPowerLevel(anyString(), anyString(), eq(-1), anyString());
+  }
+
+  /**
+   * ORISO-Frontend#2934: the "took over" card is posted as the new owner. A colleague who sits
+   * below posting level until the after-commit raise is refused by Matrix (403), so the card must
+   * follow the raise, not precede it.
+   */
+  @Test
+  void requestAccess_postsTheTakeoverCardOnlyAfterTheOwnerPowerLevelWasRaised() {
+    givenARoomTheRequesterCanJoin();
+    when(matrixSynapseService.setUserPowerLevel(
+            "!room:matrix", "@requester:matrix", 100, "previous-token"))
+        .thenReturn(true);
+
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      caseHandoverService.requestAccess(123L, "COUNSELLOR_IS_ILL", "Colleague is unavailable.");
+
+      verify(matrixSessionSystemMessageService, never())
+          .postCaseHandoverGrantedMessage(any(), any(), any(), any());
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(TransactionSynchronization::afterCommit);
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    var order = inOrder(matrixSynapseService, matrixSessionSystemMessageService);
+    order
+        .verify(matrixSynapseService)
+        .setUserPowerLevel("!room:matrix", "@requester:matrix", 100, "previous-token");
+    order
+        .verify(matrixSessionSystemMessageService)
+        .postCaseHandoverGrantedMessage(eq(session), anyString(), anyString(), any());
   }
 
   /** An absence cover must never fail over Matrix room rights: at level 0 the owner can post. */

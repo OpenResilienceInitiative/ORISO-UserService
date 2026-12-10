@@ -110,6 +110,7 @@ public class ConsultantDataProvider {
         .liveChatViaSidebar(Boolean.TRUE.equals(consultant.getLiveChatViaSidebar()))
         .uiPreferences(uiPreferencesOf(consultant))
         .displayViaSidebar(!Boolean.FALSE.equals(consultant.getDisplayViaSidebar()))
+        .languageViaSidebar(!Boolean.FALSE.equals(consultant.getLanguageViaSidebar()))
         .emailToggles(emailTogglesOf(consultant))
         .hasAnonymousConversations(hasAtLeastOneTypeWithAllowedAnonymousConversations(agencies))
         .hasArchive(hasArchive(consultant))

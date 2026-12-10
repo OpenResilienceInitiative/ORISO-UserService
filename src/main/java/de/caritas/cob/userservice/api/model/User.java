@@ -215,6 +215,14 @@ public class User implements TenantAware, NotificationsAware {
   @Builder.Default
   private Boolean displayViaSidebar = true;
 
+  /**
+   * Whether the language (Sprache) item is pinned in the navigation rail. Stored on the profile so
+   * it follows the advice seeker across browsers and devices. Defaults to true.
+   */
+  @Column(name = "language_via_sidebar", nullable = false, columnDefinition = "bit default true")
+  @Builder.Default
+  private Boolean languageViaSidebar = true;
+
   public User(
       @Size(max = 36) @NonNull String userId,
       Long oldId,
@@ -229,6 +237,7 @@ public class User implements TenantAware, NotificationsAware {
     setEncourage2fa(true);
     setMagicLinkLoginEnabled(false);
     setDisplayViaSidebar(true);
+    setLanguageViaSidebar(true);
     setLanguageCode(LanguageCode.de);
     this.termsAndConditionsConfirmation = LocalDateTime.now();
     this.dataPrivacyConfirmation = LocalDateTime.now();

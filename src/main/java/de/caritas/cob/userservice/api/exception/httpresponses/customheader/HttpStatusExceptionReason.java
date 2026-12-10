@@ -109,6 +109,11 @@ public enum HttpStatusExceptionReason {
    */
   GROUP_ADMISSION_REQUIRED,
   /**
+   * 409 - the group chat (self-help circle) has not been started by its moderation, or was stopped:
+   * nobody joins its room yet. The client keeps the person waiting and joins once it runs.
+   */
+  GROUP_CHAT_NOT_STARTED,
+  /**
    * A self-help group invite link was refused: unknown or foreign group, not a self-help group, or
    * a wrong token. Says only that the link does not work, never whether the group exists (#1483).
    */
@@ -166,5 +171,10 @@ public enum HttpStatusExceptionReason {
   /** ORISO-Frontend#2494: a one-off Sprechstunde overlaps another one-off of the counsellor. */
   CONSULTATION_ONCE_OVERLAP,
   /** ORISO-Frontend#2494: the counsellor has 50 upcoming one-off Sprechstunden already. */
-  CONSULTATION_ONCE_LIMIT_REACHED
+  CONSULTATION_ONCE_LIMIT_REACHED,
+  /**
+   * ORISO-Frontend#2357: the knock's waiting page stopped asking (tab closed, connection lost), so
+   * the person is not let in. The knock stays pending and is listed again once the page is back.
+   */
+  CALL_KNOCK_NOT_WAITING
 }
