@@ -1834,31 +1834,36 @@ class CaseHandoverServiceTest {
     verify(caseHandoverRequestRepository, never()).save(any());
   }
 
+  /** FE#2851: the case goes back to a previous owner like to any other colleague. */
   @Test
-  void createOffer_rejectsReturningCaseToAPreviousOwner() {
+  void createOffer_offersTheCaseBackToAPreviousOwner() {
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
     session.setConsultant(requester);
+    givenAnEarlierTakeoverFrom(recipient);
     when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
-    when(caseHandoverRequestRepository.findByPreviousConsultantId("recipient"))
-        .thenReturn(
-            List.of(
-                CaseHandoverRequest.builder()
-                    .session(session)
-                    .status(CaseHandoverRequest.Status.GRANTED)
-                    .build()));
 
-    assertThrows(
-        de.caritas.cob.userservice.api.exception.httpresponses.ConflictException.class,
-        () ->
-            caseHandoverService.createOffer(
-                123L,
-                "recipient",
-                "UNPLANNED_ABSENCE",
-                null,
-                0L,
-                UUID.fromString("82703c1d-536d-4f2e-9d49-ad18742a46a3")));
+    CaseHandoverStatus result =
+        caseHandoverService.createOffer(
+            123L,
+            "recipient",
+            "UNPLANNED_ABSENCE",
+            null,
+            0L,
+            UUID.fromString("82703c1d-536d-4f2e-9d49-ad18742a46a3"));
 
-    verify(caseHandoverRequestRepository, never()).save(any());
+    assertEquals("PENDING_RECIPIENT_ACCEPTANCE", result.getStatus());
+    assertEquals("recipient", result.getRecipientConsultantId());
+    verify(caseHandoverRequestRepository).save(any(CaseHandoverRequest.class));
+  }
+
+  /** The case once moved from {@code previousOwner} to the current owner through a takeover. */
+  private void givenAnEarlierTakeoverFrom(Consultant previousOwner) {
+    CaseHandoverRequest takeover = grantedRequest(requester);
+    takeover.setPreviousConsultant(previousOwner);
+    takeover.setAccessType(CaseHandoverRequest.AccessType.TAKEOVER);
+    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(takeover));
+    when(caseHandoverRequestRepository.findByPreviousConsultantId(previousOwner.getId()))
+        .thenReturn(List.of(takeover));
   }
 
   @Test
@@ -2542,6 +2547,30 @@ class CaseHandoverServiceTest {
     assertEquals("GRANTED", replay.getStatus());
     assertEquals(recipient, session.getConsultant());
     verify(sessionOwnershipService, times(1))
+        .updateOwner(eq(session), eq(recipient), eq(SessionStatus.IN_PROGRESS), any());
+  }
+
+  /** FE#2851: a previous owner who accepts an offer owns the case again, as after a request. */
+  @Test
+  void resolveRecipientDecision_previousOwnerAcceptsAnOfferAndOwnsTheCaseAgain() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    CaseHandoverRequest request =
+        pushRequest(recipient, UUID.fromString("3f6d1c84-5f1e-4a0b-9d0e-2a8c7b6e5d41"));
+    session.setConsultant(requester);
+    givenAnEarlierTakeoverFrom(recipient);
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(recipient);
+    when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
+    when(authenticatedUser.getUserId()).thenReturn(recipient.getId());
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(501L, 123L))
+        .thenReturn(Optional.of(request));
+    when(caseHandoverRequestRepository.findByIdAndSessionIdForUpdate(501L, 123L))
+        .thenReturn(Optional.of(request));
+
+    CaseHandoverStatus granted = caseHandoverService.resolveRecipientDecision(123L, 501L, true);
+
+    assertEquals("GRANTED", granted.getStatus());
+    assertEquals(recipient, session.getConsultant());
+    verify(sessionOwnershipService)
         .updateOwner(eq(session), eq(recipient), eq(SessionStatus.IN_PROGRESS), any());
   }
 
@@ -5987,15 +6016,16 @@ class CaseHandoverServiceTest {
   }
 
   @Test
-  void listEligibleRecipients_leavesOutAPreviousOwnerBecauseReclaimIsRejected() {
+  void listEligibleRecipients_listsAPreviousOwnerSoTheCaseCanBeHandedBack() {
     givenOwnerAsksForRecipients();
     Consultant returning = departmentColleague("returning", "Returning Colleague", 5L);
     givenAgencyRoster(requester, returning);
-    CaseHandoverRequest granted = grantedRequest(requester);
-    granted.setPreviousConsultant(returning);
-    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(granted));
+    givenAnEarlierTakeoverFrom(returning);
 
-    assertTrue(caseHandoverService.listEligibleRecipients(123L).isEmpty());
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(1, recipients.size());
+    assertEquals("returning", recipients.get(0).getConsultantId());
   }
 
   @Test

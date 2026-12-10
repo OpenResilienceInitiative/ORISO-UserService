@@ -92,7 +92,62 @@ class JoinAndLeaveChatFacadeTest {
     Chat chat = mock(Chat.class);
     when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
 
-    assertThrows(ConflictException.class, () -> facade.joinChat(CHAT_ID, authenticatedUser));
+    var refusal =
+        assertThrows(ConflictException.class, () -> facade.joinChat(CHAT_ID, authenticatedUser));
+
+    assertEquals(
+        Optional.of(HttpStatusExceptionReason.GROUP_CHAT_NOT_STARTED), refusal.getReason());
+    verify(groupChatMembershipService, never())
+        .addMemberToRoom(
+            org.mockito.ArgumentMatchers.<Chat>any(), org.mockito.ArgumentMatchers.any());
+  }
+
+  // Live circle, 4 Dec 2026: a guest let in from the waiting room before the start pressed
+  // "Beitreten" and landed in the circle's room. An admission never opens a circle not started.
+  @Test
+  void joinChatShouldRefuseAdmittedAdviceSeekerOfAVideoCircleThatIsNotStarted() {
+    Chat chat = mock(Chat.class);
+    when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
+    org.mockito.Mockito.lenient().when(chat.getChatModality()).thenReturn(Chat.ChatModality.VIDEO);
+    org.mockito.Mockito.lenient()
+        .when(groupWaitingRoom.isAdmitted(CHAT_ID, "asker-id"))
+        .thenReturn(true);
+
+    var refusal =
+        assertThrows(ConflictException.class, () -> facade.joinChat(CHAT_ID, authenticatedUser));
+
+    assertEquals(
+        Optional.of(HttpStatusExceptionReason.GROUP_CHAT_NOT_STARTED), refusal.getReason());
+    verify(groupChatMembershipService, never())
+        .addMemberToRoom(
+            org.mockito.ArgumentMatchers.<Chat>any(), org.mockito.ArgumentMatchers.any());
+  }
+
+  // A recurring circle stopped between reading it and locking it is refused on the locked row.
+  @Test
+  void joinChatShouldRefuseWhenTheLockedOccurrenceIsNoLongerRunning() {
+    Chat observed = activeChatWithoutRoom();
+    when(observed.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+    when(observed.isRepetitive()).thenReturn(true);
+    Chat locked = mock(Chat.class);
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              java.util.function.Function<Chat, ?> work = invocation.getArgument(1);
+              return work.apply(locked);
+            })
+        .when(recurringStops)
+        .withLockedOccurrence(
+            org.mockito.ArgumentMatchers.eq(observed), org.mockito.ArgumentMatchers.any());
+
+    var refusal =
+        assertThrows(ConflictException.class, () -> facade.joinChat(CHAT_ID, authenticatedUser));
+
+    assertEquals(
+        Optional.of(HttpStatusExceptionReason.GROUP_CHAT_NOT_STARTED), refusal.getReason());
+    verify(groupChatMembershipService, never())
+        .addMemberToRoom(
+            org.mockito.ArgumentMatchers.<Chat>any(), org.mockito.ArgumentMatchers.any());
   }
 
   @Test

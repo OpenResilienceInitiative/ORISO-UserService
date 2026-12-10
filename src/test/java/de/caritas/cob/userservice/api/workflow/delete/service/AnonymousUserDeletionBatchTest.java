@@ -2,7 +2,9 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -35,20 +37,33 @@ class AnonymousUserDeletionBatchTest {
 
   @BeforeEach
   void allowOrdinaryCleanup() {
-    lenient().when(claims.claimCleanup(anyString())).thenReturn(true);
+    lenient().when(claims.claimOverdueCleanup(anyString(), any())).thenReturn(true);
   }
 
   @Test
   void skipsStaleCandidateWhenPromotionHasClaimedTheAccount() {
-    when(deletionCandidates.findOverdueAnonymousUserIds()).thenReturn(List.of("promoted"));
-    when(claims.claimCleanup("promoted")).thenReturn(false);
+    when(deletionCandidates.findOverdueAnonymousUserIds(any())).thenReturn(List.of("promoted"));
+    when(claims.claimOverdueCleanup(eq("promoted"), any())).thenReturn(false);
+    assertThat(deletionBatch.deleteOverdueUsers()).isEmpty();
+    verifyNoInteractions(deletionUnit);
+  }
+
+  @Test
+  void reChecksEachCandidateAgainstTheCutoffOfItsSelection() {
+    // A chat restored after the selection is no longer due: the claim re-reads it under locks
+    // against the same cut-off the selection used.
+    var cutoff = java.time.LocalDateTime.of(2026, 12, 5, 12, 0);
+    when(deletionCandidates.deletionCutoff()).thenReturn(cutoff);
+    when(deletionCandidates.findOverdueAnonymousUserIds(cutoff)).thenReturn(List.of("restored"));
+    when(claims.claimOverdueCleanup("restored", cutoff)).thenReturn(false);
+
     assertThat(deletionBatch.deleteOverdueUsers()).isEmpty();
     verifyNoInteractions(deletionUnit);
   }
 
   @Test
   void deleteOverdueUsers_Should_notDeleteAnything_When_thereAreNoCandidates() {
-    when(deletionCandidates.findOverdueAnonymousUserIds()).thenReturn(List.of());
+    when(deletionCandidates.findOverdueAnonymousUserIds(any())).thenReturn(List.of());
 
     assertThat(deletionBatch.deleteOverdueUsers()).isEmpty();
     verifyNoInteractions(deletionUnit);
@@ -56,7 +71,8 @@ class AnonymousUserDeletionBatchTest {
 
   @Test
   void deleteOverdueUsers_Should_deleteEachCandidateSeparately() {
-    when(deletionCandidates.findOverdueAnonymousUserIds()).thenReturn(List.of("first", "second"));
+    when(deletionCandidates.findOverdueAnonymousUserIds(any()))
+        .thenReturn(List.of("first", "second"));
     when(deletionUnit.deleteUser("first")).thenReturn(List.of());
     when(deletionUnit.deleteUser("second")).thenReturn(List.of());
 
@@ -69,7 +85,8 @@ class AnonymousUserDeletionBatchTest {
   @Test
   void deleteOverdueUsers_Should_collectWorkflowErrorsOfAllCandidates() {
     var error = mock(DeletionWorkflowError.class);
-    when(deletionCandidates.findOverdueAnonymousUserIds()).thenReturn(List.of("first", "second"));
+    when(deletionCandidates.findOverdueAnonymousUserIds(any()))
+        .thenReturn(List.of("first", "second"));
     when(deletionUnit.deleteUser("first")).thenReturn(List.of(error));
     when(deletionUnit.deleteUser("second")).thenReturn(List.of());
 
@@ -83,7 +100,7 @@ class AnonymousUserDeletionBatchTest {
    */
   @Test
   void deleteOverdueUsers_Should_continueWithRemainingUsers_When_oneUserCommitFails() {
-    when(deletionCandidates.findOverdueAnonymousUserIds())
+    when(deletionCandidates.findOverdueAnonymousUserIds(any()))
         .thenReturn(List.of("poisoned", "healthy"));
     when(deletionUnit.deleteUser("poisoned"))
         .thenThrow(new UnexpectedRollbackException("marked rollback-only"));
@@ -104,7 +121,7 @@ class AnonymousUserDeletionBatchTest {
 
   @Test
   void deleteOverdueUsers_Should_reportRatherThanThrow_When_aUserFailsInTheDatabase() {
-    when(deletionCandidates.findOverdueAnonymousUserIds()).thenReturn(List.of("poisoned"));
+    when(deletionCandidates.findOverdueAnonymousUserIds(any())).thenReturn(List.of("poisoned"));
     when(deletionUnit.deleteUser("poisoned"))
         .thenThrow(new DataIntegrityViolationException("restricting foreign key"));
 

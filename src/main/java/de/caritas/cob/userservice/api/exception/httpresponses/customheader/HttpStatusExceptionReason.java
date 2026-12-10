@@ -109,6 +109,11 @@ public enum HttpStatusExceptionReason {
    */
   GROUP_ADMISSION_REQUIRED,
   /**
+   * 409 - the group chat (self-help circle) has not been started by its moderation, or was stopped:
+   * nobody joins its room yet. The client keeps the person waiting and joins once it runs.
+   */
+  GROUP_CHAT_NOT_STARTED,
+  /**
    * A self-help group invite link was refused: unknown or foreign group, not a self-help group, or
    * a wrong token. Says only that the link does not work, never whether the group exists (#1483).
    */

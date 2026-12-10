@@ -135,10 +135,16 @@ public class GroupWaitingRoomService {
 
   /**
    * Whether a moderator let this person in recently ({@link #ADMISSION_HANDOVER_MINUTES}), so their
-   * join may go through. A pending, declined, cancelled or stale entry does not count.
+   * join may go through. A pending, declined, cancelled or stale entry does not count, and no
+   * admission counts while the circle is not running (live circle, 4 Dec 2026): an admission given
+   * before the start, or left over from an earlier occurrence, never opens a circle that has not
+   * been started.
    */
   public boolean isAdmitted(Long chatId, String userId) {
     if (chatId == null || userId == null) {
+      return false;
+    }
+    if (!chats.findById(chatId).map(Chat::isActive).orElse(false)) {
       return false;
     }
     return repository

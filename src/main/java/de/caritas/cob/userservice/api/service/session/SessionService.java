@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.session;
 
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.toIsoTime;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.emptySet;
 import static java.util.Objects.isNull;
@@ -90,9 +91,14 @@ public class SessionService {
   private final @NonNull SessionOwnershipService sessionOwnershipService;
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
   private final @NonNull DirectInvitationMemberRepository directInvitationMembers;
+  private final @NonNull de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
+      liveChatAccountClaims;
 
   @Value("${feature.topics.enabled}")
   private boolean topicsFeatureEnabled;
+
+  @Value("${user.anonymous.deleteworkflow.periodMinutes:2820}")
+  private int liveChatDeletionPeriodMinutes;
 
   /**
    * Returns the sessions for a user
@@ -1278,35 +1284,71 @@ public class SessionService {
   @Transactional(readOnly = true)
   public List<ConsultantSessionResponseDTO> getArchivedSessionsForConsultant(
       Consultant consultant) {
-    final List<Session> sessions = retrieveArchivedSessions(consultant);
+    final List<Session> sessions =
+        withoutExcluded(retrieveArchivedSessions(consultant), consultant);
 
-    return mapSessionsToConsultantSessionDto(withoutExcluded(sessions, consultant));
+    var keptAccounts =
+        liveChatAccountClaims.accountsTheCleanUpKeeps(
+            sessions.stream()
+                .filter(LiveChatRetention::isLiveChat)
+                .map(Session::getUser)
+                .filter(java.util.Objects::nonNull)
+                .map(de.caritas.cob.userservice.api.model.User::getUserId)
+                .collect(Collectors.toSet()));
+    return sessions.stream()
+        .map(session -> toArchivedSessionDto(session, keptAccounts))
+        .collect(Collectors.toList());
+  }
+
+  /**
+   * A Live Chat in the archive tells by when its clean-up removes it. A guest who kept their
+   * account (conversion) is not removed, so their chat gets no date.
+   */
+  private ConsultantSessionResponseDTO toArchivedSessionDto(
+      Session session, java.util.Set<String> keptAccounts) {
+    var dto = new SessionMapper().toConsultantSessionDto(session);
+    var kept = session.getUser() != null && keptAccounts.contains(session.getUser().getUserId());
+    if (dto.getSession() != null && !kept) {
+      LiveChatRetention.deletionDateOf(session, liveChatDeletionPeriodMinutes)
+          .ifPresent(due -> dto.getSession().setLiveChatDeletionDate(toIsoTime(due)));
+    }
+    return dto;
   }
 
   /**
    * The consultant's archive: what they archived, and every live chat that ended, which goes there
-   * by itself until its clean-up deletes it (Staging demo, Dec 2026).
+   * by itself until its clean-up deletes it (Staging demo, Dec 2026). Live Chats accepted from
+   * another Träger's queue keep the guest's tenant, so they are added across tenants as in the
+   * active list (#774).
    */
   private List<Session> retrieveArchivedSessions(Consultant consultant) {
-    return this.sessionRepository
-        .findByConsultantAndStatusInOrderByUpdateDateDesc(
-            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE))
-        .stream()
+    var archiveStates = List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE);
+    var ownTenant =
+        this.sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, archiveStates);
+    var all = new ArrayList<>(ownTenant);
+    if (!TenantContext.isTechnicalOrSuperAdminContext()) {
+      var known = ownTenant.stream().map(Session::getId).collect(Collectors.toSet());
+      List<Session> otherTenants =
+          TenantContext.supplyAcrossTenants(
+              () ->
+                  this.sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+                      consultant, archiveStates));
+      otherTenants.stream()
+          .filter(session -> session.getRegistrationType() == RegistrationType.ANONYMOUS)
+          .filter(session -> session.isAdvisedBy(consultant.getId()))
+          .filter(session -> known.add(session.getId()))
+          .forEach(all::add);
+    }
+    return all.stream()
         .filter(
             session ->
-                session.getStatus() == SessionStatus.IN_ARCHIVE || isFinishedLiveChat(session))
+                session.getStatus() == SessionStatus.IN_ARCHIVE
+                    || LiveChatRetention.isEndedLiveChat(session))
+        .sorted(
+            Comparator.comparing(
+                Session::getUpdateDate, Comparator.nullsLast(Comparator.reverseOrder())))
         .toList();
-  }
-
-  private static boolean isFinishedLiveChat(Session session) {
-    if (session.getStatus() != SessionStatus.DONE) {
-      return false;
-    }
-    if (session.getConversationType() != null) {
-      return session.getConversationType() == ConversationType.LIVE_CHAT;
-    }
-    // Legacy live chats carry no modality; stored facts only (ORISO-UserService#1697).
-    return AnonymousSessionRegistration.matches(session);
   }
 
   /**

@@ -262,6 +262,50 @@ class GroupModeratorPowerServiceTest {
     verify(matrixSynapseService, never()).syncModeratorPower(any(), any(), any());
   }
 
+  /**
+   * ORISO-Frontend#2322: a group room made before moderators held the Matrix level is brought in
+   * line on request, so a co-moderator can lift a blur someone else set.
+   */
+  @Test
+  void everyCurrentModeratorOfTheGroupIsRaisedOnRequest() {
+    stubLockedModerators();
+    when(matrixSynapseService.syncModeratorPower(ROOM, Map.of(OWNER, true, MEMBER, true), OWNER))
+        .thenReturn(true);
+
+    assertThat(service.raiseCurrentModerators(group())).isTrue();
+    verify(participantRepository).findBySeriesIdForUpdate(7L);
+  }
+
+  @Test
+  void aRaiseOnRequestThatMatrixCannotConfirmIsReported() {
+    stubLockedModerators();
+    when(matrixSynapseService.syncModeratorPower(anyString(), anyMap(), anyString()))
+        .thenReturn(false);
+
+    assertThat(service.raiseCurrentModerators(group())).isFalse();
+  }
+
+  @Test
+  void aRaiseOnRequestThatMatrixCannotConfirmAnswersBadGateway() {
+    stubLockedModerators();
+    when(matrixSynapseService.syncModeratorPower(anyString(), anyMap(), anyString()))
+        .thenReturn(false);
+
+    assertThatThrownBy(() -> service.raiseCurrentModeratorsOrFail(group()))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            failure -> assertThat(failure.getHttpStatus()).isEqualTo(HttpStatus.BAD_GATEWAY));
+  }
+
+  @Test
+  void aGroupWithoutRoomHasNothingToRaiseOnRequest() {
+    var withoutRoom = group();
+    withoutRoom.setMatrixRoomId(null);
+
+    assertThat(service.raiseCurrentModerators(withoutRoom)).isTrue();
+    verify(matrixSynapseService, never()).syncModeratorPower(any(), any(), any());
+  }
+
   private void stubLockedModerators() {
     when(participantRepository.findBySeriesIdForUpdate(7L))
         .thenReturn(
