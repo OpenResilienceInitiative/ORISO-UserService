@@ -161,6 +161,24 @@ class ConsultantChatIdentityBackfillSchedulerTest {
     verify(claims).release(LEASE);
   }
 
+  /** A lease lost between two repairs stops the batch there; the next round resumes after it. */
+  @Test
+  void backfill_Should_stopBetweenTwoRepairs_When_theLeaseIsLost_andResumeAfterTheLastRepaired() {
+    when(claims.tryClaimLease(ConsultantChatIdentityBackfillScheduler.TASK, Duration.ofMinutes(10)))
+        .thenReturn(Optional.of(LEASE));
+    when(claims.runIfHeld(any(), any())).thenReturn(true, false, true);
+    when(chatIdentities.findIdsWithoutChatIdentityAfter("", 2)).thenReturn(List.of("a", "b"));
+    when(chatIdentities.findIdsWithoutChatIdentityAfter("a", 2)).thenReturn(List.of("b"));
+
+    scheduler.backfill();
+    verify(chatIdentities).provisionMissingChatIdentity("a");
+    verify(chatIdentities, never()).provisionMissingChatIdentity("b");
+
+    scheduler.backfill();
+    verify(chatIdentities).provisionMissingChatIdentity("b");
+    verify(chatIdentities, times(1)).provisionMissingChatIdentity("a");
+  }
+
   @Test
   void theJobIsOffUnlessAnOperatorSwitchesItOn() {
     Supplier<ApplicationContextRunner> runner =

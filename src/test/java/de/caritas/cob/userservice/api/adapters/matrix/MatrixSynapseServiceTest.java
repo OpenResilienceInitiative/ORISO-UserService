@@ -929,6 +929,16 @@ class MatrixSynapseServiceTest {
             any(HttpEntity.class),
             eq(Map.class)))
         .thenReturn(ResponseEntity.ok(Map.of()));
+    // US#1779: the reactivated account gets the new holder's display name.
+    when(restTemplate.exchange(
+            eq(
+                URI.create(
+                    "https://matrix.example.com/_synapse/admin/v2/users/"
+                        + "%40newuser%3Amatrix.example.com")),
+            eq(HttpMethod.PUT),
+            any(HttpEntity.class),
+            eq(String.class)))
+        .thenReturn(ResponseEntity.ok("{}"));
 
     var response = matrixSynapseService().createUser("newuser", "new-secret", "New User");
 

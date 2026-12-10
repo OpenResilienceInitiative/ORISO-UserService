@@ -317,7 +317,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           throw new MatrixCreateUserException(
               "The homeserver already holds an account for this localpart; it was not reactivated");
         }
-        return reactivateDeletedUser(username, password);
+        return reactivateDeletedUser(username, password, displayName);
       }
       log.error(
           "Matrix Error: Could not create user ({}) in Matrix. Status: {}, errcode: {}",
@@ -419,7 +419,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   }
 
   private ResponseEntity<MatrixCreateUserResponseDTO> reactivateDeletedUser(
-      String username, String password) throws MatrixCreateUserException {
+      String username, String password, String displayName) throws MatrixCreateUserException {
     String matrixUserId =
         "@" + username.toLowerCase(java.util.Locale.ROOT) + ":" + matrixConfig.getServerName();
     try {
@@ -459,6 +459,14 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           org.springframework.http.HttpMethod.PUT,
           new HttpEntity<>(passwordRequest, headers),
           java.util.Map.class);
+
+      // The reactivated account belongs to a new person now (a username is only released after
+      // its account was deactivated and erased, ORISO-Admin#1489): publish their display name, or
+      // fail so the caller stores no identity and the chat-identity repair can adopt it later.
+      if (displayName != null && !updateUserDisplayName(matrixUserId, displayName)) {
+        throw new MatrixCreateUserException(
+            "The reactivated Matrix account's display name could not be set");
+      }
 
       var body = new MatrixCreateUserResponseDTO();
       body.setUserId(matrixUserId);
