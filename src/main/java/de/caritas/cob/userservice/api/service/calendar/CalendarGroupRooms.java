@@ -139,6 +139,7 @@ public class CalendarGroupRooms {
         () -> {
           for (var id : groups.openRooms()) {
             try {
+              if (settled(id)) continue;
               new TransactionTemplate(transactions)
                   .executeWithoutResult(tx -> groups.lock(id).ifPresent(this::close));
             } catch (RuntimeException failure) {
@@ -147,6 +148,45 @@ public class CalendarGroupRooms {
           }
           return null;
         });
+  }
+
+  /**
+   * Whether a running room holds no one it should not, read without the appointment lock: Synapse
+   * is asked after a short read-only transaction, so a slow Synapse holds up neither a join of the
+   * same appointment nor a connection. Only a room with someone to remove, or one to close, is
+   * locked and handled by {@link #close}, which reads everything again under the lock.
+   */
+  private boolean settled(java.util.UUID id) {
+    var read = new TransactionTemplate(transactions);
+    read.setReadOnly(true);
+    var allowed = new java.util.HashSet<String>();
+    var rooms =
+        read.execute(
+            tx -> {
+              var g = groups.findById(id).orElse(null);
+              if (g == null || g.getMatrixRoomId() == null) return java.util.List.<String>of();
+              var chat = g.getChatId() == null ? null : chats.findById(g.getChatId()).orElse(null);
+              if (chat == null
+                  || !clock.instant().isBefore(g.getEnd())
+                  || !enabled(g.getTenantId())) return null;
+              var admitted = access.admitted(g, chat);
+              if (admitted.isEmpty()
+                  || users.findByChat(chat).stream()
+                      .anyMatch(u -> !admitted.containsKey(u.getUser().getUserId()))) return null;
+              allowed.addAll(admitted.values());
+              allowed.add("@" + config.getAdminUsername() + ":" + config.getServerName());
+              var all = new java.util.ArrayList<String>();
+              all.add(g.getMatrixRoomId());
+              all.addAll(calls.findCalendarMediaRooms(g.getMatrixRoomId()));
+              return all;
+            });
+    if (rooms == null) return false;
+    for (int i = 0; i < rooms.size(); i++) {
+      // The appointment room first, then its media rooms; one confirmed gone holds no one.
+      if (i > 0 && matrix.isRoomConfirmedGone(rooms.get(i))) continue;
+      if (!allowed.containsAll(matrix.getRoomMembers(rooms.get(i)).orElseThrow())) return false;
+    }
+    return true;
   }
 
   /** Keep stale rows until both Matrix departures are confirmed, so failed cleanup retries. */

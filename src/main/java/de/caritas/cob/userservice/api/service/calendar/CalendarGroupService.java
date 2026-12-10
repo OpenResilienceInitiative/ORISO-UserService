@@ -35,7 +35,7 @@ public class CalendarGroupService {
   private final CalendarGroupReader reader;
   private final SessionRepository sessions;
   private final ConsultantRepository consultants;
-  private final CalendarService calendar;
+  private final CounsellorFreeTime freeTime;
   private final CalendarGroupRooms rooms;
   private final Clock clock;
 
@@ -89,16 +89,26 @@ public class CalendarGroupService {
       if (types.size() != 1 || types.getFirst() == null)
         throw new BadRequestException("Digital appointments require one consulting type.");
     }
-    if (calendar.ownEntries(request.getStart(), request.getEnd()).stream()
-        .anyMatch(e -> !e.getId().equals(String.valueOf(g.getId()))))
+    // The busy time the slot search counts, not every entry of the own calendar.
+    if (!freeTime.isFreeBesides(caller.getUserId(), start, end, g.getId()))
       throw new ConflictException("This time is already booked.");
     if (!start.equals(g.getStart()) || !end.equals(g.getEnd()) || kind != g.getKind()) {
+      var skipped = new java.util.HashMap<>(g.getSeats());
       g.getSeats().clear();
       for (var session : members) {
         var seat = new CalendarGroupAppointment.Seat();
         seat.setAskerId(session.getUser().getUserId());
         g.getSeats().put(session.getId(), seat);
       }
+      // A seat skipped as no longer eligible stays, asked again like everyone else.
+      skipped.forEach(
+          (id, old) -> {
+            if (!g.getSeats().containsKey(id)) {
+              var seat = new CalendarGroupAppointment.Seat();
+              seat.setAskerId(old.getAskerId());
+              g.getSeats().put(id, seat);
+            }
+          });
     }
     g.setStart(start);
     g.setEnd(end);
@@ -108,15 +118,21 @@ public class CalendarGroupService {
   }
 
   private List<Session> resolve(CalendarGroupAppointment g, Set<Long> ids) {
+    boolean update = g.getId() != null;
     var members = new ArrayList<Session>();
     var askers = new HashSet<String>();
     for (var session : sessions.findAllById(ids)) {
-      if (!CalendarRoomAccess.eligible(g, session)) throw missing();
+      if (!CalendarRoomAccess.eligible(g, session)) {
+        // As in eligibleSession: one closed or reassigned conversation keeps the others' seats.
+        if (update) continue;
+        throw missing();
+      }
       if (!askers.add(session.getUser().getUserId()))
         throw new BadRequestException("Choose distinct advice seekers.");
       members.add(session);
     }
-    if (members.size() != ids.size() || members.size() < 2) throw missing();
+    if (update ? members.isEmpty() : members.size() != ids.size() || members.size() < 2)
+      throw missing();
     return members;
   }
 

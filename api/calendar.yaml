@@ -817,6 +817,8 @@ paths:
     get:
       tags: [calendar-controller]
       summary: 'Whether this tenant permits sharing Matrix identities at group appointments'
+      description: 'For counsellors only (authority CONSULTANT_DEFAULT); an advice seeker gets
+        403. Advice seekers do not need it to accept, decline or join a group appointment.'
       operationId: calendarRoomAvailability
       responses:
         200:

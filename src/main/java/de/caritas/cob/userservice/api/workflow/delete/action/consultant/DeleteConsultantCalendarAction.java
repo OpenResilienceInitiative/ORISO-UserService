@@ -29,8 +29,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * of their own calendar, their blockers with notes and imported busy times, their working hours
  * with the exceptions on single dates, their holiday region, their weekly and one-off Sprechstunden
  * (ORISO-Frontend#2287, #2494), and the move proposals they made or were asked to decide, their
- * appointments with colleagues (both sides) and the auto-accept lists that name them
- * (ORISO-Frontend#2305).
+ * appointments with colleagues (both sides; of a team appointment with other invitees only their
+ * answer) and the auto-accept lists that name them (ORISO-Frontend#2305).
  *
  * <p>None of these tables has a foreign key to the consultant, so without this action the rows
  * would outlive the account. All go in one transaction. A failure counts as user content, so the
@@ -102,6 +102,12 @@ public class DeleteConsultantCalendarAction
             calendarConsultationOnceRepository.deleteByConsultantId(consultantId);
             calendarBookingSettingRepository.deleteByConsultantId(consultantId);
             calendarMoveProposalRepository.deleteByConsultantId(consultantId);
+            // A team appointment shared with other invitees loses only this counsellor's answer.
+            for (var shared :
+                calendarColleagueAppointmentRepository.findSharedInvitations(consultantId)) {
+              shared.removeAttendee(consultantId);
+              calendarColleagueAppointmentRepository.save(shared);
+            }
             calendarColleagueAppointmentRepository.deleteByConsultantId(consultantId);
             calendarAutoAcceptRepository.deleteByConsultantOrColleague(consultantId);
           });

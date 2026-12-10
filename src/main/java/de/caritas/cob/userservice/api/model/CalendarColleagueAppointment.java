@@ -102,7 +102,20 @@ public class CalendarColleagueAppointment {
 
   public void summarize() {
     if (attendees.size() == 1) status = attendees.get(inviteeId);
-    else status = attendees.containsValue(Status.PENDING) ? Status.PENDING : Status.CONFIRMED;
+    else if (attendees.containsValue(Status.PENDING)) status = Status.PENDING;
+    else if (attendees.containsValue(Status.CONFIRMED)) status = Status.CONFIRMED;
+    // Nobody waits and nobody comes: every invitee declined.
+    else status = Status.DECLINED;
+  }
+
+  /**
+   * Takes one invitee out of an appointment shared with other invitees, as when their account is
+   * deleted: the appointment stands for the others, and a cancelled one stays cancelled.
+   */
+  public void removeAttendee(String consultantId) {
+    attendees.remove(consultantId);
+    if (consultantId.equals(inviteeId)) inviteeId = attendees.keySet().iterator().next();
+    if (status != Status.CANCELLED) summarize();
   }
 
   public boolean involves(String consultantId) {

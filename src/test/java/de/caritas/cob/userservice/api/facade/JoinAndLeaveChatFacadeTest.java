@@ -304,6 +304,40 @@ class JoinAndLeaveChatFacadeTest {
     verify(matrixChatShutdownService, never()).shutdownRoom(chat);
   }
 
+  /** #1846 review: a counsellor can leave the team room of an appointment with colleagues. */
+  @Test
+  void consultantShouldLeaveATeamAppointmentRoom() {
+    Chat chat = activeMatrixChat();
+    when(chat.isAppointmentRoom()).thenReturn(true);
+    org.mockito.Mockito.lenient()
+        .when(chat.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.INTERNAL_GROUP);
+    Consultant consultant = mock(Consultant.class);
+    when(consultant.getMatrixUserId()).thenReturn(MATRIX_USER_ID);
+    when(consultantService.getConsultantViaAuthenticatedUser(authenticatedUser))
+        .thenReturn(Optional.of(consultant));
+    when(groupChatMembershipService.hasRemainingHumanMembers(chat, MATRIX_USER_ID))
+        .thenReturn(true);
+
+    facade.leaveChat(CHAT_ID, authenticatedUser);
+
+    verify(groupChatRoleService).leaveSeries(chat, consultant);
+  }
+
+  /** The private room of a group appointment with advice seekers is left through the calendar. */
+  @Test
+  void leaveChatShouldRefuseTheRoomOfAGroupAppointmentWithAdviceSeekers() {
+    Chat chat = activeChatWithoutRoom();
+    when(chat.isAppointmentRoom()).thenReturn(true);
+    org.mockito.Mockito.lenient()
+        .when(chat.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+
+    assertThrows(ForbiddenException.class, () -> facade.leaveChat(CHAT_ID, authenticatedUser));
+    verify(groupChatRoleService, never())
+        .leaveSeries(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+  }
+
   @Test
   void askerLeaveShouldRemoveMatrixMembershipAndDatabaseRelation() {
     Chat chat = activeMatrixChat();

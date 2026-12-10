@@ -66,6 +66,8 @@ class CalendarColleagueAppointmentServiceTest {
   @Mock de.caritas.cob.userservice.api.service.chat.GroupChatRoleService roles;
   @Mock de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService cleanup;
   @Mock InternalSubsetChatFacade rooms;
+  @Mock de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository participants;
+  @Mock de.caritas.cob.userservice.api.port.out.ChatRepository chats;
 
   private final AuthenticatedUser caller = new AuthenticatedUser();
   private final List<CalendarColleagueAppointment> saved = new ArrayList<>();
@@ -89,6 +91,8 @@ class CalendarColleagueAppointmentServiceTest {
             invitations,
             roles,
             cleanup,
+            participants,
+            chats,
             Clock.fixed(NOW, ZoneOffset.UTC));
     lenient()
         .when(appointments.save(any()))
@@ -389,6 +393,7 @@ class CalendarColleagueAppointmentServiceTest {
     var team = request().colleagueId(null).colleagueIds(List.of(COLLEAGUE, "third"));
     var id = UUID.fromString(service.create(team).getId());
     when(appointments.findByIdForUpdate(id)).thenReturn(Optional.of(saved.getFirst()));
+    member("third");
     var edited =
         service.update(
             id,
@@ -406,6 +411,150 @@ class CalendarColleagueAppointmentServiceTest {
     verify(invitations).inviteForAppointment(me, 12L, "fourth");
     caller.setUserId("third");
     assertThatThrownBy(() -> service.accept(id)).isInstanceOf(NotFoundException.class);
+  }
+
+  /** #1846 review: a team where every invitee declined is no fixed meeting. */
+  @Test
+  void aTeamEveryInviteeDeclinedIsDeclined() {
+    var third = consultant("third", "Sam Smith");
+    when(colleagues.find(ME, "third"))
+        .thenReturn(Optional.of(new Colleague(third, "Sam", Relation.SAME_AGENCY, 5L, false)));
+    var created =
+        service.create(
+            request()
+                .colleagueId(null)
+                .colleagueIds(List.of(COLLEAGUE, "third"))
+                .kind(AppointmentKind.ONSITE));
+    var id = UUID.fromString(created.getId());
+    when(appointments.findByIdForUpdate(id)).thenReturn(Optional.of(saved.getFirst()));
+
+    caller.setUserId("third");
+    service.decline(id);
+    assertThat(saved.getFirst().getStatus()).isEqualTo(Status.PENDING);
+    caller.setUserId(COLLEAGUE);
+    service.decline(id);
+
+    assertThat(saved.getFirst().getStatus()).isEqualTo(Status.DECLINED);
+  }
+
+  /** #1846 review: a removed member whose account is gone has nothing left to remove. */
+  @Test
+  void editingATeamSkipsARemovedMemberWhoseAccountIsGone() {
+    var id = team(List.of(COLLEAGUE, "third", "fourth"));
+    member("fourth");
+    participant("third");
+    // "third" was deleted: no active account, so the Matrix journal refuses the removal.
+    lenient()
+        .when(cleanup.recordRemoval(any(), eq("third"), any()))
+        .thenThrow(new ConflictException("Room member has no active Matrix identity"));
+
+    var edited = service.update(id, teamRequest(List.of(COLLEAGUE, "fourth")));
+
+    assertThat(edited.getInvitees())
+        .extracting(i -> i.getId())
+        .containsExactlyInAnyOrder(COLLEAGUE, "fourth");
+    verify(cleanup, never()).recordRemoval(any(), eq("third"), any());
+    verify(roles, never()).removeParticipant(any(), any(), eq("third"));
+  }
+
+  /** #1846 review: a removed member who already left the room is not removed twice. */
+  @Test
+  void editingATeamSkipsARemovedMemberWhoAlreadyLeftTheRoom() {
+    var id = team(List.of(COLLEAGUE, "third", "fourth"));
+    member("fourth");
+    var gone = consultant("third", "Sam Smith");
+    gone.setMatrixUserId("@third:test");
+    lenient().when(consultants.findByIdAndDeleteDateIsNull("third")).thenReturn(Optional.of(gone));
+    // "third" was removed through the group roles: no participant row any more.
+    lenient()
+        .doThrow(new NotFoundException("Series participant not found"))
+        .when(roles)
+        .removeParticipant(12L, ME, "third");
+
+    var edited = service.update(id, teamRequest(List.of(COLLEAGUE, "fourth")));
+
+    assertThat(edited.getInvitees())
+        .extracting(i -> i.getId())
+        .containsExactlyInAnyOrder(COLLEAGUE, "fourth");
+    verify(roles, never()).removeParticipant(12L, ME, "third");
+  }
+
+  /** #1846 review decision: a team shrunk to one colleague keeps its team room. */
+  @Test
+  void aTeamShrunkToOneColleagueKeepsItsTeamRoom() {
+    var id = team(List.of(COLLEAGUE, "third"));
+    member(COLLEAGUE);
+    member("third");
+    var teamRoom = new de.caritas.cob.userservice.api.model.Chat();
+    teamRoom.setId(12L);
+    teamRoom.setAppointmentRoom(true);
+    lenient().when(chats.findById(12L)).thenReturn(Optional.of(teamRoom));
+
+    var shrunk = service.update(id, teamRequest(List.of(COLLEAGUE)));
+
+    assertThat(shrunk.getMatrixRoomId()).isEqualTo("!team:test");
+    assertThat(saved.getLast().getChatId()).isEqualTo(12L);
+    verify(roles).removeParticipant(12L, ME, "third");
+    verify(roles, never()).removeParticipant(12L, ME, COLLEAGUE);
+    verify(rooms, never()).open(any(), any());
+
+    // Edited again with the one colleague, and then grown again: still the same team room.
+    var moved =
+        service.update(
+            id, teamRequest(List.of(COLLEAGUE)).start(START.plusDays(2)).end(END.plusDays(2)));
+    assertThat(moved.getMatrixRoomId()).isEqualTo("!team:test");
+    var grown = service.update(id, teamRequest(List.of(COLLEAGUE, "fourth")));
+    assertThat(grown.getMatrixRoomId()).isEqualTo("!team:test");
+    verify(invitations).inviteForAppointment(me, 12L, "fourth");
+    verify(rooms, never()).open(any(), any());
+    verify(rooms).openAppointment(any(), eq(me));
+    verify(roles, never()).removeParticipant(12L, ME, COLLEAGUE);
+  }
+
+  /** A team of {@code ids} with its team room 12, stored and found again by its id. */
+  private UUID team(List<String> ids) {
+    for (var id : List.of("third", "fourth")) {
+      var person = consultant(id, "Sam Smith");
+      person.setMatrixUserId("@" + id + ":test");
+      lenient()
+          .when(colleagues.find(ME, id))
+          .thenReturn(
+              Optional.of(new Colleague(person, "Sam Smith", Relation.SAME_AGENCY, 5L, false)));
+    }
+    lenient()
+        .when(rooms.reachableColleagues(eq(me), any()))
+        .thenReturn(Set.of(COLLEAGUE, "third", "fourth"));
+    lenient()
+        .when(rooms.openAppointment(any(), eq(me)))
+        .thenReturn(new OpenedRoom("!team:test", 12L, true));
+    var id = UUID.fromString(service.create(teamRequest(ids)).getId());
+    lenient().when(appointments.findByIdForUpdate(id)).thenReturn(Optional.of(saved.getFirst()));
+    return id;
+  }
+
+  private ColleagueAppointmentCreateDTO teamRequest(List<String> ids) {
+    return request().colleagueId(null).colleagueIds(ids);
+  }
+
+  /** {@code id} still has an active account and takes part in the team room 12. */
+  private void member(String id) {
+    var person = consultant(id, "Sam Smith");
+    person.setMatrixUserId("@" + id + ":test");
+    lenient().when(consultants.findByIdAndDeleteDateIsNull(id)).thenReturn(Optional.of(person));
+    participant(id);
+  }
+
+  /** {@code id} takes part in the team room 12. */
+  private void participant(String id) {
+    lenient()
+        .when(participants.findBySeriesIdAndConsultantId(12L, id))
+        .thenReturn(
+            Optional.of(
+                de.caritas.cob.userservice.api.model.GroupChatParticipant.builder()
+                    .chatId(12L)
+                    .seriesId(12L)
+                    .consultantId(id)
+                    .build()));
   }
 
   @Test

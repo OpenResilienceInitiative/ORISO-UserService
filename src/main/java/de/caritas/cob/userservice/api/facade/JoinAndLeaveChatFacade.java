@@ -155,7 +155,9 @@ public class JoinAndLeaveChatFacade {
    */
   public void leaveChat(Long chatId, AuthenticatedUser authenticatedUser) {
     Chat chat = getChat(chatId);
-    if (chat.isAppointmentRoom())
+    // Only the private room of advice seekers is left through the calendar; colleagues leave the
+    // team room of an appointment like any internal chat.
+    if (de.caritas.cob.userservice.api.service.calendar.CalendarRoomAccess.concerns(chat))
       throw new de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException(
           "Use the calendar invitation.");
     this.chatPermissionVerifier.verifyPermissionForChat(chat);

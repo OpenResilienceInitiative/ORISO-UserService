@@ -413,6 +413,97 @@ class CalendarGroupAppointmentControllerIT {
     }
   }
 
+  /**
+   * #1845 review: only what the slot search counts as busy blocks a group appointment, not every
+   * entry of the own calendar; an unanswered invitation from a colleague is not busy time.
+   */
+  @Test
+  void anUnansweredColleagueInvitationDoesNotBlockTheSlot() throws Exception {
+    var a = fixtures.session(fixtures.adviceSeeker(TENANT), AGENCY, counsellor);
+    var b = fixtures.session(fixtures.adviceSeeker(TENANT), AGENCY, counsellor);
+    actAs(colleague);
+    mockMvc
+        .perform(
+            csrf(post("/users/calendar/colleague-appointments"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    JSON.writeValueAsString(
+                        Map.of(
+                            "colleagueId", counsellor.getId(),
+                            "start", in(24).toString(),
+                            "end", in(25).toString(),
+                            "kind", "ONSITE"))))
+        .andExpect(status().isCreated());
+    actAs(counsellor);
+    assertThat(list(entries())).as("the invitation is in the own calendar").hasSize(1);
+
+    mockMvc
+        .perform(
+            csrf(post("/users/calendar/group-appointments"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(JSON.writeValueAsString(groupBody(List.of(a.getId(), b.getId()), 24))))
+        .andExpect(status().isCreated());
+  }
+
+  /** #1845 review: one closed conversation does not stop the others' appointment from moving. */
+  @Test
+  void aClosedSessionDoesNotBlockMovingTheGroup() throws Exception {
+    var alice = fixtures.adviceSeeker(TENANT);
+    var bob = fixtures.adviceSeeker(TENANT);
+    var a = fixtures.session(alice, AGENCY, counsellor);
+    var b = fixtures.session(bob, AGENCY, counsellor);
+    var ids = List.of(a.getId(), b.getId());
+    actAs(counsellor);
+    mockMvc
+        .perform(
+            csrf(post("/users/calendar/group-appointments"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(JSON.writeValueAsString(groupBody(ids, 24))))
+        .andExpect(status().isCreated());
+    var id = list(entries()).getFirst().get("id");
+    var closed = Tenants.in(TENANT, () -> sessions.findById(a.getId()).orElseThrow());
+    closed.setStatus(de.caritas.cob.userservice.api.model.Session.SessionStatus.DONE);
+    Tenants.in(TENANT, () -> sessions.save(closed));
+
+    var moved =
+        JSON.readValue(
+            mockMvc
+                .perform(
+                    csrf(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(
+                            "/users/calendar/group-appointments/" + id))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(groupBody(ids, 26))))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            new TypeReference<Map<String, Object>>() {});
+
+    assertThat(java.time.OffsetDateTime.parse(moved.get("start").toString()).toInstant())
+        .isEqualTo(in(26));
+    // The closed conversation's seat is skipped, not dropped: the same members can be sent again.
+    assertThat((List<Object>) moved.get("sessionIds"))
+        .extracting(Object::toString)
+        .containsExactlyInAnyOrder(a.getId().toString(), b.getId().toString());
+    Tenants.actAs(caller, bob.getUserId(), TENANT, UserRole.USER);
+    mockMvc
+        .perform(csrf(post("/users/calendar/group-appointments/" + id + "/accept")))
+        .andExpect(status().isOk());
+  }
+
+  private static Map<String, Object> groupBody(List<Long> sessionIds, int startsIn) {
+    var start = Instant.now().truncatedTo(ChronoUnit.HOURS).plus(startsIn, ChronoUnit.HOURS);
+    return Map.of(
+        "sessionIds",
+        sessionIds,
+        "kind",
+        "ONSITE",
+        "start",
+        start.toString(),
+        "end",
+        start.plus(1, ChronoUnit.HOURS).toString());
+  }
+
   private MockHttpServletRequestBuilder join(String route, boolean consent) throws Exception {
     return csrf(post(route + "/join"))
         .contentType(MediaType.APPLICATION_JSON)

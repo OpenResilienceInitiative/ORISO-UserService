@@ -1658,18 +1658,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   }
 
   /** Same as {@link #createRoomAsMatrixUser}, for a members-only chat: only the admin invites. */
-  public ResponseEntity<MatrixCreateRoomResponseDTO> createPrivateAppointmentRoom(String alias)
-      throws MatrixCreateRoomException {
-    String token = getAdminAccessToken();
-    if (token == null || !matrixConfig.isEncryptionEnabled())
-      throw new MatrixCreateRoomException("Private calendar room unavailable");
-    try {
-      return matrixRoomClient.createMembersOnlyRoom("Gruppentermin", alias, token, true);
-    } catch (MatrixRoomRuleException failure) {
-      throw removeRoomWithoutRules(failure);
-    }
-  }
-
   public ResponseEntity<MatrixCreateRoomResponseDTO> createMembersOnlyRoomAsMatrixUser(
       String roomName, String roomAlias, String matrixUserId) throws MatrixCreateRoomException {
 
@@ -1681,6 +1669,22 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     try {
       return matrixRoomClient.createMembersOnlyRoom(
           roomName, roomAlias, accessToken, matrixConfig.isEncryptionEnabled());
+    } catch (MatrixRoomRuleException failure) {
+      throw removeRoomWithoutRules(failure);
+    }
+  }
+
+  /**
+   * The encrypted members-only room of a private group appointment, created by the admin, who alone
+   * invites into it. Without an admin token or with encryption off there is none.
+   */
+  public ResponseEntity<MatrixCreateRoomResponseDTO> createPrivateAppointmentRoom(String alias)
+      throws MatrixCreateRoomException {
+    String token = getAdminAccessToken();
+    if (token == null || !matrixConfig.isEncryptionEnabled())
+      throw new MatrixCreateRoomException("Private calendar room unavailable");
+    try {
+      return matrixRoomClient.createMembersOnlyRoom("Gruppentermin", alias, token, true);
     } catch (MatrixRoomRuleException failure) {
       throw removeRoomWithoutRules(failure);
     }
