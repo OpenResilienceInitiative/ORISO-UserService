@@ -958,6 +958,45 @@ class MatrixSynapseServiceTest {
   }
 
   @Test
+  void readDisplayName_returnsTheProfileNameAndNullForAnUnknownAccount() {
+    // ORISO-UserService#1203: the reconciliation reads the profile before it rewrites anything.
+    matrixConfig.setServerName("matrix.example.com");
+    stubAdminLogin();
+    var known =
+        URI.create(
+            "https://matrix.example.com/_synapse/admin/v2/users/%40known%3Amatrix.example.com");
+    var unknown =
+        URI.create(
+            "https://matrix.example.com/_synapse/admin/v2/users/%40unknown%3Amatrix.example.com");
+    when(restTemplate.exchange(eq(known), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenReturn(ResponseEntity.ok(Map.of("displayname", "known.user")));
+    when(restTemplate.exchange(
+            eq(unknown), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(
+            HttpClientErrorException.create(
+                HttpStatus.NOT_FOUND, "Not Found", null, new byte[0], StandardCharsets.UTF_8));
+
+    assertThat(matrixSynapseService().readDisplayName("@known:matrix.example.com"))
+        .isEqualTo("known.user");
+    assertThat(matrixSynapseService().readDisplayName("@unknown:matrix.example.com")).isNull();
+  }
+
+  @Test
+  void readDisplayName_failsInsteadOfAnsweringNoName_whenTheHomeserverCannotAnswer() {
+    matrixConfig.setServerName("matrix.example.com");
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(
+            HttpServerErrorException.create(
+                HttpStatus.BAD_GATEWAY, "Bad Gateway", null, new byte[0], StandardCharsets.UTF_8));
+
+    assertThatThrownBy(() -> matrixSynapseService().readDisplayName("@known:matrix.example.com"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageNotContaining("known");
+  }
+
+  @Test
   void createUserIdWithoutReactivation_refusesAReservedLocalpartInsteadOfReactivatingIt() {
     // The repair path mints for a consultant that already exists in MariaDB. A localpart is
     // unique only at a point in time: a soft-deleted colleague frees their username while the

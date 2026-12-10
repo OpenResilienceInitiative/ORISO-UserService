@@ -369,16 +369,30 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    */
   private java.util.Optional<java.util.Map<String, Object>> readAdminUser(String matrixUserId) {
     try {
-      String adminToken = getAdminAccessToken();
-      if (adminToken == null) {
-        log.warn("Could not get admin token for a Matrix user lookup");
-        return java.util.Optional.empty();
-      }
-      URI url =
-          MatrixUrlBuilder.buildUrl(
-              matrixConfig, ENDPOINT_UPDATE_USER_ADMIN, java.util.Map.of("userId", matrixUserId));
-      var headers = new HttpHeaders();
-      headers.setBearerAuth(adminToken);
+      return java.util.Optional.ofNullable(readAdminUserOrFail(matrixUserId));
+    } catch (IllegalStateException ex) {
+      log.warn("Could not read the Matrix admin view of a user: {}", ex.getMessage());
+      return java.util.Optional.empty();
+    }
+  }
+
+  /**
+   * The Synapse admin view of one user, or {@code null} when the homeserver does not have it.
+   *
+   * @throws IllegalStateException when the homeserver could not answer; the message names the cause
+   *     (status or exception class) and never the request URL, which carries the user id
+   */
+  private java.util.Map<String, Object> readAdminUserOrFail(String matrixUserId) {
+    String adminToken = getAdminAccessToken();
+    if (adminToken == null) {
+      throw new IllegalStateException("no admin token for a Matrix user lookup");
+    }
+    URI url =
+        MatrixUrlBuilder.buildUrl(
+            matrixConfig, ENDPOINT_UPDATE_USER_ADMIN, java.util.Map.of("userId", matrixUserId));
+    var headers = new HttpHeaders();
+    headers.setBearerAuth(adminToken);
+    try {
       var response =
           restTemplate.exchange(
               url,
@@ -387,13 +401,14 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
               java.util.Map.class);
       @SuppressWarnings("unchecked")
       java.util.Map<String, Object> body = response.getBody();
-      return java.util.Optional.ofNullable(body);
+      return body;
     } catch (org.springframework.web.client.HttpClientErrorException.NotFound ex) {
-      return java.util.Optional.empty();
+      return null;
+    } catch (HttpStatusCodeException ex) {
+      throw new IllegalStateException("Matrix user lookup answered " + ex.getStatusCode().value());
     } catch (Exception ex) {
-      log.warn(
-          "Could not read the Matrix admin view of a user: {}", redactor.scrub(ex.getMessage()));
-      return java.util.Optional.empty();
+      throw new IllegalStateException(
+          "Matrix user lookup failed: " + ex.getClass().getSimpleName());
     }
   }
 
@@ -1027,6 +1042,22 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     if (adminUsername != null) {
       accessTokenCache.remove(adminUsername);
     }
+  }
+
+  /**
+   * The profile display name of a Matrix account, read through the Synapse admin API.
+   *
+   * @param matrixUserId the full Matrix user id
+   * @return the display name, or {@code null} when the homeserver has no such account or the
+   *     account has no display name
+   * @throws IllegalStateException when the homeserver could not answer; the caller must not treat
+   *     that as "no name"
+   */
+  @Override
+  public String readDisplayName(String matrixUserId) {
+    var user = readAdminUserOrFail(matrixUserId);
+    var displayName = user == null ? null : user.get("displayname");
+    return displayName instanceof String name ? name : null;
   }
 
   /**
