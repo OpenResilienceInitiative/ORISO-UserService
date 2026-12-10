@@ -6,11 +6,13 @@ import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
 import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -58,6 +60,7 @@ class AppointmentRetentionMariaDbIT {
   @Autowired private AppointmentRetentionPurger purger;
   @Autowired private EntityManager entityManager;
   @Autowired private SessionAppointmentRepository appointments;
+  @Autowired private SessionAppointmentSummaryWriter summaries;
 
   @Test
   void deletingAnAppointmentShouldTakeItsProposalsAndAttendeesAlong() {
@@ -169,6 +172,57 @@ class AppointmentRetentionMariaDbIT {
     assertThat(entityManager.find(SessionAppointment.class, neverMarkedPastCap.getId())).isNull();
     assertThat(entityManager.find(SessionAppointment.class, neverMarkedBeforeCap.getId()))
         .isNotNull();
+  }
+
+  /**
+   * CodeRabbit on #1884: a conversation whose summary is still behind the statistics (counted
+   * before it existed, not yet reached by the bounded repair) keeps its count and last date when
+   * the purge deletes its counted appointments. Before the fix the purge left a summary of 0, and
+   * the repair afterwards found only the appointment still stored.
+   */
+  @Test
+  void purgeShouldBringABehindSummaryUpBeforeDeletingCountedAppointments() {
+    sql(
+        "INSERT INTO user (user_id, username, email) VALUES"
+            + " ('summary-it-user', 'summary-it-user', 'summary-it-user@example.invalid')");
+    sql(
+        "INSERT INTO consultant (consultant_id, username, first_name, last_name, email) VALUES"
+            + " ('summary-it-consultant', 'summary-it-consultant', 'Summary', 'Behind',"
+            + " 'summary-it-consultant@example.invalid')");
+    sql(
+        "INSERT INTO session (id, user_id, consultant_id, consulting_type, postcode, status,"
+            + " tenant_id) VALUES (987655, 'summary-it-user', 'summary-it-consultant', 1, '12345',"
+            + " 2, 1)");
+    var session = entityManager.find(Session.class, 987655L);
+    var older =
+        sessionAppointment(session, Duration.ofDays(120), SessionAppointment.Status.SCHEDULED);
+    var newer =
+        sessionAppointment(session, Duration.ofDays(100), SessionAppointment.Status.SCHEDULED);
+    var kept =
+        sessionAppointment(session, Duration.ofDays(10), SessionAppointment.Status.SCHEDULED);
+    for (var appointment : List.of(older, newer, kept)) {
+      appointment.setStatRecorded(true);
+    }
+    entityManager.flush();
+    entityManager.clear();
+    assertThat(entityManager.find(SessionAppointmentSummary.class, 987655L))
+        .as("no summary yet: behind the statistics")
+        .isNull();
+
+    purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+    entityManager.flush();
+    entityManager.clear();
+    summaries.repairBehindStatistics(200);
+    entityManager.flush();
+    entityManager.clear();
+
+    assertThat(entityManager.find(SessionAppointment.class, older.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, newer.getId())).isNull();
+    assertThat(entityManager.find(SessionAppointment.class, kept.getId())).isNotNull();
+    var summary = entityManager.find(SessionAppointmentSummary.class, 987655L);
+    assertThat(summary.getAppointmentCount()).isEqualTo(3);
+    assertThat(summary.getLastDate())
+        .isEqualTo(kept.getStartTime().atZone(ZoneId.of("Europe/Berlin")).toLocalDate().toString());
   }
 
   private SessionAppointment sessionAppointment(

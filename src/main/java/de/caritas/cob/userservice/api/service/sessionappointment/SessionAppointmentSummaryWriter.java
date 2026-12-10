@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.service.sessionappointment;
 
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
+import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryRepository;
 import java.sql.Connection;
@@ -69,6 +70,11 @@ public class SessionAppointmentSummaryWriter {
    * as its conversation's fallback for the last date, so retracting a later appointment cannot lose
    * it. One summary write per conversation, in conversation order, however many of its appointments
    * go (CodeRabbit on #1884). Runs in the job's transaction.
+   *
+   * <p>A summary still behind the statistics (counted before it existed, and not yet reached by
+   * {@link #repairBehindStatistics}, which takes a bounded number per run) is brought up first,
+   * while the appointments are still stored: otherwise the purge would delete counted appointments
+   * the summary never added, and the repair could no longer find them (CodeRabbit on #1884).
    */
   @Transactional(propagation = Propagation.MANDATORY)
   public void beforePurge(Collection<SessionAppointment> purged) {
@@ -89,6 +95,7 @@ public class SessionAppointmentSummaryWriter {
         (sessionId, day) -> {
           summaries.createIfMissing(sessionId);
           var summary = summaries.findForUpdate(sessionId).orElseThrow();
+          bringUpToStatistics(summary, sessionId);
           summary.setTenantId(tenantOfSession.get(sessionId));
           summary.setPurgedLastDate(later(summary.getPurgedLastDate(), day));
         });
@@ -113,7 +120,14 @@ public class SessionAppointmentSummaryWriter {
 
   private boolean repair(Long sessionId) {
     summaries.createIfMissing(sessionId);
-    var summary = summaries.findForUpdate(sessionId).orElseThrow();
+    return bringUpToStatistics(summaries.findForUpdate(sessionId).orElseThrow(), sessionId);
+  }
+
+  /**
+   * Raises a locked summary to the conversation's counted appointments still stored, if it counts
+   * fewer; never lowers it. Returns whether it changed.
+   */
+  private boolean bringUpToStatistics(SessionAppointmentSummary summary, Long sessionId) {
     var counted =
         appointments.findAllOfSession(sessionId).stream()
             .filter(a -> a.isStatRecorded() && a.getStatus() == Status.SCHEDULED)

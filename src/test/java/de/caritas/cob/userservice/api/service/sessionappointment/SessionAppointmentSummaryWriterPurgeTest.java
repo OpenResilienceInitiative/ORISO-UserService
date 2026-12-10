@@ -61,6 +61,52 @@ class SessionAppointmentSummaryWriterPurgeTest {
         .isEqualTo("2026-02-01");
   }
 
+  /**
+   * CodeRabbit on #1884: a summary still behind the statistics when the purge reaches it is brought
+   * up before the appointments go, so the purge cannot delete counted appointments it never added.
+   */
+  @Test
+  void beforePurge_Should_BringABehindSummaryUp_BeforeTheAppointmentsGo() {
+    var writer = new SessionAppointmentSummaryWriter(summaries, appointments, transactionManager);
+    var one = session(1L);
+    var summary = new SessionAppointmentSummary();
+    summary.setAppointmentCount(1);
+    summary.setLastDate("2026-01-02");
+    when(summaries.findForUpdate(1L)).thenReturn(Optional.of(summary));
+    var purgedOld = counted(one, "2026-02-01T10:00:00Z");
+    var purgedNewer = counted(one, "2026-03-10T10:00:00Z");
+    when(appointments.findAllOfSession(1L))
+        .thenReturn(
+            List.of(
+                purgedOld,
+                purgedNewer,
+                counted(one, "2026-01-02T10:00:00Z"),
+                notCounted(one, "2026-06-01T10:00:00Z")));
+
+    writer.beforePurge(List.of(purgedOld, purgedNewer));
+
+    assertThat(summary.getAppointmentCount()).isEqualTo(3);
+    assertThat(summary.getLastDate()).isEqualTo("2026-03-10");
+    assertThat(summary.getPurgedLastDate()).isEqualTo("2026-03-10");
+  }
+
+  @Test
+  void beforePurge_Should_NotLowerASummary_ThatIsAhead() {
+    var writer = new SessionAppointmentSummaryWriter(summaries, appointments, transactionManager);
+    var one = session(1L);
+    var summary = new SessionAppointmentSummary();
+    summary.setAppointmentCount(5);
+    summary.setLastDate("2026-04-01");
+    when(summaries.findForUpdate(1L)).thenReturn(Optional.of(summary));
+    var purged = counted(one, "2026-02-01T10:00:00Z");
+    when(appointments.findAllOfSession(1L)).thenReturn(List.of(purged));
+
+    writer.beforePurge(List.of(purged));
+
+    assertThat(summary.getAppointmentCount()).isEqualTo(5);
+    assertThat(summary.getLastDate()).isEqualTo("2026-04-01");
+  }
+
   @Test
   void beforePurge_Should_WriteNothing_WhenNoneWasCounted() {
     var writer = new SessionAppointmentSummaryWriter(summaries, appointments, transactionManager);
