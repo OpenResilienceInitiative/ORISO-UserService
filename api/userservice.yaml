@@ -316,7 +316,7 @@ paths:
               schema: {$ref: '#/components/schemas/CallKnockDTO'}
         '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
         '404': {description: No knock on one of the caller's conversations with this id}
-        '409': {description: The knock was already declined or cancelled}
+        '409': {description: 'The knock was already declined or cancelled, or (X-Reason CALL_KNOCK_NOT_WAITING, ORISO-Frontend#2357) its waiting page has not asked for it for 90 s, so the person is not let in'}
   /users/call-knocks/{knockId}/decline:
     post:
       tags: [direct-link-controller]
@@ -368,6 +368,7 @@ paths:
       tags: [direct-link-controller]
       operationId: getOwnCallKnock
       summary: 'The state of the caller''s own knock, for the waiting room [Authorization: Role: user]'
+      description: 'ORISO-Frontend#2357. Asking for a pending knock marks the person as still waiting: poll it every few seconds while waiting. A pending knock not asked for in 90 s (direct-links.knock.seen-seconds) drops off GET /users/call-knocks and cannot be admitted; it stays pending and is listed again on the next poll.'
       security:
         - Bearer: [ ]
       parameters:

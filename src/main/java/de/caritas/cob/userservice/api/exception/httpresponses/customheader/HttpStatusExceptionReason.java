@@ -168,6 +168,11 @@ public enum HttpStatusExceptionReason {
   /** ORISO-Frontend#2494: the counsellor has 50 upcoming one-off Sprechstunden already. */
   CONSULTATION_ONCE_LIMIT_REACHED,
   /**
+   * ORISO-Frontend#2357: the knock's waiting page stopped asking (tab closed, connection lost), so
+   * the person is not let in. The knock stays pending and is listed again once the page is back.
+   */
+  CALL_KNOCK_NOT_WAITING,
+  /**
    * ORISO-Admin#940: a second factor is already active. Replacing it goes through DELETE
    * /users/2fa, which asks for its code.
    */
