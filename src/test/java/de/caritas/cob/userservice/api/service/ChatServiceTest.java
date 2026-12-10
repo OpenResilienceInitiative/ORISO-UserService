@@ -340,10 +340,11 @@ class ChatServiceTest {
 
   @Test
   void getChatsForUserId_Should_ListColleaguesByName_InAnInternalGroupChatOfColleagues() {
-    // No advice seeker is in an internal group chat: colleagues keep seeing each other's names.
+    // No advice seeker can join a members-only internal group chat: colleagues keep their names.
     Chat internal = activeChatWithAgency();
     internal.setConversationType(
         de.caritas.cob.userservice.api.model.ConversationType.INTERNAL_GROUP);
+    internal.setMembersOnly(true);
     when(chatRepository.findAssignedByUserId(USER_ID)).thenReturn(List.of(internal));
     when(groupChatParticipantRepository.findBySeriesId(internal.getId()))
         .thenReturn(
@@ -361,6 +362,36 @@ class ChatServiceTest {
 
     assertEquals(
         "Carlo Colleague", result.get(0).getChat().getParticipants().get(0).getDisplayName());
+  }
+
+  @Test
+  void getChatsForUserId_Should_NotListByName_InALegacyInternalChatAnAdviceSeekerCanJoin() {
+    // The 0065 backfill typed legacy one-off chats INTERNAL_GROUP; without members-only a
+    // same-agency advice seeker may join, so the public name rule applies there.
+    Chat legacy = activeChatWithAgency();
+    legacy.setConversationType(
+        de.caritas.cob.userservice.api.model.ConversationType.INTERNAL_GROUP);
+    legacy.setMembersOnly(false);
+    when(chatRepository.findAssignedByUserId(USER_ID)).thenReturn(List.of(legacy));
+    when(groupChatParticipantRepository.findBySeriesId(legacy.getId()))
+        .thenReturn(
+            List.of(
+                GroupChatParticipant.builder()
+                    .consultantId("colleague")
+                    .role(ParticipantRole.PARTICIPANT)
+                    .build()));
+    Consultant colleague = Mockito.mock(Consultant.class);
+    Mockito.lenient().when(colleague.getFirstName()).thenReturn("Carlo");
+    Mockito.lenient().when(colleague.getLastName()).thenReturn("Colleague");
+    when(colleague.getUsername())
+        .thenReturn(
+            new de.caritas.cob.userservice.api.helper.UsernameTranscoder()
+                .encodeUsername("carlo.c"));
+    when(consultantService.getConsultant("colleague")).thenReturn(Optional.of(colleague));
+
+    List<UserSessionResponseDTO> result = chatService.getChatsForUserId(USER_ID);
+
+    assertEquals("carlo.c", result.get(0).getChat().getParticipants().get(0).getDisplayName());
   }
 
   @Test

@@ -409,8 +409,8 @@ public class ChatService {
   /**
    * The participant list reaches the advice seeker's own chat list ({@code /users/sessions/askers},
    * {@code /users/sessions/room}), so the public rule applies: display name, else the username the
-   * Matrix ID already shows, never the real name (ORISO-UserService#1203). Only an internal group
-   * chat of colleagues, which no advice seeker joins, lists colleagues by name.
+   * Matrix ID already shows, never the real name (ORISO-UserService#1203). Only a members-only
+   * internal group chat of colleagues, which no advice seeker joins, lists colleagues by name.
    */
   private String resolveParticipantDisplayName(Chat chat, Consultant consultant) {
     if (ColleagueChatDisplayName.isColleagueOnly(chat)) {

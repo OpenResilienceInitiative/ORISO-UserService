@@ -435,7 +435,7 @@ public class GroupChatMembershipService {
    * As {@link #resolveHumanMembers(String)}, with the naming rule of the room's audience.
    *
    * @param matrixRoomId the Matrix room ID, may be blank
-   * @param colleagueOnly {@code true} only for an internal group chat of colleagues ({@link
+   * @param colleagueOnly {@code true} only for a members-only internal group chat ({@link
    *     ColleagueChatDisplayName#isColleagueOnly}): counsellors are then listed by name. Otherwise
    *     an advice seeker may read the list, and a counsellor is shown under display name or
    *     username, never the real name (ORISO-UserService#1203).

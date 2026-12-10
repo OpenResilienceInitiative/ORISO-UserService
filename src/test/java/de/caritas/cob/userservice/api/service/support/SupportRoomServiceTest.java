@@ -189,6 +189,31 @@ class SupportRoomServiceTest {
   }
 
   @Test
+  void provisionsAnEncodedSupportAdminUsernameUnderItsDecodedForm() throws Exception {
+    var encoded =
+        new de.caritas.cob.userservice.api.helper.UsernameTranscoder()
+            .encodeUsername("sam.support");
+    var admin = gsa();
+    admin.setUsername(encoded);
+    when(adminRepository.findById(GSA_ID)).thenReturn(Optional.of(admin));
+    when(consultantRepository.findByIdAndDeleteDateIsNull(CONSULTANT_ID))
+        .thenReturn(Optional.of(consultantWithMatrix()));
+    when(matrixSynapseService.userExistsOrFail(encoded.toLowerCase(java.util.Locale.ROOT)))
+        .thenReturn(false);
+    var created = new MatrixCreateUserResponseDTO();
+    created.setUserId(GSA_MXID);
+    when(matrixSynapseService.createUser(eq(encoded), anyString(), any()))
+        .thenReturn(org.springframework.http.ResponseEntity.ok(created));
+    when(matrixSynapseService.loginAsUserAccessToken(GSA_MXID)).thenReturn(null);
+
+    assertThatThrownBy(() -> supportRoomService.createForConfirmedHandshake(confirmedSession()))
+        .isInstanceOf(IllegalStateException.class);
+
+    // The id keeps the stored (encoded) username; the published name is the decoded one.
+    verify(matrixSynapseService).createUser(eq(encoded), anyString(), eq("sam.support"));
+  }
+
+  @Test
   void refusesTheHandshake_whenMatrixCannotSayWhetherTheSupportAccountExists() throws Exception {
     when(adminRepository.findById(GSA_ID)).thenReturn(Optional.of(gsa()));
     when(consultantRepository.findByIdAndDeleteDateIsNull(CONSULTANT_ID))

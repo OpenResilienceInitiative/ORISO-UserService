@@ -5,7 +5,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
 
 /**
- * The name a counsellor is listed under inside an internal group chat ({@link
+ * The name a counsellor is listed under inside a members-only internal group chat ({@link
  * ConversationType#INTERNAL_GROUP}): a room of colleagues only, with no advice seeker in it. There
  * colleagues see each other's names: display name, else first and last name, else the username.
  *
@@ -19,15 +19,19 @@ public final class ColleagueChatDisplayName {
   private ColleagueChatDisplayName() {}
 
   /**
-   * Only a stored type counts. {@code ChatConverter.conversationTypeOf} also classifies a legacy
-   * row without one as internal when it does not repeat, and such a row may be a one-off group chat
-   * with advice seekers in it; for a name decision that guess must fail safe.
+   * Colleague-only means the audience is enforced, not merely labelled: the chat is members-only,
+   * which {@code ChatPermissionVerifier} refuses to every advice seeker, and its stored type is
+   * {@link ConversationType#INTERNAL_GROUP}. The type alone is not enough: the 0065 backfill typed
+   * every legacy one-off chat {@code INTERNAL_GROUP}, and such a chat without members-only can be
+   * joined by an advice seeker of the same agency. Those rooms take the public naming path.
    *
    * @param chat the group chat, may be null
-   * @return whether the chat is an internal group chat of colleagues, which no advice seeker joins
+   * @return whether no advice seeker can be a member of the chat
    */
   public static boolean isColleagueOnly(Chat chat) {
-    return chat != null && chat.getConversationType() == ConversationType.INTERNAL_GROUP;
+    return chat != null
+        && chat.isMembersOnly()
+        && chat.getConversationType() == ConversationType.INTERNAL_GROUP;
   }
 
   /**
