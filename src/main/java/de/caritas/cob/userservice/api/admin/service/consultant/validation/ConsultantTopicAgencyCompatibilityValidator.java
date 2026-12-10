@@ -40,7 +40,8 @@ public class ConsultantTopicAgencyCompatibilityValidator {
   public Map<Long, Set<Long>> validateGrantTopicsAgainstSelectedAgencies(
       Collection<Long> topicIds, Collection<Long> agencyIds, Long tenantId) {
     var agencies =
-        validateTopicsCoveredByAgencies(topicIds, agencyIds, tenantId, Change.ASSIGNMENT);
+        validateTopicsCoveredByAgencies(
+            topicIds, agencyIds, tenantId, Change.assignment(List.of()));
     return distributeOverOfferingAgencies(topicIds, agencies);
   }
 
@@ -141,7 +142,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
         consultantTopicRepository.findTopicIdsByConsultantId(consultantId),
         selectedAgencyIds,
         consultant.getTenantId(),
-        Change.ASSIGNMENT);
+        Change.assignment(List.of()));
   }
 
   public void validateCurrentTopicsAgainstAssignedAndAdditionalAgency(
@@ -152,13 +153,14 @@ public class ConsultantTopicAgencyCompatibilityValidator {
 
   public void validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
       String consultantId, Collection<Long> additionalAgencyIds, Long tenantId) {
-    var coveredAgencyIds = new ArrayList<>(assignedAgencyIdsOf(consultantId));
+    var assignedAgencyIds = assignedAgencyIdsOf(consultantId);
+    var coveredAgencyIds = new ArrayList<>(assignedAgencyIds);
     coveredAgencyIds.addAll(normalizedIds(additionalAgencyIds));
     validateTopicsCoveredByAgencies(
         consultantTopicRepository.findTopicIdsByConsultantId(consultantId),
         coveredAgencyIds,
         tenantId,
-        Change.ASSIGNMENT);
+        Change.assignment(assignedAgencyIds));
   }
 
   private List<AgencyDTO> validateTopicsCoveredByAgencies(
@@ -271,8 +273,8 @@ public class ConsultantTopicAgencyCompatibilityValidator {
   private void assertAgenciesBelongToTenant(
       List<AgencyDTO> agencies, Long tenantId, Change change) {
     if (tenantId == null) {
-      if (change == Change.ASSIGNMENT) {
-        assertAgenciesBelongToOneTenant(agencies);
+      if (change.assignment()) {
+        assertAgenciesBelongToOneTenant(agencies, change.heldAgencyIds());
       }
       return;
     }
@@ -291,35 +293,58 @@ public class ConsultantTopicAgencyCompatibilityValidator {
 
   /**
    * ORISO-UserService#1420: a counsellor without a Träger (tenantId null) takes the Träger of the
-   * centres they are assigned to, so the centres they end up in must all belong to one Träger. The
-   * consultant row is not changed. Centres without a tenant (a single-tenant installation) do not
-   * count as a Träger, so such installations behave as before.
+   * centres they are assigned to, so an assignment must not leave them in centres of more than one
+   * Träger. The consultant row is not changed. Centres without a tenant (a single-tenant
+   * installation) do not count as a Träger, so such installations behave as before. A counsellor
+   * who already sits in several Träger (data from before #1420) may still get centres of those
+   * Träger; only a Träger they do not hold yet is refused.
+   *
+   * @param agencies the centres the counsellor would hold: the ones held plus the requested ones
+   * @param heldAgencyIds the centres the counsellor holds already
    */
-  private void assertAgenciesBelongToOneTenant(List<AgencyDTO> agencies) {
-    var tenantIds =
-        agencies.stream()
-            .map(AgencyDTO::getTenantId)
-            .filter(Objects::nonNull)
-            .collect(Collectors.toCollection(TreeSet::new));
-    if (tenantIds.size() > 1) {
-      var agencyIds =
-          agencies.stream()
-              .filter(agency -> agency.getTenantId() != null)
-              .map(AgencyDTO::getId)
-              .sorted()
-              .toList();
-      throw new AgencyOutsideTenantException(
-          String.format(
-              "Agency ids %s belong to more than one Träger (tenant ids %s). A counsellor without"
-                  + " a Träger can only be assigned to counselling centres of one Träger.",
-              agencyIds, tenantIds));
+  private void assertAgenciesBelongToOneTenant(
+      List<AgencyDTO> agencies, Collection<Long> heldAgencyIds) {
+    var tenantIds = tenantIdsOf(agencies);
+    if (tenantIds.size() <= 1) {
+      return;
     }
+    var heldTenantIds =
+        tenantIdsOf(
+            agencies.stream().filter(agency -> heldAgencyIds.contains(agency.getId())).toList());
+    if (heldTenantIds.containsAll(tenantIds)) {
+      return;
+    }
+    var agencyIds =
+        agencies.stream()
+            .filter(agency -> agency.getTenantId() != null)
+            .map(AgencyDTO::getId)
+            .sorted()
+            .toList();
+    throw new AgencyOutsideTenantException(
+        String.format(
+            "Agency ids %s belong to more than one Träger (tenant ids %s). A counsellor without"
+                + " a Träger can only be assigned to counselling centres of one Träger.",
+            agencyIds, tenantIds));
   }
 
-  /** Whether a validation guards a change of the counsellor's centres or only of their topics. */
-  private enum Change {
-    ASSIGNMENT,
-    TOPICS_ONLY
+  private Set<Long> tenantIdsOf(List<AgencyDTO> agencies) {
+    return agencies.stream()
+        .map(AgencyDTO::getTenantId)
+        .filter(Objects::nonNull)
+        .collect(Collectors.toCollection(TreeSet::new));
+  }
+
+  /**
+   * What a validation guards: a change of the counsellor's centres, with the centres they hold
+   * already, or only a change of their topics.
+   */
+  private record Change(boolean assignment, Collection<Long> heldAgencyIds) {
+
+    private static final Change TOPICS_ONLY = new Change(false, List.of());
+
+    private static Change assignment(Collection<Long> heldAgencyIds) {
+      return new Change(true, heldAgencyIds);
+    }
   }
 
   private List<Long> normalizedIds(Collection<Long> ids) {

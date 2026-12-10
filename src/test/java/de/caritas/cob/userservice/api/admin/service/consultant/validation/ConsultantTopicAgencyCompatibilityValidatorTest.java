@@ -181,6 +181,48 @@ class ConsultantTopicAgencyCompatibilityValidatorTest {
                 "consultant-id", List.of(20L), null));
   }
 
+  /** Data from before #1420: already in Träger 1 and 2, a further centre of Träger 1 is fine. */
+  @Test
+  void
+      validateCurrentTopicsAgainstAssignedAndAdditionalAgencies_AllowsHeldTraegerForExistingTwoTraegerCounsellor() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L), consultantAgency(99L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 99L, 20L)))
+        .thenReturn(
+            List.of(
+                agency(10L, 1L, false, List.of()),
+                agency(99L, 2L, false, List.of()),
+                agency(20L, 1L, false, List.of())));
+
+    assertDoesNotThrow(
+        () ->
+            validator.validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+                "consultant-id", List.of(20L), null));
+  }
+
+  @Test
+  void
+      validateCurrentTopicsAgainstAssignedAndAdditionalAgencies_RejectsNewTraegerForExistingTwoTraegerCounsellor() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L), consultantAgency(99L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 99L, 30L)))
+        .thenReturn(
+            List.of(
+                agency(10L, 1L, false, List.of()),
+                agency(99L, 2L, false, List.of()),
+                agency(30L, 3L, false, List.of())));
+
+    assertThrows(
+        AgencyOutsideTenantException.class,
+        () ->
+            validator.validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+                "consultant-id", List.of(30L), null));
+  }
+
   @Test
   void
       validateGrantTopicsAgainstSelectedAgencies_RejectsSelectionSpanningTwoTraegerWithoutConsultantTraeger() {
