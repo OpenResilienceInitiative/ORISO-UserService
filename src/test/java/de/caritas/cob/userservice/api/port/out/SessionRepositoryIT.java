@@ -130,6 +130,37 @@ class SessionRepositoryIT {
     assertEquals("54321", finalState.getPostcode());
   }
 
+  /**
+   * FE#1315: the "a supervisor reads along" notice is claimed once per session. A second claim (a
+   * re-assignment, a case handover) gets zero; a released claim can be taken again; a stale
+   * whole-entity save cannot erase the marker.
+   */
+  @Test
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  void supervisionActiveNoticeIsClaimedOnceAndSurvivesStaleSaves() {
+    givenAUser();
+    givenValidSession();
+    session = underTest.save(session);
+    Long id = session.getId();
+    Session stale;
+    try (var detachedReader = entityManagerFactory.createEntityManager()) {
+      stale = detachedReader.find(Session.class, id);
+    }
+    var now = java.time.LocalDateTime.now();
+
+    assertEquals(1, underTest.claimSupervisionActiveNotice(id, now));
+    assertEquals(0, underTest.claimSupervisionActiveNotice(id, now.plusMinutes(5)));
+    assertTrue(underTest.findById(id).orElseThrow().getSupervisionActiveNoticeAt() != null);
+
+    stale.setPostcode("54321");
+    underTest.save(stale);
+    assertTrue(underTest.findById(id).orElseThrow().getSupervisionActiveNoticeAt() != null);
+
+    assertEquals(1, underTest.releaseSupervisionActiveNotice(id));
+    assertEquals(1, underTest.claimSupervisionActiveNotice(id, now));
+    session = underTest.findById(id).orElseThrow();
+  }
+
   /** FE#1952: the medium of the direct link a conversation came from is written once. */
   @Test
   @Transactional(propagation = Propagation.NOT_SUPPORTED)

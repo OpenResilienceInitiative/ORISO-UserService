@@ -1,0 +1,227 @@
+package de.caritas.cob.userservice.api.service.matrix;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neovisionaries.i18n.LanguageCode;
+import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SupervisionNoticeTemplate;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.SupervisionNoticeTemplateRepository;
+import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+/**
+ * FE#1315: the advice seeker is told in her own room that a supervisor of the counselling centre
+ * reads along. One notice per session, naming only the counselling centre, never blocking the
+ * acceptance.
+ */
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class SupervisionActiveNoticeTest {
+
+  private static final Long SESSION_ID = 42L;
+  private static final Long AGENCY_ID = 7L;
+  private static final String AGENCY_NAME = "Beratungsstelle Springfield";
+  private static final ObjectMapper JSON = new ObjectMapper();
+
+  @InjectMocks private SupervisionActiveNotice notice;
+
+  @Mock private SessionRepository sessionRepository;
+  @Mock private SupervisionNoticeTemplateRepository templateRepository;
+  @Mock private AgencyService agencyService;
+  @Mock private MatrixSessionSystemMessageService systemMessages;
+
+  private Session session;
+
+  @BeforeEach
+  void setUp() {
+    session = new Session();
+    session.setId(SESSION_ID);
+    session.setAgencyId(AGENCY_ID);
+    session.setMatrixRoomId("!client:oriso");
+    session.setLanguageCode(LanguageCode.de);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(sessionRepository.claimSupervisionActiveNotice(eq(SESSION_ID), any())).thenReturn(1);
+    when(agencyService.getAgency(AGENCY_ID))
+        .thenReturn(new AgencyDTO().id(AGENCY_ID).name(AGENCY_NAME));
+    when(templateRepository.findById(anyString())).thenReturn(Optional.empty());
+    when(systemMessages.postSystemMessage(any(), anyString(), anyBoolean())).thenReturn(true);
+  }
+
+  @AfterEach
+  void clearSynchronization() {
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+  }
+
+  @Test
+  void announce_Should_postOneSupervisionActiveSystemMessage_intoTheClientRoom_asTheCounsellor()
+      throws Exception {
+    notice.announce(SESSION_ID);
+
+    var body = ArgumentCaptor.forClass(String.class);
+    verify(systemMessages).postSystemMessage(eq(session), body.capture(), eq(true));
+    assertThat(body.getValue()).startsWith("[SYSTEM_NOTIFICATION]");
+    Map<String, Object> payload = payloadOf(body.getValue());
+    assertThat(payload.get("type")).isEqualTo("SUPERVISION_ACTIVE");
+    assertThat(payload.get("agencyName")).isEqualTo(AGENCY_NAME);
+    assertThat((String) payload.get("description"))
+        .startsWith("In dieser Beratung liest bei " + AGENCY_NAME + " eine erfahrene Supervisor:in")
+        .doesNotContain("{{");
+  }
+
+  @Test
+  void announce_Should_nameOnlyTheCounsellingCentre_neverAPerson() throws Exception {
+    notice.announce(SESSION_ID);
+
+    var body = ArgumentCaptor.forClass(String.class);
+    verify(systemMessages).postSystemMessage(any(), body.capture(), anyBoolean());
+    // The payload carries exactly these keys: no username, no supervisor, no consultant.
+    assertThat(payloadOf(body.getValue()).keySet())
+        .containsExactlyInAnyOrder("type", "agencyName", "description");
+  }
+
+  @Test
+  void announce_Should_postNothing_whenTheSessionWasAlreadyAnnounced() {
+    // A re-assignment or a case handover attaches the next standing supervisor: the claim finds
+    // the marker set and the advice seeker is not told a second time.
+    when(sessionRepository.claimSupervisionActiveNotice(eq(SESSION_ID), any())).thenReturn(0);
+
+    notice.announce(SESSION_ID);
+
+    verify(systemMessages, never()).postSystemMessage(any(), anyString(), anyBoolean());
+  }
+
+  @Test
+  void announce_Should_neverThrow_andReleaseTheClaim_whenMatrixRefusesTheMessage() {
+    when(systemMessages.postSystemMessage(any(), anyString(), anyBoolean())).thenReturn(false);
+
+    assertThatCode(() -> notice.announce(SESSION_ID)).doesNotThrowAnyException();
+
+    // Nothing reached the room, so the next successful attach may still tell her.
+    verify(sessionRepository).releaseSupervisionActiveNotice(SESSION_ID);
+  }
+
+  @Test
+  void announce_Should_neverThrow_andReleaseTheClaim_whenTheAgencyCannotBeResolved() {
+    when(agencyService.getAgency(AGENCY_ID)).thenThrow(new IllegalStateException("down"));
+
+    assertThatCode(() -> notice.announce(SESSION_ID)).doesNotThrowAnyException();
+
+    verify(systemMessages, never()).postSystemMessage(any(), anyString(), anyBoolean());
+    verify(sessionRepository).releaseSupervisionActiveNotice(SESSION_ID);
+  }
+
+  @Test
+  void announce_Should_neverThrow_andKeepTheClaim_whenTheSendIsUncertain() {
+    // A send that threw may have reached the room: keeping the marker prefers "told once, maybe
+    // missed" over "told twice".
+    when(systemMessages.postSystemMessage(any(), anyString(), anyBoolean()))
+        .thenThrow(new IllegalStateException("timeout"));
+
+    assertThatCode(() -> notice.announce(SESSION_ID)).doesNotThrowAnyException();
+
+    verify(sessionRepository, never()).releaseSupervisionActiveNotice(any());
+  }
+
+  @Test
+  void announce_Should_neverThrow_whenTheClaimItselfFails() {
+    when(sessionRepository.claimSupervisionActiveNotice(eq(SESSION_ID), any()))
+        .thenThrow(new IllegalStateException("db down"));
+
+    assertThatCode(() -> notice.announce(SESSION_ID)).doesNotThrowAnyException();
+
+    verify(systemMessages, never()).postSystemMessage(any(), anyString(), anyBoolean());
+  }
+
+  @Test
+  void announce_Should_waitForTheCommit_whenATransactionIsActive() {
+    // The supervisor row must be committed before she is told: a rolled-back attach tells nobody.
+    TransactionSynchronizationManager.initSynchronization();
+
+    notice.announce(SESSION_ID);
+
+    verify(sessionRepository, never()).claimSupervisionActiveNotice(any(), any());
+    var synchronizations = TransactionSynchronizationManager.getSynchronizations();
+    assertThat(synchronizations).hasSize(1);
+    TransactionSynchronization synchronization = synchronizations.get(0);
+
+    synchronization.afterCommit();
+
+    verify(systemMessages).postSystemMessage(eq(session), anyString(), eq(true));
+  }
+
+  @Test
+  void announce_Should_preferTheStoredTemplate_forTheSessionLanguage() throws Exception {
+    when(templateRepository.findById("de"))
+        .thenReturn(
+            Optional.of(new SupervisionNoticeTemplate("de", "Freigegeben: {{agencyName}} liest.")));
+
+    notice.announce(SESSION_ID);
+
+    var body = ArgumentCaptor.forClass(String.class);
+    verify(systemMessages).postSystemMessage(any(), body.capture(), anyBoolean());
+    assertThat(payloadOf(body.getValue()).get("description"))
+        .isEqualTo("Freigegeben: " + AGENCY_NAME + " liest.");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"de", "en", "fr", "ru", "ti", "tr"})
+  void announce_Should_haveABuiltInDraft_forEveryChatLanguage(String language) throws Exception {
+    session.setLanguageCode(LanguageCode.getByCode(language));
+
+    notice.announce(SESSION_ID);
+
+    var body = ArgumentCaptor.forClass(String.class);
+    verify(systemMessages).postSystemMessage(any(), body.capture(), anyBoolean());
+    var description = (String) payloadOf(body.getValue()).get("description");
+    assertThat(description).contains(AGENCY_NAME).doesNotContain("{{");
+    if (!"de".equals(language)) {
+      assertThat(description).doesNotStartWith("In dieser Beratung");
+    }
+  }
+
+  @Test
+  void announce_Should_fallBackToGerman_forALanguageWithoutTemplate() throws Exception {
+    session.setLanguageCode(LanguageCode.pl);
+
+    notice.announce(SESSION_ID);
+
+    var body = ArgumentCaptor.forClass(String.class);
+    verify(systemMessages).postSystemMessage(any(), body.capture(), anyBoolean());
+    assertThat((String) payloadOf(body.getValue()).get("description"))
+        .startsWith("In dieser Beratung liest bei " + AGENCY_NAME);
+  }
+
+  private static Map<String, Object> payloadOf(String body) throws Exception {
+    return JSON.readValue(
+        body.substring("[SYSTEM_NOTIFICATION]".length()),
+        new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+  }
+}

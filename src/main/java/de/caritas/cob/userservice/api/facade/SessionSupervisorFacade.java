@@ -23,6 +23,7 @@ import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.consultant.ConsultantChatIdentityService;
 import de.caritas.cob.userservice.api.service.conversationfeature.ConversationFeature;
 import de.caritas.cob.userservice.api.service.conversationfeature.ConversationFeatureGate;
+import de.caritas.cob.userservice.api.service.matrix.SupervisionActiveNotice;
 import de.caritas.cob.userservice.api.service.session.AnonymousSessionRegistration;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import de.caritas.cob.userservice.api.supervision.SupervisionConsent;
@@ -62,6 +63,12 @@ public class SessionSupervisorFacade {
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
   private final @NonNull CaseHandoverMatrixRepairService matrixRepairService;
   private final @NonNull ConversationFeatureGate conversationFeatureGate;
+
+  /**
+   * ORISO-Frontend#1315 (ADR-008 addendum 2026-09-05): standing supervision cannot be switched off
+   * by the advice seeker, so she is told in her room instead — once per session, best-effort.
+   */
+  private final @NonNull SupervisionActiveNotice supervisionActiveNotice;
 
   /**
    * ADR-008 item 4: the current request's authenticated user, used to check the Berater-Admin
@@ -810,6 +817,24 @@ public class SessionSupervisorFacade {
           standingSupervisorId,
           sessionId,
           acceptingConsultant.getId(),
+          e.getMessage());
+      return;
+    }
+    announceSupervision(sessionId);
+  }
+
+  /**
+   * FE#1315: tell the advice seeker that a supervisor reads along. Only the session id crosses, so
+   * the notice cannot name the supervisor. The notice is best-effort and keeps itself to one per
+   * session; the guard here only makes sure nothing it does can reach the accept path.
+   */
+  private void announceSupervision(Long sessionId) {
+    try {
+      supervisionActiveNotice.announce(sessionId);
+    } catch (RuntimeException e) {
+      log.warn(
+          "Supervision notice for session {} failed; the case stays supervised: {}",
+          sessionId,
           e.getMessage());
     }
   }

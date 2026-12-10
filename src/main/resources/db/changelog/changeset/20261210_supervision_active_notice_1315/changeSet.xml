@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-Frontend#1315 (ADR-008 addendum 2026-09-05): the advice seeker is told in her room
+    that a supervisor of the counselling centre reads along (standing supervision).
+
+    session.supervision_active_notice_at: when she was told; NULL while she was not. Claimed
+    with a conditional UPDATE before the notice is sent, so a re-assignment or case handover
+    never posts it a second time. Additive and kept on application rollback.
+
+    supervision_notice_template: optional wording per chat language. Empty on purpose: the
+    built-in draft in SupervisionActiveNotice applies until the data protection officer's
+    approved wording is stored here (no release needed for that).
+  -->
+  <changeSet id="20261210-supervision-active-notice-at-1315" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><columnExists tableName="session" columnName="supervision_active_notice_at"/></not>
+    </preConditions>
+    <addColumn tableName="session">
+      <column name="supervision_active_notice_at" type="datetime"/>
+    </addColumn>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+  <changeSet id="20261210-supervision-notice-template-1315" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><tableExists tableName="supervision_notice_template"/></not>
+    </preConditions>
+    <createTable tableName="supervision_notice_template">
+      <column name="language_code" type="VARCHAR(8)">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="template" type="TEXT">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+    <rollback><dropTable tableName="supervision_notice_template"/></rollback>
+  </changeSet>
+</databaseChangeLog>
