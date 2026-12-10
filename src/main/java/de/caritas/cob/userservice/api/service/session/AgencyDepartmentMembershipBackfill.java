@@ -147,7 +147,9 @@ public class AgencyDepartmentMembershipBackfill {
             "Department membership task {} remains pending ({})",
             task.getId(),
             failure.getClass().getSimpleName());
-        postponeAfterError(lease, task.getId());
+        if (!postponeAfterError(lease, task.getId())) {
+          return;
+        }
       }
     }
   }
@@ -156,19 +158,27 @@ public class AgencyDepartmentMembershipBackfill {
    * The attempt's transaction rolled back, so the task is unchanged. Count the attempt and move it
    * out of the way, or it would head every following sweep. Only under the same lease: once it has
    * expired another replica may already have rescheduled the task, and this must not overwrite it.
+   *
+   * @return false once the lease is lost, so the sweep stops
    */
-  private void postponeAfterError(ClaimLease lease, Long id) {
+  private boolean postponeAfterError(ClaimLease lease, Long id) {
     try {
-      claims.runIfHeld(
-          lease,
-          () ->
-              tasks.postponeAfterError(
-                  id, LocalDateTime.now(clock).plus(Duration.ofMillis(ERROR_BACKOFF_MS))));
+      var held =
+          claims.runIfHeld(
+              lease,
+              () ->
+                  tasks.postponeAfterError(
+                      id, LocalDateTime.now(clock).plus(Duration.ofMillis(ERROR_BACKOFF_MS))));
+      if (!held) {
+        log.info("Department membership task {} left to the next lease holder", id);
+      }
+      return held;
     } catch (RuntimeException failure) {
       log.warn(
           "Department membership task {} could not be postponed ({})",
           id,
           failure.getClass().getSimpleName());
+      return true;
     }
   }
 

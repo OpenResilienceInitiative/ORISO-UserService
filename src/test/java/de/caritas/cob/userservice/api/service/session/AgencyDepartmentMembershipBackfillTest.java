@@ -246,6 +246,7 @@ class AgencyDepartmentMembershipBackfillTest {
 
     worker.retryDue();
 
+    verify(claims, org.mockito.Mockito.times(2)).runIfHeld(eq(LEASE), any(Runnable.class));
     verify(tasks, never()).postponeAfterError(any(), any());
   }
 
