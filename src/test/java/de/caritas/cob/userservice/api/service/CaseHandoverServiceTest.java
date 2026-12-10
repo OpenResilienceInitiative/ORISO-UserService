@@ -6319,6 +6319,39 @@ class CaseHandoverServiceTest {
         .setUserPowerLevel(anyString(), anyString(), eq(-1), anyString());
   }
 
+  /**
+   * ORISO-Frontend#2934: the "took over" card is posted as the new owner. A colleague who sits
+   * below posting level until the after-commit raise is refused by Matrix (403), so the card must
+   * follow the raise, not precede it.
+   */
+  @Test
+  void requestAccess_postsTheTakeoverCardOnlyAfterTheOwnerPowerLevelWasRaised() {
+    givenARoomTheRequesterCanJoin();
+    when(matrixSynapseService.setUserPowerLevel(
+            "!room:matrix", "@requester:matrix", 100, "previous-token"))
+        .thenReturn(true);
+
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      caseHandoverService.requestAccess(123L, "COUNSELLOR_IS_ILL", "Colleague is unavailable.");
+
+      verify(matrixSessionSystemMessageService, never())
+          .postCaseHandoverGrantedMessage(any(), any(), any(), any());
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(TransactionSynchronization::afterCommit);
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    var order = inOrder(matrixSynapseService, matrixSessionSystemMessageService);
+    order
+        .verify(matrixSynapseService)
+        .setUserPowerLevel("!room:matrix", "@requester:matrix", 100, "previous-token");
+    order
+        .verify(matrixSessionSystemMessageService)
+        .postCaseHandoverGrantedMessage(eq(session), anyString(), anyString(), any());
+  }
+
   /** An absence cover must never fail over Matrix room rights: at level 0 the owner can post. */
   @Test
   void requestAccess_completesTheTakeoverWhenTheOwnersPowerLevelCannotBeSet() {

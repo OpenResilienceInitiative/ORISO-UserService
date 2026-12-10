@@ -3332,7 +3332,10 @@ public class CaseHandoverService {
         clientDescription,
         new MatrixSessionSystemMessageService.GrantedAccessMetadata(
             request.getId(), request.getClientConsent(), effectiveAccessType(request)),
-        false);
+        // A takeover raises the new owner's room power level only after the commit; the card is
+        // posted as that owner, so it has to follow the raise (registration order) or Matrix
+        // answers 403 and the advice seeker is never told (ORISO-Frontend#2934).
+        !coAccess);
     // #1010 task 1a: the explanation is counsellor-written free text that can reference case
     // content. It is no longer copied into the notification, which kept it in plaintext for good;
     // the handover-request API serves it on demand instead.
