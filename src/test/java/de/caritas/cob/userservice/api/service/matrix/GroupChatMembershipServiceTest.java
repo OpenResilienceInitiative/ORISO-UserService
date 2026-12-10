@@ -20,6 +20,8 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixRoomClient.LeaveResp
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteUserException;
+import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.User;
@@ -56,6 +58,12 @@ class GroupChatMembershipServiceTest {
   @Mock private UserRepository userRepository;
 
   @Mock private MatrixIdentifierRedactor redactor;
+
+  // The real rule: ConsultantDisplayNameResolver is the one place that decides which name a
+  // counsellor is shown under (ADR-002 §2).
+  @org.mockito.Spy
+  private ConsultantDisplayNameResolver consultantDisplayNameResolver =
+      new ConsultantDisplayNameResolver();
 
   @Mock private Consultant consultant;
 
@@ -558,19 +566,27 @@ class GroupChatMembershipServiceTest {
   }
 
   @Test
-  void resolveHumanMembers_Should_UseFullName_When_ConsultantHasNoDisplayName() {
+  void resolveHumanMembers_Should_NeverUseTheRealName_When_ConsultantHasNoDisplayName() {
+    // ORISO-UserService#1203 finding 2: /users/chat/{id}/members is open to advice seekers, so a
+    // counsellor without a public display name is shown under the username the Matrix ID already
+    // carries, never under first and last name.
     when(matrixSynapseService.getRoomMembers(MATRIX_ROOM_ID))
         .thenReturn(Optional.of(List.of(CONSULTANT_MATRIX_ID)));
     when(consultantRepository.findByMatrixUserIdAndDeleteDateIsNull(CONSULTANT_MATRIX_ID))
         .thenReturn(Optional.of(consultant));
     when(consultant.getId()).thenReturn("consultant-id");
+    when(consultant.getUsername())
+        .thenReturn(new UsernameTranscoder().encodeUsername("jane.counsellor"));
     when(consultant.getDisplayName()).thenReturn(null);
-    when(consultant.getFullName()).thenReturn("Jane Doe");
+    org.mockito.Mockito.lenient().when(consultant.getFirstName()).thenReturn("Jane");
+    org.mockito.Mockito.lenient().when(consultant.getLastName()).thenReturn("Doe");
+    org.mockito.Mockito.lenient().when(consultant.getFullName()).thenReturn("Jane Doe");
 
     var resolved = groupChatMembershipService.resolveHumanMembers(MATRIX_ROOM_ID);
 
     assertEquals(1, resolved.size());
-    assertEquals("Jane Doe", resolved.get(0).displayName());
+    assertEquals("jane.counsellor", resolved.get(0).displayName());
+    verify(consultant, never()).getFullName();
   }
 
   @Test
@@ -672,7 +688,7 @@ class GroupChatMembershipServiceTest {
   }
 
   @Test
-  void resolveHumanMembers_Should_IncludeConsultant_When_DisplayNameAndFullNameBlank() {
+  void resolveHumanMembers_Should_IncludeConsultant_When_DisplayNameBlank() {
     // Consultants without display metadata are still real members and must appear in member lists.
     when(matrixSynapseService.getRoomMembers(MATRIX_ROOM_ID))
         .thenReturn(Optional.of(List.of(CONSULTANT_MATRIX_ID)));
@@ -681,13 +697,13 @@ class GroupChatMembershipServiceTest {
     when(consultant.getId()).thenReturn("consultant-id");
     when(consultant.getUsername()).thenReturn("consultantUsername");
     when(consultant.getDisplayName()).thenReturn("  ");
-    when(consultant.getFullName()).thenReturn(null);
 
     var resolved = groupChatMembershipService.resolveHumanMembers(MATRIX_ROOM_ID);
 
     assertEquals(1, resolved.size());
     assertEquals("consultant-id", resolved.get(0).accountId());
     assertTrue(resolved.get(0).consultant());
+    assertEquals("consultantUsername", resolved.get(0).displayName());
   }
 
   @Test

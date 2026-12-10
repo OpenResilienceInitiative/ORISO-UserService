@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteUserException;
+import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.helper.MatrixIds;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -52,6 +53,7 @@ public class GroupChatMembershipService {
   private final ConsultantRepository consultantRepository;
   private final UserRepository userRepository;
   private final MatrixIdentifierRedactor redactor;
+  private final ConsultantDisplayNameResolver consultantDisplayNameResolver;
 
   /**
    * Best-effort removal of the leaving member from the chat's Matrix room. Failures are logged but
@@ -467,7 +469,9 @@ public class GroupChatMembershipService {
           matrixUserId,
           c.getId(),
           c.getUsername(),
-          resolveConsultantDisplayName(c),
+          // Advice seekers read this list (/users/chat/{id}/members), so the public rule applies:
+          // display name or username, never the real name (ORISO-UserService#1203).
+          consultantDisplayNameResolver.resolveMatrixDisplayName(c),
           true,
           c.getAvatarKind() == null ? null : c.getAvatarKind().name(),
           c.getAvatarId());
@@ -487,12 +491,6 @@ public class GroupChatMembershipService {
 
     // Unknown Matrix ID (technical account, deleted account, or foreign homeserver user).
     return null;
-  }
-
-  private String resolveConsultantDisplayName(Consultant consultant) {
-    return !isBlank(consultant.getDisplayName())
-        ? consultant.getDisplayName()
-        : consultant.getFullName();
   }
 
   private boolean isHumanAppMember(String matrixUserId) {

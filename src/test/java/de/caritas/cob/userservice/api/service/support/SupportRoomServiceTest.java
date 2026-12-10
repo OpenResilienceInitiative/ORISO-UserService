@@ -17,9 +17,11 @@ import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
+import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateUserResponseDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.HandshakeSession;
@@ -82,7 +84,9 @@ class SupportRoomServiceTest {
             adminRepository,
             consultantRepository,
             matrixSynapseService,
-            matrixConfig);
+            matrixConfig,
+            new SupportAdminMatrixAccount(
+                matrixSynapseService, matrixConfig, new ConsultantDisplayNameResolver()));
     ReflectionTestUtils.setField(supportRoomService, "roomTtlHours", 4L);
     ReflectionTestUtils.setField(supportRoomService, "sweepBatchSize", 200);
     lenient().when(matrixConfig.getServerName()).thenReturn("caritas.local");
@@ -130,7 +134,7 @@ class SupportRoomServiceTest {
     when(adminRepository.findById(GSA_ID)).thenReturn(Optional.of(gsa()));
     when(consultantRepository.findByIdAndDeleteDateIsNull(CONSULTANT_ID))
         .thenReturn(Optional.of(consultantWithMatrix()));
-    when(matrixSynapseService.userExists("sam.support")).thenReturn(true);
+    when(matrixSynapseService.userExistsOrFail("sam.support")).thenReturn(true);
     when(matrixSynapseService.loginAsUserAccessToken(GSA_MXID)).thenReturn("gsa-token");
     when(provisioning.reserve(
             eq("hs-1"),
@@ -156,6 +160,47 @@ class SupportRoomServiceTest {
     room.setId(INTENT_ID);
     room.setStatus(SupportRoom.SupportRoomStatus.PROVISIONING);
     when(supportRoomRepository.lockById(INTENT_ID)).thenReturn(Optional.of(room));
+  }
+
+  @Test
+  void provisionsTheSupportAdminUnderTheDecodedUsername_neverTheRealName() throws Exception {
+    // ORISO-UserService#1203 finding 1: the Synapse displayname is a global profile field, and
+    // the localpart is the one a later consultant identity grant uses for the same admin.
+    when(adminRepository.findById(GSA_ID)).thenReturn(Optional.of(gsa()));
+    when(consultantRepository.findByIdAndDeleteDateIsNull(CONSULTANT_ID))
+        .thenReturn(Optional.of(consultantWithMatrix()));
+    when(matrixSynapseService.userExistsOrFail("sam.support")).thenReturn(false);
+    var created = new MatrixCreateUserResponseDTO();
+    created.setUserId(GSA_MXID);
+    when(matrixSynapseService.createUser(eq("sam.support"), anyString(), any()))
+        .thenReturn(org.springframework.http.ResponseEntity.ok(created));
+    // Stop right after provisioning: the rest of the handshake is covered below.
+    when(matrixSynapseService.loginAsUserAccessToken(GSA_MXID)).thenReturn(null);
+
+    assertThatThrownBy(() -> supportRoomService.createForConfirmedHandshake(confirmedSession()))
+        .isInstanceOf(IllegalStateException.class);
+
+    var displayName = org.mockito.ArgumentCaptor.forClass(String.class);
+    verify(matrixSynapseService).createUser(eq("sam.support"), anyString(), displayName.capture());
+    assertThat(displayName.getValue())
+        .isEqualTo("sam.support")
+        .doesNotContain("Sam")
+        .doesNotContain("Support");
+  }
+
+  @Test
+  void refusesTheHandshake_whenMatrixCannotSayWhetherTheSupportAccountExists() throws Exception {
+    when(adminRepository.findById(GSA_ID)).thenReturn(Optional.of(gsa()));
+    when(consultantRepository.findByIdAndDeleteDateIsNull(CONSULTANT_ID))
+        .thenReturn(Optional.of(consultantWithMatrix()));
+    when(matrixSynapseService.userExistsOrFail("sam.support"))
+        .thenThrow(new ServiceUnavailableException("Matrix user existence is unknown"));
+
+    assertThatThrownBy(() -> supportRoomService.createForConfirmedHandshake(confirmedSession()))
+        .isInstanceOf(ServiceUnavailableException.class);
+
+    verify(matrixSynapseService, never()).createUser(anyString(), anyString(), any());
+    verifyNoInteractions(provisioning);
   }
 
   @Test

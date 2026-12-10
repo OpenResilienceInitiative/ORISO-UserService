@@ -933,7 +933,7 @@ class MatrixSynapseServiceTest {
     var response = matrixSynapseService().createUser("newuser", "new-secret", "New User");
 
     assertThat(response.getBody().getUserId()).isEqualTo("@newuser:matrix.example.com");
-    verify(restTemplate, times(2))
+    verify(restTemplate, times(1))
         .exchange(
             eq(
                 URI.create(
@@ -942,19 +942,21 @@ class MatrixSynapseServiceTest {
             eq(HttpMethod.PUT),
             updateCaptor.capture(),
             eq(Map.class));
-    assertThat(updateCaptor.getAllValues().get(0).getHeaders().getFirst("Authorization"))
+    assertThat(updateCaptor.getValue().getHeaders().getFirst("Authorization"))
         .isEqualTo("Bearer " + ADMIN_TOKEN);
-    assertThat(updateCaptor.getAllValues().get(0).getBody())
-        .usingRecursiveComparison()
+    // One request: Synapse refuses to reactivate a password account without a password, and the
+    // display name must not trail the reactivation (ORISO-UserService#1203).
+    assertThat(updateCaptor.getValue().getBody())
         .isEqualTo(
-            new de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixReactivateUserRequestDTO(
-                false));
-    assertThat(updateCaptor.getAllValues().get(1).getBody())
-        .isInstanceOf(MatrixPasswordUpdateRequestDTO.class);
-    var passwordUpdate =
-        (MatrixPasswordUpdateRequestDTO) updateCaptor.getAllValues().get(1).getBody();
-    assertThat(passwordUpdate.getPassword()).isEqualTo("new-secret");
-    assertThat(passwordUpdate.isLogoutDevices()).isFalse();
+            Map.of(
+                "deactivated",
+                false,
+                "password",
+                "new-secret",
+                "logout_devices",
+                false,
+                "displayname",
+                "New User"));
   }
 
   @Test
