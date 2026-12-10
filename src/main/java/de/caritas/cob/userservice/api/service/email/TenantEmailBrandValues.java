@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.service.email;
 
 import de.caritas.cob.userservice.api.service.email.layout.EmailBranding;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
+import de.caritas.cob.userservice.api.service.email.sender.SenderOrganisation;
 import de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationResolver;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -68,5 +69,10 @@ public class TenantEmailBrandValues {
       OrisoEmailBrand.putSender(values, senderOrganisations.forTenant(senderTenantId));
     }
     return values;
+  }
+
+  /** See {@link SenderOrganisationResolver#controllerFor(Long)}. */
+  public SenderOrganisation controllerFor(Long tenantId) {
+    return senderOrganisations.controllerFor(tenantId);
   }
 }

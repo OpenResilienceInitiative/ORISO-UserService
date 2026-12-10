@@ -11,7 +11,9 @@ import de.caritas.cob.userservice.api.service.email.layout.BrandedEmail;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBranding;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
 import de.caritas.cob.userservice.api.service.email.layout.EmailContentSanitizer;
+import de.caritas.cob.userservice.api.service.email.sender.SenderOrganisation;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import lombok.NonNull;
@@ -42,8 +44,10 @@ import org.springframework.web.util.HtmlUtils;
  * <p><b>Why every invitation carries a privacy notice (ORISO-UserService#1029).</b> An invitee's
  * name and e-mail address were entered by an administrator, often through the CSV import, so the
  * invitee is told who processes them, why, where they came from, which rights they have and where
- * the full privacy policy is (Art. 14 GDPR / KDG). The notice is added here, after the authored
- * body, and not to the operator's template: editing or emptying a template cannot remove it.
+ * the full privacy policy is (Art. 14 GDPR / KDG). The notice is added here, after the call to
+ * action, and not to the operator's template: editing or emptying a template cannot remove it.
+ * Every invitation sent through this frame carries it; the account-setup mail of a directly created
+ * account ({@code konto-einrichten}) is a separate catalogue template and not covered.
  */
 @Component
 public class InviteFrameMailRenderer {
@@ -104,13 +108,21 @@ public class InviteFrameMailRenderer {
     values.put("fallbackHint", labels.fallbackHint());
     values.put("assurance", labels.assurance());
     String actionUrl = safeActionUrl(primaryActionUrl);
+    Map<String, String> fragments = new LinkedHashMap<>();
+    fragments.put("bodyHtml", bodyHtml);
+    fragments.put("bodyText", bodyText);
     if (actionUrl != null) {
       values.put("actionUrl", actionUrl);
       // An action link is what makes this mail an invitation (see footerNote below).
-      String controller = controllerName(values);
+      String controller =
+          controllerLine(
+              tenantEmailBrandValues.controllerFor(tenantId), labels.unnamedController());
       String privacyUrl = values.get("privacyUrl");
-      bodyHtml += privacyNoticeHtml(labels, controller, privacyUrl, branding.linkColor());
-      bodyText += privacyNoticeText(labels, controller, privacyUrl);
+      fragments.put(
+          OrisoEmailRenderer.INVITE_NOTICE_HTML,
+          privacyNoticeHtml(labels, controller, privacyUrl, branding.linkColor()));
+      fragments.put(
+          OrisoEmailRenderer.INVITE_NOTICE_TEXT, privacyNoticeText(labels, controller, privacyUrl));
     }
     // Without an action this frame carries a notice, not an invitation (the "contract signed"
     // mail is one): {{assuranceBlock}} then drops the "do not pass this link on" line, and the
@@ -118,8 +130,7 @@ public class InviteFrameMailRenderer {
     values.put("footerNote", actionUrl != null ? labels.invitationNote() : labels.neutralNote());
 
     RenderedEmail rendered =
-        orisoEmailRenderer.render(
-            TEMPLATE_ID, labels.tone(), values, Map.of("bodyHtml", bodyHtml, "bodyText", bodyText));
+        orisoEmailRenderer.render(TEMPLATE_ID, labels.tone(), values, fragments);
 
     // The catalogue subject of this template is {{subject}} itself, so the rendered subject is the
     // operator's, unchanged — the Admin preview and the sent mail therefore show the same line.
@@ -139,40 +150,52 @@ public class InviteFrameMailRenderer {
   }
 
   /**
-   * The organisation that entered the invitee's data: the sender organisation of the footer (the
-   * Träger's own data over the platform owner's), or the brand name when nobody entered any.
+   * The controller as the notice names it: name, address and contact line as entered for the Träger
+   * (or, for a platform invitation, the platform owner). A brand or product name is never named as
+   * controller; without an entered name the notice says "the organisation inviting you".
    */
-  private static String controllerName(Map<String, String> values) {
-    String organisation = values.get("orgName");
-    return isBlank(organisation) ? values.get("platformName") : organisation.trim();
+  static String controllerLine(SenderOrganisation controller, String unnamed) {
+    if (controller == null || controller.name() == null) {
+      return unnamed;
+    }
+    StringBuilder line = new StringBuilder(controller.name());
+    if (controller.address() != null) {
+      line.append(", ").append(controller.address());
+    }
+    if (controller.contactLine() != null) {
+      line.append(", ").append(controller.contactLine());
+    }
+    return line.toString();
   }
 
+  /** One table row, styled like the frame's other fine print, placed after the call to action. */
   private static String privacyNoticeHtml(
       Labels labels, String controller, String privacyUrl, String linkColor) {
-    return "<div style=\"margin-top:24px;padding-top:16px;border-top:1px solid #e0dada;"
-        + "font-size:13px;line-height:20px;color:#5c5555;\">"
-        + "<div style=\"font-weight:600;color:#1d1b1b;\">"
+    return "<tr><td class=\"sp\" style=\"padding:28px 40px 0px 40px;"
+        + "font-family:Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif;font-size:12px;"
+        + "line-height:18px;color:#5c5555;word-break:break-word;\">"
+        + "<div style=\"color:#1d1b1b;font-weight:600;font-size:13px;line-height:20px;\">"
         + escape(labels.privacyNoticeHeading())
-        + "</div><div style=\"padding-top:4px;\">"
+        + "</div><div style=\"padding-top:2px;\">"
         + escape(labels.privacyNoticeText().replace(CONTROLLER_TOKEN, controller))
-        + "</div><div style=\"padding-top:4px;\"><a href=\""
+        + "</div><div style=\"padding-top:6px;\"><a href=\""
         + escape(privacyUrl)
         + "\" style=\"color:"
         + escape(linkColor)
         + ";text-decoration:underline;\">"
         + escape(labels.privacyNoticeLinkLabel())
-        + "</a></div></div>";
+        + "</a></div></td></tr>";
   }
 
   private static String privacyNoticeText(Labels labels, String controller, String privacyUrl) {
-    return "\n\n"
-        + labels.privacyNoticeHeading()
+    return labels.privacyNoticeHeading()
         + "\n"
         + labels.privacyNoticeText().replace(CONTROLLER_TOKEN, controller)
         + "\n"
         + labels.privacyNoticeLinkLabel()
         + ": "
-        + privacyUrl;
+        + privacyUrl
+        + "\n\n";
   }
 
   private static String escape(String value) {
@@ -221,7 +244,8 @@ public class InviteFrameMailRenderer {
       String neutralNote,
       String privacyNoticeHeading,
       String privacyNoticeText,
-      String privacyNoticeLinkLabel) {
+      String privacyNoticeLinkLabel,
+      String unnamedController) {
 
     private static final Labels GERMAN =
         new Labels(
@@ -234,8 +258,9 @@ public class InviteFrameMailRenderer {
                 + " Sie nicht darauf.",
             "Diese E-Mail wurde automatisch versendet. Bitte antworten Sie nicht darauf.",
             "Datenschutzhinweis",
-            "{controller} hat Ihren Namen und Ihre E-Mail-Adresse hier eingetragen, um Sie auf diese Plattform einzuladen. Verantwortlich für die Verarbeitung ist {controller}. Die Daten werden nur verwendet, um Ihnen diese Einladung zu senden und, wenn Sie sie annehmen, Ihr Konto einzurichten. Sie haben das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung und Widerspruch sowie das Recht, sich bei der zuständigen Datenschutzaufsicht zu beschweren. Alles Weitere, auch zur Speicherdauer und zum Datenschutzbeauftragten, steht in der Datenschutzerklärung.",
-            "Datenschutzerklärung");
+            "Ihr Name und Ihre E-Mail-Adresse wurden von der Organisation, die Sie einlädt, hier eingetragen, um Sie auf diese Plattform einzuladen. Verantwortlich für die Verarbeitung: {controller}. Die Daten werden nur verwendet, um Ihnen diese Einladung zu senden und, wenn Sie sie annehmen, Ihr Konto einzurichten. Sie haben das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung, Datenübertragbarkeit und Widerspruch sowie das Recht, sich bei der zuständigen Datenschutzaufsicht zu beschweren. Alles Weitere, auch zur Rechtsgrundlage, zur Speicherdauer und zum Datenschutzbeauftragten, steht in der Datenschutzerklärung.",
+            "Datenschutzerklärung",
+            "die Organisation, die Sie einlädt (siehe Impressum)");
 
     private static final Labels GERMAN_INFORMAL =
         new Labels(
@@ -248,8 +273,9 @@ public class InviteFrameMailRenderer {
                 + " antworte nicht darauf.",
             "Diese E-Mail wurde automatisch versendet. Bitte antworte nicht darauf.",
             "Datenschutzhinweis",
-            "{controller} hat deinen Namen und deine E-Mail-Adresse hier eingetragen, um dich auf diese Plattform einzuladen. Verantwortlich für die Verarbeitung ist {controller}. Die Daten werden nur verwendet, um dir diese Einladung zu senden und, wenn du sie annimmst, dein Konto einzurichten. Du hast das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung und Widerspruch sowie das Recht, dich bei der zuständigen Datenschutzaufsicht zu beschweren. Alles Weitere, auch zur Speicherdauer und zum Datenschutzbeauftragten, steht in der Datenschutzerklärung.",
-            "Datenschutzerklärung");
+            "Dein Name und deine E-Mail-Adresse wurden von der Organisation, die dich einlädt, hier eingetragen, um dich auf diese Plattform einzuladen. Verantwortlich für die Verarbeitung: {controller}. Die Daten werden nur verwendet, um dir diese Einladung zu senden und, wenn du sie annimmst, dein Konto einzurichten. Du hast das Recht auf Auskunft, Berichtigung, Löschung, Einschränkung der Verarbeitung, Datenübertragbarkeit und Widerspruch sowie das Recht, dich bei der zuständigen Datenschutzaufsicht zu beschweren. Alles Weitere, auch zur Rechtsgrundlage, zur Speicherdauer und zum Datenschutzbeauftragten, steht in der Datenschutzerklärung.",
+            "Datenschutzerklärung",
+            "die Organisation, die dich einlädt (siehe Impressum)");
 
     private static final Labels ENGLISH =
         new Labels(
@@ -261,8 +287,9 @@ public class InviteFrameMailRenderer {
                 + " reply to it.",
             "This email was sent automatically. Please do not reply to it.",
             "Privacy notice",
-            "{controller} entered your name and email address here to invite you to this platform. {controller} is the controller responsible for this processing. The data is used only to send you this invitation and, if you accept it, to set up your account. You have the right of access, rectification, erasure, restriction of processing and objection, and the right to lodge a complaint with the competent data protection supervisory authority. Everything else, including how long the data is kept and how to reach the data protection officer, is in the privacy policy.",
-            "Privacy policy");
+            "Your name and email address were entered here by the organisation inviting you, so that it can invite you to this platform. Controller: {controller}. The data is used only to send you this invitation and, if you accept it, to set up your account. You have the right of access, rectification, erasure, restriction of processing, data portability and objection, and the right to lodge a complaint with the competent data protection supervisory authority. Everything else, including the legal basis, how long the data is kept and how to reach the data protection officer, is in the privacy policy.",
+            "Privacy policy",
+            "the organisation inviting you (see legal notice)");
 
     private static final Labels FRENCH =
         new Labels(
@@ -273,8 +300,9 @@ public class InviteFrameMailRenderer {
             "Cet e-mail fait partie de votre invitation et ne peut pas être désactivé. Merci de ne pas y répondre.",
             "Cet e-mail a été envoyé automatiquement. Merci de ne pas y répondre.",
             "Information sur la protection des données",
-            "{controller} a saisi ici votre nom et votre adresse e-mail pour vous inviter sur cette plateforme. {controller} est responsable de ce traitement. Les données servent uniquement à vous envoyer cette invitation et, si vous l’acceptez, à créer votre compte. Vous disposez d’un droit d’accès, de rectification, d’effacement, de limitation du traitement et d’opposition, ainsi que du droit d’introduire une réclamation auprès de l’autorité de contrôle compétente. Tout le reste, notamment la durée de conservation et le contact du délégué à la protection des données, figure dans la politique de confidentialité.",
-            "Politique de confidentialité");
+            "Votre nom et votre adresse e-mail ont été saisis ici par l’organisation qui vous invite, afin de vous inviter sur cette plateforme. Responsable du traitement : {controller}. Les données servent uniquement à vous envoyer cette invitation et, si vous l’acceptez, à créer votre compte. Vous disposez d’un droit d’accès, de rectification, d’effacement, de limitation du traitement, de portabilité et d’opposition, ainsi que du droit d’introduire une réclamation auprès de l’autorité de contrôle compétente. Tout le reste, notamment la base juridique, la durée de conservation et le contact du délégué à la protection des données, figure dans la politique de confidentialité.",
+            "Politique de confidentialité",
+            "l’organisation qui vous invite (voir les mentions légales)");
 
     private static final Labels RUSSIAN =
         new Labels(
@@ -285,8 +313,9 @@ public class InviteFrameMailRenderer {
             "Это письмо связано с вашим приглашением, и от него нельзя отписаться. Пожалуйста, не отвечайте на него.",
             "Это письмо отправлено автоматически. Пожалуйста, не отвечайте на него.",
             "Уведомление о защите данных",
-            "Ваше имя и адрес электронной почты внесены сюда организацией {controller}, чтобы пригласить вас на эту платформу. Ответственный за обработку данных — {controller}. Данные используются только для отправки этого приглашения и, если вы его примете, для создания вашей учётной записи. Вы имеете право на доступ, исправление, удаление, ограничение обработки и возражение, а также право подать жалобу в компетентный надзорный орган по защите данных. Всё остальное, в том числе срок хранения и контакты уполномоченного по защите данных, указано в политике конфиденциальности.",
-            "Политика конфиденциальности");
+            "Ваше имя и адрес электронной почты внесла сюда организация, которая вас приглашает, чтобы пригласить вас на эту платформу. Ответственный за обработку данных: {controller}. Данные используются только для отправки этого приглашения и, если вы его примете, для создания вашей учётной записи. Вы имеете право на доступ, исправление, удаление, ограничение обработки, переносимость данных и возражение, а также право подать жалобу в компетентный надзорный орган по защите данных. Всё остальное, в том числе правовое основание, срок хранения и контакты уполномоченного по защите данных, указано в политике конфиденциальности.",
+            "Политика конфиденциальности",
+            "организация, которая вас приглашает (см. выходные данные)");
 
     private static final Labels TIGRINYA =
         new Labels(
@@ -297,8 +326,9 @@ public class InviteFrameMailRenderer {
             "እዛ ኢመይል ናይ ዕድመኹም ኣካል እያ፣ ምስራዛ ኣይከኣልን። በጃኹም ኣይትምልሱላ።",
             "እዛ ኢመይል ብራስ ሰዲድናያ። በጃኹም ኣይትምልሱላ።",
             "ሓበሬታ ብዛዕባ ሓለዋ ውልቃዊ ሓበሬታ",
-            "{controller} ናብዚ መድረኽ ንምዕዳምኩም ስምኩምን ኣድራሻ ኢመይልኩምን ኣብዚ ኣእትዩ። ነዚ ምስራሕ ሓበሬታ ሓላፍነት ዝወስድ {controller} እዩ። እዚ ሓበሬታ ነዚ ዕድመ ንምልኣኽን፣ እንተ ተቐቢልኩምዎ ድማ ሕሳብኩም ንምኽፋትን ጥራይ እዩ ዝጥቀመሉ። ሓበሬታ ናይ ምርካብ፣ ናይ ምእራም፣ ናይ ምድምሳስ፣ ምስራሑ ናይ ምድራት ከምኡውን ናይ ምቅዋም መሰል ኣለኩም፣ ከምኡ’ውን ናብቲ ብዛዕባ ሓለዋ ሓበሬታ ዝምልከቶ ተቖጻጻሪ ኣካል ናይ ምጥርዓን መሰል ኣለኩም። ካልእ ኩሉ፣ ንኣብነት ሓበሬታ ክንደይ ግዜ ከም ዝዕቀብን ምስ ሓላፊ ሓለዋ ሓበሬታ ከመይ ከም እትራኸቡን፣ ኣብ ፖሊሲ ብሕትውና ይርከብ።",
-            "ፖሊሲ ብሕትውና");
+            "ስምኩምን ኣድራሻ ኢመይልኩምን፣ ናብዚ መድረኽ ንምዕዳምኩም፣ እቲ ዝዕድመኩም ትካል ኣብዚ ኣእቲዎ። ሓላፍነት ዝወስድ ኣካል፦ {controller}። እዚ ሓበሬታ ነዚ ዕድመ ንምልኣኽን፣ እንተ ተቐቢልኩምዎ ድማ ሕሳብኩም ንምኽፋትን ጥራይ እዩ ዝጥቀመሉ። ሓበሬታ ናይ ምርካብ፣ ናይ ምእራም፣ ናይ ምድምሳስ፣ ምስራሑ ናይ ምድራት፣ ሓበሬታ ናይ ምስግጋርን ናይ ምቅዋምን መሰል ኣለኩም፣ ከምኡ’ውን ናብቲ ብዛዕባ ሓለዋ ሓበሬታ ዝምልከቶ ተቖጻጻሪ ኣካል ናይ ምጥርዓን መሰል ኣለኩም። ካልእ ኩሉ፣ ንኣብነት ሕጋዊ መሰረት፣ ሓበሬታ ክንደይ ግዜ ከም ዝዕቀብን ምስ ሓላፊ ሓለዋ ሓበሬታ ከመይ ከም እትራኸቡን፣ ኣብ ፖሊሲ ብሕትውና ይርከብ።",
+            "ፖሊሲ ብሕትውና",
+            "እቲ ዝዕድመኩም ትካል (ኣብ ሕጋዊ ሓበሬታ ርኣዩ)");
 
     private static final Labels TURKISH =
         new Labels(
@@ -309,8 +339,9 @@ public class InviteFrameMailRenderer {
             "Bu e-posta davetinizin bir parçasıdır ve abonelikten çıkılamaz. Lütfen yanıtlamayın.",
             "Bu e-posta otomatik olarak gönderildi. Lütfen yanıtlamayın.",
             "Veri koruma bilgilendirmesi",
-            "{controller}, sizi bu platforma davet etmek için adınızı ve e-posta adresinizi buraya girdi. Bu işlemeden sorumlu: {controller}. Veriler yalnızca size bu daveti göndermek ve daveti kabul ederseniz hesabınızı oluşturmak için kullanılır. Erişim, düzeltme, silme, işlemenin kısıtlanması ve itiraz haklarınız ile yetkili veri koruma denetim makamına şikâyette bulunma hakkınız vardır. Saklama süresi ve veri koruma görevlisine nasıl ulaşacağınız dahil diğer tüm bilgiler gizlilik politikasında yer alır.",
-            "Gizlilik politikası");
+            "Adınız ve e-posta adresiniz, sizi bu platforma davet etmek için sizi davet eden kuruluş tarafından buraya girildi. Veri sorumlusu: {controller}. Veriler yalnızca size bu daveti göndermek ve daveti kabul ederseniz hesabınızı oluşturmak için kullanılır. Erişim, düzeltme, silme, işlemenin kısıtlanması, veri taşınabilirliği ve itiraz haklarınız ile yetkili veri koruma denetim makamına şikâyette bulunma hakkınız vardır. Hukuki dayanak, saklama süresi ve veri koruma görevlisine nasıl ulaşacağınız dahil diğer tüm bilgiler gizlilik politikasında yer alır.",
+            "Gizlilik politikası",
+            "sizi davet eden kuruluş (bkz. künye)");
 
     static Labels of(Tone tone) {
       return switch (tone) {

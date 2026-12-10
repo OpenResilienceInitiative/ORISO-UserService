@@ -114,6 +114,16 @@ public class OrisoEmailRenderer {
   private static final String ASSURANCE_BLOCK_TEXT = "-".repeat(64) + "\n{{assurance}}";
 
   /**
+   * Fragment slots for the invitation's privacy notice (ORISO-UserService#1029), placed after the
+   * call to action and before the assurance block, so the notice follows the button instead of
+   * pushing it down. They ride on the same condition as {@link #ASSURANCE_BLOCK_HTML}; a caller
+   * that passes no notice gets nothing in them.
+   */
+  public static final String INVITE_NOTICE_HTML = "inviteNoticeHtml";
+
+  public static final String INVITE_NOTICE_TEXT = "inviteNoticeText";
+
+  /**
    * The sender organisation's footer values plus the operator's name in the offered-by line. Each
    * is entered in the Admin panel or not at all, and one nobody entered takes its whole line with
    * it (see {@link #withoutBlankSenderLines}).
@@ -242,10 +252,11 @@ public class OrisoEmailRenderer {
    * <p>{@code fragments} exists for exactly one thing the escaping substitution cannot do: a body
    * that is authored elsewhere and arrives as a finished, already-sanitised HTML fragment (see
    * {@code einladung-freitext}, whose body an operator writes in the Admin panel). Those values are
-   * inserted <em>after</em> substitution and are never re-scanned, so a fragment can neither be
-   * escaped into visible tag soup nor smuggle a {@code {{placeholder}}} of its own into the
-   * document. Everything a template can express without that — every ordinary value — belongs in
-   * {@code values}, where it is escaped.
+   * inserted verbatim in the same single pass as the escaped values, and nothing inserted is ever
+   * scanned again, so a fragment can neither be escaped into visible tag soup nor smuggle a {@code
+   * {{placeholder}}} of its own into the document — and neither can a value, such as a subject or
+   * preheader that quotes the authored text. Everything a template can express without that — every
+   * ordinary value — belongs in {@code values}, where it is escaped.
    *
    * @param fragments placeholder name → verbatim replacement; the caller is responsible for the
    *     safety of what it puts in here
@@ -263,6 +274,11 @@ public class OrisoEmailRenderer {
   private RenderedEmail renderResolved(
       String templateId, Tone tone, Map<String, String> values, Map<String, String> fragments) {
     values = withDerivedBrandColours(withOccasionOnUnsubscribeLink(templateId, values));
+    Map<String, String> slots = new LinkedHashMap<>();
+    slots.put(INVITE_NOTICE_HTML, "");
+    slots.put(INVITE_NOTICE_TEXT, "");
+    slots.putAll(fragments);
+    Map<String, String> inserts = slots;
     String html =
         substitute(
             withoutBlankSenderLines(
@@ -275,7 +291,8 @@ public class OrisoEmailRenderer {
                 values,
                 true),
             values,
-            true);
+            true,
+            inserts);
     String text =
         substitute(
             withoutBlankSenderLines(
@@ -287,12 +304,11 @@ public class OrisoEmailRenderer {
                 values,
                 false),
             values,
-            false);
-    String subject = substitute(catalogueCopyExact(templateId, tone, "subject"), values, false);
-    return new RenderedEmail(
-        insertFragments(subject, fragments),
-        insertFragments(html, fragments),
-        insertFragments(text, fragments));
+            false,
+            inserts);
+    String subject =
+        substitute(catalogueCopyExact(templateId, tone, "subject"), values, false, inserts);
+    return new RenderedEmail(subject, html, text);
   }
 
   /**
@@ -470,7 +486,11 @@ public class OrisoEmailRenderer {
         .replace("{{ctaBlock}}", hasAction ? (html ? CTA_BLOCK_HTML : CTA_BLOCK_TEXT) : "")
         .replace(
             "{{assuranceBlock}}",
-            hasAction ? (html ? ASSURANCE_BLOCK_HTML : ASSURANCE_BLOCK_TEXT) : "");
+            hasAction
+                ? (html
+                    ? "{{" + INVITE_NOTICE_HTML + "}}" + ASSURANCE_BLOCK_HTML
+                    : "{{" + INVITE_NOTICE_TEXT + "}}" + ASSURANCE_BLOCK_TEXT)
+                : "");
   }
 
   private static double logoRatio(Map<String, String> values) {
@@ -553,18 +573,6 @@ public class OrisoEmailRenderer {
     return false;
   }
 
-  /** Inserts already-finished fragments verbatim; see {@link #render(String, Tone, Map, Map)}. */
-  private static String insertFragments(String document, Map<String, String> fragments) {
-    String result = document;
-    for (Map.Entry<String, String> fragment : fragments.entrySet()) {
-      result =
-          result.replace(
-              "{{" + fragment.getKey() + "}}",
-              fragment.getValue() == null ? "" : fragment.getValue());
-    }
-    return result;
-  }
-
   /**
    * Substitutes {@code {{placeholders}}}.
    *
@@ -572,13 +580,22 @@ public class OrisoEmailRenderer {
    * name is user-controlled input, and it is being written into a document, not into a log line.
    * The text part does not escape, because there is no markup to protect.
    */
-  private String substitute(String source, Map<String, String> values, boolean escape) {
+  private String substitute(
+      String source, Map<String, String> values, boolean escape, Map<String, String> fragments) {
     Matcher matcher = PLACEHOLDER.matcher(source);
     StringBuilder out = new StringBuilder();
     int tail = 0;
     while (matcher.find()) {
       out.append(source, tail, matcher.start());
       tail = matcher.end();
+      // Fragments are inserted verbatim in this same pass, so neither a fragment nor a value is
+      // ever scanned again: a "{{bodyHtml}}" typed into a subject stays text (see render(...,
+      // Map)).
+      if (fragments.containsKey(matcher.group(1))) {
+        String fragment = fragments.get(matcher.group(1));
+        out.append(fragment == null ? "" : fragment);
+        continue;
+      }
       String replacement = values.get(matcher.group(1));
       if (replacement == null) {
         out.append(matcher.group());

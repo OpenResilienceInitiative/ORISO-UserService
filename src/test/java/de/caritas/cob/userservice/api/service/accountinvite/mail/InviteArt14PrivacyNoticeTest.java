@@ -25,6 +25,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
  * single invite), so the first mail they get has to carry the information of Art. 14 GDPR / KDG
  * (ORISO-UserService#1029). These tests fail as soon as one invite language, or one way of
  * authoring the invite text, produces a mail without that notice.
+ *
+ * <p>The footer already prints the sender organisation and a privacy link, so every assertion about
+ * the notice's content is made on the notice section alone (see {@link #noticeHtml}).
  */
 @ExtendWith(MockitoExtension.class)
 class InviteArt14PrivacyNoticeTest {
@@ -32,6 +35,7 @@ class InviteArt14PrivacyNoticeTest {
   private static final String ACCEPT_URL = "https://admin.example.org/onboarding/accept?token=tok";
   private static final String PRIVACY_URL = "https://nord.example.org/datenschutz";
   private static final long TRAEGER_ID = 42L;
+  private static final Labels GERMAN = Labels.of(Tone.DE_FORMAL);
 
   @Mock private EmailBrandingResolver emailBrandingResolver;
 
@@ -41,16 +45,27 @@ class InviteArt14PrivacyNoticeTest {
   }
 
   private BrandedEmail render(
-      SenderOrganisationResolver senders, String body, String action, Labels labels) {
+      SenderOrganisationResolver senders,
+      Long tenantId,
+      String body,
+      String action,
+      Labels labels) {
     when(emailBrandingResolver.resolvePendingTenant(any())).thenReturn(traegerBranding());
     return InviteFrameMailRendererFixture.inviteFrameMailRenderer(emailBrandingResolver, senders)
-        .render("Einladung", body, action, TRAEGER_ID, labels);
+        .render("Einladung", body, action, tenantId, labels);
   }
 
-  private static SenderOrganisationResolver traegerSender(String traegerName) {
+  private BrandedEmail render(SenderOrganisationResolver senders, Labels labels) {
+    return render(senders, TRAEGER_ID, "Hallo", ACCEPT_URL, labels);
+  }
+
+  private static SenderOrganisationResolver traeger(SenderOrganisation own) {
     return SenderOrganisationFixture.resolving(
-        SenderOrganisationFixture.PLATFORM_OWNER,
-        Map.of(TRAEGER_ID, new SenderOrganisation(traegerName, null, null)));
+        SenderOrganisationFixture.PLATFORM_OWNER, Map.of(TRAEGER_ID, own));
+  }
+
+  private static SenderOrganisationResolver traegerNamed(String name) {
+    return traeger(new SenderOrganisation(name, "Nordstraße 5, 24103 Kiel", null));
   }
 
   /** Every installed invite language has its own, complete notice wording. */
@@ -61,13 +76,14 @@ class InviteArt14PrivacyNoticeTest {
 
     assertThat(labels.privacyNoticeHeading()).isNotBlank();
     assertThat(labels.privacyNoticeLinkLabel()).isNotBlank();
+    assertThat(labels.unnamedController()).isNotBlank();
     assertThat(labels.privacyNoticeText())
-        .as("the notice names the controller")
-        .contains(InviteFrameMailRenderer.CONTROLLER_TOKEN);
+        .as("the notice names the controller exactly once")
+        .containsOnlyOnce(InviteFrameMailRenderer.CONTROLLER_TOKEN);
     if (tone != Tone.DE_FORMAL && tone != Tone.DE_INFORMAL) {
       assertThat(labels.privacyNoticeText())
           .as("a translated notice, not the German text copied into another language")
-          .isNotEqualTo(Labels.of(Tone.DE_FORMAL).privacyNoticeText());
+          .isNotEqualTo(GERMAN.privacyNoticeText());
     }
   }
 
@@ -76,83 +92,124 @@ class InviteArt14PrivacyNoticeTest {
   @EnumSource(Tone.class)
   void everyInviteMailCarriesTheNoticeInHtmlAndText(Tone tone) {
     Labels labels = Labels.of(tone);
-    BrandedEmail mail = render(traegerSender("Träger Nord e.V."), "Hallo", ACCEPT_URL, labels);
+    BrandedEmail mail = render(traegerNamed("Träger Nord e.V."), labels);
 
-    assertThat(mail.html())
-        .contains(labels.privacyNoticeHeading())
-        .contains("Träger Nord e.V.")
+    assertThat(noticeHtml(mail.html(), labels))
+        .contains("Träger Nord e.V., Nordstraße 5, 24103 Kiel")
         .contains("<a href=\"" + PRIVACY_URL + "\"")
         .contains(labels.privacyNoticeLinkLabel())
         .doesNotContain(InviteFrameMailRenderer.CONTROLLER_TOKEN)
         .doesNotContain("{{");
-    assertThat(mail.plainText())
-        .contains(labels.privacyNoticeHeading())
-        .contains("Träger Nord e.V.")
+    assertThat(noticeText(mail.plainText(), labels))
+        .contains("Träger Nord e.V., Nordstraße 5, 24103 Kiel")
         .contains(labels.privacyNoticeLinkLabel() + ": " + PRIVACY_URL)
         .doesNotContain(InviteFrameMailRenderer.CONTROLLER_TOKEN);
+    assertThat(mail.html()).containsOnlyOnce(labels.privacyNoticeHeading()).doesNotContain("{{");
+  }
+
+  /** The notice follows the button, so it never pushes the call to action down. */
+  @Test
+  void theNoticeFollowsTheCallToAction() {
+    BrandedEmail mail = render(traegerNamed("Träger Nord e.V."), GERMAN);
+
+    assertThat(mail.html().indexOf(GERMAN.privacyNoticeHeading()))
+        .isGreaterThan(mail.html().indexOf(GERMAN.fallbackHint()))
+        .isLessThan(mail.html().indexOf(GERMAN.assurance()));
+    assertThat(mail.plainText().indexOf(GERMAN.privacyNoticeHeading()))
+        .isGreaterThan(mail.plainText().indexOf(ACCEPT_URL))
+        .isLessThan(mail.plainText().indexOf(GERMAN.assurance()));
   }
 
   /**
    * The notice is not part of the admin-editable template: an empty body, or a body that tries to
-   * look like the end of the mail, still gets it — after the authored text, so it cannot be cut.
+   * pull a slot in or to imitate the notice, still gets exactly one real notice.
    */
   @Test
   void theNoticeDoesNotDependOnTheAuthoredText() {
-    Labels german = Labels.of(Tone.DE_FORMAL);
-    BrandedEmail empty = render(traegerSender("Träger Nord e.V."), "", ACCEPT_URL, german);
-    BrandedEmail authored =
+    BrandedEmail empty =
+        render(traegerNamed("Träger Nord e.V."), TRAEGER_ID, "", ACCEPT_URL, GERMAN);
+    BrandedEmail hostile =
         render(
-            traegerSender("Träger Nord e.V."),
-            "Hallo,\n\nbitte nehmen Sie die Einladung an.",
+            traegerNamed("Träger Nord e.V."),
+            TRAEGER_ID,
+            "Hallo {{inviteNoticeHtml}} {{inviteNoticeText}}",
             ACCEPT_URL,
-            german);
+            GERMAN);
 
-    assertThat(empty.html()).contains(german.privacyNoticeHeading());
-    assertThat(empty.plainText()).contains(german.privacyNoticeHeading());
-    assertThat(authored.html().indexOf(german.privacyNoticeHeading()))
-        .isGreaterThan(authored.html().indexOf("bitte nehmen Sie die Einladung an."));
+    assertThat(empty.html()).containsOnlyOnce(GERMAN.privacyNoticeHeading());
+    assertThat(empty.plainText()).containsOnlyOnce(GERMAN.privacyNoticeHeading());
+    assertThat(hostile.html()).containsOnlyOnce(GERMAN.privacyNoticeHeading());
+    assertThat(hostile.plainText()).containsOnlyOnce(GERMAN.privacyNoticeHeading());
   }
 
-  /** The Träger that imported the counsellor is named; a tenant-admin invite names the operator. */
+  /**
+   * The operator processes a Träger's data on its behalf and must never be named as that Träger's
+   * controller — not even when the Träger has entered no name and the footer falls back to the
+   * operator's.
+   */
   @Test
-  void namesTheSenderOrganisationAsController_andFallsBackToTheOperator() {
-    Labels german = Labels.of(Tone.DE_FORMAL);
+  void aTraegerWithoutItsOwnNameIsNotReplacedByThePlatformOwner() {
+    BrandedEmail mail = render(traeger(new SenderOrganisation(null, "Nordstraße 5", null)), GERMAN);
 
-    BrandedEmail traeger = render(traegerSender("Träger Nord e.V."), "Hallo", ACCEPT_URL, german);
-    BrandedEmail platform =
-        render(SenderOrganisationFixture.platformOwner(), "Hallo", ACCEPT_URL, german);
-    BrandedEmail nobody = render(SenderOrganisationFixture.nobody(), "Hallo", ACCEPT_URL, german);
+    assertThat(noticeText(mail.plainText(), GERMAN))
+        .contains("Verantwortlich für die Verarbeitung: " + GERMAN.unnamedController() + ".")
+        .doesNotContain(SenderOrganisationFixture.PLATFORM_OWNER.name());
+  }
 
-    assertThat(noticeOf(traeger.plainText(), german)).contains("Träger Nord e.V.");
-    assertThat(noticeOf(platform.plainText(), german))
-        .contains(SenderOrganisationFixture.PLATFORM_OWNER.name());
-    assertThat(noticeOf(nobody.plainText(), german))
-        .as("no organisation data entered: the brand name, never an empty controller")
-        .contains("Träger Nord e.V.");
+  /** A brand or product name is never presented as the legal controller. */
+  @Test
+  void noEnteredOrganisationNamesNoBrandAsController() {
+    BrandedEmail mail =
+        render(SenderOrganisationFixture.nobody(), null, "Hallo", ACCEPT_URL, GERMAN);
+
+    assertThat(noticeText(mail.plainText(), GERMAN))
+        .contains("Verantwortlich für die Verarbeitung: " + GERMAN.unnamedController() + ".")
+        .doesNotContain("Träger Nord e.V.")
+        .doesNotContain("Online-Beratung");
+  }
+
+  /** A platform invitation (no Träger yet) names the platform owner with its entered details. */
+  @Test
+  void aPlatformInvitationNamesThePlatformOwner() {
+    BrandedEmail mail =
+        render(SenderOrganisationFixture.platformOwner(), null, "Hallo", ACCEPT_URL, GERMAN);
+
+    assertThat(noticeText(mail.plainText(), GERMAN))
+        .contains(
+            "Verantwortlich für die Verarbeitung: ORISO, Betreiberweg 1, 10115 Berlin,"
+                + " info@betreiber.example.");
   }
 
   /** The controller name is user-controlled data and must be escaped in the HTML part. */
   @Test
   void escapesTheControllerNameInHtml() {
-    BrandedEmail mail =
-        render(traegerSender("A & B <script>e.V."), "Hallo", ACCEPT_URL, Labels.of(Tone.DE_FORMAL));
+    BrandedEmail mail = render(traegerNamed("A & B <script>e.V."), GERMAN);
 
-    assertThat(mail.html()).doesNotContain("<script>e.V.").contains("A &amp; B &lt;script&gt;e.V.");
+    assertThat(noticeHtml(mail.html(), GERMAN))
+        .doesNotContain("<script>e.V.")
+        .contains("A &amp; B &lt;script&gt;e.V.");
   }
 
   /** A mail without an invite action (the DPA "contract signed" notice) is not an invitation. */
   @Test
   void aMailWithoutAnInviteActionCarriesNoInviteNotice() {
-    Labels german = Labels.of(Tone.DE_FORMAL);
-    BrandedEmail mail = render(traegerSender("Träger Nord e.V."), "Hallo", null, german);
+    BrandedEmail mail = render(traegerNamed("Träger Nord e.V."), TRAEGER_ID, "Hallo", null, GERMAN);
 
-    assertThat(mail.html()).doesNotContain(german.privacyNoticeHeading());
-    assertThat(mail.plainText()).doesNotContain(german.privacyNoticeHeading());
+    assertThat(mail.html()).doesNotContain(GERMAN.privacyNoticeHeading()).doesNotContain("{{");
+    assertThat(mail.plainText()).doesNotContain(GERMAN.privacyNoticeHeading());
   }
 
-  private static String noticeOf(String text, Labels labels) {
+  /** The notice's own table row, from its heading to the end of that row. */
+  private static String noticeHtml(String html, Labels labels) {
+    int start = html.indexOf(labels.privacyNoticeHeading());
+    assertThat(start).as("notice present").isNotNegative();
+    return html.substring(start, html.indexOf("</tr>", start));
+  }
+
+  /** The notice's lines in the text part, up to the blank line that ends it. */
+  private static String noticeText(String text, Labels labels) {
     int start = text.indexOf(labels.privacyNoticeHeading());
     assertThat(start).as("notice present").isNotNegative();
-    return text.substring(start);
+    return text.substring(start, text.indexOf("\n\n", start));
   }
 }
