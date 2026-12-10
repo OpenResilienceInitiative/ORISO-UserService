@@ -51,7 +51,9 @@ public class TenantContext {
 
   /**
    * Runs {@code lookup} in the technical tenant, so tenant rows of every Träger are visible, and
-   * restores the caller's context exactly. Only for reads that must cross Träger on purpose.
+   * restores the caller's context exactly. For work that must cross Träger on purpose: reads, and
+   * the narrow writes on a Live Chat a counsellor accepted from another Träger's queue (#774:
+   * ending and archiving it), after the caller's reach was checked.
    */
   public static <T> T supplyAcrossTenants(java.util.function.Supplier<T> lookup) {
     var callerTenantData = CURRENT_TENANT_DATA.get();

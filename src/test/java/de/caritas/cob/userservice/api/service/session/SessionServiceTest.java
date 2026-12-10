@@ -222,6 +222,10 @@ class SessionServiceTest {
   private de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository
       directInvitationMembers;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
+      liveChatAccountClaims;
+
   @Mock private AgencyService agencyService;
   @Mock private ConsultantService consultantService;
   @Mock private ConsultingTypeManager consultingTypeManager;
@@ -326,6 +330,104 @@ class SessionServiceTest {
             .toList();
 
     assertThat(ids).containsExactly(1L, 2L);
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_tellByWhenALiveChatIsRemoved() {
+    // Product decision Dec 2026: an archived or ended Live Chat stays readable in the archive
+    // until the anonymous clean-up (2820 minutes after its status change, hourly run).
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        sessionService, "liveChatDeletionPeriodMinutes", 2820);
+    Consultant consultant = mock(Consultant.class);
+    var archivedLiveChat =
+        archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
+    archivedLiveChat.setUpdateDate(java.time.LocalDateTime.of(2026, 12, 4, 14, 20, 5));
+    var endedLiveChat = archiveCandidate(2L, SessionStatus.DONE, ConversationType.LIVE_CHAT, 2);
+    endedLiveChat.setUpdateDate(java.time.LocalDateTime.of(2026, 12, 4, 13, 0, 0));
+    var archivedCase =
+        archiveCandidate(3L, SessionStatus.IN_ARCHIVE, ConversationType.AGENCY_COUNSELLING, 3);
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenReturn(List.of(archivedLiveChat, endedLiveChat, archivedCase));
+
+    var dates =
+        sessionService.getArchivedSessionsForConsultant(consultant).stream()
+            .collect(
+                java.util.stream.Collectors.toMap(
+                    dto -> dto.getSession().getId(),
+                    dto -> String.valueOf(dto.getSession().getLiveChatDeletionDate())));
+
+    assertThat(dates)
+        .containsEntry(1L, "2026-12-06T14:00:00Z")
+        .containsEntry(2L, "2026-12-06T13:00:00Z")
+        .containsEntry(3L, "null");
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_holdTheLiveChatsOfAnotherTenantTheyAccepted() {
+    // #774: an accepted Live Chat keeps the guest's tenant; the archive reads it across tenants,
+    // as the active list does. Registered sessions of another tenant stay out.
+    Consultant consultant = mock(Consultant.class);
+    when(consultant.getId()).thenReturn("counsellor-id");
+    var own = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, null, 3);
+    var otherTenantLiveChat =
+        archiveCandidate(2L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
+    otherTenantLiveChat.setConsultant(consultant);
+    var otherTenantRegistered = archiveCandidate(3L, SessionStatus.IN_ARCHIVE, null, 2);
+    otherTenantRegistered.setConsultant(consultant);
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenAnswer(
+            invocation ->
+                TenantContext.isTechnicalOrSuperAdminContext()
+                    ? List.of(own, otherTenantLiveChat, otherTenantRegistered)
+                    : List.of(own));
+    TenantContext.setCurrentTenant(1L);
+    try {
+      var ids =
+          sessionService.getArchivedSessionsForConsultant(consultant).stream()
+              .map(dto -> dto.getSession().getId())
+              .toList();
+
+      assertThat(ids).containsExactly(2L, 1L);
+      assertThat(TenantContext.getCurrentTenant()).isEqualTo(1L);
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_promiseNoDeletionToAGuestWhoKeptTheirAccount() {
+    // A converted guest (claim PROMOTED) is skipped by the clean-up: no date may be shown.
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        sessionService, "liveChatDeletionPeriodMinutes", 2820);
+    Consultant consultant = mock(Consultant.class);
+    var kept = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
+    kept.setUser(guestNamed("kept-guest"));
+    var guest = archiveCandidate(2L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 2);
+    guest.setUser(guestNamed("guest"));
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenReturn(List.of(kept, guest));
+    when(liveChatAccountClaims.accountsTheCleanUpKeeps(java.util.Set.of("kept-guest", "guest")))
+        .thenReturn(java.util.Set.of("kept-guest"));
+
+    var dates =
+        sessionService.getArchivedSessionsForConsultant(consultant).stream()
+            .collect(
+                java.util.stream.Collectors.toMap(
+                    dto -> dto.getSession().getId(),
+                    dto -> String.valueOf(dto.getSession().getLiveChatDeletionDate())));
+
+    assertThat(dates).containsEntry(1L, "null");
+    assertThat(dates.get(2L)).isNotEqualTo("null");
+  }
+
+  private static User guestNamed(String userId) {
+    var user = new User();
+    user.setUserId(userId);
+    user.setUsername("enc.guest");
+    return user;
   }
 
   private static Session archiveCandidate(
