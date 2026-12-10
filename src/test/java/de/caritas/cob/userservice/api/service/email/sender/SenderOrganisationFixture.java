@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.email.sender;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 
@@ -82,11 +83,21 @@ public final class SenderOrganisationFixture {
     PlatformOperatorOrganisationClient platformClient =
         mock(PlatformOperatorOrganisationClient.class);
     lenient().when(platformClient.fetch()).thenReturn(Optional.ofNullable(platform));
+    lenient()
+        .when(platformClient.legalEntity())
+        .thenReturn(platform == null ? SenderOrganisation.NONE : platform);
     TraegerOrganisationClient traegerClient = mock(TraegerOrganisationClient.class);
     lenient()
         .when(traegerClient.fetch(any()))
         .thenAnswer(
             invocation -> Optional.ofNullable(traeger.get(invocation.<Long>getArgument(0))));
+    lenient()
+        .when(traegerClient.legalEntity(any(), anyBoolean()))
+        .thenAnswer(
+            invocation -> {
+              Long id = invocation.getArgument(0);
+              return id == null ? Optional.empty() : Optional.ofNullable(traeger.get(id));
+            });
     return new SenderOrganisationResolver(platformClient, traegerClient);
   }
 }

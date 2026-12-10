@@ -130,6 +130,14 @@ public class InviteFrameMailRenderer {
     values.put("footerNote", actionUrl != null ? labels.invitationNote() : labels.neutralNote());
     if (invitation) {
       values.put(OrisoEmailRenderer.INVITATION_NOTICE, "true");
+      // The notice names the controller by the entered legal name (ported from #1921): the
+      // Träger's own, or the platform owner's while there is no Träger yet (reserved id). Without
+      // one, the renderer keeps the sender organisation, else the operator. An unreadable Träger
+      // fails the invitation rather than naming the wrong controller.
+      String legalName = tenantEmailBrandValues.controllerFor(tenantId, true).name();
+      if (!isBlank(legalName)) {
+        values.put("dataControllerName", legalName);
+      }
     }
 
     RenderedEmail rendered =

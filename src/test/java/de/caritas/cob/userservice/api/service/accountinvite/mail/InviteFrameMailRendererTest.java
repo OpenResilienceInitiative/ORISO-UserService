@@ -142,6 +142,67 @@ class InviteFrameMailRendererTest {
         .hasMessageContaining("names no controller");
   }
 
+  /** A resolver whose Träger 7 has a display name and, separately, an entered legal name. */
+  private static de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationResolver
+      traegerWithLegalName(SenderOrganisation legal) {
+    var platform =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.email.sender.PlatformOperatorOrganisationClient
+                .class);
+    org.mockito.Mockito.lenient()
+        .when(platform.fetch())
+        .thenReturn(java.util.Optional.of(SenderOrganisationFixture.PLATFORM_OWNER));
+    var traeger =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.email.sender.TraegerOrganisationClient.class);
+    org.mockito.Mockito.lenient()
+        .when(traeger.fetch(7L))
+        .thenReturn(
+            java.util.Optional.of(
+                new SenderOrganisation("Träger Nord", "Nordweg 1, 20095 Hamburg", null)));
+    org.mockito.Mockito.lenient()
+        .when(traeger.legalEntity(7L, true))
+        .thenReturn(java.util.Optional.of(legal));
+    return new de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationResolver(
+        platform, traeger);
+  }
+
+  /**
+   * The notice names the Träger by its entered legal name, not its display name (ported from
+   * #1921): the controller must be a legal entity.
+   */
+  @Test
+  void theNoticeNamesTheTraegersLegalName_When_oneIsEntered() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    BrandedEmail mail =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(
+                emailBrandingResolver,
+                traegerWithLegalName(
+                    new SenderOrganisation("Träger Nord gGmbH", "Nordweg 1, 20095 Hamburg", null)))
+            .render("Einladung", "Hallo", ACCEPT_URL, 7L, "de");
+
+    assertThat(mail.plainText())
+        .contains("Träger Nord gGmbH hat uns Ihren Namen")
+        .contains("Verantwortlich für diese Verarbeitung ist Träger Nord gGmbH.");
+  }
+
+  /** Without an entered legal name the notice keeps today's sender organisation. */
+  @Test
+  void theNoticeKeepsTheSenderOrganisation_When_noLegalNameIsEntered() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    BrandedEmail mail =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(
+                emailBrandingResolver,
+                traegerWithLegalName(new SenderOrganisation(null, null, null)))
+            .render("Einladung", "Hallo", ACCEPT_URL, 7L, "de");
+
+    assertThat(mail.plainText()).contains("Träger Nord hat uns Ihren Namen");
+  }
+
   /** An accept URL the frame refuses as a button must not take the notice with it. */
   @Test
   void anInvitationKeepsTheNotice_When_itsAcceptUrlIsRejectedAsAButton() {

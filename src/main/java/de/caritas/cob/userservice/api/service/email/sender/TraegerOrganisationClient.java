@@ -39,6 +39,7 @@ public class TraegerOrganisationClient {
   private final IdentityClientConfig identityClientConfig;
   private final TenantAdminServiceApiControllerFactory controllerFactory;
   private final Map<Long, Cached> cache = new ConcurrentHashMap<>();
+  private final Map<Long, Cached> legalCache = new ConcurrentHashMap<>();
 
   public TraegerOrganisationClient(
       @NonNull SecurityHeaderSupplier securityHeaderSupplier,
@@ -88,6 +89,57 @@ public class TraegerOrganisationClient {
           exception);
       return Optional.empty();
     }
+  }
+
+  /**
+   * The Träger as the legal entity an invitation's privacy notice names as controller
+   * (ORISO-UserService#1029). Unlike {@link #fetch}, only the entered legal name counts — a display
+   * name is not a legal entity — and no value falls back to the platform owner's.
+   *
+   * @return empty for no id and for the platform tenant; otherwise the Träger's own data, with a
+   *     {@code null} name when it entered no legal name
+   * @throws IllegalStateException when the Träger cannot be read or does not exist: the invitation
+   *     must not go out naming the wrong controller, so it fails like any other preparation error
+   */
+  public Optional<SenderOrganisation> legalEntity(Long tenantId) {
+    return legalEntity(tenantId, false);
+  }
+
+  /**
+   * As {@link #legalEntity(Long)}; with {@code mayBeReserved} a tenant that does not exist (404)
+   * counts as "no Träger yet" — the first admins of a new Träger are invited while its id is only
+   * reserved — instead of failing. Once the Träger exists, it is named either way.
+   */
+  public Optional<SenderOrganisation> legalEntity(Long tenantId, boolean mayBeReserved) {
+    if (tenantId == null || TenantContext.TECHNICAL_TENANT_ID.equals(tenantId)) {
+      return Optional.empty();
+    }
+    Cached cached = legalCache.get(tenantId);
+    if (cached != null && System.nanoTime() - cached.expiresAtNanos() < 0) {
+      return Optional.of(cached.organisation());
+    }
+    TenantDTO tenant;
+    try {
+      tenant = technicalUserApi().getTenantById(tenantId);
+    } catch (HttpClientErrorException.NotFound notYetCreated) {
+      if (mayBeReserved) {
+        return Optional.empty();
+      }
+      throw new IllegalStateException("Tenant " + tenantId + " does not exist", notYetCreated);
+    } catch (RuntimeException exception) {
+      throw new IllegalStateException(
+          "Organisation data of tenant " + tenantId + " could not be read", exception);
+    }
+    if (tenant == null) {
+      throw new IllegalStateException("Tenant " + tenantId + " returned no organisation data");
+    }
+    SenderOrganisation organisation =
+        new SenderOrganisation(
+            tenant.getLegalName(),
+            tenant.getAddress(),
+            SenderOrganisation.contactLine(tenant.getContactEmail(), tenant.getContactPhone()));
+    legalCache.put(tenantId, new Cached(organisation, System.nanoTime() + CACHE_TTL.toNanos()));
+    return Optional.of(organisation);
   }
 
   private TenantControllerApi technicalUserApi() {
