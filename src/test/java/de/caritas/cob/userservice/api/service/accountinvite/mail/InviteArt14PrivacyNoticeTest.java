@@ -246,10 +246,39 @@ class InviteArt14PrivacyNoticeTest {
             "Hallo",
             ACCEPT_URL,
             GERMAN,
-            new InviteNotice(null));
+            new InviteNotice(9_999L, true));
 
     assertThat(noticeText(mail.plainText(), GERMAN))
         .contains("Verantwortlich für die Verarbeitung: ORISO, Betreiberweg 1");
+  }
+
+  /**
+   * A further founding admin of a Träger that has since been created still carries the reservation
+   * token, but the Träger exists now and is named — not the operator.
+   */
+  @Test
+  void aReservedTraegerThatExistsByNowIsNamed() {
+    BrandedEmail mail =
+        render(
+            traegerNamed("Träger Nord e.V."),
+            TRAEGER_ID,
+            "Hallo",
+            ACCEPT_URL,
+            GERMAN,
+            new InviteNotice(TRAEGER_ID, true));
+
+    assertThat(noticeText(mail.plainText(), GERMAN)).contains("Träger Nord e.V., Nordstraße 5");
+  }
+
+  /** An invitation without a usable link still says in its footer that it is an invitation. */
+  @Test
+  void anInvitationWithoutAButtonKeepsTheInvitationFooter() {
+    BrandedEmail mail =
+        render(traegerNamed("Träger Nord e.V."), TRAEGER_ID, "Hallo", "/relative", GERMAN);
+
+    assertThat(mail.plainText())
+        .contains(GERMAN.invitationNote())
+        .doesNotContain(GERMAN.neutralNote());
   }
 
   /** An invitation whose accept URL is too malformed for a button still carries the notice. */
@@ -271,7 +300,7 @@ class InviteArt14PrivacyNoticeTest {
     when(platform.fetch()).thenReturn(Optional.of(SenderOrganisationFixture.PLATFORM_OWNER));
     TraegerOrganisationClient traeger = mock(TraegerOrganisationClient.class);
     when(traeger.fetch(TRAEGER_ID)).thenReturn(Optional.empty());
-    when(traeger.legalEntity(TRAEGER_ID)).thenThrow(new IllegalStateException("unreadable"));
+    when(traeger.legalEntity(TRAEGER_ID, false)).thenThrow(new IllegalStateException("unreadable"));
     when(emailBrandingResolver.resolvePendingTenant(any())).thenReturn(traegerBranding());
     InviteFrameMailRenderer renderer =
         InviteFrameMailRendererFixture.inviteFrameMailRenderer(

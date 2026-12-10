@@ -144,7 +144,8 @@ public class InviteFrameMailRenderer {
     if (notice != null) {
       String controller =
           controllerLine(
-              tenantEmailBrandValues.controllerFor(notice.controllerTenantId()),
+              tenantEmailBrandValues.controllerFor(
+                  notice.controllerTenantId(), notice.mayBeReserved()),
               labels.unnamedController());
       String privacyUrl = values.get("privacyUrl");
       fragments.put(
@@ -157,7 +158,9 @@ public class InviteFrameMailRenderer {
     // Without an action this frame carries a notice, not an invitation (the "contract signed"
     // mail is one): {{assuranceBlock}} then drops the "do not pass this link on" line, and the
     // footer must not claim the mail belongs to an invitation either.
-    values.put("footerNote", actionUrl != null ? labels.invitationNote() : labels.neutralNote());
+    values.put(
+        "footerNote",
+        actionUrl != null || notice != null ? labels.invitationNote() : labels.neutralNote());
 
     RenderedEmail rendered =
         orisoEmailRenderer.render(TEMPLATE_ID, labels.tone(), values, fragments);
@@ -183,10 +186,16 @@ public class InviteFrameMailRenderer {
    * Marks a mail as an invitation that carries the Art. 14 privacy notice (ORISO-UserService#1029).
    *
    * @param controllerTenantId the Träger whose legal entity the notice names as controller, or
-   *     {@code null} when there is no Träger yet (a platform invitation, or the first admin of a
-   *     Träger whose tenant is only reserved) and the platform owner entered the invitee
+   *     {@code null} for a platform invitation, where the platform owner entered the invitee
+   * @param mayBeReserved the id may belong to a Träger that is only reserved (a founding admin's
+   *     invitation): while it does not exist the platform owner is named, once it exists the Träger
    */
-  public record InviteNotice(Long controllerTenantId) {}
+  public record InviteNotice(Long controllerTenantId, boolean mayBeReserved) {
+
+    public InviteNotice(Long controllerTenantId) {
+      this(controllerTenantId, false);
+    }
+  }
 
   /**
    * The controller as the notice names it: name, address and contact line as entered for the Träger

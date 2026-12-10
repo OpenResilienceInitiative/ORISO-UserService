@@ -71,8 +71,8 @@ public class TenantEmailBrandValues {
     return values;
   }
 
-  /** See {@link SenderOrganisationResolver#controllerFor(Long)}. */
-  public SenderOrganisation controllerFor(Long tenantId) {
-    return senderOrganisations.controllerFor(tenantId);
+  /** See {@link SenderOrganisationResolver#controllerFor(Long, boolean)}. */
+  public SenderOrganisation controllerFor(Long tenantId, boolean mayBeReserved) {
+    return senderOrganisations.controllerFor(tenantId, mayBeReserved);
   }
 }

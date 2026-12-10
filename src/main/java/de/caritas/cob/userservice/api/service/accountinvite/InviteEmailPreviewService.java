@@ -124,11 +124,11 @@ public class InviteEmailPreviewService {
     String primaryAction = kind == InviteEmailTemplateKind.DPA_SIGNED_NOTICE ? null : acceptUrl;
     // Only the two invitation kinds are sent through the invite frame as invitations and carry the
     // Art. 14 notice (#1029); the preview shows it for exactly those, so it never promises legal
-    // content the sent mail lacks. Without a reserved id here, the tenant stands for the sender.
+    // content the sent mail lacks. A previewed tenant id may be reserved only, like a founder's.
     InviteNotice notice =
         kind == InviteEmailTemplateKind.TENANT_INVITE
                 || kind == InviteEmailTemplateKind.COUNSELLOR_INVITE
-            ? new InviteNotice(safe.tenantId())
+            ? new InviteNotice(safe.tenantId(), true)
             : null;
     BrandedEmail mail =
         inviteMailDispatchService.renderBrandedMail(

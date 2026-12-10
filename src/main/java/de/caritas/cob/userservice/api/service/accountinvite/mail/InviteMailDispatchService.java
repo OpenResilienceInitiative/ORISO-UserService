@@ -86,12 +86,12 @@ public class InviteMailDispatchService {
     BrandedEmail mail;
     try {
       smtp = mode == Mode.OWN ? null : resolveGlobalSmtpSettings();
-      // An account invitation carries the Art. 14 notice (#1029). Its controller follows the
-      // sender: a Träger that only has a reserved id has no own mail server and no own legal
-      // entity yet, so origin.tenantId() is null and the platform owner is named.
+      // An account invitation carries the Art. 14 notice (#1029). A founding admin's invitation
+      // has no sender tenant (origin.tenantId() is null) because its Träger may be only reserved:
+      // the notice then names the Träger once it exists and the platform owner until then.
       InviteNotice notice =
           origin.purpose() == TenantSystemEmailDelivery.Purpose.ACCOUNT_INVITE
-              ? new InviteNotice(origin.tenantId())
+              ? new InviteNotice(tenantId, origin.tenantId() == null)
               : null;
       mail = renderBrandedMail(subject, bodyContent, primaryActionUrl, tenantId, language, notice);
     } catch (SmtpSendException exception) {

@@ -124,4 +124,11 @@ class PlatformOperatorOrganisationClientTest {
 
     assertThatThrownBy(() -> client().legalEntity()).isInstanceOf(IllegalStateException.class);
   }
+
+  @Test
+  void legalEntityFails_When_theAnswerCarriesNoOperatorBlock() {
+    when(restTemplate.getForObject(eq(URL), eq(Map.class))).thenReturn(Map.of("other", "x"));
+
+    assertThatThrownBy(() -> client().legalEntity()).isInstanceOf(IllegalStateException.class);
+  }
 }

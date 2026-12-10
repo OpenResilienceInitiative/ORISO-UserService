@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.email.sender;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 
@@ -91,7 +92,7 @@ public final class SenderOrganisationFixture {
         .thenAnswer(
             invocation -> Optional.ofNullable(traeger.get(invocation.<Long>getArgument(0))));
     lenient()
-        .when(traegerClient.legalEntity(any()))
+        .when(traegerClient.legalEntity(any(), anyBoolean()))
         .thenAnswer(
             invocation -> {
               Long id = invocation.getArgument(0);

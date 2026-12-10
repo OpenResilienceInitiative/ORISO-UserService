@@ -53,9 +53,11 @@ public class SenderOrganisationResolver {
    * <p>The platform owner is read strictly as well, by its legal name only.
    *
    * @param tenantId the Träger, or {@code null} when there is no Träger yet
+   * @param mayBeReserved the id may belong to a Träger that is only reserved, so a missing tenant
+   *     means "no Träger yet" rather than a stale id
    * @throws IllegalStateException when the Träger or the platform owner cannot be read
    */
-  public SenderOrganisation controllerFor(Long tenantId) {
-    return traeger.legalEntity(tenantId).orElseGet(platformOperator::legalEntity);
+  public SenderOrganisation controllerFor(Long tenantId, boolean mayBeReserved) {
+    return traeger.legalEntity(tenantId, mayBeReserved).orElseGet(platformOperator::legalEntity);
   }
 }

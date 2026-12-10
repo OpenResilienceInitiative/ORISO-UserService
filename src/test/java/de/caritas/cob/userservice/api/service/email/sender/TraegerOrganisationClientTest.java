@@ -219,4 +219,28 @@ class TraegerOrganisationClientTest {
     assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID))
         .isInstanceOf(IllegalStateException.class);
   }
+
+  /**
+   * The first admins of a new Träger are invited while its id is only reserved. For such an
+   * invitation — and only for it — a missing tenant means "no Träger yet", not a stale id.
+   */
+  @Test
+  void legalEntityIsEmpty_When_aPossiblyReservedTenantDoesNotExistYet() {
+    when(tenantControllerApi.getTenantById(anyLong()))
+        .thenThrow(
+            HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null));
+
+    assertThat(client.legalEntity(TRAEGER_ID, true)).isEmpty();
+    assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID, false))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void legalEntityNamesTheTraeger_When_aReservedTenantHasBeenCreatedSince() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(new TenantDTO().id(TRAEGER_ID).name("Nord").legalName("Caritas Nord e.V."));
+
+    assertThat(client.legalEntity(TRAEGER_ID, true))
+        .contains(new SenderOrganisation("Caritas Nord e.V.", null, null));
+  }
 }

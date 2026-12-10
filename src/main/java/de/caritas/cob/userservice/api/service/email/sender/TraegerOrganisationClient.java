@@ -97,12 +97,20 @@ public class TraegerOrganisationClient {
    * name is not a legal entity — and no value falls back to the platform owner's.
    *
    * @return empty for no id and for the platform tenant; otherwise the Träger's own data, with a
-   *     {@code null} name when it entered no legal name. A Träger that is only reserved is not
-   *     passed here at all (see {@code InviteMailDispatchService}).
+   *     {@code null} name when it entered no legal name
    * @throws IllegalStateException when the Träger cannot be read or does not exist: the invitation
    *     must not go out naming the wrong controller, so it fails like any other preparation error
    */
   public Optional<SenderOrganisation> legalEntity(Long tenantId) {
+    return legalEntity(tenantId, false);
+  }
+
+  /**
+   * As {@link #legalEntity(Long)}; with {@code mayBeReserved} a tenant that does not exist (404)
+   * counts as "no Träger yet" — the first admins of a new Träger are invited while its id is only
+   * reserved — instead of failing. Once the Träger exists, it is named either way.
+   */
+  public Optional<SenderOrganisation> legalEntity(Long tenantId, boolean mayBeReserved) {
     if (tenantId == null || TenantContext.TECHNICAL_TENANT_ID.equals(tenantId)) {
       return Optional.empty();
     }
@@ -113,6 +121,11 @@ public class TraegerOrganisationClient {
     TenantDTO tenant;
     try {
       tenant = technicalUserApi().getTenantById(tenantId);
+    } catch (HttpClientErrorException.NotFound notYetCreated) {
+      if (mayBeReserved) {
+        return Optional.empty();
+      }
+      throw new IllegalStateException("Tenant " + tenantId + " does not exist", notYetCreated);
     } catch (RuntimeException exception) {
       throw new IllegalStateException(
           "Organisation data of tenant " + tenantId + " could not be read", exception);

@@ -79,14 +79,15 @@ public class PlatformOperatorOrganisationClient {
       throw new IllegalStateException(
           "The platform operator's master data could not be read", exception);
     }
+    if (!(operator instanceof Map<?, ?> fields)) {
+      throw new IllegalStateException("The platform operator's master data was not in the answer");
+    }
     SenderOrganisation organisation =
-        operator instanceof Map<?, ?> fields
-            ? new SenderOrganisation(
-                text(fields, "legalName"),
-                text(fields, "address"),
-                SenderOrganisation.contactLine(
-                    text(fields, "contactEmail"), text(fields, "contactPhone")))
-            : SenderOrganisation.NONE;
+        new SenderOrganisation(
+            text(fields, "legalName"),
+            text(fields, "address"),
+            SenderOrganisation.contactLine(
+                text(fields, "contactEmail"), text(fields, "contactPhone")));
     legalCache.set(new Cached(Optional.of(organisation), System.nanoTime() + CACHE_TTL.toNanos()));
     return organisation;
   }
