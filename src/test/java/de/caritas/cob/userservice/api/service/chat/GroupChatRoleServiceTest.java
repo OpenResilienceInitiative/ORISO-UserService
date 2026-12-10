@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
@@ -375,6 +376,29 @@ class GroupChatRoleServiceTest {
         de.caritas.cob.userservice.api.exception.httpresponses.customheader
             .HttpStatusExceptionReason.INTERNAL_CHAT_MEMBERSHIP_FAILED,
         org.springframework.http.HttpStatus.BAD_GATEWAY);
+  }
+
+  /** ORISO-Frontend#2322: any moderator of the group may have its Matrix levels repaired. */
+  @Test
+  void aCoModeratorMayHaveTheModeratorLevelsOfTheGroupRoomRepaired() {
+    var series = new Chat();
+    when(participantRepository.findBySeriesId(42L))
+        .thenReturn(List.of(participant(42L, "comod", ParticipantRole.CO_MODERATOR)));
+    when(chatRepository.findById(42L)).thenReturn(java.util.Optional.of(series));
+
+    roleService.repairModeratorPower(42L, "comod");
+
+    verify(moderatorPower).raiseCurrentModeratorsOrFail(series);
+  }
+
+  @Test
+  void aParticipantOrAnOutsiderMayNotRepairTheModeratorLevels() {
+    when(participantRepository.findBySeriesId(42L))
+        .thenReturn(List.of(participant(42L, "member", ParticipantRole.PARTICIPANT)));
+
+    assertThrows(ForbiddenException.class, () -> roleService.repairModeratorPower(42L, "member"));
+    assertThrows(ForbiddenException.class, () -> roleService.repairModeratorPower(42L, "outsider"));
+    verify(moderatorPower, never()).raiseCurrentModeratorsOrFail(any());
   }
 
   private GroupChatParticipant participant(

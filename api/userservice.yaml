@@ -3513,6 +3513,26 @@ paths:
         '204': { description: Role changed }
         '401': { description: UNAUTHORIZED - no/invalid Keycloak token }
         '403': { description: Caller is not an Owner }
+  /users/chat-series/{seriesId}/moderator-power:
+    post:
+      tags: [chat-series-controller]
+      operationId: repairChatSeriesModeratorPower
+      summary: >
+        Gives every owner and co-moderator of the group the Matrix moderator level in its room, so
+        each of them may lift any blur (ORISO-Frontend#2322). Idempotent; never lowers a level.
+      security:
+        - Bearer: [ ]
+      parameters:
+        - name: seriesId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '204': { description: Every moderator holds the Matrix moderator level }
+        '401': { description: UNAUTHORIZED - no/invalid Keycloak token }
+        '403': { description: Caller is not an Owner or Co-Moderator }
+        '404': { description: Chat Series not found }
+        '502': { description: Matrix could not confirm the levels }
   /users/chat-series/consultants:
     get:
       tags: [chat-series-controller]
