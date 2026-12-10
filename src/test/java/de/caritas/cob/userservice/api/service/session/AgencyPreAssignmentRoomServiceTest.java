@@ -74,7 +74,6 @@ class AgencyPreAssignmentRoomServiceTest {
   @Mock private SessionService sessionService;
   @Mock private AgencyEnquiryRoomPublication publication;
   @Mock private AgencySilentMembershipService agencySilentMembershipService;
-  @Mock private AgencyDepartmentMembershipBackfill departmentMembershipBackfill;
   @Mock private MatrixRateLimitPause rateLimitPause;
   @Mock private AgencyEnquiryRoomAttempts roomAttempts;
 
@@ -459,8 +458,8 @@ class AgencyPreAssignmentRoomServiceTest {
     stubHappyPathUntilRoomCreation();
     var initialMember = new AgencySilentMembershipService.InitialRoomContact("c", "@c:example.org");
     var contacts = java.util.List.of(initialMember);
-    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
-            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any()))
+    when(agencySilentMembershipService.joinAgencyConsultantsBeforeRequester(
+            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any(), eq(rateLimitPause)))
         .thenReturn(
             new AgencySilentMembershipService.DepartmentFanOut(
                 1, java.util.List.of(), 0L, contacts));
@@ -480,8 +479,8 @@ class AgencyPreAssignmentRoomServiceTest {
     inOrder.verify(sessionRoomGateway).createRoom(anyString(), anyString(), eq(AGENCY_TOKEN));
     inOrder
         .verify(agencySilentMembershipService)
-        .joinAgencyConsultantsWithoutWaiting(
-            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any());
+        .joinAgencyConsultantsBeforeRequester(
+            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any(), eq(rateLimitPause));
     inOrder.verify(sessionRoomGateway).inviteUser(NEW_ROOM_ID, USER_MATRIX_ID, AGENCY_TOKEN);
     inOrder.verify(sessionRoomGateway).joinRoomOnce(NEW_ROOM_ID, USER_TOKEN);
     inOrder.verify(publication).publishPrepared(eq(session), any(), eq(contacts));
@@ -492,8 +491,8 @@ class AgencyPreAssignmentRoomServiceTest {
   void ensureHoldingRoom_provisionsRoomForAsker_whenNoConsultantJoined() throws Exception {
     stubHappyPathUntilRoomCreation();
     // AgencySilentMembershipService reports "nobody joined" (no consultants, or none usable).
-    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
-            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any()))
+    when(agencySilentMembershipService.joinAgencyConsultantsBeforeRequester(
+            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any(), eq(rateLimitPause)))
         .thenReturn(AgencySilentMembershipService.DepartmentFanOut.NONE);
     when(sessionRoomGateway.loginAsUser(USER_MATRIX_ID)).thenReturn(USER_TOKEN);
     when(sessionRoomGateway.joinRoomOnce(NEW_ROOM_ID, USER_TOKEN)).thenReturn(true);
@@ -514,8 +513,8 @@ class AgencyPreAssignmentRoomServiceTest {
     stubHappyPathUntilRoomCreation();
     // Department membership runs BEFORE the asker's invite now, so a blow-up here (e.g. the
     // consultant lookup) must be contained — it is a side effect, not a precondition.
-    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
-            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any()))
+    when(agencySilentMembershipService.joinAgencyConsultantsBeforeRequester(
+            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any(), eq(rateLimitPause)))
         .thenThrow(new RuntimeException("consultant lookup failed"));
     when(sessionRoomGateway.loginAsUser(USER_MATRIX_ID)).thenReturn(USER_TOKEN);
     when(sessionRoomGateway.joinRoomOnce(NEW_ROOM_ID, USER_TOKEN)).thenReturn(true);
@@ -673,8 +672,8 @@ class AgencyPreAssignmentRoomServiceTest {
     session.setIsConsultantDirectlySet(true);
     var contacts =
         List.of(new AgencySilentMembershipService.InitialRoomContact("c", "@c:example.org"));
-    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
-            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any()))
+    when(agencySilentMembershipService.joinAgencyConsultantsBeforeRequester(
+            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any(), eq(rateLimitPause)))
         .thenReturn(new AgencySilentMembershipService.DepartmentFanOut(1, List.of(), 0L, contacts));
     when(sessionRoomGateway.loginAsUser(USER_MATRIX_ID)).thenReturn(USER_TOKEN);
     when(sessionRoomGateway.joinRoomOnce(NEW_ROOM_ID, USER_TOKEN)).thenReturn(true);
@@ -686,8 +685,8 @@ class AgencyPreAssignmentRoomServiceTest {
     var inOrder = org.mockito.Mockito.inOrder(sessionRoomGateway, agencySilentMembershipService);
     inOrder
         .verify(agencySilentMembershipService)
-        .joinAgencyConsultantsWithoutWaiting(
-            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any());
+        .joinAgencyConsultantsBeforeRequester(
+            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any(), eq(rateLimitPause));
     inOrder.verify(sessionRoomGateway).inviteUser(NEW_ROOM_ID, USER_MATRIX_ID, AGENCY_TOKEN);
     assertEquals(NEW_ROOM_ID, session.getMatrixRoomId());
   }
@@ -718,11 +717,12 @@ class AgencyPreAssignmentRoomServiceTest {
     var contacts =
         List.of(
             new AgencySilentMembershipService.InitialRoomContact("c-initial", "@c:example.org"));
-    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+    when(agencySilentMembershipService.joinAgencyConsultantsBeforeRequester(
             AGENCY_ID,
             NEW_ROOM_ID,
             AGENCY_TOKEN,
-            AgencyPreAssignmentRoomService.DEPARTMENT_IN_REQUEST_BUDGET))
+            AgencyPreAssignmentRoomService.DEPARTMENT_IN_REQUEST_BUDGET,
+            rateLimitPause))
         .thenReturn(
             new AgencySilentMembershipService.DepartmentFanOut(10, deferred, 3_300L, contacts));
     when(sessionRoomGateway.loginAsUser(USER_MATRIX_ID)).thenReturn(USER_TOKEN);
@@ -735,18 +735,19 @@ class AgencyPreAssignmentRoomServiceTest {
     // The request waits once, bounded, so the asker's invite is not refused by the same limit — and
     // never once per counsellor.
     verify(rateLimitPause).pause(3_300L);
-    var inOrder =
-        org.mockito.Mockito.inOrder(sessionRoomGateway, publication, departmentMembershipBackfill);
+    var inOrder = org.mockito.Mockito.inOrder(sessionRoomGateway, publication);
     inOrder.verify(sessionRoomGateway).inviteUser(NEW_ROOM_ID, USER_MATRIX_ID, AGENCY_TOKEN);
     inOrder.verify(publication).publishPrepared(eq(session), any(), eq(contacts));
-    inOrder
-        .verify(departmentMembershipBackfill)
-        .scheduleConsultantIds(
-            AGENCY_ID,
-            SESSION_ID,
-            NEW_ROOM_ID,
-            AGENCY_MATRIX_ID,
-            deferred.stream().map(de.caritas.cob.userservice.api.model.Consultant::getId).toList());
+    verify(roomAttempts)
+        .recordConfirmedInvitation(
+            any(),
+            org.mockito.ArgumentMatchers.argThat(
+                plan ->
+                    plan.deferredConsultantIds()
+                        .equals(
+                            deferred.stream()
+                                .map(de.caritas.cob.userservice.api.model.Consultant::getId)
+                                .toList())));
     assertEquals(NEW_ROOM_ID, session.getMatrixRoomId());
   }
 
@@ -772,17 +773,17 @@ class AgencyPreAssignmentRoomServiceTest {
     order.verify(roomAttempts).recordCreated(session, NEW_ROOM_ID);
     order
         .verify(agencySilentMembershipService)
-        .joinAgencyConsultantsWithoutWaiting(
+        .joinAgencyConsultantsBeforeRequester(
             AGENCY_ID,
             NEW_ROOM_ID,
             AGENCY_TOKEN,
-            AgencyPreAssignmentRoomService.DEPARTMENT_IN_REQUEST_BUDGET);
+            AgencyPreAssignmentRoomService.DEPARTMENT_IN_REQUEST_BUDGET,
+            rateLimitPause);
     order.verify(roomAttempts).markRequesterInvitationStarted(81L);
     order.verify(sessionRoomGateway).inviteUser(NEW_ROOM_ID, USER_MATRIX_ID, AGENCY_TOKEN);
     order.verify(roomAttempts).recordConfirmedInvitation(eq(81L), any());
     order.verify(sessionRoomGateway).joinRoomOnce(NEW_ROOM_ID, USER_TOKEN);
     order.verify(publication).publishPrepared(eq(session), any(), eq(List.of()));
-    verifyNoInteractions(departmentMembershipBackfill);
     assertThat(output)
         .contains(
             (confirmedRoomId == null
@@ -801,8 +802,8 @@ class AgencyPreAssignmentRoomServiceTest {
     stubHappyPathUntilRoomCreation();
     var deferred = new de.caritas.cob.userservice.api.model.Consultant();
     deferred.setId("deferred-consultant");
-    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
-            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any()))
+    when(agencySilentMembershipService.joinAgencyConsultantsBeforeRequester(
+            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any(), eq(rateLimitPause)))
         .thenReturn(
             new AgencySilentMembershipService.DepartmentFanOut(
                 0, List.of(deferred), 300_000L, java.util.List.of()));
@@ -820,8 +821,8 @@ class AgencyPreAssignmentRoomServiceTest {
   @DisplayName("a room that could not be given to the asker queues no department backfill")
   void ensureHoldingRoom_queuesNoBackfill_whenAskerInviteFails() throws Exception {
     stubHappyPathUntilRoomCreation();
-    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
-            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any()))
+    when(agencySilentMembershipService.joinAgencyConsultantsBeforeRequester(
+            eq(AGENCY_ID), eq(NEW_ROOM_ID), eq(AGENCY_TOKEN), any(), eq(rateLimitPause)))
         .thenReturn(
             new AgencySilentMembershipService.DepartmentFanOut(
                 0,
@@ -834,7 +835,7 @@ class AgencyPreAssignmentRoomServiceTest {
 
     underTest.ensureHoldingRoom(session, user);
 
-    verifyNoInteractions(departmentMembershipBackfill, rateLimitPause);
+    verifyNoInteractions(publication, rateLimitPause);
     assertNull(session.getMatrixRoomId());
   }
 }

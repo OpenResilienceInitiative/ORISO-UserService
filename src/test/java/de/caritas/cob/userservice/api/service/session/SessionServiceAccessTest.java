@@ -60,6 +60,10 @@ class SessionServiceAccessTest {
   private de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository
       directInvitationMembers;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
+      liveChatAccountClaims;
+
   private SessionService sessionService;
 
   @BeforeEach
@@ -79,7 +83,8 @@ class SessionServiceAccessTest {
             rejectionReadAccess,
             sessionOwnershipService,
             membersOnlyChatAccess,
-            directInvitationMembers);
+            directInvitationMembers,
+            liveChatAccountClaims);
 
     lenient()
         .when(

@@ -6,6 +6,7 @@ import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourc
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.NonNull;
@@ -33,8 +34,9 @@ public class AnonymousUserDeletionBatch {
   public List<DeletionWorkflowError> deleteOverdueUsers() {
     List<DeletionWorkflowError> workflowErrors = new ArrayList<>();
 
-    for (String userId : deletionCandidates.findOverdueAnonymousUserIds()) {
-      workflowErrors.addAll(deleteIsolated(userId));
+    var cutoff = deletionCandidates.deletionCutoff();
+    for (String userId : deletionCandidates.findOverdueAnonymousUserIds(cutoff)) {
+      workflowErrors.addAll(deleteIsolated(userId, cutoff));
     }
 
     return workflowErrors;
@@ -47,9 +49,12 @@ public class AnonymousUserDeletionBatch {
    * failed commit surfaces here rather than inside the workflow actions. Recording it as a workflow
    * error lets the remaining users proceed and still reports the failure.
    */
-  private List<DeletionWorkflowError> deleteIsolated(String userId) {
+  private List<DeletionWorkflowError> deleteIsolated(String userId, LocalDateTime cutoff) {
     try {
-      return claims.claimCleanup(userId) ? deletionUnit.deleteUser(userId) : List.of();
+      // Re-checked under locks: a chat restored since the selection is no longer due.
+      return claims.claimOverdueCleanup(userId, cutoff)
+          ? deletionUnit.deleteUser(userId)
+          : List.of();
     } catch (RuntimeException exception) {
       log.error(
           "Anonymous deletion failed for one user and was isolated from the rest of the batch. "

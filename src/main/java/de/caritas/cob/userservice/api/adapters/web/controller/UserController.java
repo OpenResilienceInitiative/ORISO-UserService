@@ -839,6 +839,12 @@ public class UserController implements UsersApi {
   }
 
   @Override
+  public ResponseEntity<Void> repairChatSeriesModeratorPower(Long seriesId) {
+    groupChatRoleService.repairModeratorPower(seriesId, authenticatedUser.getUserId());
+    return ResponseEntity.noContent().build();
+  }
+
+  @Override
   public ResponseEntity<Void> removeChatSeriesParticipant(Long seriesId, String consultantId) {
     groupChatRoleService.removeParticipant(seriesId, authenticatedUser.getUserId(), consultantId);
     return ResponseEntity.noContent().build();

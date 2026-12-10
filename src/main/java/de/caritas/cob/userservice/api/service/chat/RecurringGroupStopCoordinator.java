@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.actions.chat.ChatReCreator;
 import de.caritas.cob.userservice.api.actions.chat.StopChatActionCommand;
 import de.caritas.cob.userservice.api.actions.registry.ActionsRegistry;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.facade.ChatConverter;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -93,7 +94,10 @@ public class RecurringGroupStopCoordinator {
               chats
                   .findByIdForUpdate(observed.getId())
                   .orElseThrow(() -> new ConflictException("Group no longer exists"));
-          if (!locked.isActive() || !Objects.equals(snapshot(observed), snapshot(locked)))
+          if (!locked.isActive())
+            throw new ConflictException(
+                "Group is not running", HttpStatusExceptionReason.GROUP_CHAT_NOT_STARTED);
+          if (!Objects.equals(snapshot(observed), snapshot(locked)))
             throw new ConflictException("Group changed before leaving");
           return work.apply(locked);
         });
