@@ -912,6 +912,33 @@ class EventNotificationServiceTest {
   // ---------------------------------------------------------------------------
 
   @Test
+  void replacementLinksTheAdviceSeekerToTheUserView() {
+    var session = sessionMock();
+    var owner = new de.caritas.cob.userservice.api.model.Consultant();
+    owner.setId("owner");
+    when(session.getConsultant()).thenReturn(owner);
+    eventNotificationService.createSupervisorReplacedNotification(
+        session, "client", "Patty", "Selma");
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    assertEquals(
+        "/sessions/user/view/!room-1:matrix.example/100", eventCaptor.getValue().getActionPath());
+  }
+
+  @Test
+  void replacementLinksTheAssignedCounsellorToTheConsultantView() {
+    var session = sessionMock();
+    var owner = new de.caritas.cob.userservice.api.model.Consultant();
+    owner.setId("owner");
+    when(session.getConsultant()).thenReturn(owner);
+    eventNotificationService.createSupervisorReplacedNotification(
+        session, "owner", "Patty", "Selma");
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    assertEquals(
+        "/sessions/consultant/sessionView/!room-1:matrix.example/100",
+        eventCaptor.getValue().getActionPath());
+  }
+
+  @Test
   void createSupervisorAssignedNotification_setsParamsAndConsultantActionPath() throws Exception {
     eventNotificationService.createSupervisorAssignedNotification(sessionMock(), "consultant-x");
 

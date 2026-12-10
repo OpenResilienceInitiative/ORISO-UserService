@@ -302,7 +302,7 @@ public class EventNotificationService {
             session.getId(),
             safeValue(previousName, "the previous supervisor")),
         serializeParams(params),
-        buildSessionActionPath(session),
+        buildSessionActionPathForRecipient(session, recipientUserId, null),
         session.getId(),
         session.getTenantId());
   }
