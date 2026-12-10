@@ -7,9 +7,11 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionAssignmentChatGateway;
+import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.List;
+import java.util.Objects;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -43,6 +45,12 @@ public class AssignSessionFacade {
       teamSessionReadOnly;
 
   /**
+   * ORISO-Frontend#2934: the advice seeker is told when an in-progress case changes counsellor,
+   * with the same card and event as a takeover.
+   */
+  private final @NonNull CaseHandoverService caseHandoverService;
+
+  /**
    * Assigns the given {@link Session} session to the given {@link Consultant}. Removes consultants
    * from the Matrix room when they no longer have the right to view this session.
    */
@@ -54,6 +62,7 @@ public class AssignSessionFacade {
 
     sessionAssignmentChatGateway.prepareAssignment(session, consultantToAssign);
     boolean acceptsEnquiry = session.getStatus() == SessionStatus.NEW;
+    Consultant previousOwner = session.getConsultant();
     updateSessionInDatabase(session, consultantToAssign);
     removeUnauthorizedMembersFromGroups(session, consultantToAssign, authConsultant);
     if (!authenticatedUser.isAdviceSeeker()) {
@@ -71,6 +80,18 @@ public class AssignSessionFacade {
     } else {
       teamSessionReadOnly.reenforceAfterCommitIfMarked(session.getId());
     }
+    if (changesOwnerOfCaseInProgress(acceptsEnquiry, previousOwner, consultantToAssign)) {
+      caseHandoverService.notifyClientOfReassignment(session, consultantToAssign);
+    }
+  }
+
+  /** A first assignment of an enquiry is not a change, and neither is the same owner again. */
+  private static boolean changesOwnerOfCaseInProgress(
+      boolean acceptsEnquiry, Consultant previousOwner, Consultant newOwner) {
+    return !acceptsEnquiry
+        && previousOwner != null
+        && previousOwner.getId() != null
+        && !Objects.equals(previousOwner.getId(), newOwner.getId());
   }
 
   private void updateSessionInDatabase(Session session, Consultant consultant) {
