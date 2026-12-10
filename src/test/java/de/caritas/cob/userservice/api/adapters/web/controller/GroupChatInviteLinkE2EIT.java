@@ -389,6 +389,26 @@ class GroupChatInviteLinkE2EIT {
   }
 
   @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void aBlankHeaderDoesNotOverrideTheQueryTokenNorReplaceAMissingOne() throws Exception {
+    actingAsClient();
+
+    mockMvc
+        .perform(
+            clientPut("/users/chat/" + selfHelpGroup.getId() + "/assign")
+                .header(INVITE_TOKEN_HEADER, ""))
+        .andExpect(status().isForbidden())
+        .andExpect(header().string("X-Reason", "GROUP_INVITE_INVALID"));
+
+    mockMvc
+        .perform(
+            clientPut("/users/chat/" + selfHelpGroup.getId() + "/assign")
+                .header(INVITE_TOKEN_HEADER, "")
+                .queryParam("inviteToken", inviteTokenOf(selfHelpGroup)))
+        .andExpect(status().isOk());
+  }
+
+  @Test
   void anAnonymousHolderOfTheLinkReadsTheContextWithTheTokenInTheHeader() throws Exception {
     permittedOwner.close();
     permittedOwner =

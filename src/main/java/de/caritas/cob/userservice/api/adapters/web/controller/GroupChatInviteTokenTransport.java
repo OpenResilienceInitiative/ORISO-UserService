@@ -13,10 +13,11 @@ final class GroupChatInviteTokenTransport {
   private GroupChatInviteTokenTransport() {}
 
   /**
-   * The token to check: the header when the request carries it (even an empty or wrong one), else
-   * the deprecated query parameter.
+   * The token to check: the header when the request carries a non-blank one (even a wrong one),
+   * else the deprecated query parameter. A blank header is never a valid token, so it counts as
+   * absent and does not lock out an older client that still sends the query parameter.
    */
   static String resolve(String headerToken, String queryToken) {
-    return headerToken != null ? headerToken : queryToken;
+    return headerToken != null && !headerToken.isBlank() ? headerToken : queryToken;
   }
 }

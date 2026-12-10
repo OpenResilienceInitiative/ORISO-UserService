@@ -103,6 +103,24 @@ class GroupInviteContextControllerTest {
   }
 
   @Test
+  void aBlankHeaderCountsAsAbsent() throws Exception {
+    when(registration.publicGuestAccountMode(600L, 70L, "secret"))
+        .thenReturn(GuestAccountMode.TEMPORARY);
+
+    mvc.perform(
+            get("/users/chat/600/invite-context")
+                .param("agencyId", "70")
+                .param("inviteToken", "secret")
+                .header("X-Invite-Token", ""))
+        .andExpect(status().isOk());
+    mvc.perform(
+            get("/users/chat/600/invite-context")
+                .param("agencyId", "70")
+                .header("X-Invite-Token", " "))
+        .andExpect(status().isBadRequest());
+  }
+
+  @Test
   void theSecretAndTheAgencyAreRequired() throws Exception {
     mvc.perform(get("/users/chat/600/invite-context").param("agencyId", "70"))
         .andExpect(status().isBadRequest());

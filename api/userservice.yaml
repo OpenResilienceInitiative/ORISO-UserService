@@ -89,7 +89,7 @@ paths:
             Secret part of the invite link. Preferred transport: a header does not end
             up in proxy and ingress access logs the way a query string does
             (ORISO-Frontend#1684). Wins over the deprecated inviteToken query parameter
-            when both are sent.
+            when both are sent; a blank header counts as absent.
           required: false
           schema: {type: string}
         - name: inviteToken
@@ -98,7 +98,7 @@ paths:
           description: >-
             Deprecated (ORISO-Frontend#1684): the secret in the URL lands in access logs. Send it in
             the X-Invite-Token header instead. Still accepted during a transition period for older
-            frontends and links in flight; ignored when X-Invite-Token is present.
+            frontends and links in flight; ignored when a non-blank X-Invite-Token is sent.
             One of X-Invite-Token or inviteToken is required; without both the request is a 400.
           required: false
           schema: {type: string}
@@ -115,9 +115,11 @@ paths:
                     type: string
                     enum: [TEMPORARY, GUEST_CHOOSES, PERMANENT]
         '400':
-          description: Unknown group, another Beratungsstelle's, or not a Gesprächskreis
+          description: >-
+            Unknown group, another Beratungsstelle's, or not a Gesprächskreis; or no invite
+            secret in X-Invite-Token or inviteToken
         '403':
-          description: Wrong or missing invite secret
+          description: Wrong invite secret
   /users/invitelinks/{token}/renewal-requests:
     post:
       tags: [direct-link-controller]
@@ -2594,7 +2596,8 @@ paths:
             parameter) when the chat is addressed by its numeric series ID; only self-help
             groups can be joined that way. Preferred transport: a header does not end up in
             proxy and ingress access logs the way a query string does (ORISO-Frontend#1684).
-            Wins over the deprecated inviteToken query parameter when both are sent.
+            Wins over the deprecated inviteToken query parameter when both are sent; a blank
+            header counts as absent.
           required: false
           schema: {type: string}
         - name: inviteToken
@@ -2603,7 +2606,7 @@ paths:
           description: >-
             Deprecated (ORISO-Frontend#1684): the secret in the URL lands in access logs. Send it in
             the X-Invite-Token header instead. Still accepted during a transition period for older
-            frontends and links in flight; ignored when X-Invite-Token is present.
+            frontends and links in flight; ignored when a non-blank X-Invite-Token is sent.
           required: false
           schema:
             type: string
@@ -3768,7 +3771,7 @@ paths:
             Secret part of the invite link (same value as for /users/chat/{id}/assign).
             Preferred transport: a header does not end up in proxy and ingress access logs
             the way a query string does (ORISO-Frontend#1684). Wins over the deprecated
-            inviteToken query parameter when both are sent.
+            inviteToken query parameter when both are sent; a blank header counts as absent.
           required: false
           schema: {type: string}
         - name: inviteToken
@@ -3777,7 +3780,7 @@ paths:
           description: >-
             Deprecated (ORISO-Frontend#1684): the secret in the URL lands in access logs. Send it in
             the X-Invite-Token header instead. Still accepted during a transition period for older
-            frontends and links in flight; ignored when X-Invite-Token is present.
+            frontends and links in flight; ignored when a non-blank X-Invite-Token is sent.
           required: false
           schema: { type: string }
       responses:
