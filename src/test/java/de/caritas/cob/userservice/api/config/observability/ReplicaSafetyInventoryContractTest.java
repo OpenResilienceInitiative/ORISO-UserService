@@ -91,6 +91,7 @@ class ReplicaSafetyInventoryContractTest {
           "agency-deletion-audit-pull-scheduler",
           "team-discussion-access-repair",
           "consultant-chat-identity-backfill",
+          "consultant-chat-identity-backfill-state",
           "team-session-read-only-repair",
           "case-sharing-model-snapshot",
           "statistics-dashboard-snapshot-scheduler",
