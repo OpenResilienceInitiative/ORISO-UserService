@@ -1,11 +1,13 @@
 package de.caritas.cob.userservice.api.service.sessionappointment;
 
-import de.caritas.cob.userservice.api.model.PersonalReminder;
+import de.caritas.cob.userservice.api.model.Session.SessionStatus;
+import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.service.appointmentcrypto.AppointmentCryptoException;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceException;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.function.BiConsumer;
 import lombok.RequiredArgsConstructor;
@@ -96,6 +98,19 @@ class ReminderScan {
         .executeUpdate();
   }
 
+  // Loading the appointment runs its decryption listener. Project the session state so Hibernate
+  // does not hydrate the session and its eager participant accounts for every candidate.
+  private record Row(
+      long id,
+      SessionAppointment appointment,
+      LocalDateTime deletedAt,
+      SessionStatus sessionStatus,
+      int leadMinutes,
+      boolean push,
+      boolean email,
+      String pushClaim,
+      String mailClaim) {}
+
   record Candidate(long id, UUID appointment) {}
 
   private void scanPage(
@@ -113,16 +128,17 @@ class ReminderScan {
                   db
                       .createQuery(
                           """
-              select r from PersonalReminder r join fetch r.appointment a join fetch a.session s
+              select r.id,a,s.deleteDate,s.status,r.leadMinutes,r.push,r.email,r.pushClaim,r.mailClaim
+              from PersonalReminder r join r.appointment a join a.session s
               where r.id in :ids and coalesce(s.tenantId,1L)=:tenant
               """,
-                          PersonalReminder.class)
+                          Row.class)
                       .setParameter("ids", ids)
                       .setParameter("tenant", tenant)
                       .getResultList()
                       .stream()
                       .filter(r -> needsWork(r, now))
-                      .map(r -> new Candidate(r.getId(), r.getAppointment().getId()))
+                      .map(r -> new Candidate(r.id(), r.appointment().getId()))
                       .toList());
     } catch (AppointmentCryptoException | PersistenceException | DataAccessException failure) {
       // Split a failed tenant batch in fresh transactions so a bad row cannot hold up its peers.
@@ -140,13 +156,13 @@ class ReminderScan {
     for (var candidate : candidates) visit.accept(candidate, tenant);
   }
 
-  private boolean needsWork(PersonalReminder r, Instant now) {
-    var a = r.getAppointment();
+  private boolean needsWork(Row r, Instant now) {
+    var a = r.appointment();
     var start = a.getStartTime();
-    if (!PersonalReminders.active(a) || !start.isAfter(now)) return true;
-    if (start.minusSeconds(60L * r.getLeadMinutes()).isAfter(now)) return false;
+    if (!PersonalReminders.active(a, r.deletedAt(), r.sessionStatus()) || !start.isAfter(now))
+      return true;
+    if (start.minusSeconds(60L * r.leadMinutes()).isAfter(now)) return false;
     var key = occurrenceKey.forClaim(a.getId(), start);
-    return (r.isPush() && !key.equals(r.getPushClaim()))
-        || (r.isEmail() && !key.equals(r.getMailClaim()));
+    return (r.push() && !key.equals(r.pushClaim())) || (r.email() && !key.equals(r.mailClaim()));
   }
 }

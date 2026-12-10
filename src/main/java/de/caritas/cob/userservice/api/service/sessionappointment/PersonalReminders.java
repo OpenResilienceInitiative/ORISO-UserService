@@ -7,6 +7,7 @@ import de.caritas.cob.userservice.api.model.*;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -64,9 +65,14 @@ public class PersonalReminders {
   }
 
   static boolean active(SessionAppointment a) {
-    return a.getSession().getDeleteDate() == null
-        && a.getSession().getStatus() != Session.SessionStatus.DONE
-        && a.getSession().getStatus() != Session.SessionStatus.IN_ARCHIVE
+    return active(a, a.getSession().getDeleteDate(), a.getSession().getStatus());
+  }
+
+  static boolean active(
+      SessionAppointment a, LocalDateTime deletedAt, Session.SessionStatus sessionStatus) {
+    return deletedAt == null
+        && sessionStatus != Session.SessionStatus.DONE
+        && sessionStatus != Session.SessionStatus.IN_ARCHIVE
         && a.getStatus() == SessionAppointment.Status.SCHEDULED
         && a.getStartTime().isAfter(Instant.now());
   }

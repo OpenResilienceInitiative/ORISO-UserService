@@ -617,6 +617,31 @@ class SessionAppointmentControllerIT {
   }
 
   @Test
+  void scanningAFutureReminderDoesNotLoadParticipantAccounts() throws Exception {
+    actAsCounsellor(counsellor);
+    var id = createdAppointment(in(1), in(2));
+    savePushReminder("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder");
+    var stats =
+        reminderEntities
+            .getEntityManagerFactory()
+            .unwrap(org.hibernate.SessionFactory.class)
+            .getStatistics();
+    var wasEnabled = stats.isStatisticsEnabled();
+    stats.setStatisticsEnabled(true);
+    try {
+      long usersBefore = stats.getEntityStatistics(User.class.getName()).getLoadCount();
+      long consultantsBefore = stats.getEntityStatistics(Consultant.class.getName()).getLoadCount();
+      dispatch.tick();
+      assertThat(stats.getEntityStatistics(User.class.getName()).getLoadCount())
+          .isEqualTo(usersBefore);
+      assertThat(stats.getEntityStatistics(Consultant.class.getName()).getLoadCount())
+          .isEqualTo(consultantsBefore);
+    } finally {
+      stats.setStatisticsEnabled(wasEnabled);
+    }
+  }
+
+  @Test
   void scheduledScanDeliversDueAppointmentOnlyOnce() throws Exception {
     actAsCounsellor(counsellor);
     var id = createdAppointment(in(1), in(2));
