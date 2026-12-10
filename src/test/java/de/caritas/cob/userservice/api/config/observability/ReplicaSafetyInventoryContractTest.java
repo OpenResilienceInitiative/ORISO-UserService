@@ -50,6 +50,7 @@ class ReplicaSafetyInventoryContractTest {
           "case-handover-co-access-expiry",
           "case-handover-matrix-repair",
           "agency-enquiry-access-revocation",
+          "agency-department-membership",
           "enquiry-rejection-repair",
           "inquiry-acceptance-notice-retry",
           "call-share-link-sweep",
