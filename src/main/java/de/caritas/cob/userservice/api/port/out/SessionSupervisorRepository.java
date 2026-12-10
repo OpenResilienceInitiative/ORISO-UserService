@@ -1,17 +1,20 @@
 package de.caritas.cob.userservice.api.port.out;
 
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface SessionSupervisorRepository extends JpaRepository<SessionSupervisor, Long> {
 
@@ -151,4 +154,50 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
 
   /** FE#2209: a known ORISO room is never accepted as a call room. */
   boolean existsByMatrixRoomId(String matrixRoomId);
+
+  /** #1117: every row pointing at a side room, current and removed supervisors alike. */
+  @EntityGraph(attributePaths = {"session"})
+  List<SessionSupervisor> findAllByMatrixRoomId(String matrixRoomId);
+
+  /**
+   * #1117 retention: rows whose case ended before the cutoff, either because the supervision was
+   * removed or because the session ended (as first seen by the job). Paged by id so rows kept after
+   * a failed purge are not selected again within one run.
+   */
+  @EntityGraph(attributePaths = {"session"})
+  @Query(
+      "select ss from SessionSupervisor ss where ss.id > :afterId and ("
+          + "(ss.isActive = false and ss.removedDate < :cutoff)"
+          + " or ss.sessionEndSeenDate < :cutoff) order by ss.id")
+  List<SessionSupervisor> findCaseEndedBefore(
+      @Param("cutoff") LocalDateTime cutoff, @Param("afterId") long afterId, Pageable page);
+
+  /** #1117 retention: stamps the first time a row's session was seen ended. */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      "update SessionSupervisor ss set ss.sessionEndSeenDate = :seenAt"
+          + " where ss.sessionEndSeenDate is null"
+          + " and ss.session.id in (select s.id from Session s where s.status in :ended)")
+  int markSessionEndSeen(
+      @Param("ended") Collection<Session.SessionStatus> ended,
+      @Param("seenAt") LocalDateTime seenAt);
+
+  /** #1117 retention: a reopened case is running again, so its period starts afresh. */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      "update SessionSupervisor ss set ss.sessionEndSeenDate = null"
+          + " where ss.sessionEndSeenDate is not null"
+          + " and ss.session.id in (select s.id from Session s where s.status not in :ended)")
+  int clearSessionEndSeen(@Param("ended") Collection<Session.SessionStatus> ended);
+
+  /**
+   * #1117 retention: the case was reopened, so a later end starts the period afresh. Called where a
+   * session leaves the archive; runs in the caller's transaction or its own.
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "update SessionSupervisor ss set ss.sessionEndSeenDate = null"
+          + " where ss.session.id = :sessionId and ss.sessionEndSeenDate is not null")
+  int clearSessionEndSeenOf(@Param("sessionId") Long sessionId);
 }

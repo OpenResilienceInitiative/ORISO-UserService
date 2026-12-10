@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.furthercounselling.TopicDuplicateService;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
@@ -43,6 +44,7 @@ public class SessionArchiveService {
   private final @NonNull TopicDuplicateService topicDuplicateService;
   private final @NonNull FinishAnonymousConversationFacade finishAnonymousConversationFacade;
   private final @NonNull LiveChatAccountClaimService liveChatAccountClaims;
+  private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
 
   /**
    * Archive a session.
@@ -230,6 +232,7 @@ public class SessionArchiveService {
     }
     session.setStatus(SessionStatus.IN_PROGRESS);
     sessionRepository.save(session);
+    sessionSupervisorRepository.clearSessionEndSeenOf(session.getId());
   }
 
   /**
@@ -315,6 +318,10 @@ public class SessionArchiveService {
     try {
       session.setStatus(sessionStatusTo);
       sessionRepository.save(session);
+      if (sessionStatusTo == SessionStatus.IN_PROGRESS) {
+        // #1117: the case runs again; the supervision retention period restarts at its next end.
+        sessionSupervisorRepository.clearSessionEndSeenOf(session.getId());
+      }
     } catch (InternalServerErrorException ex) {
       throw new InternalServerErrorException(
           String.format(

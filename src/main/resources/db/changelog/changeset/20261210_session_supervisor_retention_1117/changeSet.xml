@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    #1117: supervision side rooms and notes are purged a set period after the case ended. The
+    session records no archive date, so the retention job stamps when it first saw the session
+    ended; reopening the case clears it. Additive, nullable (NULL while the session runs) and kept on application
+    rollback.
+  -->
+  <changeSet id="20261210-session-supervisor-session-end-seen-1117" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><columnExists tableName="session_supervisor" columnName="session_end_seen_date"/></not>
+    </preConditions>
+    <addColumn tableName="session_supervisor">
+      <column name="session_end_seen_date" type="datetime(6)"/>
+    </addColumn>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+</databaseChangeLog>
