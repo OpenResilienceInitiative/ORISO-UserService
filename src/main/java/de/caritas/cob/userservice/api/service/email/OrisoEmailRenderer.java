@@ -266,6 +266,7 @@ public class OrisoEmailRenderer {
     values =
         withDataController(
             withDerivedBrandColours(withOccasionOnUnsubscribeLink(templateId, values)));
+    requireDataControllerIfNoticeShown(templateId, tone, values);
     String html =
         substitute(
             withoutBlankSenderLines(
@@ -324,20 +325,22 @@ public class OrisoEmailRenderer {
   }
 
   /**
-   * Supplies {@code primaryTextColor} and {@code primaryLinkColor} from {@code primaryColor} when
-   * the caller did not, and writes the normalised {@code primaryColor} back (callers that go
-   * through {@link OrisoEmailBrand} always do). A value map without a usable {@code primaryColor}
-   * is left alone, so a placeholder stays visible as a bug report instead of a guessed colour.
+   * Value key a sender sets to {@code "true"} when the mail is an invitation: only then is the
+   * {@code {{dataNoticeBlock}}} slot of the invite frame filled with the Art. 14 GDPR / § 16 KDG
+   * notice (US#1029). The same frame also carries plain notices that must not get it.
    */
-  /**
-   * Who the invitation's data-protection notice names as the controller (US#1029): the sender
-   * organisation of the mail, or — when nobody entered one — the operator, then the platform, so
-   * the notice never starts with an empty subject. A caller that knows better passes {@code
-   * dataControllerName} itself.
-   */
-  private static final List<String> DATA_CONTROLLER_SOURCES =
-      List.of("orgName", "operatorName", "platformName", "offeringName");
+  public static final String INVITATION_NOTICE = "invitationNotice";
 
+  /**
+   * The legal entities the notice may name as controller, in order (US#1029): the mail's sender
+   * organisation, else the platform operator. Never a brand or product name.
+   */
+  private static final List<String> DATA_CONTROLLER_SOURCES = List.of("orgName", "operatorName");
+
+  /**
+   * Who the invitation's data-protection notice names as the controller (US#1029); see {@link
+   * #DATA_CONTROLLER_SOURCES}. A caller that knows better passes {@code dataControllerName} itself.
+   */
   private static Map<String, String> withDataController(Map<String, String> values) {
     if (isNotBlank(values.get("dataControllerName"))) {
       return values;
@@ -352,6 +355,36 @@ public class OrisoEmailRenderer {
     return values;
   }
 
+  /**
+   * Refuses to render a notice that names no controller: an Art. 14 notice without one is the gap
+   * US#1029 closes, so a sender organisation or operator must be entered in the Admin first, the
+   * same fail-closed rule as for a missing privacy URL.
+   */
+  private void requireDataControllerIfNoticeShown(
+      String templateId, Tone tone, Map<String, String> values) {
+    if (isNotBlank(values.get("dataControllerName"))) {
+      return;
+    }
+    String html = read(templateId, tone, "html");
+    boolean noticeShown =
+        html.contains("{{dataControllerName}}")
+            || (html.contains("{{dataNoticeBlock}}")
+                && "true".equals(values.get(INVITATION_NOTICE)));
+    if (noticeShown) {
+      throw new IllegalStateException(
+          "The data-protection notice of "
+              + templateId
+              + " names no controller: enter the sender organisation or the platform operator in"
+              + " the Admin (Dokument-Stammdaten) before sending invitations");
+    }
+  }
+
+  /**
+   * Supplies {@code primaryTextColor} and {@code primaryLinkColor} from {@code primaryColor} when
+   * the caller did not, and writes the normalised {@code primaryColor} back (callers that go
+   * through {@link OrisoEmailBrand} always do). A value map without a usable {@code primaryColor}
+   * is left alone, so a placeholder stays visible as a bug report instead of a guessed colour.
+   */
   private static Map<String, String> withDerivedBrandColours(Map<String, String> values) {
     String primary = EmailColors.normalize(values.get("primaryColor"));
     if (primary == null) {
@@ -498,12 +531,12 @@ public class OrisoEmailRenderer {
         .replace(
             "{{assuranceBlock}}",
             hasAction ? (html ? ASSURANCE_BLOCK_HTML : ASSURANCE_BLOCK_TEXT) : "")
-        // US#1029: the Art. 14 GDPR / § 16 KDG notice belongs to an invitation only; a plain
-        // notice in the same frame ("contract signed") gets nothing. Its placeholders are filled
-        // and escaped by the substitution that follows, like every other block here.
+        // US#1029: the Art. 14 GDPR / § 16 KDG notice belongs to an invitation only, which the
+        // sender states explicitly; a plain notice in the same frame ("contract signed") gets
+        // nothing. Its placeholders are filled and escaped by the substitution that follows.
         .replace(
             "{{dataNoticeBlock}}",
-            template.contains("{{dataNoticeBlock}}") && hasAction
+            template.contains("{{dataNoticeBlock}}") && "true".equals(values.get(INVITATION_NOTICE))
                 ? fragment("data-notice." + tone.directory() + "." + (html ? "html" : "txt"))
                 : "");
   }

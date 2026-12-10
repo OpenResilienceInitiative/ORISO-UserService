@@ -124,23 +124,35 @@ class InviteFrameMailRendererTest {
   }
 
   /**
-   * A sender block nobody filled in must not leave the notice without a controller: the sentence
-   * then names the platform rather than starting with an empty subject.
+   * The notice may only name a legal entity as controller: the sender organisation, else the
+   * operator. With neither entered, the invitation is refused rather than sent with a notice that
+   * names a brand or nobody (fail-closed, like a missing privacy URL).
    */
   @Test
-  void theNoticeStillNamesAControllerWhenNoSenderOrganisationIsConfigured() {
+  void anInvitationIsRefused_When_noOrganisationCanBeNamedAsController() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    var renderer =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(
+            emailBrandingResolver, SenderOrganisationFixture.nobody());
+
+    assertThatThrownBy(() -> renderer.render("Einladung", "Hallo", ACCEPT_URL, 42L, "de"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("names no controller");
+  }
+
+  /** An accept URL the frame refuses as a button must not take the notice with it. */
+  @Test
+  void anInvitationKeepsTheNotice_When_itsAcceptUrlIsRejectedAsAButton() {
     when(emailBrandingResolver.resolvePendingTenant(any()))
         .thenReturn(
             EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
     BrandedEmail mail =
-        InviteFrameMailRendererFixture.inviteFrameMailRenderer(
-                emailBrandingResolver, SenderOrganisationFixture.nobody())
-            .render("Einladung", "Hallo", ACCEPT_URL, 42L, "de");
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(emailBrandingResolver)
+            .render("Einladung", "Hallo", "/relative/accept?token=t", 42L, "de");
 
-    assertThat(mail.plainText())
-        .doesNotContain("\n hat uns")
-        .doesNotContain("ist .")
-        .containsPattern("\\S+ hat uns Ihren Namen");
+    assertThat(mail.html()).contains("data-notice=\"art14\"").doesNotContain("Einladung annehmen");
   }
 
   @Test
@@ -624,7 +636,19 @@ class InviteFrameMailRendererTest {
 
   @Test
   void footer_hasNoSenderLines_When_nobodyEnteredAny() {
-    BrandedEmail mail = renderWithSenders(SenderOrganisationFixture.nobody());
+    // A plain notice: an invitation needs a controller for its data-protection notice (US#1029).
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            new EmailBranding(
+                "Träger Nord e.V.",
+                null,
+                "#1c4f8f",
+                "https://app.example.org/impressum",
+                "https://app.example.org/datenschutz"));
+    BrandedEmail mail =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(
+                emailBrandingResolver, SenderOrganisationFixture.nobody())
+            .render("Vertrag unterzeichnet", "Hallo", null, TRAEGER_ID, "de");
 
     for (String part : new String[] {mail.html(), mail.plainText()}) {
       assertThat(part)

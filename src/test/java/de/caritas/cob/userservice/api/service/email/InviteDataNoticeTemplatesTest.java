@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.email;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -93,5 +94,31 @@ class InviteDataNoticeTemplatesTest {
     values.put("orgName", "");
     var fallback = renderer.render("konto-einrichten", OrisoEmailRenderer.Tone.DE_FORMAL, values);
     assertThat(fallback.text()).contains("Betreiber e.V. hat uns Ihren Namen");
+
+    // The account stays, so this variant promises no deletion date.
+    assertThat(fallback.text()).doesNotContain("90 Tage");
+
+    values.put("operatorName", " ");
+    assertThatThrownBy(
+            () -> renderer.render("konto-einrichten", OrisoEmailRenderer.Tone.DE_FORMAL, values))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("names no controller");
+  }
+
+  /**
+   * The invitation notice promises deletion of unaccepted invitations after a number of days that
+   * is a setting ({@code account-invite.retention.days}). The copy and the shipped default must
+   * agree; an environment that changes the setting must change the copy too.
+   */
+  @ParameterizedTest
+  @MethodSource("tones")
+  void theRetentionTheNoticePromisesIsTheShippedDefault(String tone) throws IOException {
+    var properties = new java.util.Properties();
+    try (var in = Files.newInputStream(Path.of("src/main/resources/application.properties"))) {
+      properties.load(in);
+    }
+    String days = properties.getProperty("account-invite.retention.days");
+    assertThat(days).isEqualTo("90");
+    assertThat(read("fragments/data-notice." + tone + ".txt")).contains(days);
   }
 }

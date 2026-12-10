@@ -181,6 +181,23 @@ class InviteEmailPreviewServiceTest {
     assertThat(preview.plainText()).isEqualTo(text.getValue());
   }
 
+  /**
+   * US#1029: the preview shows the data-protection notice exactly where the sent mail carries it:
+   * on an invitation, not on the DPA forward (which is sent as avv-unterschrift without it).
+   */
+  @Test
+  void preview_Should_showTheDataProtectionNotice_OnlyForInvitationKinds() {
+    InviteEmailPreview invite =
+        previewService.preview(
+            new PreviewCommand(null, InviteEmailTemplateKind.COUNSELLOR_INVITE, null, null, null));
+    InviteEmailPreview dpaForward =
+        previewService.preview(
+            new PreviewCommand(null, InviteEmailTemplateKind.DPA_FORWARD, null, null, null));
+
+    assertThat(invite.html()).contains("data-notice=\"art14\"");
+    assertThat(dpaForward.html()).doesNotContain("data-notice=");
+  }
+
   @Test
   void preview_Should_useTheRealAcceptUrlShapePerTemplateKind() {
     InviteEmailPreview tenantPreview =

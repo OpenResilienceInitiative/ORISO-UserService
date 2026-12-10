@@ -121,9 +121,14 @@ public class InviteEmailPreviewService {
 
     // the signed notice links to the Admin panel, not to an invite accept route
     String primaryAction = kind == InviteEmailTemplateKind.DPA_SIGNED_NOTICE ? null : acceptUrl;
+    // Only the invitation kinds carry the data-protection notice (US#1029); the DPA forward is
+    // sent as avv-unterschrift, and the signed notice is not an invitation either.
+    boolean invitation =
+        kind != InviteEmailTemplateKind.DPA_FORWARD
+            && kind != InviteEmailTemplateKind.DPA_SIGNED_NOTICE;
     BrandedEmail mail =
         inviteMailDispatchService.renderBrandedMail(
-            renderedSubject, renderedBody, primaryAction, safe.tenantId(), language);
+            renderedSubject, renderedBody, primaryAction, safe.tenantId(), language, invitation);
 
     return new InviteEmailPreview(
         template == null ? null : template.getId(),
