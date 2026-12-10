@@ -18,6 +18,19 @@ import org.springframework.transaction.annotation.Transactional;
 
 public interface SessionSupervisorRepository extends JpaRepository<SessionSupervisor, Long> {
 
+  // The login dialog uses the session and stand-in's basic fields. Other eager associations
+  // (notably the session owner) need no secondary reads for this query.
+  @EntityGraph(attributePaths = {"session.id", "supervisorConsultant.id"})
+  @Query(
+      """
+     select cover from SessionSupervisor cover
+     join SessionSupervisor original on original.id = cover.replacesSessionSupervisorId
+     where original.supervisorConsultant.id = :caller and original.session = cover.session
+     and original.isActive = false and original.temporary = false and cover.isActive = true and cover.temporary = true
+     order by cover.id
+     """)
+  List<SessionSupervisor> pendingReturns(@Param("caller") String caller);
+
   Optional<SessionSupervisor> findByMatrixRoomId(String matrixRoomId);
 
   /**

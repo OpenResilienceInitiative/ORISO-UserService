@@ -26,6 +26,8 @@ import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.email.OrisoEmailDispatcher;
+import de.caritas.cob.userservice.api.service.email.PlatformSmtpSettingsProvider;
 import de.caritas.cob.userservice.api.tenant.TenantFixtures;
 import de.caritas.cob.userservice.api.tenant.TenantResolverService;
 import de.caritas.cob.userservice.api.tenant.Tenants;
@@ -529,5 +531,586 @@ class SessionAppointmentControllerIT {
   private void actAs(String userId, long tenant, UserRole role) {
     Tenants.actAs(caller, userId, tenant, role);
     caller.setGrantedAuthorities(Set.of(AuthorityValue.CONSULTANT_DEFAULT));
+  }
+
+  @Test
+  void reminderBelongsOnlyToTheParticipantWhoSavedIt() throws Exception {
+    actAsCounsellor(counsellor);
+    String url =
+        "/users/sessions/"
+            + session.getId()
+            + "/appointments/"
+            + createdAppointment()
+            + "/reminder";
+    mockMvc
+        .perform(
+            csrf(put(url))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(get(url))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.leadMinutes").value(15));
+    actAsAsker(asker);
+    mockMvc.perform(get(url)).andExpect(status().isNoContent());
+    actAsAsker(otherAsker);
+    mockMvc.perform(get(url)).andExpect(status().isForbidden());
+  }
+
+  @Autowired private de.caritas.cob.userservice.api.port.out.UserRepository users;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.service.sessionappointment.ReminderDispatch dispatch;
+
+  @MockitoBean
+  private de.caritas.cob.userservice.api.service.mobilepushmessage.FirebasePushMessageService
+      firebase;
+
+  @Autowired private org.springframework.jdbc.core.JdbcTemplate reminderDatabase;
+
+  @Test
+  void feedUsesAnOpaqueOccurrenceKeyAcrossRecipientsRetriesAndRecreatedReminders()
+      throws Exception {
+    actAsCounsellor(counsellor);
+    var first = in(1);
+    var moved = in(3);
+    String id = createdAppointment(first, in(2));
+    String url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+    savePushReminder(url);
+    actAsAsker(asker);
+    savePushReminder(url);
+    dispatch.publish(first.minusSeconds(900));
+    dispatch.publish(first.minusSeconds(899));
+
+    var firstKeys = feedKeys(asker.getUserId());
+    assertThat(firstKeys).singleElement().asString().matches("personal-reminder:[0-9a-f]{64}");
+    assertThat(feedKeys(counsellor.getId())).containsExactlyElementsOf(firstKeys);
+    mockMvc
+        .perform(
+            csrf(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(url)))
+        .andExpect(status().isNoContent());
+    savePushReminder(url);
+    dispatch.publish(first.minusSeconds(890));
+    assertThat(feedKeys(asker.getUserId())).containsExactlyElementsOf(firstKeys);
+
+    actAsCounsellor(counsellor);
+    mockMvc.perform(reschedule(session.getId(), id, moved, in(4))).andExpect(status().isOk());
+    dispatch.publish(moved.minusSeconds(900));
+    var allKeys = feedKeys(asker.getUserId());
+    assertThat(allKeys)
+        .hasSize(2)
+        .doesNotHaveDuplicates()
+        .containsAll(firstKeys)
+        .allMatch(key -> key.matches("personal-reminder:[0-9a-f]{64}"));
+    assertThat(feedKeys(counsellor.getId())).containsExactlyInAnyOrderElementsOf(allKeys);
+  }
+
+  @Test
+  void rollingBackAPushClaimAlsoRollsBackItsFeedEntry() throws Exception {
+    actAsCounsellor(counsellor);
+    var start = in(1);
+    var id = createdAppointment(start, in(2));
+    savePushReminder("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder");
+    new org.springframework.transaction.support.TransactionTemplate(reminderTransactions)
+        .executeWithoutResult(
+            status -> {
+              dispatch.publish(start.minusSeconds(900));
+              assertThat(feedKeys(counsellor.getId())).hasSize(1);
+              status.setRollbackOnly();
+            });
+    assertThat(feedKeys(counsellor.getId())).isEmpty();
+    dispatch.publish(start.minusSeconds(899));
+    assertThat(feedKeys(counsellor.getId())).hasSize(1);
+  }
+
+  private void savePushReminder(String url) throws Exception {
+    mockMvc
+        .perform(
+            csrf(put(url))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
+        .andExpect(status().isOk());
+  }
+
+  private List<String> feedKeys(String person) {
+    return reminderDatabase.queryForList(
+        "select deduplication_key from event_notification where recipient_user_id = ? and source_session_id = ? and event_type = 'appointment.reminder'",
+        String.class,
+        person,
+        session.getId());
+  }
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void firebaseStartupDefersOnlyAnEnabledDevicePush(boolean enabled) throws Exception {
+    // Exercise the real transport before and after its ApplicationReadyEvent listener installs the
+    // client.
+    org.springframework.test.util.ReflectionTestUtils.setField(firebase, "isEnabled", enabled);
+    org.mockito.Mockito.doCallRealMethod().when(firebase).isAwaitingInitialization();
+    org.mockito.Mockito.doCallRealMethod()
+        .when(firebase)
+        .pushAppointmentReminder(
+            org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    var client = org.mockito.Mockito.mock(com.google.firebase.messaging.FirebaseMessaging.class);
+    try {
+      asker.setMobileToken("synthetic-device");
+      asker.setEmail("synthetic@example.test");
+      asker.setNotificationsEnabled(true);
+      asker.setNotificationsSettings("{\"appointmentNotificationEnabled\":true}");
+      users.save(asker);
+      when(tenantService.getRestrictedTenantDataFresh(TENANT))
+          .thenReturn(new RestrictedTenantDTO().id(TENANT).subdomain("synthetic"));
+      when(mail.readMailContext(TENANT))
+          .thenReturn(
+              new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
+                  .MailContext(true, "OWN", null, true, true));
+      actAsCounsellor(counsellor);
+      var start = in(1);
+      String id = createdAppointment(start, in(2));
+      actAsAsker(asker);
+      mockMvc
+          .perform(
+              csrf(put("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder"))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"leadMinutes\":15,\"channels\":[\"push\",\"email\"]}"))
+          .andExpect(status().isOk());
+
+      var due = start.minusSeconds(900);
+      dispatch.publish(due);
+      assertThat(feedKeys(asker.getUserId())).hasSize(1);
+      org.mockito.Mockito.verify(mail)
+          .deliver(
+              org.mockito.ArgumentMatchers.eq(TENANT),
+              org.mockito.ArgumentMatchers.anyString(),
+              org.mockito.ArgumentMatchers.eq("synthetic@example.test"),
+              org.mockito.ArgumentMatchers.any(),
+              org.mockito.ArgumentMatchers.any(UUID.class));
+      assertThat(
+              reminderDatabase.queryForObject(
+                  "select count(*) from personal_reminder where person_id = ? and push_start is not null",
+                  Integer.class,
+                  asker.getUserId()))
+          .isEqualTo(enabled ? 0 : 1);
+
+      org.springframework.test.util.ReflectionTestUtils.setField(
+          firebase, "firebaseMessaging", client);
+      dispatch.publish(due.plusSeconds(60));
+      dispatch.publish(due.plusSeconds(120));
+      org.mockito.Mockito.verify(client, org.mockito.Mockito.times(enabled ? 1 : 0))
+          .send(org.mockito.ArgumentMatchers.any(com.google.firebase.messaging.Message.class));
+      assertThat(feedKeys(asker.getUserId())).hasSize(1);
+      org.mockito.Mockito.verify(mail)
+          .deliver(
+              org.mockito.ArgumentMatchers.eq(TENANT),
+              org.mockito.ArgumentMatchers.anyString(),
+              org.mockito.ArgumentMatchers.eq("synthetic@example.test"),
+              org.mockito.ArgumentMatchers.any(),
+              org.mockito.ArgumentMatchers.any(UUID.class));
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(firebase, "isEnabled", false);
+      org.springframework.test.util.ReflectionTestUtils.setField(
+          firebase, "firebaseMessaging", null);
+    }
+  }
+
+  @Test
+  void pushFollowsMovedAppointmentAndIsHandedOffOnlyOnce() throws Exception {
+    asker.setMobileToken("synthetic-device");
+    users.save(asker);
+    actAsCounsellor(counsellor);
+    var original = in(1);
+    var moved = in(3);
+    String id = createdAppointment(original, in(2));
+    String url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+    actAsAsker(asker);
+    mockMvc
+        .perform(
+            csrf(put(url))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
+        .andExpect(status().isOk());
+    actAsCounsellor(counsellor);
+    mockMvc.perform(reschedule(session.getId(), id, moved, in(4))).andExpect(status().isOk());
+    dispatch.publish(original.minusSeconds(900));
+    org.mockito.Mockito.verify(firebase, org.mockito.Mockito.never())
+        .pushAppointmentReminder(
+            org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    java.util.concurrent.Callable<Void> scan =
+        () -> {
+          barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+          dispatch.publish(moved.minusSeconds(899));
+          return null;
+        };
+    try (var workers = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      var first = workers.submit(scan);
+      var second = workers.submit(scan);
+      first.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      second.get(30, java.util.concurrent.TimeUnit.SECONDS);
+    }
+    dispatch.publish(moved.minusSeconds(870));
+    org.mockito.Mockito.verify(firebase)
+        .pushAppointmentReminder(
+            org.mockito.ArgumentMatchers.eq("synthetic-device"),
+            org.mockito.ArgumentMatchers.anyString());
+  }
+
+  @MockitoBean
+  private de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient mail;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"enabled", "transient", "transientBeforeHandoff", "disabledBeforeHandoff"})
+  void personalMailContainsOnlyTheLocalizedReminderTitleAndConversationLink(String policy)
+      throws Exception {
+    asker.setLanguageCode(com.neovisionaries.i18n.LanguageCode.en);
+    asker.setEmail("synthetic@example.test");
+    asker.setNotificationsEnabled(true);
+    asker.setNotificationsSettings("{\"appointmentNotificationEnabled\":true}");
+    users.save(asker);
+    when(tenantService.getRestrictedTenantDataFresh(TENANT))
+        .thenReturn(new RestrictedTenantDTO().id(TENANT).subdomain("synthetic"));
+    var context = when(mail.readMailContext(TENANT));
+    if ("transient".equals(policy))
+      context = context.thenThrow(new IllegalStateException("temporarily unavailable"));
+    var sequence =
+        context.thenReturn(
+            new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
+                .MailContext(true, "OWN", null, true, true));
+    if ("transientBeforeHandoff".equals(policy))
+      sequence
+          .thenThrow(new IllegalStateException("unavailable before handoff"))
+          .thenReturn(
+              new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
+                  .MailContext(true, "OWN", null, true, true));
+    boolean disabled = "disabledBeforeHandoff".equals(policy);
+    if (disabled)
+      sequence.thenReturn(
+          new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
+              .MailContext(false, "OWN", null, true, true));
+    var start = in(2);
+    actAsCounsellor(counsellor);
+    String id = createdAppointment(start, in(3));
+    actAsAsker(asker);
+    String url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+    mockMvc
+        .perform(
+            csrf(put(url))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":60,\"channels\":[\"email\"]}"))
+        .andExpect(status().isOk());
+    dispatch.publish(start.minusSeconds(3600));
+    // A transient preflight failure may outlast several dispatcher ticks.
+    dispatch.publish(start.minusSeconds(3420));
+    var content =
+        org.mockito.ArgumentCaptor.forClass(
+            de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.RenderedEmail.class);
+    org.mockito.Mockito.verify(mail, org.mockito.Mockito.times(disabled ? 0 : 1))
+        .deliver(
+            org.mockito.ArgumentMatchers.eq(TENANT),
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.eq("synthetic@example.test"),
+            content.capture(),
+            org.mockito.ArgumentMatchers.any(UUID.class));
+    if (!disabled) {
+      var message = content.getValue();
+      assertThat(message.subject()).isEqualTo("Appointment reminder");
+      var lines = message.text().lines().toList();
+      assertThat(lines).hasSize(2);
+      assertThat(lines.get(0)).isEqualTo(message.subject());
+      assertThat(lines.get(1))
+          .matches("https?://[^/?#\\s]+/sessions/user/view/session/" + session.getId());
+      assertThat(message.html())
+          .isEqualTo("<a href=\"" + lines.get(1) + "\">Appointment reminder</a>");
+    }
+  }
+
+  @Test
+  void removedOrCancelledRemindersNeverReachTheDevice() throws Exception {
+    asker.setMobileToken("synthetic-device");
+    users.save(asker);
+    var start = in(1);
+    actAsCounsellor(counsellor);
+    var id = createdAppointment(start, in(2));
+    var url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+    actAsAsker(asker);
+    String payload = "{\"leadMinutes\":15,\"channels\":[\"push\"]}";
+    mockMvc
+        .perform(csrf(put(url)).contentType(MediaType.APPLICATION_JSON).content(payload))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(
+            csrf(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(url)))
+        .andExpect(status().isNoContent());
+    dispatch.publish(start.minusSeconds(900));
+    mockMvc.perform(get(url)).andExpect(status().isNoContent());
+    mockMvc
+        .perform(csrf(put(url)).contentType(MediaType.APPLICATION_JSON).content(payload))
+        .andExpect(status().isOk());
+    mockMvc.perform(cancel(session.getId(), id)).andExpect(status().isOk());
+    mockMvc.perform(get(url)).andExpect(status().isNoContent());
+    dispatch.publish(start.minusSeconds(900));
+    org.mockito.Mockito.verify(firebase, org.mockito.Mockito.never())
+        .pushAppointmentReminder(
+            org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+  }
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository appointments;
+
+  @Test
+  void unopenedInvitationHasNoReminderResource() throws Exception {
+    actAsCounsellor(counsellor);
+    var invitation = new de.caritas.cob.userservice.api.model.SessionAppointment();
+    invitation.setStatus(de.caritas.cob.userservice.api.model.SessionAppointment.Status.SCHEDULED);
+    invitation.setStartTime(in(1));
+    invitation.setEndTime(in(2));
+    var id = appointments.save(invitation).getId();
+    try {
+      var url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+      mockMvc.perform(get(url)).andExpect(status().isNotFound());
+      mockMvc
+          .perform(
+              csrf(put(url))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
+          .andExpect(status().isNotFound());
+      mockMvc
+          .perform(
+              csrf(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(url)))
+          .andExpect(status().isNotFound());
+    } finally {
+      appointments.deleteById(id);
+    }
+  }
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.ConsultantMobileTokenRepository devices;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(longs = {0, 180, 899, 900, 901})
+  void counsellorReceivesDuePushOnlyOnTheirOwnDeviceWhileAppointmentIsUpcoming(long secondsAfterDue)
+      throws Exception {
+    asker.setMobileToken("synthetic-asker-device");
+    users.save(asker);
+    var token = new de.caritas.cob.userservice.api.model.ConsultantMobileToken();
+    token.setConsultant(counsellor);
+    token.setMobileAppToken("synthetic-counsellor-device");
+    devices.save(token);
+    try {
+      actAsCounsellor(counsellor);
+      var start = in(1);
+      var id = createdAppointment(start, in(2));
+      String url = "/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder";
+      mockMvc
+          .perform(
+              csrf(put(url))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{\"leadMinutes\":15,\"channels\":[\"push\"]}"))
+          .andExpect(status().isOk());
+      org.mockito.Mockito.clearInvocations(firebase);
+      var firstScan = start.minusSeconds(900).plusSeconds(secondsAfterDue);
+      dispatch.publish(firstScan);
+      dispatch.publish(firstScan.plusSeconds(1));
+      if (firstScan.isBefore(start)) {
+        org.mockito.Mockito.verify(firebase)
+            .pushAppointmentReminder(
+                org.mockito.ArgumentMatchers.eq("synthetic-counsellor-device"),
+                org.mockito.ArgumentMatchers.anyString());
+      }
+      org.mockito.Mockito.verify(
+              firebase, org.mockito.Mockito.times(firstScan.isBefore(start) ? 1 : 0))
+          .pushAppointmentReminder(
+              org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    } finally {
+      devices.deleteById(token.getId());
+    }
+  }
+
+  @Autowired
+  private org.springframework.transaction.PlatformTransactionManager reminderTransactions;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "cancel",
+        "move",
+        "remove",
+        "replaceRecipient",
+        "changeAddress",
+        "changeAddressDuringPreflight",
+        "changeLanguage",
+        "optOut"
+      })
+  void mailRechecksCommittedChangesAfterRemotePreparation(String change) throws Exception {
+    asker.setEmail("first@example.test");
+    asker.setNotificationsEnabled(true);
+    asker.setNotificationsSettings("{\"appointmentNotificationEnabled\":true}");
+    users.save(asker);
+    actAsCounsellor(counsellor);
+    var start = in(2);
+    var id = createdAppointment(start, in(3));
+    actAsAsker(asker);
+    mockMvc
+        .perform(
+            csrf(put("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":60,\"channels\":[\"email\"]}"))
+        .andExpect(status().isOk());
+    when(tenantService.getRestrictedTenantDataFresh(TENANT))
+        .thenReturn(new RestrictedTenantDTO().id(TENANT).subdomain("synthetic"));
+    var route =
+        new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient.MailContext(
+            true, "OWN", null, true, true);
+    var routes = when(mail.readMailContext(TENANT));
+    if (!"changeAddressDuringPreflight".equals(change)) routes = routes.thenReturn(route);
+    routes
+        .thenAnswer(
+            call -> {
+              var writer =
+                  new org.springframework.transaction.support.TransactionTemplate(
+                      reminderTransactions);
+              writer.setPropagationBehavior(
+                  org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+              writer.executeWithoutResult(
+                  status -> {
+                    int changed =
+                        switch (change) {
+                          case "cancel" ->
+                              reminderDatabase.update(
+                                  "update session_appointment set status='CANCELLED' where id=?",
+                                  id);
+                          case "move" ->
+                              reminderDatabase.update(
+                                  "update session_appointment set start_time=?, end_time=? where id=?",
+                                  java.sql.Timestamp.from(in(4)),
+                                  java.sql.Timestamp.from(in(5)),
+                                  id);
+                          case "remove" ->
+                              reminderDatabase.update(
+                                  "delete from personal_reminder where appointment_id=? and person_id=?",
+                                  id,
+                                  asker.getUserId());
+                          case "replaceRecipient" ->
+                              reminderDatabase.update(
+                                  "update session set user_id=? where id=?",
+                                  otherAsker.getUserId(),
+                                  session.getId());
+                          case "changeLanguage" ->
+                              reminderDatabase.update(
+                                  "update user set language_code=? where user_id=?",
+                                  "fr",
+                                  asker.getUserId());
+                          case "changeAddress", "changeAddressDuringPreflight" ->
+                              reminderDatabase.update(
+                                  "update user set email=? where user_id=?",
+                                  "new@example.test",
+                                  asker.getUserId());
+                          case "optOut" ->
+                              reminderDatabase.update(
+                                  "update user set notifications_enabled=false where user_id=?",
+                                  asker.getUserId());
+                          default -> throw new AssertionError(change);
+                        };
+                    assertThat(changed).isOne();
+                  });
+              return route;
+            })
+        .thenReturn(route);
+    dispatch.publish(start.minusSeconds(3600));
+    org.mockito.Mockito.verify(mail, org.mockito.Mockito.times(2)).readMailContext(TENANT);
+    org.mockito.Mockito.verify(mail, org.mockito.Mockito.never())
+        .deliver(
+            org.mockito.ArgumentMatchers.anyLong(),
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any());
+    if (change.startsWith("changeAddress") || "changeLanguage".equals(change)) {
+      // The retry reaches the provider. A timeout after that handoff has an unknown outcome.
+      org.mockito.Mockito.doThrow(new IllegalStateException("unknown provider outcome"))
+          .when(mail)
+          .deliver(
+              org.mockito.ArgumentMatchers.anyLong(),
+              org.mockito.ArgumentMatchers.anyString(),
+              org.mockito.ArgumentMatchers.anyString(),
+              org.mockito.ArgumentMatchers.any(),
+              org.mockito.ArgumentMatchers.any());
+      dispatch.publish(start.minusSeconds(3540));
+      var content =
+          org.mockito.ArgumentCaptor.forClass(
+              de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.RenderedEmail.class);
+      var address = org.mockito.ArgumentCaptor.forClass(String.class);
+      org.mockito.Mockito.verify(mail)
+          .deliver(
+              org.mockito.ArgumentMatchers.eq(TENANT),
+              org.mockito.ArgumentMatchers.anyString(),
+              address.capture(),
+              content.capture(),
+              org.mockito.ArgumentMatchers.any());
+      assertThat(address.getValue())
+          .isEqualTo(
+              change.startsWith("changeAddress") ? "new@example.test" : "first@example.test");
+      if ("changeLanguage".equals(change))
+        assertThat(content.getValue().subject()).isEqualTo("Rappel de rendez-vous");
+      org.mockito.Mockito.clearInvocations(mail);
+      dispatch.publish(start.minusSeconds(3480));
+      org.mockito.Mockito.verifyNoInteractions(mail);
+    }
+  }
+
+  @MockitoBean private PlatformSmtpSettingsProvider platformSmtp;
+  @MockitoBean private OrisoEmailDispatcher smtp;
+
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void platformReminderRetriesSettingsFailureButDoesNotRepeatAnSmtpAttempt(boolean smtpConfirmed)
+      throws Exception {
+    var address = "reminder@example.test";
+    asker.setEmail(address);
+    asker.setNotificationsEnabled(true);
+    asker.setNotificationsSettings("{\"appointmentNotificationEnabled\":true}");
+    users.save(asker);
+    actAsCounsellor(counsellor);
+    var start = in(2);
+    var id = createdAppointment(start, in(3));
+    actAsAsker(asker);
+    mockMvc
+        .perform(
+            csrf(put("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"leadMinutes\":60,\"channels\":[\"email\"]}"))
+        .andExpect(status().isOk());
+    when(tenantService.getRestrictedTenantDataFresh(TENANT))
+        .thenReturn(new RestrictedTenantDTO().id(TENANT).subdomain("synthetic"));
+    when(mail.readMailContext(TENANT))
+        .thenReturn(
+            new de.caritas.cob.userservice.api.service.notification.TenantSystemEmailClient
+                .MailContext(true, "PLATFORM", null, false, false));
+    var settings = org.mockito.Mockito.mock(PlatformSmtpSettingsProvider.Settings.class);
+    when(platformSmtp.requireConfigured())
+        .thenThrow(new IllegalStateException("settings unavailable"))
+        .thenReturn(settings);
+    when(smtp.send(
+            org.mockito.ArgumentMatchers.same(settings),
+            org.mockito.ArgumentMatchers.eq(address),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(UUID.class)))
+        .thenReturn(smtpConfirmed);
+
+    var due = start.minusSeconds(3600);
+    dispatch.publish(due);
+    org.mockito.Mockito.verifyNoInteractions(smtp);
+    dispatch.publish(due.plusSeconds(60));
+    org.mockito.Mockito.verify(smtp)
+        .send(
+            org.mockito.ArgumentMatchers.same(settings),
+            org.mockito.ArgumentMatchers.eq(address),
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.any(UUID.class));
+    org.mockito.Mockito.clearInvocations(smtp, platformSmtp);
+    dispatch.publish(due.plusSeconds(120));
+    org.mockito.Mockito.verifyNoInteractions(smtp, platformSmtp);
   }
 }
