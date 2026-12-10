@@ -105,6 +105,12 @@ class ConsultantChatIdentityRepairIT
     assertThat(consultantChatIdentityService.findConsultantsWithoutChatIdentity())
         .extracting(c -> c.getId())
         .contains(consultantId);
+    // and: the backfill job's id walk (US#1779) finds it from the start, and not after itself
+    assertThat(consultantChatIdentityService.findIdsWithoutChatIdentityAfter("", 1000))
+        .contains(consultantId)
+        .isSorted();
+    assertThat(consultantChatIdentityService.findIdsWithoutChatIdentityAfter(consultantId, 1000))
+        .doesNotContain(consultantId);
 
     // when: the chat server is back and an administrator repairs the account. The repair mints
     // through the variant that refuses a reserved localpart rather than reactivating it.
@@ -125,6 +131,8 @@ class ConsultantChatIdentityRepairIT
     // and: it is gone from the report
     assertThat(consultantChatIdentityService.findConsultantsWithoutChatIdentity())
         .extracting(c -> c.getId())
+        .doesNotContain(consultantId);
+    assertThat(consultantChatIdentityService.findIdsWithoutChatIdentityAfter("", 1000))
         .doesNotContain(consultantId);
 
     // and: repairing twice is safe - no second chat account is provisioned. Two calls in total:
