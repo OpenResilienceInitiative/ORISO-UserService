@@ -79,6 +79,18 @@ public class ConsultantChatIdentityService {
   }
 
   /**
+   * The next batch of ids of active consultants that own no chat identity, in id order.
+   *
+   * @param afterId exclusive lower bound, {@code ""} for the start
+   * @param batchSize the maximum number of ids
+   * @return the ids, empty when none follow {@code afterId}
+   */
+  public List<String> findIdsWithoutChatIdentityAfter(String afterId, int batchSize) {
+    return consultantRepository.findIdsWithoutChatIdentityAfter(
+        afterId, org.springframework.data.domain.PageRequest.of(0, batchSize));
+  }
+
+  /**
    * Completes the chat provisioning of an existing consultant.
    *
    * <p>Idempotent: a consultant that already owns a chat identity is returned unchanged and the

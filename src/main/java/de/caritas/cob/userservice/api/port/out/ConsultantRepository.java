@@ -175,6 +175,21 @@ public interface ConsultantRepository
           + "AND (c.matrixUserId IS NULL OR TRIM(c.matrixUserId) = '')")
   List<Consultant> findWithoutChatIdentity();
 
+  /**
+   * One page of the ids {@link #findWithoutChatIdentity()} would return, in id order and after the
+   * given id. Lets a background repair walk them in batches without loading the entities.
+   *
+   * @param afterId exclusive lower bound, {@code ""} for the start
+   * @param page the batch size
+   * @return the ids of the next batch, empty at the end
+   */
+  @Query(
+      "SELECT c.id FROM Consultant c WHERE c.deleteDate IS NULL "
+          + "AND (c.matrixUserId IS NULL OR TRIM(c.matrixUserId) = '') "
+          + "AND c.id > :afterId ORDER BY c.id")
+  List<String> findIdsWithoutChatIdentityAfter(
+      @Param("afterId") String afterId, org.springframework.data.domain.Pageable page);
+
   List<Consultant> findByConsultantAgenciesAgencyIdInAndDeleteDateIsNull(List<Long> agencyIds);
 
   List<Consultant> findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(Long agencyId);

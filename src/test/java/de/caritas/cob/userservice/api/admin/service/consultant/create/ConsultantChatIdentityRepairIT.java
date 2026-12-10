@@ -16,7 +16,6 @@ import de.caritas.cob.userservice.api.adapters.web.dto.CreateConsultantDTO;
 import de.caritas.cob.userservice.api.admin.service.consultant.ConsultantResponseDTOBuilder;
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantAdminService;
 import de.caritas.cob.userservice.api.facade.rollback.RollbackFacade;
-import de.caritas.cob.userservice.api.helper.PlainCredentialsHolder;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.identity.CreatedIdentity;
 import de.caritas.cob.userservice.api.service.consultant.ConsultantChatIdentityService;
@@ -88,9 +87,8 @@ class ConsultantChatIdentityRepairIT
     // given: no chat server answers, exactly as in every suite that runs without a Synapse
     when(matrixSynapseService.createUserId(anyString(), anyString(), any())).thenReturn(null);
 
-    // when: an administrator creates a consultant. UserAdminController hands the plain username
-    // to the saga through this holder, so setting it is what makes the saga attempt Matrix at all.
-    PlainCredentialsHolder.set(VALID_USERNAME, null);
+    // when: an administrator creates a consultant. Since US#1779 the saga attempts Matrix on every
+    // creation path, from the username it is given; no thread-local seeding is involved.
     var created = this.createConsultantSaga.createNewConsultant(newConsultantInput());
     var consultantId = created.getEmbedded().getId();
 
@@ -151,7 +149,6 @@ class ConsultantChatIdentityRepairIT
   @Test
   void aChatAccountLeftBehindByAFailedRepair_Should_beAdoptedByTheNextAttempt() throws Exception {
     when(matrixSynapseService.createUserId(anyString(), anyString(), any())).thenReturn(null);
-    PlainCredentialsHolder.set(ORPHAN_USERNAME, null);
     var created =
         this.createConsultantSaga.createNewConsultant(
             newConsultantInput(ORPHAN_USERNAME, ORPHAN_EMAIL));

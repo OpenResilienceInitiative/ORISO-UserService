@@ -436,12 +436,10 @@ class CreateConsultantSagaTest {
     // The tolerance this asserts is deliberate: the integration suite and the E2E suite run
     // without a Synapse, and making a chat outage fatal turned 10 of them red. What the previous
     // version of this test did NOT do was exercise it - and for a sharper reason than the review
-    // supposed. The saga reads PlainCredentialsHolder BEFORE createKeycloakUser populates it, so
-    // with the holder unset the Matrix branch is skipped entirely and the mock is never touched:
-    // the test asserted the tolerance without the saga ever attempting to provision. Seeding the
-    // holder the way UserAdminController does is what makes the failure branch reachable at all.
+    // supposed: the saga then read PlainCredentialsHolder before anything populated it, so the
+    // Matrix branch was skipped and the mock never touched. Since US#1779 the saga takes the chat
+    // username from the creation input, so the failure branch is reached on every path.
     stubHappyPath();
-    PlainCredentialsHolder.set(VALID_USERNAME, null);
     when(matrixSynapseService.createUserId(any(), any(), any()))
         .thenThrow(new MatrixCreateUserException("Synapse is unreachable"));
 
@@ -459,7 +457,6 @@ class CreateConsultantSagaTest {
   void createNewConsultant_Should_persistTheConsultant_When_matrixAnswersWithoutAUserId()
       throws Exception {
     stubHappyPath();
-    PlainCredentialsHolder.set(VALID_USERNAME, null);
     when(matrixSynapseService.createUserId(any(), any(), any())).thenReturn(null);
 
     var response = createConsultantSaga.createNewConsultant(validCreateConsultantDto());
@@ -738,10 +735,71 @@ class CreateConsultantSagaTest {
     assertThat(capturedMatrixDisplayName(), is(not("First Last")));
   }
 
+  /**
+   * US#1779: the invite onboarding path (CounsellorInviteProvisioningService) never seeds
+   * PlainCredentialsHolder, and PlainCredentialsCleanupFilter clears it on every request. The saga
+   * must still create the chat account from the username it was given.
+   */
+  @Test
+  void createNewConsultant_Should_provisionTheChatAccount_When_noPlainCredentialsWereSeeded()
+      throws Exception {
+    stubHappyPath();
+    when(userHelper.getRandomPassword()).thenReturn("MatrixPass1!");
+    when(matrixSynapseService.createUserId(anyString(), anyString(), anyString()))
+        .thenReturn("@" + VALID_USERNAME + ":matrix.example.org");
+
+    createConsultantSaga.createNewConsultant(validCreateConsultantDto());
+
+    verify(matrixSynapseService).createUserId(eq(VALID_USERNAME), anyString(), anyString());
+    ArgumentCaptor<Consultant> consultantCaptor = ArgumentCaptor.forClass(Consultant.class);
+    verify(consultantService).saveConsultant(consultantCaptor.capture());
+    assertThat(
+        consultantCaptor.getValue().getMatrixUserId(),
+        is("@" + VALID_USERNAME + ":matrix.example.org"));
+  }
+
+  /** US#1779: the CSV import path never seeds the holder either. */
+  @Test
+  void createNewConsultant_Should_provisionTheChatAccount_When_importedWithoutPlainCredentials()
+      throws Exception {
+    stubHappyPath();
+    when(userHelper.getRandomPassword()).thenReturn("MatrixPass1!");
+    when(matrixSynapseService.createUserId(anyString(), anyString(), anyString()))
+        .thenReturn("@" + VALID_USERNAME + ":matrix.example.org");
+    ImportRecord importRecord = validImportRecord();
+
+    var consultant =
+        createConsultantSaga.createNewConsultant(
+            importRecord, CollectionHelper.asSet(CONSULTANT.getValue()));
+
+    verify(matrixSynapseService).createUserId(eq(VALID_USERNAME), anyString(), anyString());
+    assertThat(consultant.getMatrixUserId(), is("@" + VALID_USERNAME + ":matrix.example.org"));
+  }
+
+  /**
+   * A value left in the thread-local by an earlier request on the same worker thread must never
+   * name the chat account of the counsellor being created now: the localpart is the username this
+   * consultant is created with, and nothing else.
+   */
+  @Test
+  void createNewConsultant_Should_useTheCreatedUsername_When_theHolderCarriesAStaleUsername()
+      throws Exception {
+    PlainCredentialsHolder.set("someoneElse", null);
+    stubHappyPath();
+    when(userHelper.getRandomPassword()).thenReturn("MatrixPass1!");
+    when(matrixSynapseService.createUserId(anyString(), anyString(), anyString()))
+        .thenReturn("@" + VALID_USERNAME + ":matrix.example.org");
+
+    createConsultantSaga.createNewConsultant(validCreateConsultantDto());
+
+    verify(matrixSynapseService).createUserId(eq(VALID_USERNAME), anyString(), anyString());
+    verify(matrixSynapseService, never()).createUserId(eq("someoneElse"), anyString(), anyString());
+    assertThat(PlainCredentialsHolder.get(), is(nullValue()));
+  }
+
   @Test
   void createNewConsultant_Should_stillSucceed_When_matrixProvisioningFails() throws Exception {
     stubHappyPath();
-    PlainCredentialsHolder.set(VALID_USERNAME, null);
     when(userHelper.getRandomPassword()).thenReturn("MatrixPass1!");
     when(matrixSynapseService.createUserId(anyString(), anyString(), anyString()))
         .thenThrow(new RuntimeException("synapse down"));
@@ -756,7 +814,6 @@ class CreateConsultantSagaTest {
   }
 
   private void givenMatrixProvisioningIsReachable() throws Exception {
-    PlainCredentialsHolder.set(VALID_USERNAME, null);
     when(userHelper.getRandomPassword()).thenReturn("MatrixPass1!");
     when(matrixSynapseService.createUserId(anyString(), anyString(), anyString()))
         .thenReturn("@" + VALID_USERNAME + ":matrix.example.org");
@@ -779,7 +836,6 @@ class CreateConsultantSagaTest {
     when(identityClient.createUser(any(), anyString(), anyString()))
         .thenAnswer(
             invocation -> {
-              PlainCredentialsHolder.set(VALID_USERNAME, null);
               CreatedIdentity response = new CreatedIdentity();
               response.setUserId(KEYCLOAK_USER_ID);
               return response;
