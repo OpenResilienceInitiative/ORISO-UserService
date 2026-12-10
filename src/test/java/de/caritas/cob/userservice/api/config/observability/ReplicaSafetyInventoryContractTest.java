@@ -74,6 +74,7 @@ class ReplicaSafetyInventoryContractTest {
           "account-inactivity-bootstrap",
           "anonymous-deletion-scheduler",
           "registered-only-deletion-scheduler",
+          "registration-without-first-message-deletion-scheduler",
           "temporary-account-deletion-scheduler",
           "handshake-expiry-scheduler",
           "support-room-expiry-scheduler",
