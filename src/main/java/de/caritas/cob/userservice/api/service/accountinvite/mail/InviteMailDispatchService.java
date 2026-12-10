@@ -84,7 +84,21 @@ public class InviteMailDispatchService {
     BrandedEmail mail;
     try {
       smtp = mode == Mode.OWN ? null : resolveGlobalSmtpSettings();
-      mail = renderBrandedMail(subject, bodyContent, primaryActionUrl, tenantId, language);
+      // A sender without a tenant of its own while the invite names a tenant id: the Träger is only
+      // reserved (InviteDelivery.senderTenant), so its controller lookup may not find it yet.
+      var controllerLookup =
+          origin.tenantId() == null && tenantId != null
+              ? InviteFrameMailRenderer.ControllerLookup.STRICT_MAY_BE_RESERVED
+              : InviteFrameMailRenderer.ControllerLookup.STRICT;
+      mail =
+          inviteFrameMailRenderer.render(
+              subject,
+              bodyContent,
+              primaryActionUrl,
+              tenantId,
+              language,
+              !org.apache.commons.lang3.StringUtils.isBlank(primaryActionUrl),
+              controllerLookup);
     } catch (SmtpSendException exception) {
       throw exception;
     } catch (RuntimeException exception) {
@@ -206,8 +220,15 @@ public class InviteMailDispatchService {
       Long tenantId,
       String language,
       boolean invitation) {
+    // The preview never fails on an unreadable controller; sending does.
     return inviteFrameMailRenderer.render(
-        subject, bodyContent, primaryActionUrl, tenantId, language, invitation);
+        subject,
+        bodyContent,
+        primaryActionUrl,
+        tenantId,
+        language,
+        invitation,
+        InviteFrameMailRenderer.ControllerLookup.LENIENT);
   }
 
   private InviteSmtpSettings resolveGlobalSmtpSettings() {

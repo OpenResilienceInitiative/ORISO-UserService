@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.accountinvite.mail;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.Tone;
@@ -161,7 +162,7 @@ class InviteFrameMailRendererTest {
             java.util.Optional.of(
                 new SenderOrganisation("Träger Nord", "Nordweg 1, 20095 Hamburg", null)));
     org.mockito.Mockito.lenient()
-        .when(traeger.legalEntity(7L, true))
+        .when(traeger.legalEntity(org.mockito.ArgumentMatchers.eq(7L), anyBoolean()))
         .thenReturn(java.util.Optional.of(legal));
     return new de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationResolver(
         platform, traeger);
@@ -186,6 +187,106 @@ class InviteFrameMailRendererTest {
     assertThat(mail.plainText())
         .contains("Träger Nord gGmbH hat uns Ihren Namen")
         .contains("Verantwortlich für diese Verarbeitung ist Träger Nord gGmbH.");
+  }
+
+  private de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationResolver
+      traegerUnreadable() {
+    var platform =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.email.sender.PlatformOperatorOrganisationClient
+                .class);
+    org.mockito.Mockito.lenient()
+        .when(platform.fetch())
+        .thenReturn(java.util.Optional.of(SenderOrganisationFixture.PLATFORM_OWNER));
+    var traeger =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.email.sender.TraegerOrganisationClient.class);
+    org.mockito.Mockito.lenient()
+        .when(traeger.fetch(7L))
+        .thenReturn(java.util.Optional.of(new SenderOrganisation("Träger Nord", null, null)));
+    org.mockito.Mockito.lenient()
+        .when(traeger.legalEntity(org.mockito.ArgumentMatchers.eq(7L), anyBoolean()))
+        .thenThrow(new IllegalStateException("Tenant 7 does not exist"));
+    return new de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationResolver(
+        platform, traeger);
+  }
+
+  /** Sending fails rather than naming a controller it could not read (a stale or deleted id). */
+  @Test
+  void sendingAnInvitationFails_When_theTraegerCannotBeRead() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    var renderer =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(
+            emailBrandingResolver, traegerUnreadable());
+
+    assertThatThrownBy(
+            () ->
+                renderer.render(
+                    "Einladung",
+                    "Hallo",
+                    ACCEPT_URL,
+                    7L,
+                    "de",
+                    true,
+                    InviteFrameMailRenderer.ControllerLookup.STRICT))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  /** The Admin preview still renders, naming the sender organisation instead. */
+  @Test
+  void thePreviewFallsBackToTheSender_When_theTraegerCannotBeRead() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    BrandedEmail mail =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(
+                emailBrandingResolver, traegerUnreadable())
+            .render(
+                "Einladung",
+                "Hallo",
+                ACCEPT_URL,
+                7L,
+                "de",
+                true,
+                InviteFrameMailRenderer.ControllerLookup.LENIENT);
+
+    assertThat(mail.plainText()).contains("Träger Nord hat uns Ihren Namen");
+  }
+
+  /** The first admin of a Träger that is only reserved: the platform owner is the controller. */
+  @Test
+  void aReservedTraegerNamesThePlatformOwner() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    var platform =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.email.sender.PlatformOperatorOrganisationClient
+                .class);
+    when(platform.legalEntity())
+        .thenReturn(new SenderOrganisation("Plattform Betreiber gGmbH", null, null));
+    var traeger =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.email.sender.TraegerOrganisationClient.class);
+    when(traeger.legalEntity(99L, true)).thenReturn(java.util.Optional.empty());
+    var resolver =
+        new de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationResolver(
+            platform, traeger);
+
+    BrandedEmail mail =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(emailBrandingResolver, resolver)
+            .render(
+                "Einladung",
+                "Hallo",
+                ACCEPT_URL,
+                99L,
+                "de",
+                true,
+                InviteFrameMailRenderer.ControllerLookup.STRICT_MAY_BE_RESERVED);
+
+    assertThat(mail.plainText()).contains("Plattform Betreiber gGmbH hat uns Ihren Namen");
   }
 
   /** Without an entered legal name the notice keeps today's sender organisation. */
