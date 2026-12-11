@@ -11,9 +11,10 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import de.caritas.cob.userservice.api.adapters.web.controller.InactiveAccountAuditLogsController.InactiveAccountAuditLogsResponseDTO;
-import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.service.InactiveAccountAuditLogsService.InactiveAccountAuditLogEntry;
 import de.caritas.cob.userservice.api.service.InactiveAccountAuditLogsService.InactiveAccountAuditLogsResult;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
@@ -24,13 +25,11 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabase;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
-import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Runs the real inactivity-log SQL in an in-memory database: Träger scope on the account's Träger,
@@ -40,7 +39,8 @@ class InactiveAccountAuditLogsServiceTest {
 
   private EmbeddedDatabase database;
   private JdbcTemplate jdbc;
-  private AdminScope adminScope;
+  private AuthenticatedUser caller;
+  private final UsernameTranscoder transcoder = new UsernameTranscoder();
   private TenantService tenantService;
   private InactiveAccountAuditLogsService service;
 
@@ -52,20 +52,20 @@ class InactiveAccountAuditLogsServiceTest {
             .setName("inactive-audit-" + System.nanoTime() + ";MODE=MariaDB;DATABASE_TO_LOWER=TRUE")
             .build();
     jdbc = new JdbcTemplate(database);
-    adminScope = mock(AdminScope.class);
+    caller = mock(AuthenticatedUser.class);
     tenantService = mock(TenantService.class);
     when(tenantService.getRestrictedTenantData(anySet()))
         .thenReturn(List.of(tenant(4L, "Caritas Springfield"), tenant(5L, "Diakonie Shelbyville")));
     service =
         new InactiveAccountAuditLogsService(
-            new NamedParameterJdbcTemplate(database), adminScope, tenantService);
+            new NamedParameterJdbcTemplate(database), caller, tenantService, transcoder);
 
     jdbc.execute(
         "CREATE TABLE consultant (consultant_id VARCHAR(36) PRIMARY KEY, username VARCHAR(255),"
             + " first_name VARCHAR(255), last_name VARCHAR(255), display_name VARCHAR(255))");
     jdbc.execute(
-        "CREATE TABLE admin (admin_id VARCHAR(36) PRIMARY KEY, username VARCHAR(255), first_name"
-            + " VARCHAR(255), last_name VARCHAR(255), email VARCHAR(255))");
+        "CREATE TABLE admin (admin_id VARCHAR(36) PRIMARY KEY, tenant_id BIGINT NULL, username"
+            + " VARCHAR(255), first_name VARCHAR(255), last_name VARCHAR(255), email VARCHAR(255))");
     jdbc.execute(
         "CREATE TABLE inactive_account_notification_audit_log (id BIGINT PRIMARY KEY,"
             + " account_role VARCHAR(32), account_id VARCHAR(64), account_tenant_id BIGINT NULL,"
@@ -74,16 +74,21 @@ class InactiveAccountAuditLogsServiceTest {
             + " DATETIME, tenant_id BIGINT NULL)");
 
     jdbc.update("INSERT INTO consultant VALUES ('c-4', 'c.login', 'Carl', 'Carlson', 'Carl C.')");
-    jdbc.update("INSERT INTO admin VALUES ('a-4', 'a.login', 'Lenny', 'Leonard', 'l@x.invalid')");
-    jdbc.update("INSERT INTO admin VALUES ('r-4', 'r.login', 'Marge', 'Simpson', 'm@x.invalid')");
+    admin("a-4", 4L, "lenny@x.invalid", "Lenny", "Leonard");
+    admin("r-4", 4L, "marge@x.invalid", "Marge", "Simpson");
+    admin("r-5", 5L, "selma@x.invalid", "Selma", "Bouvier");
+    // A platform (SUPER) admin: notified about every inactive account of every Träger.
+    admin("s-0", 0L, "root@x.invalid", "Pat", "Platform");
 
-    log(1, "CONSULTANT", "c-4", 4L, 4L, at(12, 1, 10));
-    log(2, "ADMIN", "a-4", 4L, 4L, at(12, 2, 10));
-    log(3, "ASKER", "u-4", 4L, 4L, at(12, 3, 10));
-    log(4, "CONSULTANT", "c-5", 5L, 5L, at(12, 2, 11));
+    log(1, "CONSULTANT", "c-4", 4L, 4L, "r-4", at(12, 1, 10));
+    log(2, "ADMIN", "a-4", 4L, 4L, "r-4", at(12, 2, 10));
+    log(3, "ASKER", "u-4", 4L, 4L, "r-4", at(12, 3, 10));
+    log(4, "CONSULTANT", "c-5", 5L, 5L, "r-5", at(12, 2, 11));
     // The account's Träger decides, not the row's tenant column.
-    log(5, "CONSULTANT", "c-x", 4L, 5L, at(12, 2, 12));
-    log(6, "ADMIN", "a-0", null, null, at(12, 2, 13));
+    log(5, "CONSULTANT", "c-x", 4L, 5L, "r-4", at(12, 2, 12));
+    log(6, "ADMIN", "a-0", null, null, "s-0", at(12, 2, 13));
+    // The copy of row 1 sent to the platform admin: a Träger admin never sees it.
+    log(7, "CONSULTANT", "c-4", 4L, 4L, "s-0", at(12, 1, 10));
   }
 
   @AfterEach
@@ -146,24 +151,26 @@ class InactiveAccountAuditLogsServiceTest {
 
   @Test
   void agencyAdmin_Should_BeRefused() {
-    when(adminScope.current()).thenReturn(new AdminScope.Agencies(4L, Set.of(7L)));
+    when(caller.getTenantId()).thenReturn(4L);
+    when(caller.getRoles()).thenReturn(Set.of("restricted-agency-admin", "user-admin"));
+    when(caller.hasRestrictedAgencyPriviliges()).thenReturn(true);
 
     assertThatThrownBy(() -> list(AdminLogFilter.none())).isInstanceOf(ForbiddenException.class);
   }
 
   @Test
   void platform_Should_ReadEverything_AndStillSeeTheRecipientEmail() {
-    when(adminScope.current()).thenReturn(new AdminScope.Platform());
+    platformAdmin();
 
     InactiveAccountAuditLogsResult result = list(AdminLogFilter.none());
 
-    assertThat(result.getTotal()).isEqualTo(6);
+    assertThat(result.getTotal()).isEqualTo(7);
     assertThat(result.getData()).allSatisfy(e -> assertThat(e.getRecipientEmail()).isNotNull());
   }
 
   @Test
   void platform_Should_NarrowToTheRequestedAccountTenant() {
-    when(adminScope.current()).thenReturn(new AdminScope.Platform());
+    platformAdmin();
 
     InactiveAccountAuditLogsResult result = list(filter(null, null, 5L, null));
 
@@ -228,19 +235,76 @@ class InactiveAccountAuditLogsServiceTest {
   }
 
   @Test
-  void names_Should_AnswerBadGateway_When_TenantServiceFails() {
+  void names_Should_StayEmpty_When_TenantServiceFails() {
     tenantAdminOf(4L);
     when(tenantService.getRestrictedTenantData(anySet())).thenThrow(new IllegalStateException());
 
-    assertThatThrownBy(() -> list(AdminLogFilter.none()))
-        .isInstanceOf(ResponseStatusException.class)
-        .extracting(e -> ((ResponseStatusException) e).getStatusCode())
-        .isEqualTo(HttpStatus.BAD_GATEWAY);
+    InactiveAccountAuditLogsResult result = list(AdminLogFilter.none());
+
+    assertThat(result.getTotal()).isEqualTo(3);
+    assertThat(result.getData()).allSatisfy(e -> assertThat(e.getAccountTenantName()).isNull());
+  }
+
+  @Test
+  void tenantAdmin_Should_NeverSeeRowsSentToAdminsOutsideOwnTenant() {
+    tenantAdminOf(4L);
+
+    InactiveAccountAuditLogsResult result = list(AdminLogFilter.none());
+
+    assertThat(result.getData())
+        .allSatisfy(e -> assertThat(e.getRecipientAdminId()).isEqualTo("r-4"));
+    assertThat(result.getData())
+        .extracting(InactiveAccountAuditLogEntry::getRecipientAdminName)
+        .doesNotContain("Pat Platform");
+  }
+
+  @Test
+  void tenantAdmin_Should_BeScopedByOwnTenant_EvenWhenNotAPlatformAdminOnTenantZero() {
+    // Never "platform" from anything but the platform roles on tenant 0 (or a technical user).
+    when(caller.getTenantId()).thenReturn(0L);
+    when(caller.getRoles()).thenReturn(Set.of("tenant-admin"));
+    when(caller.hasTenantLevelAdminRole()).thenReturn(true);
+
+    assertThatThrownBy(() -> list(AdminLogFilter.none())).isInstanceOf(ForbiddenException.class);
+  }
+
+  @Test
+  void technicalUser_Should_ReadLikeThePlatform() {
+    when(caller.getRoles()).thenReturn(Set.of("technical"));
+
+    assertThat(list(AdminLogFilter.none()).getTotal()).isEqualTo(7);
+  }
+
+  @Test
+  void names_Should_NeverShowALoginOrAnInviteFallback() {
+    tenantAdminOf(4L);
+    // Nameless invite: first name = e-mail local part, last name = "Admin".
+    admin("a-n", 4L, "nora.n@x.invalid", "nora.n", "Admin");
+    // A counsellor whose shown name is their (encoded) login.
+    jdbc.update(
+        "INSERT INTO consultant VALUES ('c-l', ?, 'carl', 'login', ?)",
+        transcoder.encodeUsername("carl.login"),
+        transcoder.encodeUsername("carl.login"));
+    jdbc.update(
+        "INSERT INTO consultant VALUES ('c-e', 'ced', 'Ced', 'E', ?)",
+        transcoder.encodeUsername("Ced Encoded"));
+    log(8, "ADMIN", "a-n", 4L, 4L, "r-4", at(12, 4, 10));
+    log(9, "CONSULTANT", "c-l", 4L, 4L, "r-4", at(12, 4, 11));
+    log(10, "CONSULTANT", "c-e", 4L, 4L, "r-4", at(12, 4, 12));
+
+    List<InactiveAccountAuditLogEntry> rows =
+        list(AdminLogFilter.of("2026-12-04", "2026-12-04", null, null, null, Set.of())).getData();
+
+    assertThat(rows).extracting(InactiveAccountAuditLogEntry::getId).containsExactly(10L, 9L, 8L);
+    // An encoded display name is decoded like everywhere else.
+    assertThat(rows.get(0).getAccountName()).isEqualTo("Ced Encoded");
+    assertThat(rows.get(1).getAccountName()).isNull();
+    assertThat(rows.get(2).getAccountName()).isNull();
   }
 
   @Test
   void paging_Should_ClampAndApplyAfterFilters() {
-    when(adminScope.current()).thenReturn(new AdminScope.Platform());
+    platformAdmin();
 
     var result = service.listAuditLogs(-1, 9999, null, null, AdminLogFilter.none());
 
@@ -248,7 +312,7 @@ class InactiveAccountAuditLogsServiceTest {
     assertThat(result.getPerPage()).isEqualTo(200);
     assertThat(service.listAuditLogs(2, 4, null, null, AdminLogFilter.none()).getData())
         .extracting(InactiveAccountAuditLogEntry::getId)
-        .containsExactly(2L, 1L);
+        .containsExactly(2L, 7L, 1L);
   }
 
   private InactiveAccountAuditLogsResult list(AdminLogFilter filter) {
@@ -256,7 +320,27 @@ class InactiveAccountAuditLogsServiceTest {
   }
 
   private void tenantAdminOf(Long tenantId) {
-    when(adminScope.current()).thenReturn(new AdminScope.Tenant(tenantId));
+    when(caller.getTenantId()).thenReturn(tenantId);
+    when(caller.getRoles()).thenReturn(Set.of("user-admin", "agency-admin", "tenant-admin"));
+    when(caller.hasTenantLevelAdminRole()).thenReturn(true);
+  }
+
+  private void platformAdmin() {
+    when(caller.getTenantId()).thenReturn(0L);
+    when(caller.getRoles()).thenReturn(Set.of("user-admin", "agency-admin", "tenant-admin"));
+    when(caller.hasTenantLevelAdminRole()).thenReturn(true);
+    when(caller.isPlatformAdmin()).thenReturn(true);
+  }
+
+  private void admin(String id, Long tenantId, String email, String first, String last) {
+    jdbc.update(
+        "INSERT INTO admin VALUES (?, ?, ?, ?, ?, ?)",
+        id,
+        tenantId,
+        transcoder.encodeUsername(email),
+        first,
+        last,
+        email);
   }
 
   private static AdminLogFilter filter(String from, String to, Long tenantId, List<String> types) {
@@ -270,14 +354,16 @@ class InactiveAccountAuditLogsServiceTest {
       String accountId,
       Long tenantId,
       Long accountTenantId,
+      String recipient,
       LocalDateTime at) {
     jdbc.update(
-        "INSERT INTO inactive_account_notification_audit_log VALUES (?, ?, ?, ?, NULL, 30, 'r-4',"
+        "INSERT INTO inactive_account_notification_audit_log VALUES (?, ?, ?, ?, NULL, 30, ?,"
             + " 'm@x.invalid', 1, ?, ?)",
         id,
         role,
         accountId,
         accountTenantId,
+        recipient,
         at,
         tenantId);
   }

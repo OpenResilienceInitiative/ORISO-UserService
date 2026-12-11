@@ -1147,18 +1147,23 @@ public class SecurityConfig {
         tenantAdmin && !restrictedAgencyAdmin && isConcreteTenant(jwt));
   }
 
-  /** A positive whole-number tenant claim: a Träger, not the platform (0) and not missing. */
+  /**
+   * A Träger, not the platform (0) and not missing: an integral {@code Integer}/{@code Long} claim
+   * or a string {@link Long#parseLong} reads, above 0. "4.0", "4E0", fractions and overflow fail.
+   */
   private static boolean isConcreteTenant(Jwt jwt) {
     Object tenantId = jwt.getClaims().get("tenantId");
-    if (tenantId == null) {
-      return false;
+    if (tenantId instanceof Integer || tenantId instanceof Long) {
+      return ((Number) tenantId).longValue() > 0;
     }
-    try {
-      BigDecimal value = new BigDecimal(tenantId.toString());
-      return value.signum() > 0 && value.stripTrailingZeros().scale() <= 0;
-    } catch (NumberFormatException notANumber) {
-      return false;
+    if (tenantId instanceof String text) {
+      try {
+        return Long.parseLong(text) > 0;
+      } catch (NumberFormatException notALong) {
+        return false;
+      }
     }
+    return false;
   }
 
   /**

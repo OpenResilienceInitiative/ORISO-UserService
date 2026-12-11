@@ -36,7 +36,8 @@ import java.util.stream.Collectors;
  *   <li>Years outside 1970 to 9999 and anything unreadable answer 400.
  * </ul>
  *
- * Tenant and agency only ever narrow the caller's reach, see {@link AdminLogScope}.
+ * Tenant and agency only ever narrow the caller's reach (see {@code AdminLogScope} where a log uses
+ * it).
  *
  * @param from first stored time to keep, or {@code null}
  * @param toExclusive first stored time no longer kept, or {@code null}

@@ -1,10 +1,13 @@
 package de.caritas.cob.userservice.api.service;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
+import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
+import de.caritas.cob.userservice.api.service.adminlogs.LogPersonNames;
 import de.caritas.cob.userservice.api.workflow.inactiveaccountnotification.model.InactiveAccountRole;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.sql.ResultSet;
@@ -21,23 +24,28 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Read model service for Security-06 inactivity audit logs.
  *
  * <p>The platform reads every Träger; a Träger admin reads the accounts of their own Träger
  * (ORISO-Admin#1368). What decides is the inactive account's Träger ({@code account_tenant_id}),
- * not who was notified. Beratungsstellen-Admins read nothing.
+ * not who was notified, and only the notifications sent to admins of that Träger.
+ * Beratungsstellen-Admins read nothing. Who is "platform" is decided from the token like the
+ * SecurityConfig gate, never from {@code AdminScope} alone.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class InactiveAccountAuditLogsService {
+
+  private static final String TECHNICAL_DEFAULT =
+      de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue.TECHNICAL_DEFAULT;
 
   /** The account roles a log may be filtered by. */
   public static final Set<String> TYPES =
@@ -46,8 +54,9 @@ public class InactiveAccountAuditLogsService {
           .collect(Collectors.toUnmodifiableSet());
 
   private final @NonNull NamedParameterJdbcTemplate namedParameterJdbcTemplate;
-  private final @NonNull AdminScope adminScope;
+  private final @NonNull AuthenticatedUser authenticatedUser;
   private final @NonNull TenantService tenantService;
+  private final @NonNull UsernameTranscoder usernameTranscoder;
 
   /**
    * @throws ForbiddenException for a Beratungsstellen-Admin, and for a caller without a Träger
@@ -58,14 +67,12 @@ public class InactiveAccountAuditLogsService {
     final int safePage = Math.max(page, 1);
     final int offset = (safePage - 1) * safePerPage;
 
-    final AdminScope.Reach reach = adminScope.current();
-    if (reach instanceof AdminScope.Agencies) {
-      // Defence in depth: SecurityConfig already keeps Beratungsstellen-Admins out.
-      throw new ForbiddenException("The inactivity log is not open to agency admins");
-    }
-    final boolean platform = reach instanceof AdminScope.Platform;
+    // Decided like the SecurityConfig gate, from the token alone: AdminScope reads every
+    // non-agency admin as "platform" when multitenancy is switched off.
+    final Long ownTenantId = callerTenant();
+    final boolean platform = ownTenantId == null;
     // A requested Träger only narrows: a Träger admin asking for another Träger reads nothing.
-    final Long tenantId = platform ? filter.tenantId() : reach.tenantId();
+    final Long tenantId = platform ? filter.tenantId() : ownTenantId;
     if (!platform && filter.tenantId() != null && !filter.tenantId().equals(tenantId)) {
       return InactiveAccountAuditLogsResult.builder()
           .data(List.of())
@@ -82,6 +89,14 @@ public class InactiveAccountAuditLogsService {
       // Exact match: an account without a Träger is a platform account, never a Träger's.
       params.addValue("tenantId", tenantId);
       where.append(" AND l.account_tenant_id = :tenantId");
+    }
+    if (!platform) {
+      // Every platform (SUPER) admin is notified about every account, so each flagged account has
+      // one row per platform admin too. A Träger admin reads only the rows sent to admins of their
+      // own Träger: never a platform admin's name or id, and no duplicate per platform admin.
+      where.append(
+          " AND EXISTS (SELECT 1 FROM admin own WHERE own.admin_id = l.recipient_admin_id"
+              + " AND own.tenant_id = :tenantId)");
     }
     String normalizedRole = normalize(accountRole);
     if (normalizedRole != null) {
@@ -125,13 +140,13 @@ public class InactiveAccountAuditLogsService {
                 + "l.recipient_email AS recipientEmail, "
                 + "l.email_dispatched AS emailDispatched, "
                 + "l.create_date AS createDate, "
-                // A shown name only: never a login, and none for advice seekers.
-                + "CASE UPPER(l.account_role)"
-                + " WHEN 'CONSULTANT' THEN COALESCE(NULLIF(c.display_name, ''),"
-                + " CONCAT(c.first_name, ' ', c.last_name))"
-                + " WHEN 'ADMIN' THEN CONCAT(a.first_name, ' ', a.last_name)"
-                + " ELSE NULL END AS accountName, "
-                + "CONCAT(r.first_name, ' ', r.last_name) AS recipientAdminName "
+                // Raw name parts: the shown name is decided in Java (never a login).
+                + "c.display_name AS consultantDisplayName, c.first_name AS consultantFirstName, "
+                + "c.last_name AS consultantLastName, c.username AS consultantUsername, "
+                + "a.first_name AS adminFirstName, a.last_name AS adminLastName, "
+                + "a.username AS adminUsername, a.email AS adminEmail, "
+                + "r.first_name AS recipientFirstName, r.last_name AS recipientLastName, "
+                + "r.username AS recipientUsername, r.email AS recipientAdminEmail "
                 + "FROM inactive_account_notification_audit_log l"
                 + " LEFT JOIN consultant c ON UPPER(l.account_role) = 'CONSULTANT'"
                 + " AND c.consultant_id = l.account_id"
@@ -141,7 +156,7 @@ public class InactiveAccountAuditLogsService {
                 + " ORDER BY l.create_date DESC, l.id DESC"
                 + " LIMIT :limit OFFSET :offset",
             params,
-            new InactiveAccountAuditLogEntryRowMapper());
+            new InactiveAccountAuditLogEntryRowMapper(new LogPersonNames(usernameTranscoder)));
 
     if (!platform) {
       // ORISO-Admin#1368: a Träger admin never reads an e-mail address.
@@ -157,7 +172,31 @@ public class InactiveAccountAuditLogsService {
         .build();
   }
 
-  /** One TenantService call per page; 502 if it fails. */
+  /**
+   * @return {@code null} for the platform (platform-admin roles on tenant 0, or a technical user),
+   *     else the caller's own Träger
+   * @throws ForbiddenException for anyone else, e.g. Beratungsstellen-Admins
+   */
+  private Long callerTenant() {
+    Set<String> roles =
+        authenticatedUser.getRoles() == null ? Set.of() : authenticatedUser.getRoles();
+    if (authenticatedUser.isPlatformAdmin()
+        || roles.contains(UserRole.TECHNICAL.getValue())
+        || (authenticatedUser.getGrantedAuthorities() != null
+            && authenticatedUser.getGrantedAuthorities().contains(TECHNICAL_DEFAULT))) {
+      return null;
+    }
+    Long tenantId = authenticatedUser.getTenantId();
+    if (authenticatedUser.hasRestrictedAgencyPriviliges()
+        || !authenticatedUser.hasTenantLevelAdminRole()
+        || tenantId == null
+        || tenantId <= 0) {
+      throw new ForbiddenException("The inactivity log is open to platform and Träger admins only");
+    }
+    return tenantId;
+  }
+
+  /** One TenantService call per page; names are cosmetic, so a failure leaves them empty. */
   private void addTenantNames(List<InactiveAccountAuditLogEntry> data) {
     Set<Long> tenantIds =
         data.stream()
@@ -177,8 +216,10 @@ public class InactiveAccountAuditLogsService {
             .forEach(tenant -> names.put(tenant.getId(), tenant.getName()));
       }
     } catch (RuntimeException unavailable) {
-      throw new ResponseStatusException(
-          HttpStatus.BAD_GATEWAY, "Log tenant names unavailable", unavailable);
+      log.warn(
+          "Inactivity log: Träger names unavailable ({}); rows are shown without them",
+          unavailable.getClass().getSimpleName());
+      return;
     }
     data.forEach(entry -> entry.setAccountTenantName(names.get(entry.getAccountTenantId())));
   }
@@ -190,24 +231,52 @@ public class InactiveAccountAuditLogsService {
     return value.trim().toUpperCase();
   }
 
+  @RequiredArgsConstructor
   private static class InactiveAccountAuditLogEntryRowMapper
       implements RowMapper<InactiveAccountAuditLogEntry> {
+    private final LogPersonNames names;
+
     @Override
     public InactiveAccountAuditLogEntry mapRow(ResultSet rs, int rowNum) throws SQLException {
       return InactiveAccountAuditLogEntry.builder()
           .id(rs.getLong("id"))
           .accountRole(rs.getString("accountRole"))
           .accountId(rs.getString("accountId"))
-          .accountName(rs.getString("accountName"))
+          .accountName(accountName(rs))
           .accountTenantId(rs.getObject("accountTenantId", Long.class))
           .lastActivityAt(rs.getObject("lastActivityAt", LocalDateTime.class))
           .thresholdDays(rs.getInt("thresholdDays"))
           .recipientAdminId(rs.getString("recipientAdminId"))
-          .recipientAdminName(rs.getString("recipientAdminName"))
+          .recipientAdminName(
+              names.adminName(
+                  rs.getString("recipientFirstName"),
+                  rs.getString("recipientLastName"),
+                  rs.getString("recipientUsername"),
+                  rs.getString("recipientAdminEmail")))
           .recipientEmail(rs.getString("recipientEmail"))
           .emailDispatched(rs.getBoolean("emailDispatched"))
           .createDate(rs.getObject("createDate", LocalDateTime.class))
           .build();
+    }
+
+    /** A shown name only: never a login, and none for advice seekers. */
+    private String accountName(ResultSet rs) throws SQLException {
+      String role = rs.getString("accountRole");
+      if ("CONSULTANT".equalsIgnoreCase(role)) {
+        return names.consultantName(
+            rs.getString("consultantDisplayName"),
+            rs.getString("consultantFirstName"),
+            rs.getString("consultantLastName"),
+            rs.getString("consultantUsername"));
+      }
+      if ("ADMIN".equalsIgnoreCase(role)) {
+        return names.adminName(
+            rs.getString("adminFirstName"),
+            rs.getString("adminLastName"),
+            rs.getString("adminUsername"),
+            rs.getString("adminEmail"));
+      }
+      return null;
     }
   }
 

@@ -159,6 +159,37 @@ class InactiveAccountAuditLogsControllerAuthorizationIT {
     verifyNoInteractions(inactiveAccountAuditLogsService);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.MethodSource("notAWholeTenant")
+  void listAuditLogs_Should_ReturnForbidden_WhenTenantClaimIsNotAWholePositiveNumber(
+      Object tenantId) throws Exception {
+    mvc.perform(get(ENDPOINT).with(adminOf(tenantId, "agency-admin", "tenant-admin")))
+        .andExpect(status().isForbidden());
+
+    verifyNoInteractions(inactiveAccountAuditLogsService);
+  }
+
+  static java.util.stream.Stream<Object> notAWholeTenant() {
+    return java.util.stream.Stream.of(
+        "4.0",
+        4.0d,
+        "4E0",
+        "99999999999999999999",
+        new java.math.BigInteger("99999999999999999999"),
+        -4,
+        "-4",
+        " 4",
+        "abc");
+  }
+
+  @Test
+  void listAuditLogs_Should_ReturnOk_WhenTenantClaimIsAWholeNumberString() throws Exception {
+    mvc.perform(get(ENDPOINT).with(adminOf("4", "agency-admin", "tenant-admin")))
+        .andExpect(status().isOk());
+    mvc.perform(get(ENDPOINT).with(adminOf(4L, "agency-admin", "tenant-admin")))
+        .andExpect(status().isOk());
+  }
+
   private static org.springframework.test.web.servlet.request.RequestPostProcessor adminOf(
       Object tenantId, String... roles) {
     return jwt()
