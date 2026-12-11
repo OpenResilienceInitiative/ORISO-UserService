@@ -1037,6 +1037,52 @@ class UserController2faE2EIT {
 
   @Test
   @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void updateEmailAddressShouldRespondWithConflictAndKeepTheAddressWhenEmailFactorIsActive()
+      throws Exception {
+    givenAValidConsultant();
+    givenKeycloakOtpInfo(true, OtpType.EMAIL);
+    var addressBefore = consultant.getEmail();
+
+    mockMvc
+        .perform(
+            put("/users/email")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString("someone.else@example.org"))
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isConflict())
+        .andExpect(header().string("X-Reason", "EMAIL_SECOND_FACTOR_ACTIVE"));
+
+    verify(keycloak, never()).realm(anyString());
+    assertEquals(
+        addressBefore, consultantRepository.findById(consultant.getId()).orElseThrow().getEmail());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void deleteEmailAddressShouldRespondWithConflictAndKeepTheAddressWhenEmailFactorIsActive()
+      throws Exception {
+    givenAValidConsultant();
+    givenKeycloakOtpInfo(true, OtpType.EMAIL);
+    var addressBefore = consultant.getEmail();
+
+    mockMvc
+        .perform(
+            delete("/users/email")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isConflict())
+        .andExpect(header().string("X-Reason", "EMAIL_SECOND_FACTOR_ACTIVE"));
+
+    verify(keycloak, never()).realm(anyString());
+    assertEquals(
+        addressBefore, consultantRepository.findById(consultant.getId()).orElseThrow().getEmail());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
   void startTwoFactorAuthByEmailSetupShouldRespondWithConflictWhenAppFactorIsActive()
       throws Exception {
     givenAValidConsultant();

@@ -176,5 +176,10 @@ public enum HttpStatusExceptionReason {
    * ORISO-Admin#940: a second factor is already active. Replacing it goes through DELETE
    * /users/2fa, which asks for its code.
    */
-  SECOND_FACTOR_ALREADY_ACTIVE
+  SECOND_FACTOR_ALREADY_ACTIVE,
+  /**
+   * ORISO-Admin#940: the e-mail second factor is active and sends its codes to the account's e-mail
+   * address. Changing or removing the address needs DELETE /users/2fa first.
+   */
+  EMAIL_SECOND_FACTOR_ACTIVE
 }

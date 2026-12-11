@@ -1415,9 +1415,14 @@ paths:
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
         409:
-          description: CONFLICT - invalid/unavailable email
+          description: CONFLICT - invalid/unavailable email, or the e-mail second factor is
+            active (header X-Reason EMAIL_SECOND_FACTOR_ACTIVE); its codes go to this address,
+            so remove it first with DELETE /users/2fa. Nothing is changed.
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
+        503:
+          description: SERVICE UNAVAILABLE - the second factor could not be looked up; nothing
+            is changed
       security:
         - Bearer: [ ]
     delete:
@@ -1435,8 +1440,15 @@ paths:
           description: UNAUTHORIZED - no/invalid Keycloak token
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
+        409:
+          description: CONFLICT - the e-mail second factor is active (header X-Reason
+            EMAIL_SECOND_FACTOR_ACTIVE); its codes go to this address, so remove it first with
+            DELETE /users/2fa. Nothing is changed.
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
+        503:
+          description: SERVICE UNAVAILABLE - the second factor could not be looked up; nothing
+            is changed
       security:
         - Bearer: [ ]
   /users/mobiletoken:
