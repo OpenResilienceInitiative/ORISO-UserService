@@ -72,6 +72,7 @@ import org.springframework.transaction.annotation.Transactional;
 class GroupChatJoinRequestControllerIT {
 
   private static final Cookie CSRF_COOKIE = new Cookie("CSRF-TOKEN", "test");
+  private static final String INVITE_TOKEN_HEADER = "X-Invite-Token";
   private static final long CHAT_AGENCY_ID = 987_654L;
   private static final long OWN_TENANT_ID = 7_001L;
   private static final long OTHER_TENANT_ID = 7_002L;
@@ -273,6 +274,51 @@ class GroupChatJoinRequestControllerIT {
     knockWith("").andExpect(status().isForbidden());
 
     mine().andExpect(status().isNoContent());
+  }
+
+  /** ORISO-Frontend#1684: the invite secret travels in a header, not in the logged URL. */
+  @Test
+  void counsellorKnocksWithTheInviteTokenInTheHeader() throws Exception {
+    actAs(otherTraegerCounsellor);
+
+    mvc.perform(
+            withCsrf(
+                post("/users/chat-series/{seriesId}/join-requests", group.getId())
+                    .header(INVITE_TOKEN_HEADER, group.getInviteToken())))
+        .andExpect(status().isCreated());
+  }
+
+  @Test
+  void aWrongInviteTokenInTheHeaderIsForbiddenAndPersistsNothing() throws Exception {
+    actAs(otherTraegerCounsellor);
+
+    mvc.perform(
+            withCsrf(
+                post("/users/chat-series/{seriesId}/join-requests", group.getId())
+                    .header(INVITE_TOKEN_HEADER, "not-the-token")))
+        .andExpect(status().isForbidden());
+
+    mine().andExpect(status().isNoContent());
+  }
+
+  @Test
+  void theHeaderTokenWinsOverTheQueryTokenOnKnock() throws Exception {
+    actAs(otherTraegerCounsellor);
+
+    mvc.perform(
+            withCsrf(
+                post("/users/chat-series/{seriesId}/join-requests", group.getId())
+                    .header(INVITE_TOKEN_HEADER, "not-the-token")
+                    .queryParam("inviteToken", group.getInviteToken())))
+        .andExpect(status().isForbidden());
+    mine().andExpect(status().isNoContent());
+
+    mvc.perform(
+            withCsrf(
+                post("/users/chat-series/{seriesId}/join-requests", group.getId())
+                    .header(INVITE_TOKEN_HEADER, group.getInviteToken())
+                    .queryParam("inviteToken", "not-the-token")))
+        .andExpect(status().isCreated());
   }
 
   @Test
