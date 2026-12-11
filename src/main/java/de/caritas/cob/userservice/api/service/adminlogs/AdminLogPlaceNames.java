@@ -80,21 +80,21 @@ public class AdminLogPlaceNames {
 
   private Map<Long, String> agencyNames(Set<Long> agencies) {
     Map<Long, String> names = new HashMap<>();
-    try {
-      for (List<Long> batch : Lists.partition(List.copyOf(agencies), AGENCY_BATCH)) {
+    for (List<Long> batch : Lists.partition(List.copyOf(agencies), AGENCY_BATCH)) {
+      try {
         List<AgencyDTO> found = agencyService.getAgenciesWithoutCaching(batch);
         if (found != null) {
           found.stream()
-              .filter(agency -> agency != null && agency.getName() != null)
-              .filter(agency -> agencies.contains(agency.getId()))
+              .filter(agency -> agency != null && agency.getId() != null)
+              .filter(agency -> agency.getName() != null && agencies.contains(agency.getId()))
               .forEach(agency -> names.put(agency.getId(), agency.getName()));
         }
+      } catch (RuntimeException unavailable) {
+        // One failed batch leaves only its own names empty.
+        log.warn(
+            "Admin log: agency names unavailable ({}); rows are shown without them",
+            unavailable.getClass().getSimpleName());
       }
-    } catch (RuntimeException unavailable) {
-      log.warn(
-          "Admin log: agency names unavailable ({}); rows are shown without them",
-          unavailable.getClass().getSimpleName());
-      return Map.of();
     }
     return names;
   }
@@ -108,8 +108,8 @@ public class AdminLogPlaceNames {
       var found = tenantService.getRestrictedTenantData(tenants);
       if (found != null) {
         found.stream()
-            .filter(tenant -> tenant != null && tenant.getName() != null)
-            .filter(tenant -> tenants.contains(tenant.getId()))
+            .filter(tenant -> tenant != null && tenant.getId() != null)
+            .filter(tenant -> tenant.getName() != null && tenants.contains(tenant.getId()))
             .forEach(tenant -> names.put(tenant.getId(), tenant.getName()));
       }
     } catch (RuntimeException unavailable) {

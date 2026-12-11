@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.service;
 
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPaging;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogScope;
@@ -46,9 +47,10 @@ public class CaseHandoverLogsService {
   }
 
   public CaseHandoverLogsResult listCaseHandoverLogs(int page, int perPage, AdminLogFilter filter) {
-    int safePerPage = Math.min(Math.max(perPage, 1), 200);
-    int safePage = Math.max(page, 1);
-    int offset = (safePage - 1) * safePerPage;
+    final AdminLogPaging paging = AdminLogPaging.of(page, perPage);
+    final int safePerPage = paging.perPage();
+    final int safePage = paging.page();
+    final long offset = paging.offset();
     // One reach for every filter: the platform reads every Träger, everyone else their own. A
     // requested Träger or Beratungsstelle only narrows it (ORISO-Admin#1368).
     AdminLogScope scope =
@@ -67,7 +69,7 @@ public class CaseHandoverLogsService {
         new MapSqlParameterSource().addValue("limit", safePerPage).addValue("offset", offset);
     String where =
         "WHERE 1 = 1"
-            + AdminLogSql.scopeFilter(rows, "s", params)
+            + AdminLogSql.scopeFilter(rows, "s", adminScope.legacyRowsBelongToTenantOne(), params)
             + AdminLogSql.eventFilter(filter, "chr.created_at", "chr.status", params);
 
     Long total =

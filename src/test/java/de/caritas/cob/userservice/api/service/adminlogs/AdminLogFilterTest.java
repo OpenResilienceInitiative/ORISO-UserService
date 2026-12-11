@@ -113,6 +113,13 @@ class AdminLogFilterTest {
   }
 
   @Test
+  void of_Should_Refuse_When_TheUpperBoundWouldFallInYear10000() {
+    assertThatThrownBy(
+            () -> AdminLogFilter.of(null, "9999-12-31T23:59:59Z", null, null, null, TYPES))
+        .isInstanceOf(BadRequestException.class);
+  }
+
+  @Test
   void of_Should_AcceptTheEdgesOfTheAllowedYears() {
     AdminLogFilter filter = AdminLogFilter.of("1970-01-01", "9999-12-31", null, null, null, TYPES);
 

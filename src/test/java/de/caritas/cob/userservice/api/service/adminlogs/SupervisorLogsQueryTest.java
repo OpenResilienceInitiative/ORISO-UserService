@@ -37,6 +37,7 @@ class SupervisorLogsQueryTest {
             new AdminLogPlaceNames.Names(
                 Map.of(4L, "Caritas Springfield", 5L, "Diakonie Shelbyville"),
                 Map.of(7L, "Beratung Nord", 9L, "Beratung Süd", 11L, "Beratung West")));
+    when(adminScope.legacyRowsBelongToTenantOne()).thenReturn(true);
     service = new SupervisorLogsService(db.named, adminScope, placeNames);
 
     db.consultant("sup", "sup.login", "Sup One");
@@ -224,6 +225,16 @@ class SupervisorLogsQueryTest {
     assertThat(result.getData())
         .extracting(e -> e.getRelationId() + ":" + e.getAction())
         .containsExactly("107:ADDED", "106:REMOVED", "106:ADDED");
+  }
+
+  @Test
+  void paging_Should_Refuse_When_TheOffsetWouldOverflow() {
+    tenantAdminOf(4L);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> service.listSupervisorLogs(Integer.MAX_VALUE, 200, AdminLogFilter.none()))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class);
   }
 
   private SupervisorLogsResult list(AdminLogFilter filter) {

@@ -38,6 +38,7 @@ class CaseHandoverLogsQueryTest {
                 Map.of(1L, "Caritas Eins", 4L, "Caritas Springfield", 5L, "Diakonie Shelbyville"),
                 Map.of(7L, "Beratung Nord", 9L, "Beratung Süd", 11L, "Beratung West"),
                 1L));
+    when(adminScope.legacyRowsBelongToTenantOne()).thenReturn(true);
     service = new CaseHandoverLogsService(db.named, adminScope, placeNames);
 
     db.consultant("req", "req.login", "Requester Shown");
@@ -82,6 +83,24 @@ class CaseHandoverLogsQueryTest {
     // The row carries the Träger it was filtered by, not an empty one.
     assertThat(result.getData().get(0).getTenantId()).isEqualTo(1L);
     assertThat(result.getData().get(0).getTenantName()).isEqualTo("Caritas Eins");
+  }
+
+  @Test
+  void tenantOneAdmin_Should_NotReadRowsWithoutTenant_When_MultitenancyIsOff() {
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(1L));
+    when(adminScope.legacyRowsBelongToTenantOne()).thenReturn(false);
+
+    assertThat(list(filter(1L, null)).getTotal()).isZero();
+  }
+
+  @Test
+  void paging_Should_Refuse_When_TheOffsetWouldOverflow() {
+    when(adminScope.current()).thenReturn(new AdminScope.Platform());
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> service.listCaseHandoverLogs(Integer.MAX_VALUE, 200, AdminLogFilter.none()))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class);
   }
 
   @Test

@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service;
 
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPaging;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogScope;
@@ -38,9 +39,10 @@ public class SupervisorLogsService {
   }
 
   public SupervisorLogsResult listSupervisorLogs(int page, int perPage, AdminLogFilter filter) {
-    final int safePerPage = Math.min(Math.max(perPage, 1), 200);
-    final int safePage = Math.max(page, 1);
-    final int offset = (safePage - 1) * safePerPage;
+    final AdminLogPaging paging = AdminLogPaging.of(page, perPage);
+    final int safePerPage = paging.perPage();
+    final int safePage = paging.page();
+    final long offset = paging.offset();
 
     // One reach for every filter: the platform reads every Träger, everyone else their own. A
     // requested Träger or Beratungsstelle only narrows it (ORISO-Admin#1368).
@@ -58,7 +60,8 @@ public class SupervisorLogsService {
 
     MapSqlParameterSource params =
         new MapSqlParameterSource().addValue("limit", safePerPage).addValue("offset", offset);
-    final String scopeFilter = AdminLogSql.scopeFilter(rows, "s", params);
+    final String scopeFilter =
+        AdminLogSql.scopeFilter(rows, "s", adminScope.legacyRowsBelongToTenantOne(), params);
     final String eventFilter = AdminLogSql.eventFilter(filter, "e.eventDate", "e.action", params);
 
     // ORISO-Frontend#2494 *6: a swap is ONE event. The new row (it carries

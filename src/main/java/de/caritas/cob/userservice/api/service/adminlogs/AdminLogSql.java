@@ -14,18 +14,22 @@ public final class AdminLogSql {
   /**
    * Keeps the rows of the session alias {@code session} the caller may read.
    *
-   * <p>Rows written before multitenancy carry no tenant and belong to Träger 1.
+   * @param legacyRowsOfTenantOne on multi-tenant deployments, rows written before multitenancy
+   *     carry no tenant and belong to Träger 1; elsewhere a tenant filter matches exactly
    */
   public static String scopeFilter(
-      AdminLogScope.Rows rows, String session, MapSqlParameterSource params) {
+      AdminLogScope.Rows rows,
+      String session,
+      boolean legacyRowsOfTenantOne,
+      MapSqlParameterSource params) {
     StringBuilder sql = new StringBuilder();
     if (rows.tenantId() != null) {
       params.addValue("scopeTenantId", rows.tenantId());
-      sql.append("\n  AND (")
-          .append(session)
-          .append(".tenant_id = :scopeTenantId OR (:scopeTenantId = 1 AND ")
-          .append(session)
-          .append(".tenant_id IS NULL))");
+      sql.append("\n  AND (").append(session).append(".tenant_id = :scopeTenantId");
+      if (legacyRowsOfTenantOne) {
+        sql.append(" OR (:scopeTenantId = 1 AND ").append(session).append(".tenant_id IS NULL)");
+      }
+      sql.append(")");
     }
     if (rows.agencyIds() != null) {
       params.addValue("scopeAgencyIds", rows.agencyIds());

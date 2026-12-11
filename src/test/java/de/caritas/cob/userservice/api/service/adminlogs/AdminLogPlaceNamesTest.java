@@ -94,6 +94,32 @@ class AdminLogPlaceNamesTest {
   }
 
   @Test
+  void resolve_Should_KeepTheBatchesThatWorked_When_OneAgencyBatchFails() {
+    List<Long> ids = new ArrayList<>(LongStream.rangeClosed(1, 150).boxed().toList());
+    when(agencyService.getAgenciesWithoutCaching(anyList()))
+        .thenThrow(new IllegalStateException("first batch fails"))
+        .thenReturn(List.of(agency(120L, "Beratung 120")));
+
+    var names = placeNames.resolve(List.of(), ids);
+
+    assertThat(names.agencyName(120L)).isEqualTo("Beratung 120");
+    assertThat(names.agencyName(1L)).isNull();
+  }
+
+  @Test
+  void resolve_Should_IgnoreAnswersWithoutId() {
+    when(agencyService.getAgenciesWithoutCaching(anyList()))
+        .thenReturn(List.of(agency(null, "No id"), agency(7L, "Beratung Nord")));
+    when(tenantService.getRestrictedTenantData(anySet()))
+        .thenReturn(List.of(tenant(null, "No id"), tenant(4L, "Caritas Springfield")));
+
+    var names = placeNames.resolve(List.of(4L), List.of(7L));
+
+    assertThat(names.agencyName(7L)).isEqualTo("Beratung Nord");
+    assertThat(names.tenantName(4L)).isEqualTo("Caritas Springfield");
+  }
+
+  @Test
   void resolve_Should_LeaveNamesEmpty_When_TenantServiceFails() {
     when(agencyService.getAgenciesWithoutCaching(anyList()))
         .thenReturn(List.of(agency(7L, "Beratung Nord")));

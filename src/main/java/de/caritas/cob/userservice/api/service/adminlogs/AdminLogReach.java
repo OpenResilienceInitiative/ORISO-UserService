@@ -1,8 +1,10 @@
 package de.caritas.cob.userservice.api.service.adminlogs;
 
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
+import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
+import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import java.util.Set;
 import lombok.NonNull;
@@ -20,6 +22,7 @@ public class AdminLogReach {
 
   private final @NonNull AdminScope adminScope;
   private final @NonNull AuthenticatedUser authenticatedUser;
+  private final @NonNull TenantService tenantService;
 
   public AdminScope.Reach current() {
     AdminScope.Reach reach = adminScope.current();
@@ -27,7 +30,19 @@ public class AdminLogReach {
       return reach;
     }
     Long tenantId = authenticatedUser.getTenantId();
-    return tenantId != null && tenantId > 0 ? new AdminScope.Tenant(tenantId) : reach;
+    if (tenantId == null) {
+      return reach;
+    }
+    if (tenantId <= 0) {
+      // Tenant 0 is the platform's: without the platform roles it is nobody's Träger.
+      throw new ForbiddenException("The log is not open to tenant 0 without platform roles");
+    }
+    return new AdminScope.Tenant(tenantId);
+  }
+
+  /** Rows without tenant count as Träger 1 only where multitenancy is switched on. */
+  public boolean legacyRowsBelongToTenantOne() {
+    return tenantService.isMultitenancyEnabled();
   }
 
   private boolean isPlatformCaller() {
