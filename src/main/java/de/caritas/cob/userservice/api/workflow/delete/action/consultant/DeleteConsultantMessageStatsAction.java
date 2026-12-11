@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.service.statistics.ConsultantMessageStatSe
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import java.time.Instant;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,7 +24,9 @@ import org.springframework.stereotype.Component;
  * the consultant id and used only for the consultant's own statistics tab, so they have no purpose
  * once the account is gone; before this action they stayed behind indefinitely. The appointment
  * counters (UserService#1880) are keyed by the same pseudonym and go with them, and the
- * appointments counted for the consultant no longer name them.
+ * appointments counted for the consultant no longer name them. Their appointments that settled
+ * while the deletion was pending were never counted; they are marked as counted for the deleted
+ * consultant, so they do not move into the next consultant's statistics.
  */
 @Slf4j
 @Component
@@ -48,6 +51,7 @@ public class DeleteConsultantMessageStatsAction
       this.consultantMessageStatService.deleteForConsultant(consultantId);
       this.appointmentCounters.deleteByConsultantHmac(consultantIdentityHasher.hash(consultantId));
       this.appointments.clearStatisticsCounsellor(consultantId);
+      this.appointments.markSettledUncountedOfDeletedCounsellor(consultantId, Instant.now());
     } catch (Exception e) {
       log.error("UserService delete workflow error: ", e);
       actionTarget

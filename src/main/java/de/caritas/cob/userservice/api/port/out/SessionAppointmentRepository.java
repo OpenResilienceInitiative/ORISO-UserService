@@ -311,4 +311,23 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
           + SessionAppointment.DELETED_COUNSELLOR
           + "' WHERE a.statConsultantId = :consultantId")
   int clearStatisticsCounsellor(@Param("consultantId") String consultantId);
+
+  /**
+   * UserService#1880: the recorder skips a counsellor whose deletion is pending, so an appointment
+   * of theirs that settled meanwhile was never counted. The hard delete marks it as counted for the
+   * deleted counsellor before it clears the conversations' counsellor; otherwise the recorder would
+   * count it for no counsellor and it would show up live for the conversation's next counsellor. An
+   * appointment still to come is left for whoever holds the conversation when it settles.
+   */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statConsultantId = '"
+          + SessionAppointment.DELETED_COUNSELLOR
+          + "', a.statRecorded = true, a.statHeldSince = NULL "
+          + "WHERE a.statRecorded = false "
+          + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
+          + "AND a.session.id IN (SELECT s.id FROM Session s WHERE s.consultant.id = :consultantId)")
+  int markSettledUncountedOfDeletedCounsellor(
+      @Param("consultantId") String consultantId, @Param("now") Instant now);
 }

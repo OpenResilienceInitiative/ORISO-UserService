@@ -7,6 +7,8 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -18,6 +20,7 @@ import de.caritas.cob.userservice.api.service.statistics.ConsultantIdentityHashe
 import de.caritas.cob.userservice.api.service.statistics.ConsultantMessageStatService;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import java.time.Instant;
 import java.util.ArrayList;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -52,6 +55,9 @@ class DeleteConsultantMessageStatsActionTest {
     verify(this.appointmentCounters, times(1)).deleteByConsultantHmac("pseudonym");
     // ... and the appointments counted for them no longer name them.
     verify(this.appointments, times(1)).clearStatisticsCounsellor("consultant-id");
+    // ... and the ones that settled while the deletion was pending count for nobody (#1883).
+    verify(this.appointments, times(1))
+        .markSettledUncountedOfDeletedCounsellor(eq("consultant-id"), any(Instant.class));
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
   }
 
