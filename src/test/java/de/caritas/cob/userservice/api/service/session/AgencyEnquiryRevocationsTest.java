@@ -587,6 +587,63 @@ class AgencyEnquiryRevocationsTest {
     verify(tasks, never()).saveAll(any());
   }
 
+  /**
+   * consultant.matrix_user_id is not unique (FE#2209 round 10): a departed record that shares its
+   * Matrix id with a record still in the agency must not remove that shared account from the room.
+   */
+  @Test
+  void theSweepKeepsAMatrixAccountAnotherRecordStillHoldsInTheAgency() {
+    when(sessions.findDirectRoomFanOutsDue(
+            now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
+        .thenReturn(List.of(SESSION_ID));
+    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(directRoom()));
+    when(rooms.findActiveMembers(ROOM)).thenReturn(Optional.of(java.util.Set.of(MEMBER_ID)));
+    when(consultants.findByMatrixUserIdIn(any()))
+        .thenReturn(
+            List.of(consultant(CONSULTANT_ID, MEMBER_ID), consultant("c-stays", MEMBER_ID)));
+    var departed =
+        org.mockito.Mockito.mock(ConsultantAgencyRepository.PublicationRevocationCandidate.class);
+    when(departed.getConsultantId()).thenReturn(CONSULTANT_ID);
+    when(departed.getRelationId()).thenReturn(RELATION_ID);
+    when(assignments.findPublicationRevocationCandidates(any(), any(), any(), any()))
+        .thenReturn(List.of(departed));
+    when(transactionManager.getTransaction(any()))
+        .thenAnswer(ignored -> new SimpleTransactionStatus());
+
+    revocations.retryDue();
+
+    verify(tasks, never()).saveAll(any());
+    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+  }
+
+  /** The case owner's Matrix account is never removed, whichever record it is reached through. */
+  @Test
+  void theSweepNeverRemovesTheOwnersMatrixAccountThroughAnotherRecord() {
+    var session = directRoom();
+    var owner = consultant("direct-owner", MEMBER_ID);
+    session.setConsultant(owner);
+    when(sessions.findDirectRoomFanOutsDue(
+            now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
+        .thenReturn(List.of(SESSION_ID));
+    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(rooms.findActiveMembers(ROOM)).thenReturn(Optional.of(java.util.Set.of(MEMBER_ID)));
+    when(consultants.findByMatrixUserIdIn(any()))
+        .thenReturn(List.of(consultant(CONSULTANT_ID, MEMBER_ID)));
+    var departed =
+        org.mockito.Mockito.mock(ConsultantAgencyRepository.PublicationRevocationCandidate.class);
+    when(departed.getConsultantId()).thenReturn(CONSULTANT_ID);
+    when(departed.getRelationId()).thenReturn(RELATION_ID);
+    when(assignments.findPublicationRevocationCandidates(any(), any(), any(), any()))
+        .thenReturn(List.of(departed));
+    when(transactionManager.getTransaction(any()))
+        .thenAnswer(ignored -> new SimpleTransactionStatus());
+
+    revocations.retryDue();
+
+    verify(tasks, never()).saveAll(any());
+    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+  }
+
   /** Rooms checked in the request, and rooms without a fan-out, are never selected. */
   @Test
   void aSweepWithoutUncheckedDirectRoomsReadsNoRoom() {

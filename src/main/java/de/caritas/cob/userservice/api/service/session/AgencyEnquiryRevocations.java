@@ -113,17 +113,28 @@ public class AgencyEnquiryRevocations {
     if (contacts.isEmpty()) {
       return;
     }
+    stageRevocations(session, contacts, revocationCandidates(session, contacts));
+  }
+
+  /** Relation id per contact who has left the session's agency, by consultant id. */
+  private Map<String, Long> revocationCandidates(
+      Session session, List<InitialRoomContact> contacts) {
     var consultantIds =
         contacts.stream().map(InitialRoomContact::consultantId).collect(Collectors.toSet());
-    var removals =
-        assignments
-            .findPublicationRevocationCandidates(
-                session.getAgencyId(), consultantIds, session.getId(), session.getMatrixRoomId())
-            .stream()
-            .collect(
-                Collectors.toMap(
-                    PublicationRevocationCandidate::getConsultantId,
-                    PublicationRevocationCandidate::getRelationId));
+    return assignments
+        .findPublicationRevocationCandidates(
+            session.getAgencyId(), consultantIds, session.getId(), session.getMatrixRoomId())
+        .stream()
+        .collect(
+            Collectors.toMap(
+                PublicationRevocationCandidate::getConsultantId,
+                PublicationRevocationCandidate::getRelationId,
+                (first, ignored) -> first,
+                HashMap::new));
+  }
+
+  private void stageRevocations(
+      Session session, List<InitialRoomContact> contacts, Map<String, Long> removals) {
     var pending = new ArrayList<AgencyEnquiryRevocationTask>();
     for (var contact : contacts) {
       // At most one correction per current binding. Keep the first exact Matrix identity.
@@ -173,13 +184,43 @@ public class AgencyEnquiryRevocations {
    * checked, in one transaction: either both commit or the check stays due.
    */
   private void reconcileDirectRoomFanOut(Session session, List<InitialRoomContact> contacts) {
+    lockContacts(contacts);
+    stageDuringPublication(session, contacts);
+    sessions.markDirectRoomFanOutReconciled(session.getId(), session.getMatrixRoomId());
+  }
+
+  /**
+   * The sweep's form of {@link #reconcileDirectRoomFanOut}: its contacts come from Matrix ids, and
+   * consultant.matrix_user_id is not unique (FE#2209 round 10). A Matrix account is removed only
+   * when every record holding it has left the agency and it is not the case owner's account, so a
+   * departed record never takes a shared account out of the room of a record that stays.
+   */
+  private void reconcileSweptDirectRoomFanOut(Session session, List<InitialRoomContact> contacts) {
+    lockContacts(contacts);
+    var removals = revocationCandidates(session, contacts);
+    var kept = new HashSet<String>();
+    var owner = session.getConsultant();
+    if (owner != null && owner.getMatrixUserId() != null) {
+      kept.add(owner.getMatrixUserId());
+    }
+    contacts.stream()
+        .filter(contact -> !removals.containsKey(contact.consultantId()))
+        .map(InitialRoomContact::matrixUserId)
+        .forEach(kept::add);
+    var departed =
+        contacts.stream().filter(contact -> !kept.contains(contact.matrixUserId())).toList();
+    if (!departed.isEmpty()) {
+      stageRevocations(session, departed, removals);
+    }
+    sessions.markDirectRoomFanOutReconciled(session.getId(), session.getMatrixRoomId());
+  }
+
+  private void lockContacts(List<InitialRoomContact> contacts) {
     contacts.stream()
         .map(InitialRoomContact::consultantId)
         .distinct()
         .sorted()
         .forEach(consultants::lockConsultant);
-    stageDuringPublication(session, contacts);
-    sessions.markDirectRoomFanOutReconciled(session.getId(), session.getMatrixRoomId());
   }
 
   private record RoomBinding(Long sessionId, String roomId) {}
@@ -309,7 +350,7 @@ public class AgencyEnquiryRevocations {
       contacts = members.isEmpty() ? List.of() : contactsAmong(members);
     }
     var checked = contacts;
-    inNewTransaction(() -> reconcileDirectRoomFanOut(session, checked));
+    inNewTransaction(() -> reconcileSweptDirectRoomFanOut(session, checked));
   }
 
   private List<InitialRoomContact> contactsAmong(java.util.Set<String> members) {
