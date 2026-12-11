@@ -173,12 +173,28 @@ class TraegerOrganisationClientTest {
                 "Caritasverband Nord e.V.", "Nordstraße 5, Kiel", "info@caritas-nord.example"));
   }
 
+  /**
+   * Without a legal name the notice names the Träger's own display name, read from the same answer.
+   * It must never fall through to the merged footer organisation, which a failed footer lookup
+   * fills with the platform operator, the Träger's processor and never its controller.
+   */
   @Test
-  void legalEntityHasNoName_When_theTraegerEnteredOnlyADisplayName() {
+  void legalEntityNamesTheTraegersDisplayName_When_noLegalNameIsEntered() {
     when(tenantControllerApi.getTenantById(TRAEGER_ID))
         .thenReturn(new TenantDTO().id(TRAEGER_ID).name("Online-Beratung Nord").legalName(" "));
 
-    assertThat(client.legalEntity(TRAEGER_ID)).contains(SenderOrganisation.NONE);
+    assertThat(client.legalEntity(TRAEGER_ID))
+        .contains(new SenderOrganisation("Online-Beratung Nord", null, null));
+  }
+
+  /** A Träger that has no name at all cannot be named: the invitation fails closed. */
+  @Test
+  void legalEntityFails_When_theTraegerHasNoNameAtAll() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(new TenantDTO().id(TRAEGER_ID).name(" ").legalName(null));
+
+    assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID))
+        .isInstanceOf(IllegalStateException.class);
   }
 
   @Test

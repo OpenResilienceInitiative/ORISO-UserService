@@ -105,8 +105,8 @@ public class InviteFrameMailRenderer {
    *   <li>{@code STRICT}: the tenant must exist and be readable, otherwise the invitation fails.
    *   <li>{@code STRICT_MAY_BE_RESERVED}: as strict, but a tenant that does not exist yet (the
    *       first admin of a Träger whose id is only reserved) names the platform owner.
-   *   <li>{@code LENIENT}: for the Admin preview: a lookup failure falls back to the sender
-   *       organisation instead of failing the preview.
+   *   <li>{@code LENIENT}: for the Admin preview: a lookup failure, a missing tenant included,
+   *       falls back to the sender organisation instead of failing the preview.
    * </ul>
    */
   public enum ControllerLookup {
@@ -181,10 +181,11 @@ public class InviteFrameMailRenderer {
     if (invitation) {
       values.put(OrisoEmailRenderer.INVITATION_NOTICE, "true");
       // The notice names the controller by the entered legal name (ported from #1921): the
-      // Träger's own, or the platform owner's while there is no Träger yet (reserved id). Without
-      // one, OrisoEmailRenderer keeps the sender organisation, else the operator — whether a
-      // Träger without any legal name may fall back to the operator is open for the legal review
-      // of US#1029. When sending, an unreadable Träger fails the invitation.
+      // Träger's own (else its display name), or the platform owner's while there is no Träger
+      // yet (reserved id). Without a name from there (platform invitations without an entered
+      // legal name, or the preview after a failed lookup), OrisoEmailRenderer keeps the sender
+      // organisation, else the operator; open for the legal review of US#1029. When sending, an
+      // unreadable Träger fails the invitation.
       String legalName = legalControllerName(tenantId, controllerLookup);
       if (!isBlank(legalName)) {
         values.put("dataControllerName", legalName);
@@ -214,15 +215,21 @@ public class InviteFrameMailRenderer {
 
   private String legalControllerName(Long tenantId, ControllerLookup lookup) {
     try {
+      // Only sending knows whether the invite is for a reserved Träger. The preview treats a
+      // missing tenant as an error and shows the sender, never the platform owner.
       return tenantEmailBrandValues
-          .controllerFor(tenantId, lookup != ControllerLookup.STRICT)
+          .controllerFor(tenantId, lookup == ControllerLookup.STRICT_MAY_BE_RESERVED)
           .name();
     } catch (IllegalStateException unreadable) {
       if (lookup != ControllerLookup.LENIENT) {
         throw unreadable;
       }
       // Preview only: show the sender organisation rather than failing the whole preview.
-      log.warn("Preview could not read the controller's legal entity; showing the sender instead");
+      log.warn(
+          "Preview could not read the controller's legal entity of tenant {}; showing the sender"
+              + " instead",
+          tenantId,
+          unreadable);
       return null;
     }
   }

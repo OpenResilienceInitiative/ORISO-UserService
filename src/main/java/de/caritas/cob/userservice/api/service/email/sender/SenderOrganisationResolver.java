@@ -46,9 +46,8 @@ public class SenderOrganisationResolver {
    *       whose tenant is only reserved: the platform owner, who entered the invitee.
    *   <li>An existing Träger: its own legal entity only. Unlike {@link #forTenant}, nothing is
    *       filled in from the platform owner — the operator processes a Träger's data on its behalf
-   *       and must never be named as that Träger's controller — so a Träger without a legal name
-   *       yields a {@code null} name; the invite notice then falls back to the sender organisation
-   *       (open for the legal review of US#1029).
+   *       and must never be named as that Träger's controller — so a Träger without a legal name is
+   *       named by its own display name (open for the legal review of US#1029).
    * </ul>
    *
    * <p>The platform owner is read strictly as well, by its legal name only.

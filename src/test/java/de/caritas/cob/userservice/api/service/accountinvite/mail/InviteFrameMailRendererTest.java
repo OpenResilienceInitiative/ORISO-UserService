@@ -256,6 +256,57 @@ class InviteFrameMailRendererTest {
     assertThat(mail.plainText()).contains("Träger Nord hat uns Ihren Namen");
   }
 
+  /**
+   * The preview must not treat a missing tenant as "Träger only reserved" and name the platform
+   * owner: sending to that id fails, so the preview shows the sender organisation instead.
+   */
+  @Test
+  void thePreviewDoesNotNameThePlatformOwner_When_theTraegerDoesNotExist() {
+    when(emailBrandingResolver.resolvePendingTenant(any()))
+        .thenReturn(
+            EmailBrandingFixture.neutralWithLinks(InviteFrameMailRendererFixture.APP_BASE_URL));
+    var platform =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.email.sender.PlatformOperatorOrganisationClient
+                .class);
+    org.mockito.Mockito.lenient()
+        .when(platform.fetch())
+        .thenReturn(java.util.Optional.of(SenderOrganisationFixture.PLATFORM_OWNER));
+    org.mockito.Mockito.lenient()
+        .when(platform.legalEntity())
+        .thenReturn(new SenderOrganisation("Plattform Betreiber gGmbH", null, null));
+    var traeger =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.email.sender.TraegerOrganisationClient.class);
+    org.mockito.Mockito.lenient()
+        .when(traeger.fetch(7L))
+        .thenReturn(java.util.Optional.of(new SenderOrganisation("Träger Nord", null, null)));
+    org.mockito.Mockito.lenient()
+        .when(traeger.legalEntity(7L, true))
+        .thenReturn(java.util.Optional.empty());
+    org.mockito.Mockito.lenient()
+        .when(traeger.legalEntity(7L, false))
+        .thenThrow(new IllegalStateException("Tenant 7 does not exist"));
+    var resolver =
+        new de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationResolver(
+            platform, traeger);
+
+    BrandedEmail mail =
+        InviteFrameMailRendererFixture.inviteFrameMailRenderer(emailBrandingResolver, resolver)
+            .render(
+                "Einladung",
+                "Hallo",
+                ACCEPT_URL,
+                7L,
+                "de",
+                true,
+                InviteFrameMailRenderer.ControllerLookup.LENIENT);
+
+    assertThat(mail.plainText())
+        .contains("Träger Nord hat uns Ihren Namen")
+        .doesNotContain("Plattform Betreiber gGmbH");
+  }
+
   /** The first admin of a Träger that is only reserved: the platform owner is the controller. */
   @Test
   void aReservedTraegerNamesThePlatformOwner() {

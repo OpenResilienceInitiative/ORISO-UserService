@@ -93,13 +93,14 @@ public class TraegerOrganisationClient {
 
   /**
    * The Träger as the legal entity an invitation's privacy notice names as controller
-   * (ORISO-UserService#1029). Unlike {@link #fetch}, only the entered legal name counts — a display
-   * name is not a legal entity — and no value falls back to the platform owner's.
+   * (ORISO-UserService#1029). Unlike {@link #fetch}, the entered legal name comes first and no
+   * value falls back to the platform owner's. Without a legal name the Träger's own display name is
+   * used (whether that suffices is open for the legal review of US#1029).
    *
-   * @return empty for no id and for the platform tenant; otherwise the Träger's own data, with a
-   *     {@code null} name when it entered no legal name
-   * @throws IllegalStateException when the Träger cannot be read or does not exist: the invitation
-   *     must not go out naming the wrong controller, so it fails like any other preparation error
+   * @return empty for no id and for the platform tenant; otherwise the Träger's own data
+   * @throws IllegalStateException when the Träger cannot be read, does not exist or has no name at
+   *     all: the invitation must not go out naming the wrong controller, so it fails like any other
+   *     preparation error
    */
   public Optional<SenderOrganisation> legalEntity(Long tenantId) {
     return legalEntity(tenantId, false);
@@ -133,9 +134,16 @@ public class TraegerOrganisationClient {
     if (tenant == null) {
       throw new IllegalStateException("Tenant " + tenantId + " returned no organisation data");
     }
+    // Without a legal name, the Träger's own display name from this same answer (open for the
+    // legal review of US#1029). Never the merged footer organisation: a failed footer lookup fills
+    // that with the platform operator, who processes the Träger's data but is not its controller.
+    String name = !isBlank(tenant.getLegalName()) ? tenant.getLegalName() : tenant.getName();
+    if (isBlank(name)) {
+      throw new IllegalStateException("Tenant " + tenantId + " has no name to name as controller");
+    }
     SenderOrganisation organisation =
         new SenderOrganisation(
-            tenant.getLegalName(),
+            name,
             tenant.getAddress(),
             SenderOrganisation.contactLine(tenant.getContactEmail(), tenant.getContactPhone()));
     legalCache.put(tenantId, new Cached(organisation, System.nanoTime() + CACHE_TTL.toNanos()));
