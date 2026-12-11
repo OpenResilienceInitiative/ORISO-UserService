@@ -97,7 +97,6 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.HttpClientErrorException;
 
@@ -202,6 +201,7 @@ class SessionServiceTest {
           null);
 
   @InjectMocks private SessionService sessionService;
+  @Mock private ConsultantSessionTopicEnrichmentService sessionTopicEnrichmentService;
 
   @Mock
   private de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyChatAccess;
@@ -1072,34 +1072,7 @@ class SessionServiceTest {
   }
 
   @Test
-  void
-      fetchSessionForConsultant_Should_NotEnrichTopicsData_When_TopicsFeatureEnabledIsNotEnabled() {
-    var sessionTopicEnrichmentService = mock(ConsultantSessionTopicEnrichmentService.class);
-    ReflectionTestUtils.setField(
-        sessionService, "sessionTopicEnrichmentService", sessionTopicEnrichmentService);
-
-    Session session = easyRandom.nextObject(Session.class);
-    session.setConsultant(CONSULTANT_WITH_AGENCY);
-    session.setUser(USER_WITH_MATRIX_ID);
-    when(sessionRepository.findById(session.getId())).thenReturn(Optional.of(session));
-
-    ConsultantSessionDTO result =
-        sessionService.fetchSessionForConsultant(session.getId(), CONSULTANT_WITH_AGENCY);
-
-    assertEquals(session.getId(), result.getId());
-
-    verifyNoInteractions(sessionTopicEnrichmentService);
-    assertNull(result.getMainTopic());
-    assertNull(result.getTopics());
-  }
-
-  @Test
-  void
-      fetchSessionForConsultant_Should_CallSessionTopicEnrichmentService_When_TopicsFeatureEnabledIsEnabled() {
-    ReflectionTestUtils.setField(sessionService, "topicsFeatureEnabled", true);
-    var sessionTopicEnrichmentService = mock(ConsultantSessionTopicEnrichmentService.class);
-    ReflectionTestUtils.setField(
-        sessionService, "sessionTopicEnrichmentService", sessionTopicEnrichmentService);
+  void fetchSessionForConsultant_Should_AlwaysCallSessionTopicEnrichmentService() {
 
     Session session = easyRandom.nextObject(Session.class);
     session.setConsultant(CONSULTANT_WITH_AGENCY);
@@ -1109,11 +1082,9 @@ class SessionServiceTest {
     sessionService.fetchSessionForConsultant(session.getId(), CONSULTANT_WITH_AGENCY);
 
     verify(sessionTopicEnrichmentService)
-        .enrichSessionWithTopicsData(Mockito.any(ConsultantSessionDTO.class));
+        .enrichSessionWithMainTopicData(Mockito.any(ConsultantSessionDTO.class));
     verify(sessionTopicEnrichmentService)
         .enrichSessionWithTopicsData(Mockito.any(ConsultantSessionDTO.class));
-
-    ReflectionTestUtils.setField(sessionService, "topicsFeatureEnabled", false);
   }
 
   @Test

@@ -24,7 +24,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class UserSessionListServiceTest {
@@ -39,8 +38,6 @@ class UserSessionListServiceTest {
 
   @BeforeEach
   void setUp() {
-    ReflectionTestUtils.setField(userSessionListService, "featureTopicsEnabled", false);
-    userSessionListService.setSessionTopicEnrichmentService(sessionTopicEnrichmentService);
     lenient()
         .when(matrixRoomMembershipProvider.joinedRoomsForAccount(USER_ID))
         .thenReturn(Set.of());
@@ -98,8 +95,7 @@ class UserSessionListServiceTest {
   }
 
   @Test
-  void enrichesOnlySessionEntriesWithTopicsWhenEnabled() {
-    ReflectionTestUtils.setField(userSessionListService, "featureTopicsEnabled", true);
+  void enrichesOnlySessionEntriesWithTopicsWithoutAnyFeatureProperty() {
     var session = sessionResponse("!session:matrix.example", 1_700_000_000L);
     var chat =
         chatResponse(

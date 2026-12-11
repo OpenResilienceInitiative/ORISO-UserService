@@ -30,7 +30,6 @@ import org.springframework.web.client.RestTemplate;
 @ActiveProfiles("testing")
 @TestPropertySource(
     properties = {
-      "feature.topics.enabled=false",
       "feature.demographics.enabled=false",
       "logging.level.root=WARN",
       "logging.level.org.springframework.web=WARN",
@@ -557,7 +556,7 @@ class IndividualCounsellingDpaGateIT {
             .header("Content-Type", "application/json")
             .POST(
                 java.net.http.HttpRequest.BodyPublishers.ofString(
-                    "{\"username\":\"syntheticuser\",\"password\":\"SyntheticFixture1!\",\"postcode\":\"12345\",\"age\":\"25\",\"agencyId\":410,\"termsAccepted\":\"true\",\"consultingType\":\"1\"}"))
+                    "{\"mainTopicId\":1,\"username\":\"syntheticuser\",\"password\":\"SyntheticFixture1!\",\"postcode\":\"12345\",\"age\":\"25\",\"agencyId\":410,\"termsAccepted\":\"true\",\"consultingType\":\"1\"}"))
             .build();
     var result =
         java.net.http.HttpClient.newHttpClient()

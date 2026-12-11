@@ -48,7 +48,6 @@ import org.springframework.web.client.RestTemplate;
       "matrix.adminPassword=synthetic-fixture",
       "multitenancy.enabled=true",
       "feature.multitenancy.with.single.domain.enabled=true",
-      "feature.topics.enabled=false",
       "feature.demographics.enabled=false",
       "logging.level.root=WARN",
       "logging.level.org.springframework.web=WARN",

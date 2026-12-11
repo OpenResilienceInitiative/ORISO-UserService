@@ -395,13 +395,6 @@ public class CaseHandoverService {
   private final @NonNull de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
       teamSessionReadOnlyService;
 
-  /**
-   * When topics are off, a department degenerates to the agency. When they are on, an empty topic
-   * set must not widen the search to every case in the agency (#202).
-   */
-  @Value("${feature.topics.enabled:false}")
-  private boolean topicsEnabled;
-
   @Value("${case.handover.co-access-claim-duration:PT2M}")
   private Duration coAccessClaimDuration = Duration.ofMinutes(2);
 
@@ -1003,11 +996,11 @@ public class CaseHandoverService {
       }
       Set<Long> topics =
           topicsByAgency.computeIfAbsent(agencyId, id -> consultantTopicIds(requester, id));
+      // #202: an empty topic set must not widen the search to every case in the agency.
       if (topics.isEmpty()) {
-        if (!topicsEnabled) {
-          matches.add(sessionId);
-        }
-      } else if (topics.contains(candidate.getMainTopicId())) {
+        continue;
+      }
+      if (topics.contains(candidate.getMainTopicId())) {
         matches.add(sessionId);
       } else {
         secondaryTopicCandidates.computeIfAbsent(agencyId, id -> new ArrayList<>()).add(sessionId);
@@ -2037,9 +2030,8 @@ public class CaseHandoverService {
    * product of their agencies and their topics; a session is in scope when its agency is one of
    * theirs and it shares at least one topic — the union across those departments (#202).
    *
-   * <p>When {@code feature.topics.enabled=false} the topic dimension does not exist, so the
-   * department degenerates to the agency. When topics are on, an empty topic assignment must not
-   * fall back to every case in the agency: that would be wider than least-privilege.
+   * <p>Topics are always on, so an empty topic assignment must not fall back to every case in the
+   * agency: that would be wider than least-privilege.
    */
   private boolean isInRequesterDepartment(Session session, Consultant requester) {
     if (session.getAgencyId() == null
@@ -2051,7 +2043,7 @@ public class CaseHandoverService {
 
   private boolean isInTopicScope(Session session, Set<Long> requesterTopicIds) {
     if (requesterTopicIds.isEmpty()) {
-      return !topicsEnabled;
+      return false;
     }
     return !Collections.disjoint(sessionTopicIds(session), requesterTopicIds);
   }
