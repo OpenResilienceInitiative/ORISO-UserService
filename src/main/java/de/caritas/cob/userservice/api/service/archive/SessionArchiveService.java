@@ -275,6 +275,13 @@ public class SessionArchiveService {
    */
   private boolean refusesOrUndoesTheAdviceSeekersDeletion(Session session) {
     var caller = authenticatedUser.getUserId();
+    // Account deletion first: it outranks a pending chat deletion, so everyone gets the same
+    // reason.
+    if (session.getUser() != null && session.getUser().getDeleteDate() != null) {
+      checkPermission(session);
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.ACCOUNT_DELETED, HttpStatus.CONFLICT);
+    }
     if (session.isDeletionPending()) {
       if (session.isAdvised(caller)) {
         pendingSessionDeletionService.undoByAdviceSeeker(session, caller);
@@ -283,11 +290,6 @@ public class SessionArchiveService {
       checkPermission(session);
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
-    }
-    if (session.getUser() != null && session.getUser().getDeleteDate() != null) {
-      checkPermission(session);
-      throw new CustomValidationHttpStatusException(
-          HttpStatusExceptionReason.ACCOUNT_DELETED, HttpStatus.CONFLICT);
     }
     return false;
   }

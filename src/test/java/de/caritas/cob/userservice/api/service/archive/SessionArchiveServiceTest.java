@@ -762,6 +762,40 @@ public class SessionArchiveServiceTest {
     verify(sessionRepository, never()).save(any());
   }
 
+  /** Account deletion wins over a pending chat deletion: the reason is the same for everyone. */
+  @Test
+  public void dearchiveSession_Should_SayAccountDeleted_When_TheChatIsAlsoPendingDeletion() {
+    archivedSession(true, true);
+    when(authenticatedUser.getUserId()).thenReturn("counsellor-id");
+
+    var thrown =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> sessionArchiveService.dearchiveSession(41L));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(HttpStatusExceptionReason.ACCOUNT_DELETED.name());
+    verify(pendingSessionDeletionService, never()).undoByAdviceSeeker(any(), any());
+    verify(sessionRepository, never()).save(any());
+  }
+
+  @Test
+  public void dearchiveSession_Should_RefuseTheAdviceSeeker_When_TheirAccountIsDeleted() {
+    archivedSession(true, true);
+    when(authenticatedUser.getUserId()).thenReturn("asker");
+
+    var thrown =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> sessionArchiveService.dearchiveSession(41L));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(HttpStatusExceptionReason.ACCOUNT_DELETED.name());
+    verify(pendingSessionDeletionService, never()).undoByAdviceSeeker(any(), any());
+  }
+
   /** A renewed direct link must not bring back a chat the advice seeker deleted (ADR-049 D3). */
   @Test
   public void reopenBySystem_Should_LeaveAChatTheAdviceSeekerDeletedInTheArchive() {

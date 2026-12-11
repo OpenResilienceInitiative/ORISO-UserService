@@ -152,6 +152,35 @@ class SessionDeleteServiceTest {
     verifyNoMoreInteractions(actionsRegistry);
   }
 
+  /** The row could not be deleted: the guest still has a chat, so their account stays active. */
+  @Test
+  void deleteSession_Should_notDeactivateTheAccount_When_theSessionRowCouldNotBeDeleted() {
+    var sessionId = givenAPresentSession(true);
+    @SuppressWarnings("unchecked")
+    var container = (ActionContainer<SessionDeletionWorkflowDTO>) mock(ActionContainer.class);
+    when(container.addActionToExecute(DeleteSingleRoomAndSessionAction.class))
+        .thenReturn(container);
+    when(actionsRegistry.buildContainerForType(SessionDeletionWorkflowDTO.class))
+        .thenReturn(container);
+    org.mockito.Mockito.doAnswer(
+            call -> {
+              SessionDeletionWorkflowDTO dto = call.getArgument(0);
+              dto.getDeletionWorkflowErrors()
+                  .add(
+                      de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
+                          .builder()
+                          .reason("Unable to delete session")
+                          .build());
+              return null;
+            })
+        .when(container)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+  }
+
   @Test
   void deleteSessionAndInactiveUser_Should_DeactivateKeycloakUser_When_OnlySession()
       throws Exception {
@@ -528,6 +557,15 @@ class SessionDeleteServiceTest {
         .thenReturn(actionContainer);
     when(actionsRegistry.buildContainerForType(SessionDeletionWorkflowDTO.class))
         .thenReturn(actionContainer);
+    org.mockito.Mockito.lenient()
+        .doAnswer(
+            call -> {
+              SessionDeletionWorkflowDTO dto = call.getArgument(0);
+              dto.setSessionDeleted(true);
+              return null;
+            })
+        .when(actionContainer)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
 
     return actionContainer;
   }
