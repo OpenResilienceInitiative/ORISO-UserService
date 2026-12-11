@@ -123,6 +123,28 @@ class PendingSessionDeletionServiceTest {
             eq(DeletionAuditOutcome.CANCELLED));
   }
 
+  /**
+   * Frank's decision of 11 Dec 2026 ("Beginnt neu", keeps #1879's behaviour): a chat that was
+   * restored and is deleted again later gets the full window again, counted from the new deletion,
+   * not from the end of the first one.
+   */
+  @Test
+  void deletingAgainAfterARestore_startsTheFullWindowAgainFromTheNewDeletion() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+    service.undoByAdviceSeeker(session, "asker-1");
+
+    var tenDaysLater = NOW.plus(Duration.ofDays(10));
+    var later =
+        new PendingSessionDeletionService(
+            sessionRepository, deletionAuditService, Clock.fixed(tenDaysLater, ZoneOffset.UTC));
+    later.setReadWindow(Duration.ofDays(14));
+    var due = later.schedule(session);
+
+    assertThat(due).isEqualTo(LocalDateTime.ofInstant(tenDaysLater, ZoneOffset.UTC).plusDays(14));
+    assertThat(session.getDeletionDueAt()).isEqualTo(due);
+  }
+
   @Test
   void undo_bySomeoneElse_isRefused() {
     var session = stored(session(SessionStatus.IN_PROGRESS));

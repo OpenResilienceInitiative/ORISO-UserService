@@ -67,7 +67,9 @@ public class PendingSessionDeletionService {
 
   /**
    * Archives the session read-only and sets its deletion date. A second request keeps the first
-   * date, so asking twice never extends the window.
+   * date, so asking twice never extends the window. After a restore (the undo clears the date) a
+   * new deletion starts the full window again from now: Frank's decision "Beginnt neu", 11 Dec
+   * 2026, the same as #1879 for the archive.
    *
    * @return when the session is deleted
    */
