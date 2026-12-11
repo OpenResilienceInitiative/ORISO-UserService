@@ -8,6 +8,11 @@ permission to collect an address.
   refuses arbitrary free text. The alias belongs to one session's
   `session_data.displayName`; login usernames, passwords and Matrix identities
   never change. Existing aliases survive unchanged echoes and unrelated saves.
+- Live chat is stricter (ORISO-Frontend#2988): where free names are off for live
+  chat, a guest's only allowed alias is their own login, character for character
+  (`baer_jules_3873`). A second generated phrase or User-ID is refused with 403,
+  so one guest never carries two names. This also holds for a guest who later
+  converted to a lasting account, because their sessions stay live chats.
 - `featureAskerEmailEnabled=false` blocks a new or different address at registered
   account creation, profile updates and email-OTP enrollment. Reusing the exact
   existing address and deleting an address/second factor remain available.

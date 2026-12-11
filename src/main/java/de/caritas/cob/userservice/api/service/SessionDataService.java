@@ -216,7 +216,8 @@ public class SessionDataService {
         owner.getUsername() == null
             ? null
             : new UsernameTranscoder().decodeUsername(owner.getUsername());
-    if (login == null || !login.equalsIgnoreCase(alias.trim())) {
+    // Exact match: handles are lowercase `[a-z0-9_]`, and the stored alias must be the login as is.
+    if (login == null || !login.equals(alias)) {
       throw new ForbiddenException(
           "A live-chat guest keeps their login as their name when free names are disabled");
     }

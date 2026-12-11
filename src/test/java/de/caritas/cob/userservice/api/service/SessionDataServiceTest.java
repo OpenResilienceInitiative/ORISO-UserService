@@ -228,7 +228,7 @@ public class SessionDataServiceTest {
    */
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
-      strings = {"mitfühlende Maus Rio", "baer_rio_1234"})
+      strings = {"mitfühlende Maus Rio", "baer_rio_1234", "Baer_Jules_3873", " baer_jules_3873"})
   void liveChatGuestCannotSaveASecondGeneratedNameWhenFreeNamesAreOff(String otherName) {
     var session = liveChatGuestSession();
     when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(liveChatTyping(false));
@@ -260,6 +260,40 @@ public class SessionDataServiceTest {
 
     sessionDataService.saveSessionData(session, new SessionDataDTO().displayName("Jules"));
 
+    verify(sessionDataRepository).saveAll(any());
+  }
+
+  @Test
+  void theGlobalNoFreeNamesSwitchAlsoLimitsALiveChatGuestToTheirLogin() {
+    var session = liveChatGuestSession();
+    when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(tenant(false));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                sessionDataService.saveSessionData(
+                    session, new SessionDataDTO().displayName("ruhiges Pferd Jules")))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException.class);
+    sessionDataService.saveSessionData(
+        session, new SessionDataDTO().displayName("baer_jules_3873"));
+    verify(sessionDataRepository).saveAll(any());
+  }
+
+  @Test
+  void anUnchangedEarlierLiveChatAliasIsStillAccepted() {
+    var session = liveChatGuestSession();
+    session.setSessionData(
+        java.util.List.of(
+            new de.caritas.cob.userservice.api.model.SessionData(
+                session,
+                de.caritas.cob.userservice.api.model.SessionData.SessionDataType.REGISTRATION,
+                "displayName",
+                "mitfühlende Maus Rio")));
+
+    sessionDataService.saveSessionData(
+        session, new SessionDataDTO().displayName("mitfühlende Maus Rio"));
+
+    org.mockito.Mockito.verifyNoInteractions(tenantService);
     verify(sessionDataRepository).saveAll(any());
   }
 
