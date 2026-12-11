@@ -54,11 +54,70 @@ class AdminLogFilterTest {
   }
 
   @Test
-  void of_Should_RoundAnInstantFromUpToTheSecond() {
+  void of_Should_KeepAFractionalFromInstantExact() {
+    // The columns hold microseconds (DATETIME(6)); rounding up would drop rows of that second.
     AdminLogFilter filter =
         AdminLogFilter.of("2026-12-01T08:15:00.200Z", null, null, null, null, TYPES);
 
-    assertThat(filter.from()).isEqualTo(LocalDateTime.of(2026, 12, 1, 8, 15, 1));
+    assertThat(filter.from()).isEqualTo(LocalDateTime.of(2026, 12, 1, 8, 15, 0, 200_000_000));
+  }
+
+  @Test
+  void of_Should_AcceptASubSecondWindow() {
+    AdminLogFilter filter =
+        AdminLogFilter.of(
+            "2026-12-01T08:15:00.200Z", "2026-12-01T08:15:00.500Z", null, null, null, TYPES);
+
+    assertThat(filter.from()).isBefore(filter.toExclusive());
+  }
+
+  @Test
+  void of_Should_AcceptTheSameInstantAsFromAndTo() {
+    AdminLogFilter filter =
+        AdminLogFilter.of(
+            "2026-12-01T08:15:00.200Z", "2026-12-01T08:15:00.200Z", null, null, null, TYPES);
+
+    assertThat(filter.from()).isBefore(filter.toExclusive());
+  }
+
+  @Test
+  void of_Should_Refuse_When_FromInstantIsAfterToInstantWithinOneSecond() {
+    assertThatThrownBy(
+            () ->
+                AdminLogFilter.of(
+                    "2026-12-01T08:15:00.500Z",
+                    "2026-12-01T08:15:00.200Z",
+                    null,
+                    null,
+                    null,
+                    TYPES))
+        .isInstanceOf(BadRequestException.class);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "+999999999-12-31",
+        "-999999999-01-01",
+        "1969-12-31",
+        "+10000-01-01",
+        "+999999999-12-31T23:59:59Z",
+        "1969-12-31T23:59:59Z",
+        "2026-02-30"
+      })
+  void of_Should_RefuseOutOfRangeDates_AsBadRequest(String value) {
+    assertThatThrownBy(() -> AdminLogFilter.of(value, null, null, null, null, TYPES))
+        .isInstanceOf(BadRequestException.class);
+    assertThatThrownBy(() -> AdminLogFilter.of(null, value, null, null, null, TYPES))
+        .isInstanceOf(BadRequestException.class);
+  }
+
+  @Test
+  void of_Should_AcceptTheEdgesOfTheAllowedYears() {
+    AdminLogFilter filter = AdminLogFilter.of("1970-01-01", "9999-12-31", null, null, null, TYPES);
+
+    assertThat(filter.from()).isNotNull();
+    assertThat(filter.toExclusive()).isNotNull();
   }
 
   @Test

@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.adminlogs;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -19,14 +20,20 @@ import java.util.stream.Collectors;
 /**
  * The filters every admin log offers (ORISO-Admin#1368): Von/Bis, Träger, Beratungsstelle, Typ.
  *
- * <p>Times in the log tables are stored in UTC ({@code Clock.systemUTC()}), so the bounds are kept
- * as UTC wall-clock values:
+ * <p>Bounds are compared with the stored values as UTC wall-clock times. That is an assumption, not
+ * a guarantee: {@code case_handover_request.created_at} is written from the UTC {@code Clock} bean,
+ * but {@code session_supervisor.added_date}/{@code removed_date} are written with {@code
+ * LocalDateTime.now()} (JVM default zone; {@code SessionSupervisorFacade}, {@code
+ * MembersOnlyRevocation}). Neither the Dockerfile nor the properties set a zone, so containers run
+ * in UTC; a {@code TZ} override in the deployment would shift supervision bounds by its offset.
+ * Follow-up: write those columns from a UTC {@code Clock}.
  *
  * <ul>
  *   <li>A plain date ({@code 2026-12-02}) is a whole calendar day in Europe/Berlin, the zone the
  *       admins work in. {@code from} starts at that day's 00:00, {@code to} includes the whole day.
- *   <li>An ISO-8601 instant with offset ({@code 2026-12-02T08:00:00Z}) is exact. Both ends are
- *       inclusive to the second (the columns hold whole seconds).
+ *   <li>An ISO-8601 instant with offset ({@code 2026-12-02T08:00:00.5Z}) is exact as {@code from}.
+ *       As {@code to} the whole second it names stays in.
+ *   <li>Years outside 1970 to 9999 and anything unreadable answer 400.
  * </ul>
  *
  * Tenant and agency only ever narrow the caller's reach, see {@link AdminLogScope}.
@@ -43,6 +50,11 @@ public record AdminLogFilter(
     Long tenantId,
     Long agencyId,
     Set<String> types) {
+
+  /** Dates outside these years are refused (400), never passed on to the database. */
+  static final int MIN_YEAR = 1970;
+
+  static final int MAX_YEAR = 9999;
 
   /** The zone a plain date is read in. */
   public static final ZoneId ADMIN_ZONE = ZoneId.of("Europe/Berlin");
@@ -68,31 +80,57 @@ public record AdminLogFilter(
       Long agencyId,
       Collection<String> types,
       Set<String> allowedTypes) {
-    LocalDateTime start = isBlank(from) ? null : lowerBound(from.trim());
-    LocalDateTime end = isBlank(to) ? null : upperBoundExclusive(to.trim());
-    if (start != null && end != null && !start.isBefore(end)) {
+    Bound lower = isBlank(from) ? null : bound(from.trim(), "from");
+    Bound upper = isBlank(to) ? null : bound(to.trim(), "to");
+    LocalDateTime start = lower == null ? null : lower.start();
+    LocalDateTime end = upper == null ? null : upper.endExclusive();
+    // Compare what was asked for, not the widened bounds: a sub-second window is fine, a "from"
+    // later than "to" is not, even within one second.
+    if (lower != null && upper != null && lower.start().isAfter(upper.lastIncluded())) {
       throw new BadRequestException("Log filter 'from' lies after 'to'");
     }
     return new AdminLogFilter(start, end, tenantId, agencyId, typesOf(types, allowedTypes));
   }
 
-  private static LocalDateTime lowerBound(String value) {
-    LocalDate day = tryDate(value);
-    if (day != null) {
-      return utc(day.atStartOfDay(ADMIN_ZONE).toInstant());
+  /**
+   * One parsed bound in stored (UTC) time.
+   *
+   * @param start the first stored time it covers
+   * @param lastIncluded the last point it names itself (end of the day, or the instant)
+   * @param endExclusive the first stored time no longer covered as an upper bound
+   */
+  private record Bound(
+      LocalDateTime start, LocalDateTime lastIncluded, LocalDateTime endExclusive) {}
+
+  private static Bound bound(String value, String name) {
+    try {
+      LocalDate day = tryDate(value);
+      if (day != null) {
+        requireYear(day.getYear(), name);
+        LocalDateTime start = utc(day.atStartOfDay(ADMIN_ZONE).toInstant());
+        LocalDateTime next = utc(day.plusDays(1).atStartOfDay(ADMIN_ZONE).toInstant());
+        return new Bound(start, next.minusNanos(1), next);
+      }
+      OffsetDateTime parsed = OffsetDateTime.parse(value);
+      requireYear(parsed.getYear(), name);
+      Instant instant = parsed.toInstant();
+      requireYear(instant.atOffset(ZoneOffset.UTC).getYear(), name);
+      // Exact (the columns hold microseconds); as an upper bound the whole second stays in.
+      return new Bound(
+          utc(instant), utc(instant), utc(instant.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1)));
+    } catch (BadRequestException refused) {
+      throw refused;
+    } catch (DateTimeException unreadable) {
+      throw new BadRequestException(
+          "Log filter '" + name + "' must be an ISO date or an ISO instant with offset");
     }
-    Instant instant = instant(value, "from");
-    Instant second = instant.truncatedTo(ChronoUnit.SECONDS);
-    // A stored whole second before the instant is no longer "from" it.
-    return utc(second.equals(instant) ? second : second.plusSeconds(1));
   }
 
-  private static LocalDateTime upperBoundExclusive(String value) {
-    LocalDate day = tryDate(value);
-    if (day != null) {
-      return utc(day.plusDays(1).atStartOfDay(ADMIN_ZONE).toInstant());
+  private static void requireYear(int year, String name) {
+    if (year < MIN_YEAR || year > MAX_YEAR) {
+      throw new BadRequestException(
+          "Log filter '" + name + "' must lie between " + MIN_YEAR + " and " + MAX_YEAR);
     }
-    return utc(instant(value, "to").truncatedTo(ChronoUnit.SECONDS).plusSeconds(1));
   }
 
   private static LocalDate tryDate(String value) {
@@ -100,15 +138,6 @@ public record AdminLogFilter(
       return LocalDate.parse(value);
     } catch (DateTimeParseException notADate) {
       return null;
-    }
-  }
-
-  private static Instant instant(String value, String name) {
-    try {
-      return OffsetDateTime.parse(value).toInstant();
-    } catch (DateTimeParseException unreadable) {
-      throw new BadRequestException(
-          "Log filter '" + name + "' must be an ISO date or an ISO instant with offset");
     }
   }
 
