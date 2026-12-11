@@ -1863,7 +1863,7 @@
       "components": [
         "sealOutstandingRows"
       ],
-      "decision": "One replica seals per run through ScheduledTaskClaimService (ADR-042, US#1880); each row is locked before it is sealed again, and sealing twice only stores a fresh nonce under the current key.",
+      "decision": "One replica seals per run through a ScheduledTaskClaimService lease, released when the run ends (ADR-042, US#1880); each row is locked before it is sealed again, and sealing twice only stores a fresh nonce under the current key.",
       "signals": [
         "userservice.scheduler.executions",
         "userservice.scheduler.duration"
@@ -1874,7 +1874,8 @@
         "evidence": [
           {
             "contains": [
-              "taskClaimService.tryClaim(TASK_NAME, Duration.ofMinutes(30))"
+              "taskClaimService.tryClaimLease(TASK_NAME, Duration.ofMinutes(30))",
+              "taskClaimService.release(lease.get())"
             ]
           }
         ]
