@@ -8,9 +8,9 @@ ALTER TABLE `user`
 -- Accounts that already wrote: take the earliest message date of their remaining sessions.
 UPDATE `user` u
   SET u.first_message_date = (
-    SELECT MIN(s.enquiry_message_date) FROM session s
-    WHERE s.user_id = u.user_id AND s.enquiry_message_date IS NOT NULL)
+    SELECT MIN(s.message_date) FROM session s
+    WHERE s.user_id = u.user_id AND s.message_date IS NOT NULL)
   WHERE u.first_message_date IS NULL
     AND EXISTS (
       SELECT 1 FROM session s2
-      WHERE s2.user_id = u.user_id AND s2.enquiry_message_date IS NOT NULL);
+      WHERE s2.user_id = u.user_id AND s2.message_date IS NOT NULL);
