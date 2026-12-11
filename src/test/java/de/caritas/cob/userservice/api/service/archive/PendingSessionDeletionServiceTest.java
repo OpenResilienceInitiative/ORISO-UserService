@@ -166,8 +166,10 @@ class PendingSessionDeletionServiceTest {
     var tenDaysLater = NOW.plus(Duration.ofDays(10));
     var later =
         new PendingSessionDeletionService(
-            sessionRepository, deletionAuditService, Clock.fixed(tenDaysLater, ZoneOffset.UTC));
-    later.setReadWindow(Duration.ofDays(14));
+            sessionRepository,
+            deletionAuditService,
+            deletionSettingsService,
+            Clock.fixed(tenDaysLater, ZoneOffset.UTC));
     var due = later.schedule(session);
 
     assertThat(due).isEqualTo(LocalDateTime.ofInstant(tenDaysLater, ZoneOffset.UTC).plusDays(14));
