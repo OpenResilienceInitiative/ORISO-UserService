@@ -130,9 +130,15 @@ public class DeleteAdminServiceTest {
    */
   @Test
   void deleteTenantAdmin_Should_ThrowNotFoundAndTouchNothing_When_IdIsAnAgencyAdmin() {
+    var agencyAdmin = Optional.of(adminOfTenant(7L, Admin.AdminType.AGENCY));
+    // Lenient on purpose: every untyped or wrongly typed lookup finds the agency admin, so only a
+    // lookup typed TENANT lets this test pass.
+    org.mockito.Mockito.lenient()
+        .when(adminRepository.findById(VALID_ADMIN_ID))
+        .thenReturn(agencyAdmin);
     org.mockito.Mockito.lenient()
         .when(adminRepository.findByIdAndType(VALID_ADMIN_ID, Admin.AdminType.AGENCY))
-        .thenReturn(Optional.of(adminOfTenant(7L, Admin.AdminType.AGENCY)));
+        .thenReturn(agencyAdmin);
 
     assertThatThrownBy(() -> deleteAdminService.deleteTenantAdmin(VALID_ADMIN_ID))
         .isInstanceOf(NotFoundException.class);
