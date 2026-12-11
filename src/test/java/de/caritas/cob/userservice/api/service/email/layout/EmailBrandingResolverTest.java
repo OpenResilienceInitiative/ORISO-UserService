@@ -180,6 +180,35 @@ class EmailBrandingResolverTest {
         .isEqualTo("Caritas & Diakonie Bcc: x");
   }
 
+  // Tenant names are stored HTML-encoded, so a line break arrives as "&#13;&#10;".
+  @Test
+  void resolveNotification_Should_dropEncodedLineBreaksAndBidiOverrides() {
+    var resolved = tenant("Caritas&#13;&#10;Bcc: x \u202Eabc", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+    when(tenantTemplateSupplier.getTenantBaseUrl(resolved))
+        .thenReturn("https://nord.app.oriso.org");
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    assertThat(subject.resolveNotification(7L, "https://nord.app.oriso.org").brandName())
+        .isEqualTo("Caritas Bcc: x abc");
+  }
+
+  @Test
+  void resolveNotification_Should_usePlatformName_When_theDecodedNameIsEmpty() {
+    var resolved = tenant("&#10;", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+    when(tenantTemplateSupplier.getTenantBaseUrl(resolved))
+        .thenReturn("https://nord.app.oriso.org");
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    assertThat(subject.resolveNotification(7L, "https://nord.app.oriso.org").brandName())
+        .isEqualTo("ORISO");
+  }
+
   @Test
   void notificationBrandingRequiresTheExactTenantUrl() {
     var resolved = tenant("Nord", null);

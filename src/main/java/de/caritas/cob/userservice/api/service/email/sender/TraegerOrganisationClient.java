@@ -5,6 +5,7 @@ import static org.apache.commons.lang3.StringUtils.isBlank;
 import de.caritas.cob.userservice.api.config.apiclient.TenantAdminServiceApiControllerFactory;
 import de.caritas.cob.userservice.api.port.out.IdentityAuthentication;
 import de.caritas.cob.userservice.api.port.out.IdentityClientConfig;
+import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
 import de.caritas.cob.userservice.api.service.httpheader.SecurityHeaderSupplier;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.tenantadminservice.generated.web.TenantControllerApi;
@@ -17,6 +18,7 @@ import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.util.HtmlUtils;
 
 /**
  * A Träger's own organisation data, entered at onboarding or under Träger → Allgemein: its full
@@ -67,9 +69,14 @@ public class TraegerOrganisationClient {
       SenderOrganisation organisation =
           tenant == null
               ? SenderOrganisation.NONE
+              // Stored HTML-encoded ("Caritas &amp; Diakonie"); the mail escapes them itself.
               : new SenderOrganisation(
-                  isBlank(tenant.getLegalName()) ? tenant.getName() : tenant.getLegalName(),
-                  tenant.getAddress(),
+                  blankToNull(
+                      EmailBrandingResolver.mailSafeName(
+                          isBlank(tenant.getLegalName())
+                              ? tenant.getName()
+                              : tenant.getLegalName())),
+                  tenant.getAddress() == null ? null : HtmlUtils.htmlUnescape(tenant.getAddress()),
                   SenderOrganisation.contactLine(
                       tenant.getContactEmail(), tenant.getContactPhone()));
       if (organisation.isEmpty()) {
@@ -103,4 +110,8 @@ public class TraegerOrganisationClient {
   }
 
   private record Cached(SenderOrganisation organisation, long expiresAtNanos) {}
+
+  private static String blankToNull(String value) {
+    return value == null || value.isEmpty() ? null : value;
+  }
 }

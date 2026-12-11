@@ -93,6 +93,17 @@ class TraegerOrganisationClientTest {
             new SenderOrganisation("Caritasverband für die Erzdiözese Nord e.V.", null, null));
   }
 
+  // Tenant names and addresses are stored HTML-encoded; the mail escapes them itself.
+  @Test
+  void decodesTheStoredNameAndAddress() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(
+            new TenantDTO().id(TRAEGER_ID).name("Caritas &amp; Diakonie").address("Weg 1 &amp; 2"));
+
+    assertThat(client.fetch(TRAEGER_ID))
+        .contains(new SenderOrganisation("Caritas & Diakonie", "Weg 1 & 2", null));
+  }
+
   @Test
   void fallsBackToTheDisplayName_When_theLegalNameIsBlank() {
     when(tenantControllerApi.getTenantById(TRAEGER_ID))

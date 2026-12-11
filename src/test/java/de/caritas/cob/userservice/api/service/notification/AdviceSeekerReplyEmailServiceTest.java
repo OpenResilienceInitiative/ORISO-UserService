@@ -210,7 +210,7 @@ class AdviceSeekerReplyEmailServiceTest {
                 new TenantSystemEmailRouteService.Route(
                     TenantSystemEmailRouteService.Mode.PLATFORM, null)));
     when(emailBrand.valuesForTenantMail(
-            eq("https://tenant.example.net"), any(EmailBranding.class), any()))
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
         .thenReturn(neutralBrand());
     when(writer.reserve(
             eq(RecipientKind.ASKER),
@@ -270,7 +270,7 @@ class AdviceSeekerReplyEmailServiceTest {
                 null,
                 null));
     when(emailBrand.valuesForTenantMail(
-            eq("https://tenant.example.net"), any(EmailBranding.class), any()))
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
         .thenAnswer(invocation -> colouredBrand(invocation.getArgument(1)));
     var tested =
         new AdviceSeekerReplyEmailService(
@@ -571,7 +571,7 @@ class AdviceSeekerReplyEmailServiceTest {
         new TenantSystemEmailRouteService.Route(TenantSystemEmailRouteService.Mode.OWN, null);
     when(routes.resolve(7L)).thenReturn(Optional.of(route));
     when(emailBrand.valuesForTenantMail(
-            eq("https://tenant.example.net"), any(EmailBranding.class), any()))
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
         .thenAnswer(invocation -> colouredBrand(invocation.getArgument(1)));
     when(branding.resolveNotification(7L, "https://tenant.example.net"))
         .thenReturn(
@@ -878,7 +878,7 @@ class AdviceSeekerReplyEmailServiceTest {
         new TenantSystemEmailRouteService.Route(TenantSystemEmailRouteService.Mode.PLATFORM, null);
     when(routes.resolve(7L)).thenReturn(Optional.of(route));
     when(emailBrand.valuesForTenantMail(
-            eq("https://tenant.example.net"), any(EmailBranding.class), any()))
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
         .thenReturn(neutralBrand());
     return session;
   }

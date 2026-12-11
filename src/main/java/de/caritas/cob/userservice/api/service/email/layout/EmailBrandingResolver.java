@@ -177,9 +177,9 @@ public class EmailBrandingResolver {
     Theming theming = tenant == null ? null : tenant.getTheming();
 
     String brandName =
-        tenant != null && !isBlank(tenant.getName())
-            ? mailSafeName(tenant.getName())
-            : configuredPlatformName;
+        tenant == null
+            ? configuredPlatformName
+            : brandNameOr(tenant.getName(), configuredPlatformName);
 
     String logoUrl = resolveLogoUrl(tenant, theming);
     EmailLogoDimensions dimensions = resolveLogoDimensions(tenant, theming, logoUrl);
@@ -210,8 +210,7 @@ public class EmailBrandingResolver {
       throw new IllegalArgumentException("Notification URL does not match recipient tenant");
     }
     Theming theming = tenant.getTheming();
-    String brandName =
-        !isBlank(tenant.getName()) ? mailSafeName(tenant.getName()) : configuredPlatformName;
+    String brandName = brandNameOr(tenant.getName(), configuredPlatformName);
     String logoUrl = resolveLogoUrl(tenant, theming);
     EmailLogoDimensions dimensions = resolveLogoDimensions(tenant, theming, logoUrl);
     return new EmailBranding(
@@ -229,9 +228,21 @@ public class EmailBrandingResolver {
    * goes into subjects and is escaped by the renderer where needed, so decode it once and keep it
    * on one line: no CR/LF or other control characters in a subject.
    */
-  static String mailSafeName(String storedName) {
+  public static String mailSafeName(String storedName) {
+    if (storedName == null) {
+      return "";
+    }
     String decoded = org.springframework.web.util.HtmlUtils.htmlUnescape(storedName);
-    return decoded.replaceAll("\\p{Cntrl}+", " ").replaceAll(" {2,}", " ").trim();
+    // Control characters (line breaks) and bidi overrides that could disguise a subject.
+    return decoded
+        .replaceAll("[\\p{Cntrl}\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]+", " ")
+        .replaceAll(" {2,}", " ")
+        .trim();
+  }
+
+  private static String brandNameOr(String storedName, String fallback) {
+    String safe = mailSafeName(storedName);
+    return safe.isEmpty() ? fallback : safe;
   }
 
   private static String requireBaseUrl(String value) {

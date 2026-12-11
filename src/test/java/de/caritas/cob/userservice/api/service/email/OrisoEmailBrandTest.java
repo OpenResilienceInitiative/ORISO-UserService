@@ -258,6 +258,22 @@ class OrisoEmailBrandTest {
   }
 
   @Test
+  void aMailWithoutTraegerKeepsThePlatformOwnersSenderBlock() {
+    var branding =
+        new EmailBranding(
+            "ORISO",
+            null,
+            "#a5000a",
+            "https://app.example.org/impressum",
+            "https://app.example.org/datenschutz");
+
+    assertThat(brand.valuesForTenantMail("https://app.example.org", branding, null))
+        .containsEntry("orgName", "ORISO");
+    assertThat(brand.valuesForTenantMail("https://app.example.org", branding, 0L))
+        .containsEntry("orgName", "ORISO");
+  }
+
+  @Test
   void theSenderBlockIsThePlatformOwnersAdminMasterData() {
     var values = brand.valuesForTenant("https://app.example.org", null);
 
