@@ -326,8 +326,10 @@ class SessionSupervisorControllerTest {
     var replacement = replacement();
     replacement.replaced().getSupervisorConsultant().setDisplayName(null);
     replacement.replaced().getSupervisorConsultant().setUsername("mona.simpson_at_trail.ist");
+    replacement.replaced().getSupervisorConsultant().setInternalDisplayName("Team-intern M.");
     replacement.added().getSupervisorConsultant().setDisplayName(null);
     replacement.added().getSupervisorConsultant().setUsername("beraterin1");
+    replacement.added().getSupervisorConsultant().setInternalDisplayName("Team-intern B.");
     when(userAccountService.retrieveValidatedConsultant()).thenReturn(current);
     when(authenticatedUser.getAccessToken()).thenReturn("token");
     when(sessionSupervisorFacade.replaceSupervisor(
@@ -344,6 +346,8 @@ class SessionSupervisorControllerTest {
   private SessionSupervisor supervisorWithoutPseudonym(Long id, User sessionOwner) {
     var supervisor = supervisor(id, "sup-1", "added-by", null, "unused", sessionOwner);
     supervisor.getSupervisorConsultant().setDisplayName(null);
+    // Colleagues may know them by an internal name; the advice seeker must not see it either.
+    supervisor.getSupervisorConsultant().setInternalDisplayName("Team-intern S.");
     supervisor.getSupervisorConsultant().setUsername("beraterin1");
     return supervisor;
   }
