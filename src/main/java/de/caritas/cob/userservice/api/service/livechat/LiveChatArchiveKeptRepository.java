@@ -26,13 +26,18 @@ public interface LiveChatArchiveKeptRepository extends CrudRepository<LiveChatAr
       nativeQuery = true)
   List<String> findUserIdsStillArchivedIn(@Param("userIds") Collection<String> userIds);
 
-  /** Drops the marks of chats that left the archive, by whatever path: a later archive is new. */
+  /**
+   * Drops the marks of chats that left the archive, by whatever path: a later archive is new. Runs
+   * hourly: it walks the few marks and looks each session up by its primary key, instead of reading
+   * every archived session. Written as NOT EXISTS, not as a multi-table DELETE, so H2 runs it too.
+   */
   @Modifying
   @Transactional
   @Query(
       value =
           "DELETE FROM live_chat_archive_kept"
-              + " WHERE session_id NOT IN (SELECT s.id FROM session s WHERE s.status = 4)",
+              + " WHERE NOT EXISTS (SELECT 1 FROM session s"
+              + " WHERE s.id = live_chat_archive_kept.session_id AND s.status = 4)",
       nativeQuery = true)
   int deleteMarksNoLongerArchived();
 }

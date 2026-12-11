@@ -112,8 +112,9 @@ public class LiveChatAccountClaimService {
   }
 
   /**
-   * Brings an archived Live Chat back as ended (product decision, Dec 2026), unless its clean-up
-   * already started: then the guest's data is on its way out and the restore is refused.
+   * Brings an archived Live Chat back as ended (product decision, Dec 2026), or as running if it
+   * was archived before the clean-up started (#2856), unless its clean-up already started: then the
+   * guest's data is on its way out and the restore is refused.
    *
    * @param guestUserId the guest's user id, from the caller's read of the session
    * @param callerStillAllowed checks the caller against the locked row, before anything changes: a
@@ -147,9 +148,14 @@ public class LiveChatAccountClaimService {
     if (locked.getStatus() != SessionStatus.IN_ARCHIVE) {
       return;
     }
-    locked.setStatus(SessionStatus.DONE);
+    // #2856: a chat archived before the clean-up started was archived under the old rule, which
+    // did not end it for the guest. It comes back as it was archived, running, as dearchiving
+    // did then: back as ended, it would be removed ~48 hours later without ever having been
+    // ended for the guest. Any other archived chat was ended by archiving and comes back ended.
+    locked.setStatus(
+        archivedBeforeCleanupStart.keeps(locked) ? SessionStatus.IN_PROGRESS : SessionStatus.DONE);
     sessions.save(locked);
-    // #2856: restored, it is an ended chat now and goes like one; a later archive is a new one.
+    // Out of the archive the mark has no use any more; a later archive is a new one.
     archivedBeforeCleanupStart.forget(sessionId);
   }
 

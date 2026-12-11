@@ -244,6 +244,7 @@ public class SessionArchiveService {
             // Product decision (Frank, Dec 2026): archiving ended the chat for the guest, so it
             // comes back as an ended chat. It stays readable and the anonymous clean-up still
             // removes it; back to "running" would stop the clean-up for a guest who is gone.
+            // A chat archived before that rule (#2856) was never ended and comes back running.
             checkPermission(session);
             refuseMembersOnlyChatSession(session);
             // A handover may commit before the restore locks the row: the caller is checked
