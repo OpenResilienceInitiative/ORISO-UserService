@@ -188,7 +188,8 @@ public class EmailBrandingResolver {
         resolveFooterUrl(tenant, "/impressum"),
         resolveFooterUrl(tenant, "/datenschutz"),
         dimensions == null ? null : dimensions.width(),
-        dimensions == null ? null : dimensions.height());
+        dimensions == null ? null : dimensions.height(),
+        resolveFooterUrl(tenant, ""));
   }
 
   /** Notification links must belong to the exact existing recipient tenant. */
@@ -218,7 +219,8 @@ public class EmailBrandingResolver {
         expected + "/impressum",
         expected + "/datenschutz",
         dimensions == null ? null : dimensions.width(),
-        dimensions == null ? null : dimensions.height());
+        dimensions == null ? null : dimensions.height(),
+        expected);
   }
 
   private static String requireBaseUrl(String value) {

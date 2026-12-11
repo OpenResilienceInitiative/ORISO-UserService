@@ -48,6 +48,26 @@ public class OrisoEmailBrand {
     return valuesForResolvedBrand(appUrl, brandingResolver.resolve(tenantId));
   }
 
+  /**
+   * Like {@link #valuesForTenant}, for a caller whose only URL is the platform's {@code
+   * app.base.url}: a Träger's mail then links to the Träger's own domain, the one its footer links
+   * use (ORISO-Frontend#2926).
+   */
+  public Map<String, String> valuesForTenantOnItsDomain(String platformAppUrl, Long tenantId) {
+    return valuesForResolvedBrandOnItsDomain(platformAppUrl, brandingResolver.resolve(tenantId));
+  }
+
+  /**
+   * Like {@link #valuesForResolvedBrand}, for a caller whose only URL is the platform's: the
+   * branding's own app base wins. Callers that pass a deliberate frontend URL (password reset,
+   * magic link) keep {@link #valuesForResolvedBrand}.
+   */
+  public Map<String, String> valuesForResolvedBrandOnItsDomain(
+      String platformAppUrl, EmailBranding branding) {
+    return valuesForResolvedBrand(
+        branding.appBaseUrl() != null ? branding.appBaseUrl() : platformAppUrl, branding);
+  }
+
   /** Adapts branding already resolved by an invitation or DPA sender without a second lookup. */
   public Map<String, String> valuesForResolvedBrand(String appUrl, EmailBranding branding) {
     String base = requireAbsoluteBaseUrl(appUrl);

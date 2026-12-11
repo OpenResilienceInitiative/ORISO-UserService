@@ -14,6 +14,9 @@ package de.caritas.cob.userservice.api.service.email.layout;
  *     EmailBrandingResolver} supplies the neutral default {@code #000000}.
  * @param imprintUrl legal/imprint pointer for the footer, or {@code null}
  * @param privacyUrl privacy pointer for the footer, or {@code null}
+ * @param appBaseUrl the app origin the mail's own links (app, settings, unsubscribe, login) point
+ *     at: the Träger's base URL, the same one its footer links use (ORISO-Frontend#2926), or {@code
+ *     null} to let the caller's platform URL stand
  */
 public record EmailBranding(
     String brandName,
@@ -22,11 +25,23 @@ public record EmailBranding(
     String imprintUrl,
     String privacyUrl,
     Integer logoWidth,
-    Integer logoHeight) {
+    Integer logoHeight,
+    String appBaseUrl) {
 
   public EmailBranding(
       String brandName, String logoUrl, String accentColor, String imprintUrl, String privacyUrl) {
-    this(brandName, logoUrl, accentColor, imprintUrl, privacyUrl, null, null);
+    this(brandName, logoUrl, accentColor, imprintUrl, privacyUrl, null, null, null);
+  }
+
+  public EmailBranding(
+      String brandName,
+      String logoUrl,
+      String accentColor,
+      String imprintUrl,
+      String privacyUrl,
+      Integer logoWidth,
+      Integer logoHeight) {
+    this(brandName, logoUrl, accentColor, imprintUrl, privacyUrl, logoWidth, logoHeight, null);
   }
 
   public EmailBranding {
