@@ -33,7 +33,10 @@ public interface AgencyDepartmentMembershipTaskRepository
       """)
   void deferRoom(Long sessionId, String roomId, LocalDateTime retryAt);
 
-  /** In a transaction of its own: the attempt it follows has rolled back. */
+  /**
+   * Runs apart from the attempt it follows, which has rolled back; the caller wraps it in the
+   * worker's lease check, whose transaction it joins.
+   */
   @Transactional
   @Modifying
   @Query(

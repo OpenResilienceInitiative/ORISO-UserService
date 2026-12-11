@@ -211,7 +211,10 @@ public class SessionArchiveServiceTest {
    * restored.
    */
   @Test
-  public void archiveSession_Should_StampALegacyGuestAsLiveChat_BeforeEndingIt() {
+  public void archiveSession_Should_NotEndARegisteredAskerWithTheGuestPostcode() {
+    // Review on #1879: invite-link askers are registered accounts stored with postcode 00000.
+    // Ending would disable their login, so without a Live Chat modality they are archived the
+    // ordinary way and nothing is ended.
     Session session = new Session();
     session.setId(SESSION_ID);
     session.setStatus(SessionStatus.IN_PROGRESS);
@@ -224,13 +227,27 @@ public class SessionArchiveServiceTest {
 
     sessionArchiveService.archiveSession(SESSION_ID);
 
-    var order = Mockito.inOrder(spied, finishAnonymousConversationFacade);
-    order
-        .verify(spied)
-        .setConversationType(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
-    order.verify(finishAnonymousConversationFacade).finishBeforeArchive(spied);
-    assertThat(spied.getConversationType())
-        .isEqualTo(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    verifyNoInteractions(finishAnonymousConversationFacade);
+    verify(spied).setStatus(SessionStatus.IN_ARCHIVE);
+    assertThat(spied.getConversationType()).isNull();
+  }
+
+  @Test
+  public void dearchiveSession_Should_ReopenARegisteredAskerWithTheGuestPostcode() {
+    // The same row comes back the ordinary way (IN_PROGRESS), not as an ended Live Chat.
+    Session session = new Session();
+    session.setId(SESSION_ID);
+    session.setStatus(SessionStatus.IN_ARCHIVE);
+    session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setPostcode("00000");
+    Session spied = Mockito.spy(session);
+    when(spied.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(spied));
+
+    sessionArchiveService.dearchiveSession(SESSION_ID);
+
+    verifyNoInteractions(liveChatAccountClaims);
+    verify(spied).setStatus(SessionStatus.IN_PROGRESS);
   }
 
   @Test

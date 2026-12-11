@@ -29,11 +29,15 @@ public class AnonymousUserDeletionBatch {
   private final @NonNull AnonymousUserDeletionCandidates deletionCandidates;
   private final @NonNull AnonymousUserDeletionUnit deletionUnit;
   private final @NonNull LiveChatAccountClaimService claims;
+  private final @NonNull de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
+      archivedBeforeCleanupStart;
 
   /** Deletes anonymous users whose sessions are done and overdue. */
   public List<DeletionWorkflowError> deleteOverdueUsers() {
     List<DeletionWorkflowError> workflowErrors = new ArrayList<>();
 
+    // #2856: a chat archived before the deploy, then ended and archived again, is a new archive.
+    archivedBeforeCleanupStart.forgetThoseNoLongerArchived();
     var cutoff = deletionCandidates.deletionCutoff();
     for (String userId : deletionCandidates.findOverdueAnonymousUserIds(cutoff)) {
       workflowErrors.addAll(deleteIsolated(userId, cutoff));
