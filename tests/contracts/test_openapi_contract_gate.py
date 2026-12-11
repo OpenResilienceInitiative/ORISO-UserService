@@ -150,7 +150,7 @@ class OpenApiContractGateTest(unittest.TestCase):
             workflow,
             re.compile(
                 r"repository: OpenResilienceInitiative/ORISO-AgencyService.*"
-                r"a8a427247fd89daa35bc1b66689207aee4869016",
+                r"75ef864fbfee2896708e7d59328f270b4de58f1e",
                 re.DOTALL,
             ),
         )
@@ -168,7 +168,7 @@ class OpenApiContractGateTest(unittest.TestCase):
                 r"repository: OpenResilienceInitiative/ORISO-TenantService.*"
                 # TenantService dev at the #416 merge (GET /tenant/public/platform),
                 # which includes #414's per-reason handover explanation level.
-                r"1d85abe7684c1b98c59634be3e2529fae6ef0055",
+                r"6e59d6458f09001b4f85e3a44e65d50729f7df9f",
                 re.DOTALL,
             ),
         )

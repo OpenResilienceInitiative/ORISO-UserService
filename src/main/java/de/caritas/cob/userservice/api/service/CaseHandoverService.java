@@ -1294,9 +1294,10 @@ public class CaseHandoverService {
    * The colleagues this session may actually be offered to.
    *
    * <p>It applies exactly the rule {@link #createOffer} enforces — same tenant, present, inside the
-   * session's department (its agency AND an overlapping topic), neither the current owner nor a
-   * previous one — so the picker can no longer show a name whose offer the very next request
-   * rejects with a 403. Only the active owner may ask; a colleague browsing someone else's case
+   * session's department (its agency AND an overlapping topic), not the current owner — so the
+   * picker can no longer show a name whose offer the very next request rejects with a 403. A
+   * previous owner is listed too: a case can be handed back, just as it can be taken back with a
+   * request (FE#2851). Only the active owner may ask; a colleague browsing someone else's case
    * learns nothing about who could take it.
    */
   @Transactional(readOnly = true)
@@ -1310,9 +1311,6 @@ public class CaseHandoverService {
     if (session.getAgencyId() == null) {
       return List.of();
     }
-
-    // One query for the whole session instead of wasPreviousOwner() per candidate.
-    Set<String> previousOwnerIds = grantedPreviousOwnerIds(sessionId);
 
     Map<String, Consultant> byId = new LinkedHashMap<>();
     consultantAgencyRepository
@@ -1329,7 +1327,6 @@ public class CaseHandoverService {
             .filter(candidate -> Objects.equals(session.getTenantId(), candidate.getTenantId()))
             .filter(candidate -> !candidate.isAbsent())
             .filter(candidate -> isInRequesterDepartment(session, candidate))
-            .filter(candidate -> !previousOwnerIds.contains(candidate.getId()))
             .toList();
     if (eligible.isEmpty()) {
       return List.of();
@@ -1392,21 +1389,6 @@ public class CaseHandoverService {
               .trim();
     }
     return decodeUsername(isBlank(name) ? consultant.getUsername() : name);
-  }
-
-  private Set<String> grantedPreviousOwnerIds(Long sessionId) {
-    List<CaseHandoverRequest> requests = caseHandoverRequestRepository.findBySessionId(sessionId);
-    if (requests == null) {
-      return Set.of();
-    }
-    return requests.stream()
-        .filter(request -> hasGrantedAccess(request.getStatus()))
-        .filter(request -> effectiveAccessType(request) == AccessType.TAKEOVER)
-        .map(CaseHandoverRequest::getPreviousConsultant)
-        .filter(Objects::nonNull)
-        .map(Consultant::getId)
-        .filter(Objects::nonNull)
-        .collect(Collectors.toSet());
   }
 
   @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -1490,10 +1472,6 @@ public class CaseHandoverService {
         true,
         current -> {
           CaseHandoverReason reason = findReason(current, session, reasonCode, false);
-          if (wasPreviousOwner(sessionId, recipient)) {
-            throw new ConflictException(
-                "Previous-owner reclaim is not supported for case handover");
-          }
           if (accessType(reason.getCode()) == AccessType.CO_ACCESS || !isAccessAllowed(reason)) {
             throw new ForbiddenException("Selected handover reason does not allow access");
           }
@@ -1852,6 +1830,11 @@ public class CaseHandoverService {
     takeover.setAuditOutcome(OUTCOME_RECLAIMED);
     takeover.setResolvedAt(now);
     caseHandoverRequestRepository.save(takeover);
+    // ORISO-Frontend#2934: the advice seeker is told the case is back with the original counsellor,
+    // the same way as a takeover, and mailed under the takeover's consent rule.
+    // Product owner, 11 Dec: a reclaim is a hand-back ("... ist wieder für Sie da.").
+    notifyClientOwnerChangedWithoutRequest(session, original, true);
+    caseHandoverEmailNotification.clientInformedOfReclaim(takeover);
     if (isReadOnlyCase(session)) {
       // The takeover left the returning owner at reader level. Only the cover counsellor still
       // holds a level that may raise them, so the cover is not lowered to member level here: the
@@ -2280,10 +2263,6 @@ public class CaseHandoverService {
     if (currentRecipient.isAbsent() || !isInRequesterDepartment(session, currentRecipient)) {
       throw new ForbiddenException("Recipient is no longer eligible for this case");
     }
-    if (request.getDirection() == Direction.PUSH
-        && wasPreviousOwner(session.getId(), currentRecipient)) {
-      throw new ConflictException("Previous-owner reclaim is not supported for case handover");
-    }
     return currentRecipient;
   }
 
@@ -2415,19 +2394,6 @@ public class CaseHandoverService {
                     && requester != null
                     && !Objects.equals(requester.getId(), request.getRequesterConsultant().getId()))
         .findFirst();
-  }
-
-  private boolean wasPreviousOwner(Long sessionId, Consultant requester) {
-    List<CaseHandoverRequest> previous =
-        caseHandoverRequestRepository.findByPreviousConsultantId(requester.getId());
-    return previous != null
-        && previous.stream()
-            .anyMatch(
-                request ->
-                    request.getSession() != null
-                        && Objects.equals(request.getSession().getId(), sessionId)
-                        && hasGrantedAccess(request.getStatus())
-                        && effectiveAccessType(request) == AccessType.TAKEOVER);
   }
 
   private boolean hasAlreadyGrantedOrTakenOver(Session session, CaseHandoverRequest request) {
@@ -3302,49 +3268,56 @@ public class CaseHandoverService {
     Session session = request.getSession();
     Consultant requester = request.getRequesterConsultant();
     String requesterName = resolveConsultantName(requester);
+    // FE#2934: what the advice seeker reads names the counsellor by public display name, or by a
+    // neutral phrase, never by login. Staff-facing events below keep requesterName.
+    String clientName = consultantDisplayNameResolver.resolveClientDisplayName(requester);
     ClientHandoverCopy clientCopy = resolveClientHandoverCopy(session);
     boolean coAccess = effectiveAccessType(request) == AccessType.CO_ACCESS;
-    String clientDescription =
-        resolveTenantClientTemplate(request, reason)
-            .map(template -> renderClientTemplate(template, requesterName, request, session))
-            .orElseGet(
-                () ->
-                    coAccess
-                        ? DEFAULT_CLIENT_NOTIFICATION_TEMPLATES
-                            .get(ADVICE_NEEDED)
-                            .getOrDefault(
-                                resolveSessionLanguage(session),
-                                DEFAULT_CLIENT_NOTIFICATION_TEMPLATES.get(ADVICE_NEEDED).get("de"))
-                            .replace("{{newAdvisor}}", requesterName)
-                            .replace(
-                                "{{duration}}",
-                                formatDuration(
-                                    request.getMaxAccessDurationMinutes(),
-                                    resolveSessionLanguage(session)))
-                        : renderClientCopy(clientCopy.grantedDescription(), requesterName));
-    postGrantedChatSystemMessage(session, requesterName, clientDescription, request);
+    boolean handBack = !coAccess && ownedTheCaseBefore(session, requester, request);
+    String clientDescription;
+    if (handBack) {
+      clientDescription = handBackDescription(clientName, session);
+    } else {
+      clientDescription =
+          resolveTenantClientTemplate(request, reason)
+              .map(template -> renderClientTemplate(template, clientName, request, session))
+              .orElseGet(
+                  () ->
+                      coAccess
+                          ? renderAdvisor(
+                                  DEFAULT_CLIENT_NOTIFICATION_TEMPLATES
+                                      .get(ADVICE_NEEDED)
+                                      .getOrDefault(
+                                          resolveSessionLanguage(session),
+                                          DEFAULT_CLIENT_NOTIFICATION_TEMPLATES
+                                              .get(ADVICE_NEEDED)
+                                              .get("de")),
+                                  clientName,
+                                  session)
+                              .replace(
+                                  "{{duration}}",
+                                  formatDuration(
+                                      request.getMaxAccessDurationMinutes(),
+                                      resolveSessionLanguage(session)))
+                          : renderClientCopy(clientCopy.grantedDescription(), clientName, session));
+    }
+    notifyClientOwnerChanged(
+        session,
+        clientName,
+        handBack,
+        clientDescription,
+        new MatrixSessionSystemMessageService.GrantedAccessMetadata(
+            request.getId(), request.getClientConsent(), effectiveAccessType(request)),
+        // A takeover raises the new owner's room power level only after the commit; the card is
+        // posted as that owner, so it has to follow the raise (registration order) or Matrix
+        // answers 403 and the advice seeker is never told (ORISO-Frontend#2934).
+        !coAccess);
     // #1010 task 1a: the explanation is counsellor-written free text that can reference case
     // content. It is no longer copied into the notification, which kept it in plaintext for good;
     // the handover-request API serves it on demand instead.
     String params =
         eventNotificationService.buildCaseHandoverParams(
             session, requesterName, request.getReasonCode(), reasonLabelOf(request), null);
-
-    if (session.getUser() != null && session.getUser().getUserId() != null) {
-      String clientParams =
-          eventNotificationService.buildCaseHandoverParams(
-              session, requesterName, null, null, null, null, effectiveAccessType(request).name());
-      eventNotificationService.createEvent(
-          session.getUser().getUserId(),
-          "case.handover.granted",
-          EventNotificationService.CATEGORY_SYSTEM,
-          coAccess ? "Time-limited case review granted" : "New counsellor took over your case",
-          clientDescription,
-          clientParams,
-          buildAskerSessionActionPath(session),
-          session.getId(),
-          session.getTenantId());
-    }
 
     if (requester != null && requester.getId() != null) {
       eventNotificationService.createEvent(
@@ -3385,18 +3358,108 @@ public class CaseHandoverService {
   }
 
   /**
+   * ORISO-Frontend#2934: a direct reassign of a case that already had a counsellor tells the advice
+   * seeker the same way a takeover does. There is no handover request, so no consent mode and no
+   * e-mail. Never fails the reassignment, which has already been saved.
+   */
+  public void notifyClientOfReassignment(Session session, Consultant newOwner) {
+    try {
+      notifyClientOwnerChangedWithoutRequest(
+          session, newOwner, ownedTheCaseBefore(session, newOwner, null));
+    } catch (RuntimeException notificationFailure) {
+      log.warn(
+          "Advice seeker of session {} could not be told about the reassignment: {}",
+          session.getId(),
+          notificationFailure.getMessage());
+    }
+  }
+
+  /**
+   * ORISO-Frontend#2934: the advice seeker learns of an owner change that did not come from a grant
+   * (reclaim, direct reassign) through the same card and event as a takeover, or through the
+   * hand-back card when the case goes back to a counsellor who had it before (a reclaim always
+   * does). The card carries no handover metadata, since no request is being granted here.
+   */
+  private void notifyClientOwnerChangedWithoutRequest(
+      Session session, Consultant newOwner, boolean handBack) {
+    String clientName = consultantDisplayNameResolver.resolveClientDisplayName(newOwner);
+    notifyClientOwnerChanged(
+        session,
+        clientName,
+        handBack,
+        handBack
+            ? handBackDescription(clientName, session)
+            : renderClientCopy(
+                resolveClientHandoverCopy(session).grantedDescription(), clientName, session),
+        new MatrixSessionSystemMessageService.GrantedAccessMetadata(
+            null, null, AccessType.TAKEOVER),
+        true);
+  }
+
+  /**
+   * ORISO-Frontend#2934: what the advice seeker is told whenever the case owner changes: the
+   * designed chat card, posted as the new owner, and the in-app event. {@code chatAfterCommit}
+   * posts the card only once the owner change is committed, so a rolled-back change leaves no card;
+   * the event is a row in the same transaction and rolls back with it.
+   */
+  private void notifyClientOwnerChanged(
+      Session session,
+      String clientName,
+      boolean handBack,
+      String clientDescription,
+      MatrixSessionSystemMessageService.GrantedAccessMetadata metadata,
+      boolean chatAfterCommit) {
+    Runnable card =
+        () ->
+            postGrantedChatSystemMessage(
+                session, clientName, clientDescription, metadata, handBack);
+    if (chatAfterCommit) {
+      runAfterCommit(card);
+    } else {
+      card.run();
+    }
+    if (session.getUser() == null || session.getUser().getUserId() == null) {
+      return;
+    }
+    boolean coAccess = metadata.accessType() == AccessType.CO_ACCESS;
+    // No name means no name: the client has its own neutral wording for an empty requesterName.
+    String clientParams =
+        handBack
+            ? eventNotificationService.buildCaseHandBackParams(session, clientName)
+            : eventNotificationService.buildCaseHandoverParams(
+                session, clientName, null, null, null, null, metadata.accessType().name());
+    eventNotificationService.createEvent(
+        session.getUser().getUserId(),
+        "case.handover.granted",
+        EventNotificationService.CATEGORY_SYSTEM,
+        coAccess
+            ? "Time-limited case review granted"
+            : handBack ? "Your counsellor is back" : "New counsellor took over your case",
+        clientDescription,
+        clientParams,
+        buildAskerSessionActionPath(session),
+        session.getId(),
+        session.getTenantId());
+  }
+
+  /**
    * Posts the designed in-chat system notification ("new counsellor took over your case") into the
    * session's Matrix room. Emission failures must never fail the handover itself.
    */
   private void postGrantedChatSystemMessage(
-      Session session, String requesterName, String description, CaseHandoverRequest request) {
+      Session session,
+      String clientName,
+      String description,
+      MatrixSessionSystemMessageService.GrantedAccessMetadata metadata,
+      boolean handBack) {
     try {
-      matrixSessionSystemMessageService.postCaseHandoverGrantedMessage(
-          session,
-          requesterName,
-          description,
-          new MatrixSessionSystemMessageService.GrantedAccessMetadata(
-              request.getId(), request.getClientConsent(), effectiveAccessType(request)));
+      if (handBack) {
+        matrixSessionSystemMessageService.postCaseHandBackMessage(
+            session, clientName, description, metadata);
+      } else {
+        matrixSessionSystemMessageService.postCaseHandoverGrantedMessage(
+            session, clientName, description, metadata);
+      }
     } catch (RuntimeException exception) {
       log.warn(
           "Case-handover system message for session {} could not be posted: {}",
@@ -3404,6 +3467,162 @@ public class CaseHandoverService {
           exception.getMessage());
     }
   }
+
+  /**
+   * FE#2934: fills {{newAdvisor}} in client-facing text with the counsellor's public display name.
+   * Without one it never falls back to the login: it says "Eine andere Beratungsperson", lower-case
+   * inside a sentence. "Another" on purpose: in a consent prompt or a co-access notice the
+   * colleague is not the advice seeker's own counsellor, and after a takeover it is a different
+   * person.
+   */
+  private String renderAdvisor(String template, String clientName, Session session) {
+    if (template == null) {
+      return null;
+    }
+    if (clientName != null) {
+      return template.replace(ADVISOR_PLACEHOLDER, clientName);
+    }
+    String label =
+        NEUTRAL_ADVISOR_LABEL.getOrDefault(
+            resolveSessionLanguage(session), NEUTRAL_ADVISOR_LABEL.get("de"));
+    var rendered = new StringBuilder();
+    int from = 0;
+    int at;
+    while ((at = template.indexOf(ADVISOR_PLACEHOLDER, from)) >= 0) {
+      rendered.append(template, from, at);
+      rendered.append(startsSentence(template, at) ? label : lowerFirst(label));
+      from = at + ADVISOR_PLACEHOLDER.length();
+    }
+    return rendered.append(template.substring(from)).toString();
+  }
+
+  private static final String ADVISOR_PLACEHOLDER = "{{newAdvisor}}";
+
+  private static boolean startsSentence(String text, int index) {
+    for (int i = index - 1; i >= 0; i--) {
+      char previous = text.charAt(i);
+      if (!Character.isWhitespace(previous)) {
+        return previous == '.' || previous == '!' || previous == '?' || previous == ':';
+      }
+    }
+    return true;
+  }
+
+  private static String lowerFirst(String value) {
+    return value.isEmpty()
+        ? value
+        : value.substring(0, 1).toLowerCase(Locale.ROOT) + value.substring(1);
+  }
+
+  /** Product owner, 11 Dec: "Ihre Beratungsperson {Name} ist wieder für Sie da." */
+  private String handBackDescription(String clientName, Session session) {
+    String[] copy =
+        HAND_BACK_COPY.getOrDefault(resolveSessionLanguage(session), HAND_BACK_COPY.get("de"));
+    return clientName == null ? copy[1] : copy[0].replace("{{advisor}}", clientName);
+  }
+
+  /**
+   * Whether {@code consultant} owned this case before. Every handover request records the owner at
+   * the time it was made (previous consultant), and a takeover that took effect made its requester
+   * the owner. {@code current} is the request being granted right now and is not evidence. Direct
+   * reassignments and requests removed by the retention job leave no trace; those changes read as a
+   * takeover. Never fails the caller: a lookup error reads as "not before".
+   */
+  private boolean ownedTheCaseBefore(
+      Session session, Consultant consultant, CaseHandoverRequest current) {
+    if (session == null || session.getId() == null || consultant == null) {
+      return false;
+    }
+    String consultantId = consultant.getId();
+    if (isBlank(consultantId)) {
+      return false;
+    }
+    Long currentId = current == null ? null : current.getId();
+    // Its own short read-only transaction: a failed query marks the transaction it runs in
+    // rollback-only, and inside the grant's transaction that would undo a valid grant at commit
+    // although the failure is caught here. Only committed history counts, which is all it needs.
+    var lookup = new TransactionTemplate(transactionManager);
+    lookup.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    lookup.setReadOnly(true);
+    try {
+      return Boolean.TRUE.equals(
+          lookup.execute(
+              status ->
+                  caseHandoverRequestRepository.findBySessionId(session.getId()).stream()
+                      .filter(request -> request != current)
+                      .filter(
+                          request ->
+                              currentId == null || !Objects.equals(request.getId(), currentId))
+                      .anyMatch(
+                          request ->
+                              isConsultant(request.getPreviousConsultant(), consultantId)
+                                  || (EFFECTIVE_TAKEOVER_STATUSES.contains(request.getStatus())
+                                      && request.getAccessType() == AccessType.TAKEOVER
+                                      && isConsultant(
+                                          request.getRequesterConsultant(), consultantId)))));
+    } catch (RuntimeException lookupFailure) {
+      log.warn(
+          "Could not tell whether session {} goes back to a previous owner: {}",
+          session.getId(),
+          lookupFailure.getMessage());
+      return false;
+    }
+  }
+
+  private static boolean isConsultant(Consultant consultant, String consultantId) {
+    return consultant != null && consultantId.equals(consultant.getId());
+  }
+
+  private static final Set<Status> EFFECTIVE_TAKEOVER_STATUSES =
+      Set.of(Status.GRANTED, Status.GRANTED_PENDING_CLIENT_OPTOUT, Status.RECLAIMED);
+
+  /**
+   * Neutral stand-in for a counsellor without a public display name (FE#2934), in the form that
+   * starts a sentence; {@link #renderAdvisor} lowers it inside one.
+   */
+  private static final Map<String, String> NEUTRAL_ADVISOR_LABEL =
+      Map.of(
+          "de", "Eine andere Beratungsperson",
+          "en", "Another counsellor",
+          "fr", "Une autre personne consultante",
+          "ru", "Другой консультант",
+          "tr", "Başka bir danışman",
+          "uk", "Інший консультант",
+          "ti", "ካልእ ኣማኻሪ");
+
+  /** Hand-back sentence with and without the counsellor's public name, per session language. */
+  private static final Map<String, String[]> HAND_BACK_COPY =
+      Map.of(
+          "de",
+          new String[] {
+            "Ihre Beratungsperson {{advisor}} ist wieder für Sie da.",
+            "Ihre bisherige Beratungsperson ist wieder für Sie da."
+          },
+          "en",
+          new String[] {
+            "Your counsellor {{advisor}} is back for you.",
+            "Your previous counsellor is back for you."
+          },
+          "fr",
+          new String[] {
+            "Votre personne consultante {{advisor}} est de nouveau là pour vous.",
+            "Votre précédente personne consultante est de nouveau là pour vous."
+          },
+          "ru",
+          new String[] {
+            "Ваш консультант {{advisor}} снова с вами.", "Ваш прежний консультант снова с вами."
+          },
+          "tr",
+          new String[] {
+            "Danışmanınız {{advisor}} yeniden sizin için burada.",
+            "Önceki danışmanınız yeniden sizin için burada."
+          },
+          "uk",
+          new String[] {
+            "Ваш консультант {{advisor}} знову з вами.", "Ваш попередній консультант знову з вами."
+          },
+          "ti",
+          new String[] {"ኣማኻሪኹም {{advisor}} ደጊሙ ምሳኹም ኣሎ።", "ናይ ቀደም ኣማኻሪኹም ደጊሙ ምሳኹም ኣሎ።"});
 
   private ClientHandoverCopy resolveClientHandoverCopy(Session session) {
     var language = resolveSessionLanguage(session);
@@ -3462,8 +3681,8 @@ public class CaseHandoverService {
             "ሓድሽ ኣማኻሪ ጉዳይካ ክርከብ ይደሊ", "{{newAdvisor}} ጉዳይካ ተረኪቡ ምኽሪ ክቕጽል ይደሊ። ፍቓድካ የድሊ።"
           });
 
-  private String renderClientCopy(String template, String requesterName) {
-    return template.replace("{{newAdvisor}}", requesterName);
+  private String renderClientCopy(String template, String clientName, Session session) {
+    return renderAdvisor(template, clientName, session);
   }
 
   /**
@@ -3503,9 +3722,8 @@ public class CaseHandoverService {
   }
 
   private String renderClientTemplate(
-      String template, String requesterName, CaseHandoverRequest request, Session session) {
-    return template
-        .replace("{{newAdvisor}}", requesterName)
+      String template, String clientName, CaseHandoverRequest request, Session session) {
+    return renderAdvisor(template, clientName, session)
         .replace(
             "{{duration}}",
             formatDuration(request.getMaxAccessDurationMinutes(), resolveSessionLanguage(session)));
@@ -3750,7 +3968,10 @@ public class CaseHandoverService {
     if (session.getUser() == null || session.getUser().getUserId() == null) {
       return;
     }
-    String requesterName = resolveConsultantName(request.getRequesterConsultant());
+    // FE#2934: the consent prompt is read by the advice seeker: public name or a neutral phrase,
+    // never the login. The params carry no name then; the client words that case itself.
+    String requesterName =
+        consultantDisplayNameResolver.resolveClientDisplayName(request.getRequesterConsultant());
     ClientHandoverCopy clientCopy = resolveClientHandoverCopy(session);
     boolean teamTakeover = CaseHandoverReasonCodes.isTeamTakeover(request.getReasonCode());
     if (teamTakeover) {
@@ -3767,7 +3988,8 @@ public class CaseHandoverService {
         optOut ? clientCopy.optOutTitle() : clientCopy.pendingTitle(),
         renderClientCopy(
             optOut ? clientCopy.optOutDescription() : clientCopy.pendingDescription(),
-            requesterName),
+            requesterName,
+            session),
         teamTakeover
             ? eventNotificationService.buildCaseHandoverTakeoverParams(
                 session,
@@ -4260,9 +4482,10 @@ public class CaseHandoverService {
   }
 
   /**
-   * The counsellor name that may appear in <em>client-facing</em> handover copy: the in-chat system
-   * message (a persisted {@code m.text} event in the advice seeker's own session room, see {@link
-   * #postGrantedChatSystemMessage}) and the client notification.
+   * The counsellor name for <em>staff-facing</em> handover texts (colleague events and offers). It
+   * may fall back to the username. Since FE#2934 client-facing text uses {@link
+   * ConsultantDisplayNameResolver#resolveClientDisplayName} and {@link #renderAdvisor} instead,
+   * which never show the login.
    *
    * <p>ADR-002 §2 / #1200: never the real name. This used to fall back to {@link
    * Consultant#getFullName()} whenever the public display name was blank — which is exactly the

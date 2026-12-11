@@ -19,6 +19,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestClientException;
 
 @ExtendWith(MockitoExtension.class)
@@ -179,6 +182,91 @@ class StatisticsFeatureGateTest {
     assertThat(gate.isEnabledForTenant(3L)).isTrue();
     clock.advance(Duration.ofSeconds(61));
     assertThat(gate.isEnabledForTenant(3L)).isFalse();
+  }
+
+  /** The appointment recorder must not take an unknown switch for "off" (#1881 review). */
+  @Test
+  void switchOfTenant_isEmpty_when_theTenantServiceCannotBeReached_alsoWhileRemembered() {
+    when(tenantService.getRestrictedTenantDataFresh(3L))
+        .thenThrow(new RestClientException("down"))
+        .thenReturn(tenant(3L, true));
+
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    assertThat(gate.isEnabledForTenant(3L)).isFalse();
+    verify(tenantService, times(1)).getRestrictedTenantDataFresh(3L);
+
+    clock.advance(Duration.ofSeconds(31));
+    assertThat(gate.switchOfTenant(3L)).contains(true);
+  }
+
+  @Test
+  void switchOfTenant_tellsAnExplicitOffApartFromAFailure() {
+    when(tenantService.getRestrictedTenantDataFresh(3L)).thenReturn(tenant(3L, false));
+    when(tenantService.getRestrictedTenantDataFresh(4L)).thenReturn(tenant(4L, null));
+
+    assertThat(gate.switchOfTenant(3L)).contains(false);
+    assertThat(gate.switchOfTenant(4L)).contains(false);
+    assertThat(gate.switchOfTenant(0L)).contains(false);
+  }
+
+  /**
+   * Every error answer is "unknown", 4xx included: the TenantService's 404 for an unknown tenant
+   * has no body, so it cannot be told apart from an ingress 404 during a rollout, and taking that
+   * for "off" would mark appointments as recorded without their counters for good.
+   */
+  @Test
+  void switchOfTenant_isEmpty_forEveryErrorAnswer_4xxIncluded() {
+    when(tenantService.getRestrictedTenantDataFresh(3L))
+        .thenThrow(new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE));
+    when(tenantService.getRestrictedTenantDataFresh(6L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
+    when(tenantService.getRestrictedTenantDataFresh(7L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.METHOD_NOT_ALLOWED));
+    when(tenantService.getRestrictedTenantDataFresh(8L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.BAD_REQUEST));
+    when(tenantService.getRestrictedTenantDataFresh(4L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.UNAUTHORIZED));
+    when(tenantService.getRestrictedTenantDataFresh(5L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.TOO_MANY_REQUESTS));
+
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    assertThat(gate.switchOfTenant(4L)).isEmpty();
+    assertThat(gate.switchOfTenant(5L)).isEmpty();
+    assertThat(gate.switchOfTenant(6L)).isEmpty();
+    assertThat(gate.switchOfTenant(7L)).isEmpty();
+    assertThat(gate.switchOfTenant(8L)).isEmpty();
+  }
+
+  /**
+   * An empty body or another tenant's data says nothing about this tenant's switch: unknown, so the
+   * appointments are retried instead of marked as recorded without counters (#1881 review).
+   */
+  @Test
+  void switchOfTenant_isEmpty_when_theAnswerIsEmptyOrBelongsToAnotherTenant() {
+    when(tenantService.getRestrictedTenantDataFresh(3L)).thenReturn(null);
+    when(tenantService.getRestrictedTenantDataFresh(4L)).thenReturn(tenant(5L, false));
+
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    assertThat(gate.switchOfTenant(4L)).isEmpty();
+    assertThat(gate.isEnabledForTenant(3L)).isFalse();
+  }
+
+  /** A 4xx stays unknown, but is asked about at the normal pace, not every 30 s. */
+  @Test
+  void switchOfTenant_remembersA4xxAsUnknown_forTheRegularMinute() {
+    when(tenantService.getRestrictedTenantDataFresh(3L))
+        .thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND))
+        .thenReturn(tenant(3L, true));
+
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    clock.advance(Duration.ofSeconds(59));
+    assertThat(gate.switchOfTenant(3L)).isEmpty();
+    verify(tenantService, times(1)).getRestrictedTenantDataFresh(3L);
+
+    clock.advance(Duration.ofSeconds(2));
+    assertThat(gate.switchOfTenant(3L)).contains(true);
+    verify(tenantService, times(2)).getRestrictedTenantDataFresh(3L);
   }
 
   @Test

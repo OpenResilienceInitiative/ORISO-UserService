@@ -78,6 +78,20 @@ class AdminStatisticsRepositoryActiveCounsellorsIT {
         .containsExactly(AGENCY_ID + ":1");
   }
 
+  @Test
+  void countsAnAgencyAsActive_OnlyWithAnActiveCounsellor_AndOnceForTwoOfThem() {
+    // A-B2: the platform statistics count the active agencies per tenant
+    insertConsultant("first", "CREATED", false, false, null, "ACTIVE", AGENCY_ID);
+    insertConsultant("second", "CREATED", false, false, null, "ACTIVE", AGENCY_ID);
+    insertConsultant("absent-only", "CREATED", true, false, null, "ACTIVE", OTHER_AGENCY_ID);
+
+    assertThat(counts(underTest.countActiveAgenciesByTenant())).contains(TENANT_ID + ":1");
+
+    insertConsultant("now-active", "CREATED", false, false, null, "ACTIVE", OTHER_AGENCY_ID);
+
+    assertThat(counts(underTest.countActiveAgenciesByTenant())).contains(TENANT_ID + ":2");
+  }
+
   private static List<String> counts(
       List<AdminStatisticsRepository.GroupCountProjection> projections) {
     return projections.stream()

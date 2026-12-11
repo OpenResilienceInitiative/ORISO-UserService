@@ -34,6 +34,14 @@ import org.hibernate.type.SqlTypes;
 public class SessionAppointment {
 
   /**
+   * {@link #statConsultantId} of an appointment counted for a counsellor who has since been deleted
+   * (UserService#1880): it is in no counter and, unlike a row marked without a counsellor, not
+   * counted live for whoever holds the conversation now, so deleting a counsellor never moves their
+   * appointments into a colleague's statistics. Not a counsellor id: those are UUIDs.
+   */
+  public static final String DELETED_COUNSELLOR = "deleted";
+
+  /**
    * REQUESTED: an advice seeker's booking that waits for the counsellor (ORISO-Frontend#2287); it
    * takes the time like a scheduled one. Confirmed it is SCHEDULED, declined DECLINED. A request
    * nobody answered by its start is declined automatically (Frank, 17 Nov 2026).
@@ -95,4 +103,22 @@ public class SessionAppointment {
    */
   @Column(name = "notice_pending", nullable = false)
   private boolean noticePending;
+
+  /**
+   * The appointment is counted in the counsellor statistics' counters (ADR-042 §3,
+   * UserService#1880): a scheduled one once it has ended, a cancelled one at once. Until then the
+   * statistics count the row itself.
+   */
+  @Column(name = "stat_recorded", nullable = false)
+  private boolean statRecorded;
+
+  /**
+   * The id of the counsellor the appointment was counted for; null when it is in no counsellor's
+   * counters. A retraction takes it from this counsellor's counter, also after the conversation
+   * moved to another counsellor. The id, not the statistics pseudonym: beside the session the
+   * pseudonym would map to its counsellor (UserService#1027), the id reveals nothing the session
+   * does not already show. Replaced by {@link #DELETED_COUNSELLOR} when the counsellor is deleted.
+   */
+  @Column(name = "stat_consultant_id", length = 36)
+  private String statConsultantId;
 }

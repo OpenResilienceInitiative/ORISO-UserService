@@ -3,15 +3,23 @@ package de.caritas.cob.userservice.api.service.livechat;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.EnumSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.StreamSupport;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -26,6 +34,7 @@ public class LiveChatAccountClaimService {
   private final @NonNull UserRepository users;
   private final @NonNull SessionRepository sessions;
   private final @NonNull LiveChatAccountClaimRepository records;
+  private final @NonNull ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public LiveChatAccountClaim claimConversion(String userId, String intentId, String password) {
@@ -75,6 +84,90 @@ public class LiveChatAccountClaimService {
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean claimCleanup(String userId) {
     return claimCleanup(userId, ignored -> true, true).isPresent();
+  }
+
+  /**
+   * The anonymous clean-up's claim. The candidates were read without locks, and an archived Live
+   * Chat can be restored in between (it comes back as ended, its 48 hours start again): under the
+   * guest and session locks every session must still be over and older than {@code cutoff}, or the
+   * guest waits for a later run. {@link #restoreArchivedLiveChat} takes the guest lock first, so a
+   * restore and this claim cannot cross.
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean claimOverdueCleanup(String userId, LocalDateTime cutoff) {
+    return claimCleanup(
+            userId,
+            user -> {
+              var entries = sessions.findByUserForUpdate(user);
+              return entries.stream()
+                  .allMatch(
+                      session ->
+                          LiveChatRetention.RETAINED_STATES.contains(session.getStatus())
+                              && session.getUpdateDate() != null
+                              && session.getUpdateDate().isBefore(cutoff)
+                              && !archivedBeforeCleanupStart.keeps(session));
+            },
+            true)
+        .isPresent();
+  }
+
+  /**
+   * Brings an archived Live Chat back as ended (product decision, Dec 2026), unless its clean-up
+   * already started: then the guest's data is on its way out and the restore is refused.
+   *
+   * @param guestUserId the guest's user id, from the caller's read of the session
+   * @param callerStillAllowed checks the caller against the locked row, before anything changes: a
+   *     handover may have committed since the caller's first check (it throws to refuse)
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public void restoreArchivedLiveChat(
+      Long sessionId, String guestUserId, Consumer<Session> callerStillAllowed) {
+    // The session is first read under its lock: a plain read before would put a copy into this
+    // transaction that the locking read hands back unchanged (stale owner, stale version).
+    inactivity.lockIfPresent(guestUserId);
+    var user =
+        users
+            .findByUserIdForUpdate(guestUserId)
+            .orElseThrow(() -> new NotFoundException("Session with id %s not found.", sessionId));
+    // A locking read sees the current claim. A plain read would see the transaction's snapshot
+    // and miss a clean-up claim committed just before the guest lock (REPEATABLE READ).
+    var claim = records.findForUpdate(guestUserId);
+    var locked =
+        sessions.findByUserForUpdate(user).stream()
+            .filter(entry -> entry.getId().equals(sessionId))
+            .findFirst()
+            .orElseThrow(() -> new NotFoundException("Session with id %s not found.", sessionId));
+    // A handover may have committed since the caller's first check: check again on this row,
+    // before anything about the chat is told or changed.
+    callerStillAllowed.accept(locked);
+    if (claim.isPresent()
+        && claim.get().getLifecycle() == LiveChatAccountLifecycle.CLEANUP_STARTED) {
+      throw new ConflictException("The clean-up of this Live Chat has started");
+    }
+    if (locked.getStatus() != SessionStatus.IN_ARCHIVE) {
+      return;
+    }
+    locked.setStatus(SessionStatus.DONE);
+    sessions.save(locked);
+    // #2856: restored, it is an ended chat now and goes like one; a later archive is a new one.
+    archivedBeforeCleanupStart.forget(sessionId);
+  }
+
+  /**
+   * The guests among {@code userIds} the anonymous clean-up keeps: they kept their account, or are
+   * keeping it, so their chats are not removed.
+   */
+  @Transactional(readOnly = true)
+  public Set<String> accountsTheCleanUpKeeps(Collection<String> userIds) {
+    if (userIds.isEmpty()) {
+      return Set.of();
+    }
+    var kept =
+        EnumSet.of(LiveChatAccountLifecycle.PROMOTED, LiveChatAccountLifecycle.PROMOTION_PENDING);
+    return StreamSupport.stream(records.findAllById(userIds).spliterator(), false)
+        .filter(claim -> kept.contains(claim.getLifecycle()))
+        .map(LiveChatAccountClaim::getUserId)
+        .collect(Collectors.toSet());
   }
 
   /**

@@ -502,6 +502,40 @@
       }
     },
     {
+      "id": "personal-appointment-reminders",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/sessionappointment/ReminderDispatch.java",
+      "kind": "scheduler",
+      "owner": "notifications",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "tick"
+      ],
+      "decision": "Scans can overlap. A unique reminder per participant is locked to claim each channel and appointment time before external handoff. Ambiguous sends are not retried.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "unique-claim-row",
+        "evidence": [
+          {
+            "contains": [
+              "LockModeType.PESSIMISTIC_WRITE",
+              "r.setMailStart(start);",
+              "r.setPushStart(start);"
+            ]
+          },
+          {
+            "source": "src/main/resources/db/changelog/changeset/20261202_personal_reminder_1844/changeSet.xml",
+            "contains": [
+              "uk_reminder_person"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "group-chat-reminder-scheduler",
       "source": "src/main/java/de/caritas/cob/userservice/api/workflow/groupchatreminder/scheduler/GroupChatReminderScheduler.java",
       "kind": "scheduler",
@@ -966,6 +1000,29 @@
       }
     },
     {
+      "id": "agency-department-membership",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/session/AgencyDepartmentMembershipScheduler.java",
+      "kind": "scheduler",
+      "owner": "sessions-matrix",
+      "risk": "correctness",
+      "components": ["retryPendingJoins"],
+      "decision": "Pending joins commit with the room binding. A database lease serializes the worker, which rechecks the room and roster for each attempt.",
+      "signals": ["userservice.scheduler.executions", "userservice.scheduler.duration"],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": ["membership::retryDue"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/service/session/AgencyDepartmentMembershipBackfill.java",
+            "contains": ["tryClaimLease(TASK_NAME, Duration.ofMinutes(2))", "claims.runIfHeld("]
+          }
+        ]
+      }
+    },
+    {
       "id": "case-handover-matrix-repair",
       "source": "src/main/java/de/caritas/cob/userservice/api/service/CaseHandoverMatrixRepairScheduler.java",
       "kind": "scheduler",
@@ -1123,9 +1180,10 @@
       "owner": "statistics",
       "risk": "correctness",
       "components": [
-        "isEnabledForTenant"
+        "isEnabledForTenant",
+        "switchOfTenant"
       ],
-      "decision": "Retain locally per tenant for one minute the organisation's statistics switch that gates message counting on the notification worker; a miss re-reads it from TenantService. A replica with an older copy counts up to one minute after an organisation switched statistics off. A failed read is kept for thirty seconds and is always the narrowest answer (not counting), so an outage never switches counting on. Cardinality is the number of tenants.",
+      "decision": "Retain locally per tenant for one minute the organisation's statistics switch that gates message counting on the notification worker and appointment counting in the statistics scheduler; a miss re-reads it from TenantService. A replica with an older copy counts up to one minute after an organisation switched statistics off. A failed read is kept for thirty seconds (a 4xx answer for one minute, logged once per tenant) and is never remembered as on: message counting treats it as not counting, appointment counting as unknown and retries the appointments later, so an outage never switches counting on and never drops appointment counts. Cardinality is the number of tenants (answers, read locks and the set of tenants whose last answer was a 4xx).",
       "signals": [
         "userservice.replica.local_state"
       ],
@@ -1674,6 +1732,109 @@
         "userservice.replica.local_state"
       ],
       "status": "bounded"
+    },
+    {
+      "id": "appointment-statistics-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentstatistics/scheduler/AppointmentStatisticsScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "recordSettledAppointments"
+      ],
+      "decision": "Every replica may run it (ADR-042, US#1880). Each appointment is locked, checked again and marked stat_recorded in the same transaction as the atomic counter upsert, so a second replica skips it and never counts it twice.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "row-lock",
+        "evidence": [
+          {
+            "contains": [
+              "recorder.recordBatch(now, cursor.get())"
+            ]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/service/statistics/AppointmentStatisticsRecorder.java",
+            "contains": [
+              ".findByIdForUpdate(row.getId())"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "appointment-key-rotation-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentkeyrotation/scheduler/AppointmentKeyRotationScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "rotateDueKeys"
+      ],
+      "decision": "One replica rotates per run through ScheduledTaskClaimService (ADR-042, US#1880); a key version is a unique row, so a racing second insert is rejected and the newest version is re-read.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "taskClaimService.tryClaim(TASK_NAME, Duration.ofHours(1))"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "appointment-data-key-cache",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/appointmentcrypto/AppointmentKeyring.java",
+      "kind": "local-state",
+      "owner": "appointments",
+      "risk": "correctness",
+      "components": [
+        "unwrapped"
+      ],
+      "decision": "Retain locally: a cache of unwrapped, immutable data-key versions (ADR-042, US#1880). The newest version is read from the database on every write, so a rotation on another replica reaches every transaction that starts after it; a transaction already running finishes with the version it read, and the maintenance job re-seals such rows. Cached versions never change; a master-key change re-wraps the stored key, not the key itself.",
+      "signals": [
+        "userservice.replica.local_state"
+      ],
+      "status": "safe"
+    },
+    {
+      "id": "appointment-statistics-walk-cursor",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentstatistics/scheduler/AppointmentStatisticsScheduler.java",
+      "kind": "local-state",
+      "owner": "appointments",
+      "risk": "performance",
+      "components": [
+        "cursor"
+      ],
+      "decision": "Replica-local and delay-only: the last appointment id the statistics walk reached, handed from a run stopped at its page cap or one-minute time limit to the next run so rows behind a long stretch of held-back rows are still reached; reset once a walk is exhausted or a page fails, and lost on restart, when the next run starts a fresh walk from the first id. A lost or divergent cursor only delays counting: every walk ends in a fresh one that covers all ids, and every row is locked and checked again before it is counted, so no row is skipped or counted twice. One string per replica.",
+      "signals": [
+        "userservice.replica.local_state"
+      ],
+      "status": "safe"
+    },
+    {
+      "id": "appointment-statistics-deferred-tenants",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/statistics/AppointmentStatisticsRecorder.java",
+      "kind": "local-state",
+      "owner": "appointments",
+      "risk": "performance",
+      "components": [
+        "deferredTenants"
+      ],
+      "decision": "Replica-local and order-only: the tenants whose statistics switch a walk left unread for want of its lookup budget, asked first on later walks in the order they were first deferred, so every deferred tenant reaches the front within a bounded number of walks and slow tenants earlier in the order cannot keep a responsive one unread for ever (#1881, #1883, #1884 review). Lost on restart or divergent across replicas, it only changes the order of lookups: an unread switch holds the row back, it is never counted or deleted on a guess. At most one id and one sequence number per tenant.",
+      "signals": [
+        "userservice.replica.local_state"
+      ],
+      "status": "safe"
     }
   ]
 }

@@ -61,6 +61,16 @@ public interface ConsultantRepository
   @Query("select c from Consultant c where c.id = :id")
   Optional<Consultant> findPictureOwnerForUpdate(@Param("id") String id);
 
+  /**
+   * UserService#1880: the counsellor an appointment is about to be counted for, with a shared lock.
+   * The hard-delete claim ({@link #findPictureOwnerForUpdate}) waits for it, so a counter is either
+   * written before the claim, and cleaned up by the deletion, or the claim is seen and no counter
+   * is written.
+   */
+  @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_READ)
+  @Query("select c from Consultant c where c.id = :id")
+  Optional<Consultant> findForAppointmentStatistics(@Param("id") String id);
+
   @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
   @Query("select c from Consultant c where c.id = :id and c.deleteDate is null")
   Optional<Consultant> findActiveByIdForUpdate(@Param("id") String id);

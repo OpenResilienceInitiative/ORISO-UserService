@@ -12,6 +12,9 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.service.statistics.ConsultantIdentityHasher;
 import de.caritas.cob.userservice.api.service.statistics.ConsultantMessageStatService;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
@@ -28,6 +31,9 @@ class DeleteConsultantMessageStatsActionTest {
   @InjectMocks private DeleteConsultantMessageStatsAction deleteConsultantMessageStatsAction;
 
   @Mock private ConsultantMessageStatService consultantMessageStatService;
+  @Mock private ConsultantAppointmentStatRepository appointmentCounters;
+  @Mock private ConsultantIdentityHasher consultantIdentityHasher;
+  @Mock private SessionAppointmentRepository appointments;
 
   @Test
   void execute_Should_deleteTheMessageCountsOfTheConsultant() {
@@ -36,9 +42,16 @@ class DeleteConsultantMessageStatsActionTest {
     ConsultantDeletionWorkflowDTO workflowDTO =
         new ConsultantDeletionWorkflowDTO(consultant, emptyList());
 
+    org.mockito.Mockito.when(consultantIdentityHasher.hash("consultant-id"))
+        .thenReturn("pseudonym");
+
     this.deleteConsultantMessageStatsAction.execute(workflowDTO);
 
     verify(this.consultantMessageStatService, times(1)).deleteForConsultant("consultant-id");
+    // UserService#1880: the appointment counters go with the message counts.
+    verify(this.appointmentCounters, times(1)).deleteByConsultantHmac("pseudonym");
+    // ... and the appointments counted for them no longer name them.
+    verify(this.appointments, times(1)).clearStatisticsCounsellor("consultant-id");
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
   }
 

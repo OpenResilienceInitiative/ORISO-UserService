@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -19,6 +20,7 @@ import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.notification.AbsenceCancellationMailSender;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import de.caritas.cob.userservice.api.service.sessionappointment.AbsenceAppointmentCancellation.Window;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -46,6 +48,7 @@ class AbsenceAppointmentCancellationTest {
   @Mock private CaseHandoverService caseHandovers;
   @Mock private ApplicationEventPublisher events;
   @Mock private AbsenceGroupDateCancellation groupDates;
+  @Mock private AppointmentStatisticsRecorder statistics;
 
   /** Berlin wall-clock time as an instant. */
   private static Instant berlin(int year, int month, int day, int hour) {
@@ -73,7 +76,8 @@ class AbsenceAppointmentCancellationTest {
         caseHandovers,
         TransactionOperations.withoutTransaction(),
         events,
-        groupDates);
+        groupDates,
+        statistics);
   }
 
   @Test
@@ -150,6 +154,30 @@ class AbsenceAppointmentCancellationTest {
     verify(notifications).createAbsenceCancellationRecord(consultant, 2);
     // Both appointments of the helper belong to session 7; the mail event carries no time.
     verify(events, times(2)).publishEvent(new AbsenceCancellationMailSender.Mail(7L));
+  }
+
+  /**
+   * UserService#1880: a long sweep can reach an appointment the statistics already counted as
+   * realised. It leaves the counters while it is still scheduled, before it becomes cancelled.
+   */
+  @Test
+  void aCountedAppointment_Should_LeaveTheStatisticsBeforeItIsCancelled() {
+    var consultant = absent(null, null);
+    var scheduled = appointment(Status.SCHEDULED);
+    found(scheduled);
+    var statusAtRetraction = new Status[1];
+    doAnswer(
+            invocation -> {
+              statusAtRetraction[0] = invocation.<SessionAppointment>getArgument(0).getStatus();
+              return null;
+            })
+        .when(statistics)
+        .retract(scheduled);
+
+    cancellation().sweep(consultant);
+
+    assertThat(statusAtRetraction[0]).isEqualTo(Status.SCHEDULED);
+    assertThat(scheduled.getStatus()).isEqualTo(Status.CANCELLED);
   }
 
   @Test

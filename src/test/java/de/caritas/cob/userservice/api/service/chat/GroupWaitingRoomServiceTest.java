@@ -216,6 +216,7 @@ class GroupWaitingRoomServiceTest {
   // ORISO-UserService#1747: /join of an audio or video circle needs a recent admission.
   @Test
   void isAdmittedOnlyForARecentAdmission() {
+    chat.setActive(true);
     var admitted = pending(LocalDateTime.now().minusMinutes(1));
     admitted.setStatus(Status.ADMITTED);
     admitted.setDecidedAt(LocalDateTime.now().minusMinutes(1));
@@ -237,6 +238,27 @@ class GroupWaitingRoomServiceTest {
         .thenReturn(Optional.empty());
     assertThat(service.isAdmitted(CHAT_ID, "asker-1")).isFalse();
     assertThat(service.isAdmitted(null, "asker-1")).isFalse();
+  }
+
+  // Live circle, 4 Dec 2026: an admission (fresh or left over) never opens a circle not started.
+  @Test
+  void isAdmittedNeverForACircleThatIsNotRunning() {
+    var admitted = pending(LocalDateTime.now().minusMinutes(1));
+    admitted.setStatus(Status.ADMITTED);
+    admitted.setDecidedAt(LocalDateTime.now().minusMinutes(1));
+    when(repository.findFirstBySeriesIdAndUserIdAndViaOrderByIdDesc(
+            CHAT_ID, "asker-1", Via.WAITING_ROOM))
+        .thenReturn(Optional.of(admitted));
+
+    chat.setActive(false);
+    assertThat(service.isAdmitted(CHAT_ID, "asker-1")).isFalse();
+
+    when(chats.findById(CHAT_ID)).thenReturn(Optional.empty());
+    assertThat(service.isAdmitted(CHAT_ID, "asker-1")).isFalse();
+
+    when(chats.findById(CHAT_ID)).thenReturn(Optional.of(chat));
+    chat.setActive(true);
+    assertThat(service.isAdmitted(CHAT_ID, "asker-1")).isTrue();
   }
 
   @Test

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.config.auth.UserRole;
@@ -60,6 +61,10 @@ class SessionServiceAccessTest {
   private de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository
       directInvitationMembers;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
+      liveChatAccountClaims;
+
   private SessionService sessionService;
 
   @BeforeEach
@@ -79,7 +84,9 @@ class SessionServiceAccessTest {
             rejectionReadAccess,
             sessionOwnershipService,
             membersOnlyChatAccess,
-            directInvitationMembers);
+            directInvitationMembers,
+            liveChatAccountClaims,
+            mock(de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart.class));
 
     lenient()
         .when(
