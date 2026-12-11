@@ -24,6 +24,13 @@ class ReminderOccurrenceKey {
         new HmacUtils(HmacAlgorithms.HMAC_SHA_256, sharedSecret).hmac("oriso-personal-reminder-v1");
   }
 
+  // DATETIME(6) claims distinguish moves within a millisecond. Keep the existing feed key stable.
+  String forClaim(UUID appointment, Instant start) {
+    return new HmacUtils(HmacAlgorithms.HMAC_SHA_256, key)
+        .hmacHex(
+            "claim:" + appointment + ":" + start.getEpochSecond() + ":" + start.getNano() / 1000);
+  }
+
   String forStart(UUID appointment, Instant start) {
     return "personal-reminder:"
         + new HmacUtils(HmacAlgorithms.HMAC_SHA_256, key)

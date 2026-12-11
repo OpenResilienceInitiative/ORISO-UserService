@@ -522,8 +522,8 @@
           {
             "contains": [
               "LockModeType.PESSIMISTIC_WRITE",
-              "r.setMailStart(start);",
-              "r.setPushStart(start);"
+              "r.setMailClaim(key);",
+              "r.setPushClaim(key);"
             ]
           },
           {

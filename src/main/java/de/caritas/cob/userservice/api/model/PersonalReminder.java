@@ -31,6 +31,13 @@ public class PersonalReminder {
   private boolean push;
   private boolean email;
 
+  @Column(name = "push_claim", length = 64)
+  private String pushClaim;
+
+  @Column(name = "mail_claim", length = 64)
+  private String mailClaim;
+
+  // Read only for the upgrade from DATETIME(6) claims. New deliveries write the opaque columns.
   @Column(name = "push_start")
   private java.time.Instant pushStart;
 
