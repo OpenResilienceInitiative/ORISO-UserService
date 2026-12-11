@@ -4,9 +4,11 @@ import static de.caritas.cob.userservice.api.model.Session.RegistrationType.REGI
 import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_PROGRESS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -130,6 +132,7 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
   private CaseHandoverMatrixRepairService repairService;
   private CaseHandoverService handovers;
   private CaseHandoverEmailNotification handoverEmails;
+  private MatrixSessionSystemMessageService systemMessages;
 
   @DynamicPropertySource
   private static void databaseProperties(DynamicPropertyRegistry registry) {
@@ -154,6 +157,7 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
     homeserver = new FakeSynapseHomeserver();
     repairService = mock(CaseHandoverMatrixRepairService.class);
     handoverEmails = mock(CaseHandoverEmailNotification.class);
+    systemMessages = mock(MatrixSessionSystemMessageService.class);
     transactions.executeWithoutResult(
         ignored -> {
           LocalDateTime now = LocalDateTime.now();
@@ -200,6 +204,7 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
             caseHandoverRequestRepository.deleteAllBySessionId(sessionId);
             sessionRepository.deleteById(sessionId);
           }
+          eventNotificationRepository.deleteByRecipientUserId(USER_ID);
           for (String consultantId : List.of(PREVIOUS_ID, COLLEAGUE_ID)) {
             eventNotificationRepository.deleteByRecipientUserId(consultantId);
             consultantAgencyRepository.deleteAll(
@@ -320,6 +325,75 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
     assertThat(homeserver.isMember(room, PREVIOUS_MXID)).isTrue();
     assertThat(homeserver.isMember(room, COLLEAGUE_MXID)).isTrue();
     assertThat(homeserver.powerOf(room, COLLEAGUE_MXID)).isZero();
+  }
+
+  /**
+   * ORISO-Frontend#2934: a committed reclaim tells the advice seeker once: the takeover card,
+   * posted after commit, and the in-app event, stored with the reclaim.
+   */
+  @Test
+  void committedReclaimTellsTheAdviceSeekerOnce() {
+    Long sessionId = givenAcceptedCase(false);
+    var temporaryCover = CaseHandoverReasonPolicy.CodeEnum.COUNSELLOR_IS_ILL;
+    var coverHandovers = handoverService(COLLEAGUE_ID, temporaryCover);
+    var previousHandovers = handoverService(PREVIOUS_ID, temporaryCover);
+    transactions.execute(
+        ignored ->
+            coverHandovers.requestAccess(sessionId, "UNPLANNED_ABSENCE", "Temporary cover."));
+    clearInvocations(systemMessages);
+    int eventsBefore = ownerChangeEventsForTheAdviceSeeker();
+
+    transactions.execute(ignored -> previousHandovers.reclaim(sessionId));
+
+    // FE#2934, product owner 11 Dec: a reclaim is a hand-back, not a new counsellor.
+    verify(systemMessages, times(1))
+        .postCaseHandBackMessage(
+            org.mockito.ArgumentMatchers.argThat(session -> sessionId.equals(session.getId())),
+            any(),
+            any(),
+            any());
+    verify(systemMessages, never()).postCaseHandoverGrantedMessage(any(), any(), any(), any());
+    assertThat(ownerChangeEventsForTheAdviceSeeker()).isEqualTo(eventsBefore + 1);
+  }
+
+  /** ORISO-Frontend#2934: a reclaim that rolls back leaves no card and no event behind. */
+  @Test
+  void rolledBackReclaimTellsTheAdviceSeekerNothing() {
+    Long sessionId = givenAcceptedCase(false);
+    var temporaryCover = CaseHandoverReasonPolicy.CodeEnum.COUNSELLOR_IS_ILL;
+    var coverHandovers = handoverService(COLLEAGUE_ID, temporaryCover);
+    var previousHandovers = handoverService(PREVIOUS_ID, temporaryCover);
+    transactions.execute(
+        ignored ->
+            coverHandovers.requestAccess(sessionId, "UNPLANNED_ABSENCE", "Temporary cover."));
+    clearInvocations(systemMessages);
+    int eventsBefore = ownerChangeEventsForTheAdviceSeeker();
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                transactions.executeWithoutResult(
+                    ignored -> {
+                      previousHandovers.reclaim(sessionId);
+                      throw new IllegalStateException("reclaim fails before commit");
+                    }))
+        .hasMessage("reclaim fails before commit");
+
+    assertThat(readSession(sessionId).getConsultant().getId()).isEqualTo(COLLEAGUE_ID);
+    verify(systemMessages, never()).postCaseHandoverGrantedMessage(any(), any(), any(), any());
+    verify(systemMessages, never()).postCaseHandBackMessage(any(), any(), any(), any());
+    assertThat(ownerChangeEventsForTheAdviceSeeker()).isEqualTo(eventsBefore);
+  }
+
+  private int ownerChangeEventsForTheAdviceSeeker() {
+    return transactions.execute(
+        ignored ->
+            (int)
+                eventNotificationRepository
+                    .findByRecipientUserIdOrderByCreateDateDescIdDesc(
+                        USER_ID, org.springframework.data.domain.Pageable.unpaged())
+                    .stream()
+                    .filter(event -> "case.handover.granted".equals(event.getEventType()))
+                    .count());
   }
 
   /**
@@ -528,7 +602,7 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
         handoverEmails,
         homeserver.gateway(),
         repairService,
-        mock(MatrixSessionSystemMessageService.class),
+        systemMessages,
         mock(ConsultantService.class),
         caller,
         new ConsultantDisplayNameResolver(),
