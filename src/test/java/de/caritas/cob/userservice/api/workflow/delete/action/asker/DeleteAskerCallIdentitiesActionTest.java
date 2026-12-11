@@ -37,14 +37,18 @@ class DeleteAskerCallIdentitiesActionTest {
 
     action.execute(target);
 
-    verify(erasure).eraseMatrixUser("@asker:matrix.test", "asker");
+    verify(erasure)
+        .eraseMatrixUser(
+            "@asker:matrix.test",
+            "asker",
+            de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure.Account.ASKER);
     assertThat(target.getDeletionWorkflowErrors()).isEmpty();
   }
 
   @Test
   void aFailureIsReportedAsUserContentSoTheAccountRowStaysForTheRetry() {
     var user = asker();
-    doThrow(new IllegalStateException("db")).when(erasure).eraseMatrixUser(any(), any());
+    doThrow(new IllegalStateException("db")).when(erasure).eraseMatrixUser(any(), any(), any());
     var target = new AskerDeletionWorkflowDTO(user, new ArrayList<>());
 
     action.execute(target);

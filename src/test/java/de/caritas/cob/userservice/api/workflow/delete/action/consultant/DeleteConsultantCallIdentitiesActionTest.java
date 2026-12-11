@@ -37,13 +37,17 @@ class DeleteConsultantCallIdentitiesActionTest {
 
     action.execute(target);
 
-    verify(erasure).eraseMatrixUser("@counsellor:matrix.test", "counsellor");
+    verify(erasure)
+        .eraseMatrixUser(
+            "@counsellor:matrix.test",
+            "counsellor",
+            de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure.Account.COUNSELLOR);
     assertThat(target.getDeletionWorkflowErrors()).isEmpty();
   }
 
   @Test
   void aFailureIsReportedAsUserContentSoTheAccountRowStaysForTheRetry() {
-    doThrow(new IllegalStateException("db")).when(erasure).eraseMatrixUser(any(), any());
+    doThrow(new IllegalStateException("db")).when(erasure).eraseMatrixUser(any(), any(), any());
     var target = new ConsultantDeletionWorkflowDTO(consultant(), new ArrayList<>());
 
     action.execute(target);

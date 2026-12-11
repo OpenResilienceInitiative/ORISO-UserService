@@ -192,7 +192,8 @@ public class DirectLinkTemporaryAccountCleanup {
       }
       // #1627: the guest's Matrix id leaves the call data at once, not after the call retention.
       try {
-        callIdentityErasure.eraseMatrixUser(matrixUserId, userId);
+        callIdentityErasure.eraseMatrixUser(
+            matrixUserId, userId, CallIdentityErasure.Account.ASKER);
       } catch (RuntimeException exception) {
         log.error(
             "Temporary account call identity erasure failed ({})",

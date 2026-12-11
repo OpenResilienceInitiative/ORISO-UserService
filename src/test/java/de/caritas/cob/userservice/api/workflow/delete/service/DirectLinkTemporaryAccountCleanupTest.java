@@ -234,14 +234,16 @@ class DirectLinkTemporaryAccountCleanupTest {
 
     var order = org.mockito.Mockito.inOrder(matrix, callIdentityErasure);
     order.verify(matrix).deactivateUser(MATRIX_ID, true);
-    order.verify(callIdentityErasure).eraseMatrixUser(MATRIX_ID, USER_ID);
+    order
+        .verify(callIdentityErasure)
+        .eraseMatrixUser(MATRIX_ID, USER_ID, CallIdentityErasure.Account.ASKER);
   }
 
   @Test
   void delete_Should_RetryLater_When_TheCallIdentityErasureFails() {
     org.mockito.Mockito.doThrow(new IllegalStateException("db"))
         .when(callIdentityErasure)
-        .eraseMatrixUser(MATRIX_ID, USER_ID);
+        .eraseMatrixUser(MATRIX_ID, USER_ID, CallIdentityErasure.Account.ASKER);
 
     assertThat(cleanup.delete(USER_ID, NOW))
         .singleElement()

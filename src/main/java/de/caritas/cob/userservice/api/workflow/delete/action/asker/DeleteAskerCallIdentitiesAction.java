@@ -31,7 +31,8 @@ public class DeleteAskerCallIdentitiesAction implements ActionCommand<AskerDelet
   public void execute(AskerDeletionWorkflowDTO actionTarget) {
     var user = actionTarget.getUser();
     try {
-      callIdentityErasure.eraseMatrixUser(user.getMatrixUserId(), user.getUserId());
+      callIdentityErasure.eraseMatrixUser(
+          user.getMatrixUserId(), user.getUserId(), CallIdentityErasure.Account.ASKER);
     } catch (Exception e) {
       log.error("UserService delete workflow error: ", e);
       actionTarget

@@ -129,4 +129,17 @@
     </createIndex>
     <rollback><dropIndex tableName="matrix_call_guest" indexName="idx_call_guest_admitter"/></rollback>
   </changeSet>
+  <!-- The call-binding retention keeps a call whose share link a direct-link guest account not yet
+       deleted points to; that lookup goes by user.temporary_invite_link_id. -->
+  <changeSet id="20261211-idx-user-temporary-invite-link-1627" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="user"/>
+      <columnExists tableName="user" columnName="temporary_invite_link_id"/>
+      <not><indexExists tableName="user" indexName="idx_user_temporary_invite_link"/></not>
+    </preConditions>
+    <createIndex tableName="user" indexName="idx_user_temporary_invite_link">
+      <column name="temporary_invite_link_id"/>
+    </createIndex>
+    <rollback><dropIndex tableName="user" indexName="idx_user_temporary_invite_link"/></rollback>
+  </changeSet>
 </databaseChangeLog>

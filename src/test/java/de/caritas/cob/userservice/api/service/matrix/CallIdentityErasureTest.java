@@ -51,7 +51,8 @@ class CallIdentityErasureTest {
     // not be rolled back by a failed erasure, and the call row locks go at once.
     var transactional =
         CallIdentityErasure.class
-            .getMethod("eraseMatrixUser", String.class, String.class)
+            .getMethod(
+                "eraseMatrixUser", String.class, String.class, CallIdentityErasure.Account.class)
             .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
 
     assertThat(transactional.propagation())
@@ -96,7 +97,7 @@ class CallIdentityErasureTest {
     when(guests.lockByBindingId(1L)).thenReturn(List.of(ownOpenSeat, admittedByThem));
     when(guests.lockByBindingId(2L)).thenReturn(List.of(ownSeat));
 
-    erasure.eraseMatrixUser(GONE, "account");
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.ASKER);
 
     assertThat(callerBinding.getCallerMatrixId()).isEqualTo(MatrixCallBinding.ERASED_IDENTITY);
     assertThat(callerBinding.getInvitedMatrixIds()).containsExactly(OTHER);
@@ -120,8 +121,8 @@ class CallIdentityErasureTest {
 
   @Test
   void aBlankMatrixIdErasesNothing() {
-    erasure.eraseMatrixUser(" ", "account");
-    erasure.eraseMatrixUser(null, "account");
+    erasure.eraseMatrixUser(" ", "account", CallIdentityErasure.Account.ASKER);
+    erasure.eraseMatrixUser(null, "account", CallIdentityErasure.Account.ASKER);
 
     verifyNoInteractions(bindings, guests, observations, ends, users, consultants);
   }
@@ -132,7 +133,7 @@ class CallIdentityErasureTest {
     other.setId("other-account");
     when(consultants.findAllByMatrixUserIdAndDeleteDateIsNull(GONE)).thenReturn(List.of(other));
 
-    erasure.eraseMatrixUser(GONE, "account");
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.ASKER);
 
     verifyNoInteractions(bindings, guests, observations, ends);
   }
@@ -145,10 +146,52 @@ class CallIdentityErasureTest {
         .thenReturn(List.of(self));
     when(bindings.findIdsNamingMatrixUser(GONE)).thenReturn(List.of());
 
-    erasure.eraseMatrixUser(GONE, "account");
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.ASKER);
 
     verify(observations).deleteFinishedByCreatorMatrixId(eq(GONE), anyLong());
     verify(ends).deleteByActorMatrixId(GONE);
+  }
+
+  @Test
+  void aCounsellorWithTheDeletedAskersIdAndMatrixIdStillCountsAsAnotherAccount() {
+    // One identity can be an advice seeker and a counsellor (same id, same Matrix id): deleting
+    // the asker side must not erase the live counsellor's calls.
+    var counsellor = new Consultant();
+    counsellor.setId("account");
+    when(consultants.findAllByMatrixUserIdAndDeleteDateIsNull(GONE))
+        .thenReturn(List.of(counsellor));
+
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.ASKER);
+
+    verifyNoInteractions(bindings, guests, observations, ends);
+  }
+
+  @Test
+  void anAskerWithTheDeletedCounsellorsIdAndMatrixIdStillCountsAsAnotherAccount() {
+    var asker = new User();
+    asker.setUserId("account");
+    when(users.findAllByMatrixUserIdInAndDeleteDateIsNull(anyCollection()))
+        .thenReturn(List.of(asker));
+
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.COUNSELLOR);
+
+    verifyNoInteractions(bindings, guests, observations, ends);
+  }
+
+  @Test
+  void sessionAndChatErasureRunInATransactionOfTheirOwn() throws NoSuchMethodException {
+    // A failure must not mark a one-transaction account deletion rollback-only, and the
+    // observation row locks must not be held while the caller goes on to lock the session.
+    for (var method :
+        List.of(
+            CallIdentityErasure.class.getMethod("eraseSessionCalls", java.util.Collection.class),
+            CallIdentityErasure.class.getMethod("eraseChatCalls", Long.class))) {
+      assertThat(
+              method
+                  .getAnnotation(org.springframework.transaction.annotation.Transactional.class)
+                  .propagation())
+          .isEqualTo(org.springframework.transaction.annotation.Propagation.REQUIRES_NEW);
+    }
   }
 
   @Test
@@ -156,7 +199,7 @@ class CallIdentityErasureTest {
     when(bindings.findIdsNamingMatrixUser(GONE)).thenReturn(List.of(3L));
     when(bindings.lockById(3L)).thenReturn(Optional.empty());
 
-    erasure.eraseMatrixUser(GONE, "account");
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.ASKER);
 
     verify(guests, never()).lockByBindingId(any());
     verify(observations).deleteFinishedByCreatorMatrixId(eq(GONE), anyLong());

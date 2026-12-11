@@ -59,13 +59,15 @@ public class CallIdentityErasure {
    *
    * @param matrixId the deleted account's Matrix id
    * @param accountId the deleted account's id, which does not count as another account
+   * @param account whether the deleted account is an advice seeker or a counsellor; an account of
+   *     the other kind with the same id is another account
    */
   @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
-  public void eraseMatrixUser(String matrixId, String accountId) {
+  public void eraseMatrixUser(String matrixId, String accountId, Account account) {
     if (isBlank(matrixId)) {
       return;
     }
-    if (usedByAnotherAccount(matrixId, accountId)) {
+    if (usedByAnotherAccount(matrixId, accountId, account)) {
       log.info("Call identity erasure skipped: the Matrix id belongs to another account too");
       return;
     }
@@ -92,8 +94,13 @@ public class CallIdentityErasure {
     ends.deleteByActorMatrixId(matrixId);
   }
 
-  /** Deletes the call observations and ends of the given sessions, which are being deleted. */
-  @Transactional
+  /**
+   * Deletes the call observations and ends of the given sessions, which are being deleted. Runs in
+   * a transaction of its own, like {@link #eraseMatrixUser}: a failure does not mark the caller's
+   * deletion rollback-only, and the observation row locks are not held while the caller goes on to
+   * lock and delete the session (the call code locks the session first).
+   */
+  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
   public void eraseSessionCalls(Collection<Long> sessionIds) {
     if (sessionIds == null || sessionIds.isEmpty()) {
       return;
@@ -102,8 +109,8 @@ public class CallIdentityErasure {
     ends.deleteBySessionIdIn(sessionIds);
   }
 
-  /** Deletes the call observations and ends of a chat that is being deleted. */
-  @Transactional
+  /** Deletes the call observations and ends of a chat that is being deleted, as above. */
+  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
   public void eraseChatCalls(Long chatId) {
     if (chatId == null) {
       return;
@@ -112,14 +119,22 @@ public class CallIdentityErasure {
     ends.deleteByChatId(chatId);
   }
 
-  private boolean usedByAnotherAccount(String matrixId, String accountId) {
-    var askers =
+  private boolean usedByAnotherAccount(String matrixId, String accountId, Account account) {
+    // One identity can hold an asker and a counsellor row with the same id: only the row of the
+    // deleted kind is the deleted account itself.
+    var otherAsker =
         users.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(matrixId)).stream()
-            .map(User::getUserId);
-    var counsellors =
-        consultants.findAllByMatrixUserIdAndDeleteDateIsNull(matrixId).stream()
-            .map(Consultant::getId);
-    return java.util.stream.Stream.concat(askers, counsellors)
-        .anyMatch(id -> !Objects.equals(id, accountId));
+            .map(User::getUserId)
+            .anyMatch(id -> account != Account.ASKER || !Objects.equals(id, accountId));
+    return otherAsker
+        || consultants.findAllByMatrixUserIdAndDeleteDateIsNull(matrixId).stream()
+            .map(Consultant::getId)
+            .anyMatch(id -> account != Account.COUNSELLOR || !Objects.equals(id, accountId));
+  }
+
+  /** The kind of account whose Matrix id is erased. */
+  public enum Account {
+    ASKER,
+    COUNSELLOR
   }
 }

@@ -32,7 +32,8 @@ public class DeleteConsultantCallIdentitiesAction
   public void execute(ConsultantDeletionWorkflowDTO actionTarget) {
     var consultant = actionTarget.getConsultant();
     try {
-      callIdentityErasure.eraseMatrixUser(consultant.getMatrixUserId(), consultant.getId());
+      callIdentityErasure.eraseMatrixUser(
+          consultant.getMatrixUserId(), consultant.getId(), CallIdentityErasure.Account.COUNSELLOR);
     } catch (Exception e) {
       log.error("UserService delete workflow error: ", e);
       actionTarget
