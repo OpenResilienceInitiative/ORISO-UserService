@@ -148,14 +148,9 @@ public class LiveChatAccountClaimService {
     if (locked.getStatus() != SessionStatus.IN_ARCHIVE) {
       return;
     }
-    // #2856: a chat archived before the clean-up started was archived under the old rule, which
-    // did not end it for the guest. It comes back as it was archived, running, as dearchiving
-    // did then: back as ended, it would be removed ~48 hours later without ever having been
-    // ended for the guest. Any other archived chat was ended by archiving and comes back ended.
-    locked.setStatus(
-        archivedBeforeCleanupStart.keeps(locked) ? SessionStatus.IN_PROGRESS : SessionStatus.DONE);
+    locked.setStatus(SessionStatus.DONE);
     sessions.save(locked);
-    // Out of the archive the mark has no use any more; a later archive is a new one.
+    // #2856: restored, it is an ended chat now and goes like one; a later archive is a new one.
     archivedBeforeCleanupStart.forget(sessionId);
   }
 

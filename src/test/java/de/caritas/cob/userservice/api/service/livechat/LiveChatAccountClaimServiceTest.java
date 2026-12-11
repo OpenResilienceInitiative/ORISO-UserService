@@ -228,7 +228,7 @@ class LiveChatAccountClaimServiceTest {
   }
 
   @Test
-  void restoringAChatArchivedBeforeTheCleanupStartedBringsItBackRunning() {
+  void restoringAChatArchivedBeforeTheCleanupStartedBringsItBackEndedToo() {
     var user = guest();
     var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
     archived.setId(7L);
@@ -238,9 +238,8 @@ class LiveChatAccountClaimServiceTest {
 
     claims.restoreArchivedLiveChat(7L, "guest", ignored -> {});
 
-    // Archived under the old rule, it was never ended for the guest: ended now, the clean-up
-    // would remove it ~48 hours later without an end notice.
-    assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.IN_PROGRESS);
+    // Frank, 11 Dec: no chat comes back running; the deploy mark only protects it while archived.
+    assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.DONE);
     verify(sessions).save(archived);
     verify(archivedBeforeStart).forget(7L);
   }
