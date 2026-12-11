@@ -346,7 +346,7 @@ class FeedbackMessageEmailServiceTest {
             eq("https://tenant.example.net"), any(EmailBranding.class)))
         .thenReturn(
             new HashMap<>(
-                Map.of("platformName", "Community Hub", "offeringName", "Community Hub")));
+                Map.of("platformName", "Träger Sieben", "offeringName", "Community Hub")));
     when(renderer.render(eq("rueckmeldung"), any(), any()))
         .thenReturn(new OrisoEmailRenderer.RenderedEmail("New message", "<html/>", "Text"));
     ReflectionTestUtils.setField(service, "multitenancyEnabled", true);
@@ -379,7 +379,7 @@ class FeedbackMessageEmailServiceTest {
     when(branding.resolveNotification(7L, "https://tenant.example.net"))
         .thenReturn(
             new EmailBranding(
-                "PRIVATE_CENTRE_MARKER",
+                "Träger Sieben",
                 "https://tenant.example.net/tenant-logo.png",
                 "#112233",
                 null,
@@ -443,8 +443,9 @@ class FeedbackMessageEmailServiceTest {
             .isEqualTo(
                 new OrisoEmailRenderer(true)
                     .subjectOf("rueckmeldung", tone)
-                    .replace("{{platformName}}", "Community Hub"))
-            .contains("Community Hub");
+                    .replace("{{platformName}}", "Träger Sieben"))
+            // Frank, 11 Dec (ORISO-Frontend#2926, decision B): the Träger's name.
+            .contains("Träger Sieben");
         assertThat(html).contains(new OrisoEmailRenderer(true).preheaderOf("rueckmeldung", tone));
         assertThat(all)
             .contains("https://tenant.example.net/tenant-logo.png")
@@ -457,7 +458,6 @@ class FeedbackMessageEmailServiceTest {
                 "PRIVATE_RECIPIENT_MARKER",
                 "PRIVATE_PERSON_MARKER",
                 "PRIVATE_CASE_MARKER",
-                "PRIVATE_CENTRE_MARKER",
                 "{{caseReference}}",
                 "{{requestReceivedAt}}",
                 "{{");
@@ -585,6 +585,7 @@ class FeedbackMessageEmailServiceTest {
   /** What the real brand values do: the resolved brand colour reaches the template values. */
   private static Map<String, String> colouredBrand(EmailBranding resolved) {
     var values = neutralBrand();
+    values.put("platformName", resolved.brandName());
     values.put("primaryColor", resolved.accentColor());
     values.put("accentColor", resolved.accentColor());
     return values;

@@ -59,15 +59,18 @@ class NotificationMailComposerTest {
 
   @ParameterizedTest
   @CsvSource({
-    "DE,FORMAL,Neue Nachricht auf Independent Platform,Bitte melden Sie sich an.",
-    "DE,INFORMAL,Neue Nachricht auf Independent Platform,Bitte melde dich an.",
-    "EN,FORMAL,New message on Independent Platform,Please sign in.",
-    "FR,FORMAL,Nouveau message sur Independent Platform,Veuillez vous connecter.",
-    "RU,FORMAL,Новое сообщение на Independent Platform,'Пожалуйста, войдите в систему.'",
-    "TI,FORMAL,ሓድሽ መልእኽቲ ኣብ Independent Platform,በጃኹም እተዉ።",
-    "TR,FORMAL,Independent Platform üzerinde yeni mesaj,Lütfen giriş yapın."
+    "DE,FORMAL,Neue Nachricht auf Träger Sieben,Bitte melden Sie sich an.",
+    "DE,INFORMAL,Neue Nachricht auf Träger Sieben,Bitte melde dich an.",
+    "EN,FORMAL,New message on Träger Sieben,Please sign in.",
+    "FR,FORMAL,Nouveau message sur Träger Sieben,Veuillez vous connecter.",
+    "RU,FORMAL,Новое сообщение на Träger Sieben,'Пожалуйста, войдите в систему.'",
+    "TI,FORMAL,ሓድሽ መልእኽቲ ኣብ Träger Sieben,በጃኹም እተዉ።",
+    "TR,FORMAL,Träger Sieben üzerinde yeni mesaj,Lütfen giriş yapın."
   })
-  void automaticInquiryAcceptedRendersNeutralSubjectAndBothMimePartsInEveryVariant(
+  // Frank, 11 Dec (ORISO-Frontend#2926, decision B): these mails carry the Träger's name and logo
+  // like every other Träger mail. He accepted that a lock screen then shows which Träger wrote.
+  // The body stays case-neutral: no topic, counsellor or case text.
+  void automaticInquiryAcceptedRendersTraegerSubjectAndBothMimePartsInEveryVariant(
       LanguageCode language, Dialect dialect, String subject, String prompt) throws Exception {
     var mail = mail("inquiry-accepted-notification").language(language).dialect(dialect);
     mail.addTemplateDataItem(new TemplateDataDTO().key("subject").value("PrivateTopic"));
@@ -75,13 +78,13 @@ class NotificationMailComposerTest {
     mail.addTemplateDataItem(new TemplateDataDTO().key("messageBody").value("ConfidentialCase"));
 
     var result = composer.compose(mail, 7L);
-    assertThat(result.subject()).isEqualTo(subject).doesNotContain("Träger Sieben");
+    assertThat(result.subject()).isEqualTo(subject).doesNotContain("Independent Platform");
     var mime = OrisoEmailMime.alternative(result);
     assertThat(mime.getContentType()).contains("multipart/alternative");
     assertThat(mime.getCount()).isEqualTo(2);
     for (int index = 0; index < mime.getCount(); index++) {
       assertThat(mime.getBodyPart(index).getContent().toString())
-          .contains("https://tenant.example.org", "Independent Platform")
+          .contains("https://tenant.example.org", "Träger Sieben")
           .doesNotContain("PrivateTopic", "CounsellorName", "ConfidentialCase", "Housing", "{{");
     }
     assertThat(result.html()).contains(prompt);
@@ -96,7 +99,7 @@ class NotificationMailComposerTest {
 
     var result = composer.compose(mail, 7L);
 
-    assertThat(result.subject()).isEqualTo("Neue Nachricht auf Independent Platform");
+    assertThat(result.subject()).isEqualTo("Neue Nachricht auf Träger Sieben");
     assertThat(result.html())
         .contains("Bitte melden Sie sich an.", "https://tenant.example.org")
         .doesNotContain("AddonTitle", "AddonText", "{{");
@@ -104,12 +107,17 @@ class NotificationMailComposerTest {
   }
 
   @Test
-  void automaticNoticeRejectsMissingCanonicalPlatformName() {
+  void automaticNoticeShowsTheTraegerLogo() {
     var branding = new EmailBranding("Träger Sieben", null, "#1c4f8f", null, null);
-    when(brandValues.values(branding, 7L)).thenReturn(Map.of("platformName", "Träger Sieben"));
-    assertThatThrownBy(() -> composer.compose(mail("inquiry-accepted-notification"), 7L))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("EMAIL_BRANDING_NAME");
+    Map<String, String> values = new LinkedHashMap<>(brandValues.values(branding, 7L));
+    values.put("logoUrl", "https://tenant.example.org/service/tenant/public/branding/7/logo");
+    when(brandValues.values(branding, 7L)).thenReturn(values);
+
+    var result = composer.compose(mail("inquiry-accepted-notification"), 7L);
+
+    assertThat(result.html())
+        .contains("https://tenant.example.org/service/tenant/public/branding/7/logo")
+        .contains("Träger Sieben");
   }
 
   @Test

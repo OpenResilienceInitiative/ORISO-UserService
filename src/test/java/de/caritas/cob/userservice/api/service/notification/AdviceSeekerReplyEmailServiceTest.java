@@ -622,7 +622,8 @@ class AdviceSeekerReplyEmailServiceTest {
     assertThat(values.getValue().get("messageUrl"))
         .isEqualTo(
             "https://tenant.example.net/sessions/consultant/sessionView/%21room%3Amatrix.example/42");
-    assertThat(values.getValue().get("platformName")).isEqualTo("ORISO");
+    // Frank, 11 Dec (ORISO-Frontend#2926, decision B): the Träger's name, not the platform's.
+    assertThat(values.getValue().get("platformName")).isEqualTo("Private Counselling Centre");
     assertThat(values.getValue().get("logoUrl")).isEqualTo("https://tenant.example.net/logo.png");
     assertThat(values.getValue().get("primaryColor")).isEqualTo("#112233");
     verify(delivery)
@@ -910,6 +911,7 @@ class AdviceSeekerReplyEmailServiceTest {
   /** What the real brand values do: the resolved brand colour reaches the template values. */
   private static Map<String, String> colouredBrand(EmailBranding resolved) {
     var values = neutralBrand();
+    values.put("platformName", resolved.brandName());
     values.put("primaryColor", resolved.accentColor());
     values.put("accentColor", resolved.accentColor());
     return values;

@@ -223,7 +223,8 @@ public class InternalChatEmailService {
       setupStage = Stage.TEMPLATE;
       var tenantBrand = branding.resolveNotification(claim.getTenantId(), baseUrl);
       var values = emailBrand.valuesForResolvedBrand(baseUrl, tenantBrand);
-      values.put("platformName", values.get("offeringName"));
+      // Name and logo are the Träger's like in every other Träger mail (Frank, 11 Dec,
+      // ORISO-Frontend#2926 decision B).
       if (tenantBrand.logoUrl() != null) values.put("logoUrl", tenantBrand.logoUrl());
       String room =
           URLEncoder.encode(session.getMatrixRoomId(), StandardCharsets.UTF_8).replace("+", "%20");
