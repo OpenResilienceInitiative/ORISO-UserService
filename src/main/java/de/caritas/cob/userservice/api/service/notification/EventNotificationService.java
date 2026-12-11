@@ -777,6 +777,19 @@ public class EventNotificationService {
   }
 
   /**
+   * ORISO-Frontend#2934: the case went back to a counsellor who had it before. Marked {@code
+   * handBack} so the advice seeker's notification centre words it as "back", not as a new
+   * counsellor. {@code requesterName} is the public display name or null, never the login.
+   */
+  public String buildCaseHandBackParams(Session session, String requesterName) {
+    Map<String, Object> params = baseParams(session);
+    putIfPresent(params, "requesterName", requesterName);
+    params.put("accessType", "TAKEOVER");
+    params.put("handBack", true);
+    return serializeParams(params);
+  }
+
+  /**
    * FE#2494 *4: a Teamberatung colleague asks to take the case over. Only the access type goes out,
    * so the advice seeker's card can say "möchte Ihren Fall übernehmen"; the reason stays
    * staff-only.

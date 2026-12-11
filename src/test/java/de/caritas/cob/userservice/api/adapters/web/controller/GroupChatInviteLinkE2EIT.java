@@ -61,6 +61,7 @@ class GroupChatInviteLinkE2EIT {
 
   private static final String CSRF_HEADER = "X-CSRF-Token";
   private static final String CSRF_VALUE = "test";
+  private static final String INVITE_TOKEN_HEADER = "X-Invite-Token";
   private static final Cookie CSRF_COOKIE = new Cookie("CSRF-TOKEN", CSRF_VALUE);
 
   private static final long GROUP_TENANT = 1L;
@@ -338,6 +339,98 @@ class GroupChatInviteLinkE2EIT {
                 .queryParam("inviteToken", inviteTokenOf(selfHelpGroup)))
         .andExpect(status().isConflict())
         .andExpect(header().doesNotExist("X-Reason"));
+  }
+
+  /** ORISO-Frontend#1684: the invite secret travels in a header, not in the logged URL. */
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void aClientJoinsWithTheInviteTokenInTheHeader() throws Exception {
+    actingAsClient();
+
+    mockMvc
+        .perform(
+            clientPut("/users/chat/" + selfHelpGroup.getId() + "/assign")
+                .header(INVITE_TOKEN_HEADER, inviteTokenOf(selfHelpGroup)))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void aWrongInviteTokenInTheHeaderIsRefusedLikeAWrongQueryToken() throws Exception {
+    actingAsClient();
+
+    mockMvc
+        .perform(
+            clientPut("/users/chat/" + selfHelpGroup.getId() + "/assign")
+                .header(INVITE_TOKEN_HEADER, "not-the-token"))
+        .andExpect(status().isForbidden())
+        .andExpect(header().string("X-Reason", "GROUP_INVITE_INVALID"));
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void theHeaderTokenWinsOverTheQueryTokenOnAssign() throws Exception {
+    actingAsClient();
+
+    mockMvc
+        .perform(
+            clientPut("/users/chat/" + selfHelpGroup.getId() + "/assign")
+                .header(INVITE_TOKEN_HEADER, "not-the-token")
+                .queryParam("inviteToken", inviteTokenOf(selfHelpGroup)))
+        .andExpect(status().isForbidden())
+        .andExpect(header().string("X-Reason", "GROUP_INVITE_INVALID"));
+
+    mockMvc
+        .perform(
+            clientPut("/users/chat/" + selfHelpGroup.getId() + "/assign")
+                .header(INVITE_TOKEN_HEADER, inviteTokenOf(selfHelpGroup))
+                .queryParam("inviteToken", "not-the-token"))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void aBlankHeaderDoesNotOverrideTheQueryTokenNorReplaceAMissingOne() throws Exception {
+    actingAsClient();
+
+    mockMvc
+        .perform(
+            clientPut("/users/chat/" + selfHelpGroup.getId() + "/assign")
+                .header(INVITE_TOKEN_HEADER, ""))
+        .andExpect(status().isForbidden())
+        .andExpect(header().string("X-Reason", "GROUP_INVITE_INVALID"));
+
+    mockMvc
+        .perform(
+            clientPut("/users/chat/" + selfHelpGroup.getId() + "/assign")
+                .header(INVITE_TOKEN_HEADER, "")
+                .queryParam("inviteToken", inviteTokenOf(selfHelpGroup)))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void anAnonymousHolderOfTheLinkReadsTheContextWithTheTokenInTheHeader() throws Exception {
+    permittedOwner.close();
+    permittedOwner =
+        de.caritas.cob.userservice.api.testHelper.DpaOwnerHttpFixtures.permitWithTenantLookup(
+            ownerFactory, GROUP_TENANT);
+
+    mockMvc
+        .perform(
+            get("/users/chat/" + selfHelpGroup.getId() + "/invite-context")
+                .queryParam("agencyId", String.valueOf(GROUP_AGENCY))
+                .header(INVITE_TOKEN_HEADER, inviteTokenOf(selfHelpGroup)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.guestAccountMode").value("GUEST_CHOOSES"));
+
+    mockMvc
+        .perform(
+            get("/users/chat/" + selfHelpGroup.getId() + "/invite-context")
+                .queryParam("agencyId", String.valueOf(GROUP_AGENCY))
+                .queryParam("inviteToken", inviteTokenOf(selfHelpGroup))
+                .header(INVITE_TOKEN_HEADER, "guessed"))
+        .andExpect(status().isForbidden())
+        .andExpect(header().string("X-Reason", "GROUP_INVITE_INVALID"));
   }
 
   @Test
