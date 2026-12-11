@@ -233,6 +233,9 @@ public class ConsultantAdminFacade {
   public void setConsultantAgencies(
       String consultantId, List<CreateConsultantAgencyDTO> agencyList) {
     adminScope.assertMay(Target.counsellor(consultantId));
+    // The held centres decide which Träger a counsellor without Träger keeps (#1420): read them
+    // under the counsellor's row lock so a concurrent change cannot make them stale.
+    consultantAgencyAdminService.lockConsultant(consultantId);
     var persistedAgencyIds =
         consultantAgencyAdminService.findConsultantAgencyIds(consultantId).stream()
             .collect(Collectors.toSet());
@@ -258,9 +261,12 @@ public class ConsultantAdminFacade {
           consultantId, agencyIdsToDelete);
     }
 
+    // A counsellor without a Träger keeps the Träger of the centres held before this request
+    // (ORISO-UserService#1420), although the removed ones are marked deleted by now.
     agenciesToCreate.forEach(
         agency ->
-            consultantAgencyRelationCreatorService.createNewConsultantAgency(consultantId, agency));
+            consultantAgencyRelationCreatorService.createNewConsultantAgency(
+                consultantId, agency, persistedAgencyIds));
   }
 
   /**

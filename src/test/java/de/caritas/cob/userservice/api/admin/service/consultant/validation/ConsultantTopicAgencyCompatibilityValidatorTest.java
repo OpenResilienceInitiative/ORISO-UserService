@@ -224,6 +224,86 @@ class ConsultantTopicAgencyCompatibilityValidatorTest {
                 "consultant-id", List.of(30L), null));
   }
 
+  /**
+   * Data from before #1420, admin PUT that swaps 99 for 98 (both Träger 2): 99 is marked deleted
+   * before 98 is checked, so only the centres held before the request still show Träger 2.
+   */
+  @Test
+  void
+      validateCurrentTopicsAgainstAssignedAndAdditionalAgencies_AllowsSwapInsideHeldTraegerForExistingTwoTraegerCounsellor() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 98L)))
+        .thenReturn(List.of(agency(10L, 1L, false, List.of()), agency(98L, 2L, false, List.of())));
+    when(agencyService.getAgencyWithoutCaching(99L)).thenReturn(agency(99L, 2L, false, List.of()));
+
+    assertDoesNotThrow(
+        () ->
+            validator.validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+                "consultant-id", List.of(10L, 98L), null, List.of(10L, 99L)));
+  }
+
+  /**
+   * A relation to a centre that no longer exists must not hide the Träger of the other centres held
+   * before the request: AgencyService answers a batch with one unknown id with 404.
+   */
+  @Test
+  void
+      validateCurrentTopicsAgainstAssignedAndAdditionalAgencies_ReadsCentresHeldBeforeTheRequestOneByOne() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 98L)))
+        .thenReturn(List.of(agency(10L, 1L, false, List.of()), agency(98L, 2L, false, List.of())));
+    when(agencyService.getAgencyWithoutCaching(99L)).thenReturn(agency(99L, 2L, false, List.of()));
+    when(agencyService.getAgencyWithoutCaching(77L)).thenReturn(null);
+
+    assertDoesNotThrow(
+        () ->
+            validator.validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+                "consultant-id", List.of(10L, 98L), null, List.of(10L, 99L, 77L)));
+  }
+
+  @Test
+  void
+      validateCurrentTopicsAgainstAssignedAndAdditionalAgencies_RejectsNewTraegerEvenWithCentresHeldBeforeTheRequest() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 30L)))
+        .thenReturn(List.of(agency(10L, 1L, false, List.of()), agency(30L, 3L, false, List.of())));
+    when(agencyService.getAgencyWithoutCaching(99L)).thenReturn(agency(99L, 2L, false, List.of()));
+
+    assertThrows(
+        AgencyOutsideTenantException.class,
+        () ->
+            validator.validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+                "consultant-id", List.of(10L, 30L), null, List.of(10L, 99L)));
+  }
+
+  /** Repeating the centres a counsellor from before #1420 holds adds no Träger. */
+  @Test
+  void
+      validateCurrentTopicsAgainstSelectedAgencies_AllowsHeldCentresOfExistingTwoTraegerCounsellor() {
+    when(consultantRepository.findByIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(Optional.of(consultant("consultant-id", null)));
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L), consultantAgency(99L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 99L)))
+        .thenReturn(List.of(agency(10L, 1L, false, List.of()), agency(99L, 2L, false, List.of())));
+
+    assertDoesNotThrow(
+        () ->
+            validator.validateCurrentTopicsAgainstSelectedAgencies(
+                "consultant-id", List.of(10L, 99L)));
+  }
+
   @Test
   void
       validateGrantTopicsAgainstSelectedAgencies_RejectsSelectionSpanningTwoTraegerWithoutConsultantTraeger() {

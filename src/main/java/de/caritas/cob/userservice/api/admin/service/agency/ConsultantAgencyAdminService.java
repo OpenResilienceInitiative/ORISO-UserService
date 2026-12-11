@@ -87,6 +87,17 @@ public class ConsultantAgencyAdminService {
    * @param consultantId id of the consultant
    * @return list of agency ids
    */
+  /**
+   * Locks the consultant row until the surrounding transaction ends, so a caller that reads the
+   * consultant's centres first reads them as no concurrent change can leave them.
+   *
+   * @param consultantId id of the consultant
+   */
+  @Transactional
+  public void lockConsultant(String consultantId) {
+    consultantRepository.lockConsultant(consultantId);
+  }
+
   public List<Long> findConsultantAgencyIds(String consultantId) {
     return consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(consultantId).stream()
         .map(ConsultantAgency::getAgencyId)

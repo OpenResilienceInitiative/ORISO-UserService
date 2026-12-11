@@ -142,7 +142,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
         consultantTopicRepository.findTopicIdsByConsultantId(consultantId),
         selectedAgencyIds,
         consultant.getTenantId(),
-        Change.assignment(List.of()));
+        Change.assignment(assignedAgencyIdsOf(consultantId)));
   }
 
   public void validateCurrentTopicsAgainstAssignedAndAdditionalAgency(
@@ -153,6 +153,23 @@ public class ConsultantTopicAgencyCompatibilityValidator {
 
   public void validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
       String consultantId, Collection<Long> additionalAgencyIds, Long tenantId) {
+    validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+        consultantId, additionalAgencyIds, tenantId, List.of());
+  }
+
+  /**
+   * Like {@link #validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(String, Collection,
+   * Long)}, for a request that marked some of the counsellor's centres deleted before it adds new
+   * ones (the admin's PUT of the complete centre set).
+   *
+   * @param agencyIdsHeldBeforeRequest the centres the counsellor held before the request started;
+   *     their Träger count as held for a counsellor without a Träger (ORISO-UserService#1420)
+   */
+  public void validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+      String consultantId,
+      Collection<Long> additionalAgencyIds,
+      Long tenantId,
+      Collection<Long> agencyIdsHeldBeforeRequest) {
     var assignedAgencyIds = assignedAgencyIdsOf(consultantId);
     var coveredAgencyIds = new ArrayList<>(assignedAgencyIds);
     coveredAgencyIds.addAll(normalizedIds(additionalAgencyIds));
@@ -160,7 +177,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
         consultantTopicRepository.findTopicIdsByConsultantId(consultantId),
         coveredAgencyIds,
         tenantId,
-        Change.assignment(assignedAgencyIds));
+        Change.assignment(assignedAgencyIds, normalizedIds(agencyIdsHeldBeforeRequest)));
   }
 
   private List<AgencyDTO> validateTopicsCoveredByAgencies(
@@ -274,7 +291,8 @@ public class ConsultantTopicAgencyCompatibilityValidator {
       List<AgencyDTO> agencies, Long tenantId, Change change) {
     if (tenantId == null) {
       if (change.assignment()) {
-        assertAgenciesBelongToOneTenant(agencies, change.heldAgencyIds());
+        assertAgenciesBelongToOneTenant(
+            agencies, change.heldAgencyIds(), change.agencyIdsHeldBeforeRequest());
       }
       return;
     }
@@ -301,9 +319,14 @@ public class ConsultantTopicAgencyCompatibilityValidator {
    *
    * @param agencies the centres the counsellor would hold: the ones held plus the requested ones
    * @param heldAgencyIds the centres the counsellor holds already
+   * @param agencyIdsHeldBeforeRequest the centres the counsellor held before this request marked
+   *     some of them deleted; their Träger together also count as held, but never mixed with the
+   *     centres added by this request, so a counsellor of one Träger cannot gain a second one
    */
   private void assertAgenciesBelongToOneTenant(
-      List<AgencyDTO> agencies, Collection<Long> heldAgencyIds) {
+      List<AgencyDTO> agencies,
+      Collection<Long> heldAgencyIds,
+      Collection<Long> agencyIdsHeldBeforeRequest) {
     var tenantIds = tenantIdsOf(agencies);
     if (tenantIds.size() <= 1) {
       return;
@@ -312,6 +335,9 @@ public class ConsultantTopicAgencyCompatibilityValidator {
         tenantIdsOf(
             agencies.stream().filter(agency -> heldAgencyIds.contains(agency.getId())).toList());
     if (heldTenantIds.containsAll(tenantIds)) {
+      return;
+    }
+    if (tenantIdsHeldBeforeRequest(agencies, agencyIdsHeldBeforeRequest).containsAll(tenantIds)) {
       return;
     }
     var agencyIds =
@@ -327,6 +353,32 @@ public class ConsultantTopicAgencyCompatibilityValidator {
             agencyIds, tenantIds));
   }
 
+  /**
+   * Reads the Träger of centres this request already marked deleted only when they are needed, one
+   * centre at a time: AgencyService answers a batch with one unknown id with 404 for all of them.
+   */
+  private Set<Long> tenantIdsHeldBeforeRequest(
+      List<AgencyDTO> agencies, Collection<Long> agencyIdsHeldBeforeRequest) {
+    if (agencyIdsHeldBeforeRequest.isEmpty()) {
+      return Set.of();
+    }
+    var listed =
+        agencies.stream()
+            .filter(agency -> agencyIdsHeldBeforeRequest.contains(agency.getId()))
+            .toList();
+    var listedIds = listed.stream().map(AgencyDTO::getId).collect(Collectors.toSet());
+    var notListed =
+        agencyIdsHeldBeforeRequest.stream().filter(id -> !listedIds.contains(id)).toList();
+    var tenantIds = tenantIdsOf(listed);
+    notListed.stream()
+        .map(agencyService::getAgencyWithoutCaching)
+        .filter(Objects::nonNull)
+        .map(AgencyDTO::getTenantId)
+        .filter(Objects::nonNull)
+        .forEach(tenantIds::add);
+    return tenantIds;
+  }
+
   private Set<Long> tenantIdsOf(List<AgencyDTO> agencies) {
     return agencies.stream()
         .map(AgencyDTO::getTenantId)
@@ -338,12 +390,20 @@ public class ConsultantTopicAgencyCompatibilityValidator {
    * What a validation guards: a change of the counsellor's centres, with the centres they hold
    * already, or only a change of their topics.
    */
-  private record Change(boolean assignment, Collection<Long> heldAgencyIds) {
+  private record Change(
+      boolean assignment,
+      Collection<Long> heldAgencyIds,
+      Collection<Long> agencyIdsHeldBeforeRequest) {
 
-    private static final Change TOPICS_ONLY = new Change(false, List.of());
+    private static final Change TOPICS_ONLY = new Change(false, List.of(), List.of());
 
     private static Change assignment(Collection<Long> heldAgencyIds) {
-      return new Change(true, heldAgencyIds);
+      return assignment(heldAgencyIds, List.of());
+    }
+
+    private static Change assignment(
+        Collection<Long> heldAgencyIds, Collection<Long> agencyIdsHeldBeforeRequest) {
+      return new Change(true, heldAgencyIds, agencyIdsHeldBeforeRequest);
     }
   }
 

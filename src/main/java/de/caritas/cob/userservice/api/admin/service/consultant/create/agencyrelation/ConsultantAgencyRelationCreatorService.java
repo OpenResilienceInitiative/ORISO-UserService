@@ -20,8 +20,10 @@ import de.caritas.cob.userservice.api.service.ConsultantImportService.ImportReco
 import de.caritas.cob.userservice.api.service.LogService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.session.ConsultantJoinedAgencyEvent;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -85,6 +87,30 @@ public class ConsultantAgencyRelationCreatorService {
     createNewConsultantAgency(adapter, LogService::logInfo);
   }
 
+  /**
+   * Creates a new {@link ConsultantAgency} for a request that marked some of the consultant's
+   * centres deleted first (the admin's PUT of the complete centre set).
+   *
+   * @param consultantId the consultant to use
+   * @param createConsultantAgencyDTO the agencyId and role
+   * @param agencyIdsHeldBeforeRequest the centres the consultant held before the request started
+   */
+  public void createNewConsultantAgency(
+      String consultantId,
+      CreateConsultantAgencyDTO createConsultantAgencyDTO,
+      Collection<Long> agencyIdsHeldBeforeRequest) {
+    Collection<Long> heldBeforeRequest =
+        agencyIdsHeldBeforeRequest == null ? List.of() : agencyIdsHeldBeforeRequest;
+    var adapter =
+        new CreateConsultantAgencyDTOInputAdapter(consultantId, createConsultantAgencyDTO) {
+          @Override
+          public Collection<Long> getAgencyIdsHeldBeforeRequest() {
+            return heldBeforeRequest;
+          }
+        };
+    createNewConsultantAgency(adapter, LogService::logInfo);
+  }
+
   private void createNewConsultantAgency(
       ConsultantAgencyCreationInput input, Consumer<String> logMethod) {
     var persistedRelation = prepareConsultantAgencyRelation(input);
@@ -101,7 +127,10 @@ public class ConsultantAgencyRelationCreatorService {
 
     consultantTopicAgencyCompatibilityValidator
         .validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
-            consultant.getId(), input.getAdditionalAgencyIds(), consultant.getTenantId());
+            consultant.getId(),
+            input.getAdditionalAgencyIds(),
+            consultant.getTenantId(),
+            input.getAgencyIdsHeldBeforeRequest());
 
     if (!input.defersIdentityRoles()) {
       ensureConsultingTypeRoles(input, agency);
