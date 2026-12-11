@@ -51,9 +51,7 @@ public class PendingSessionDeletionPurgeService {
 
   /** The chats whose deletion date has passed, as candidates; each is checked again when purged. */
   public List<Long> dueSessionIds() {
-    return sessionRepository.findAllByDeletionDueAtLessThanEqual(now()).stream()
-        .map(Session::getId)
-        .toList();
+    return sessionRepository.findIdsByDeletionDueAtLessThanEqual(now());
   }
 
   /**

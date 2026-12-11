@@ -59,8 +59,8 @@ class PendingSessionDeletionPurgeServiceTest {
 
   @Test
   void dueSessionIds_listsTheChatsWhoseWindowHasPassed() {
-    when(sessionRepository.findAllByDeletionDueAtLessThanEqual(NOW_UTC))
-        .thenReturn(List.of(due(1L), due(2L)));
+    when(sessionRepository.findIdsByDeletionDueAtLessThanEqual(NOW_UTC))
+        .thenReturn(List.of(1L, 2L));
 
     assertThat(service.dueSessionIds()).containsExactly(1L, 2L);
   }
