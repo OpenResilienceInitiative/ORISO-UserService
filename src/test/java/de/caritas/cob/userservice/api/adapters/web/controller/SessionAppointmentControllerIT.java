@@ -658,10 +658,16 @@ class SessionAppointmentControllerIT {
   }
 
   @Test
-  void scheduledScanDeliversDueAppointmentOnlyOnce() throws Exception {
+  void scheduledScanDeliversDueSealedAppointmentOnlyOnce() throws Exception {
     actAsCounsellor(counsellor);
     var id = createdAppointment(in(1), in(2));
     savePushReminder("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder");
+    assertThat(
+            reminderDatabase.queryForObject(
+                "select count(*) from session_appointment where id=? and start_time is null and start_time_enc is not null",
+                Integer.class,
+                id))
+        .isOne();
     reminderDatabase.update(
         "update personal_reminder set lead_minutes=61 where appointment_id=?", id);
     dispatch.tick();
@@ -711,6 +717,55 @@ class SessionAppointmentControllerIT {
                 Integer.class,
                 id))
         .isEqualTo(2);
+  }
+
+  @Test
+  void unreadableCiphertextLeavesHealthyRemindersInItsPageAndTheNextTenantDeliverable()
+      throws Exception {
+    actAsCounsellor(counsellor);
+    var broken = createdAppointment(in(1), in(2));
+    savePushReminder(
+        "/users/sessions/" + session.getId() + "/appointments/" + broken + "/reminder");
+    var healthy = createdAppointment(in(3), in(4));
+    savePushReminder(
+        "/users/sessions/" + session.getId() + "/appointments/" + healthy + "/reminder");
+    // Cross the 500-row routing page with inactive channels, without scheduling extra deliveries.
+    var filler =
+        java.util.stream.IntStream.range(0, 498)
+            .mapToObj(i -> new Object[] {healthy, "synthetic-filler-" + i})
+            .toList();
+    reminderDatabase.batchUpdate(
+        "insert into personal_reminder(appointment_id,person_id,lead_minutes,push,email) values(?,?,15,false,false)",
+        filler);
+    var localSession = session;
+    session =
+        fixtures.session(fixtures.adviceSeeker(OTHER_TENANT), AGENCY, counsellorOfOtherTenant);
+    actAs(counsellorOfOtherTenant.getId(), OTHER_TENANT, UserRole.CONSULTANT);
+    var foreign = createdAppointment(in(1), in(2));
+    savePushReminder(
+        "/users/sessions/" + session.getId() + "/appointments/" + foreign + "/reminder");
+    reminderDatabase.update(
+        "update personal_reminder set lead_minutes=181 where push=true and appointment_id in (?,?,?)",
+        broken,
+        healthy,
+        foreign);
+    reminderDatabase.update(
+        "update session_appointment set start_time_enc=? where id=?", new byte[] {1, 2, 3}, broken);
+    try {
+      dispatch.tick();
+      assertThat(feedKeys(counsellorOfOtherTenant.getId())).hasSize(1);
+      session = localSession;
+      assertThat(feedKeys(counsellor.getId())).hasSize(1);
+      assertThat(
+              reminderDatabase.queryForObject(
+                  "select count(*) from event_notification where recipient_user_id=? and tenant_id=? and event_type='appointment.reminder'",
+                  Integer.class,
+                  counsellor.getId(),
+                  OTHER_TENANT))
+          .isZero();
+    } finally {
+      reminderDatabase.update("delete from session_appointment where id=?", broken);
+    }
   }
 
   @Test
