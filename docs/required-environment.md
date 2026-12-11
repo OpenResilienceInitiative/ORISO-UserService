@@ -214,7 +214,10 @@ held, the counter keeps it as held and the cancellation is never counted.
    start-up with `APPOINTMENT_RETENTION_RUN_ON_STARTUP=true`, a real
    (`APPOINTMENT_RETENTION_DRY_RUN=false`) retention run first walks the settled
    appointments without that time limit (up to 100,000 pages), before the pod
-   reports ready: a large backlog delays readiness accordingly.
+   reports ready: a large backlog delays readiness accordingly. If the start-up
+   run fails, the pod logs "Appointment retention (start-up): run failed" and
+   starts anyway; the daily run retries. After a database restore, check for
+   this line before the restored data is used.
 
    This start-up count is best-effort, and the purge runs after it whatever it
    reached. It counts nothing while `APPOINTMENT_STATISTICS_ENABLED=false`, and

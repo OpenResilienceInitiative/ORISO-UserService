@@ -390,4 +390,52 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
           + SessionAppointment.DELETED_COUNSELLOR
           + "' WHERE a.statConsultantId = :consultantId")
   int clearStatisticsCounsellor(@Param("consultantId") String consultantId);
+
+  /**
+   * UserService#1880: the recorder skips a counsellor whose deletion is pending, so an appointment
+   * of theirs that settled meanwhile was never counted. The hard delete marks it as counted for the
+   * deleted counsellor before it clears the conversations' counsellor; otherwise the recorder would
+   * count it for no counsellor and it would show up live for the conversation's next counsellor. An
+   * appointment still to come is left for whoever holds the conversation when it settles.
+   */
+  @Transactional
+  default int markSettledUncountedOfDeletedCounsellor(String consultantId, Instant now) {
+    // The end time is encrypted (#1884), so it cannot be compared in JPQL: the candidates are
+    // selected by status and counsellor, settled in memory and marked by id (review on #1884).
+    var settled =
+        findUncountedScheduledOrCancelledOfConsultant(consultantId).stream()
+            .filter(
+                a ->
+                    a.getStatus() == Status.CANCELLED
+                        || (a.getStatus() == Status.SCHEDULED && !a.getEndTime().isAfter(now)))
+            .map(SessionAppointment::getId)
+            .toList();
+    int marked = 0;
+    for (int from = 0; from < settled.size(); from += MARK_BATCH_SIZE) {
+      marked +=
+          markUncountedForDeletedCounsellor(
+              settled.subList(from, Math.min(from + MARK_BATCH_SIZE, settled.size())));
+    }
+    return marked;
+  }
+
+  /** Bounds the id list of one update statement. */
+  int MARK_BATCH_SIZE = 500;
+
+  @Query(
+      "SELECT a FROM SessionAppointment a WHERE a.statRecorded = false "
+          + "AND a.status IN ('SCHEDULED', 'CANCELLED') "
+          + "AND a.session.id IN (SELECT s.id FROM Session s WHERE s.consultant.id = :consultantId)")
+  List<SessionAppointment> findUncountedScheduledOrCancelledOfConsultant(
+      @Param("consultantId") String consultantId);
+
+  /** Re-checks {@code statRecorded}, so a row the recorder counted meanwhile keeps its counter. */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statConsultantId = '"
+          + SessionAppointment.DELETED_COUNSELLOR
+          + "', a.statRecorded = true, a.statHeldSince = NULL "
+          + "WHERE a.statRecorded = false AND a.id IN :ids")
+  int markUncountedForDeletedCounsellor(@Param("ids") List<UUID> ids);
 }

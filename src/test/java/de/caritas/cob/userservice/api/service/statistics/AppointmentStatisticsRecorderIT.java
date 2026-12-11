@@ -481,6 +481,50 @@ class AppointmentStatisticsRecorderIT {
     assertThat(statistics()).isEqualTo(before).isEmpty();
   }
 
+  /**
+   * An appointment that settled while its counsellor's deletion was pending was never counted. The
+   * hard delete marks it for the deleted counsellor, so once the conversation has no counsellor the
+   * recorder does not count it for nobody and it stays out of the successor's statistics (#1883
+   * review).
+   */
+  @Test
+  void anAppointmentThatSettledDuringThePendingDeletionShouldStayOutOfTheSuccessorsStatistics() {
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    var future = appointment("2026-07-20T10:00:00Z", Status.SCHEDULED, Kind.CHAT);
+    entityManager
+        .find(Consultant.class, consultantId)
+        .setDeleteDate(LocalDateTime.parse("2026-07-10T00:00:00"));
+    flushAndClear();
+    recordAll();
+    assertThat(recorded(past)).as("waits while the deletion is pending").isFalse();
+
+    var predecessor = consultantId;
+    counters.deleteByConsultantHmac(hasher.hash(predecessor));
+    appointments.clearStatisticsCounsellor(predecessor);
+    assertThat(appointments.markSettledUncountedOfDeletedCounsellor(predecessor, NOW)).isEqualTo(1);
+    entityManager.find(Session.class, own.getId()).setConsultant(null);
+    flushAndClear();
+    recordAll();
+
+    var successor =
+        entityManager
+            .createQuery("SELECT c FROM Consultant c WHERE c.id <> :id", Consultant.class)
+            .setParameter("id", predecessor)
+            .setMaxResults(1)
+            .getSingleResult()
+            .getId();
+    entityManager
+        .find(Session.class, own.getId())
+        .setConsultant(entityManager.find(Consultant.class, successor));
+    flushAndClear();
+    consultantId = successor;
+
+    assertThat(statistics()).isEmpty();
+    assertThat(entityManager.find(SessionAppointment.class, past.getId()).getStatConsultantId())
+        .isEqualTo(SessionAppointment.DELETED_COUNSELLOR);
+    assertThat(recorded(future)).as("not settled yet, left for whoever holds it then").isFalse();
+  }
+
   /** A counsellor cancels an appointment that already took place: it moves to cancelled. */
   @Test
   void retractShouldTakeARecordedAppointmentOutOfTheCountersAgain() {
