@@ -1,0 +1,215 @@
+package de.caritas.cob.userservice.api.service.deletionsettings;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.Admin;
+import de.caritas.cob.userservice.api.model.ConfigurationChange;
+import de.caritas.cob.userservice.api.model.DeletionSetting;
+import de.caritas.cob.userservice.api.port.out.AdminRepository;
+import de.caritas.cob.userservice.api.port.out.ConfigurationChangeRepository;
+import de.caritas.cob.userservice.api.port.out.DeletionSettingRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.Change;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.InvalidDeletionSettingsException;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.Preset;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class DeletionSettingsServiceTest {
+
+  private static final Instant NOW = Instant.parse("2026-12-11T18:40:00Z");
+  private static final LocalDateTime NOW_UTC = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+
+  @Mock private DeletionSettingRepository settingRepository;
+  @Mock private ConfigurationChangeRepository changeRepository;
+  @Mock private AdminRepository adminRepository;
+  @Mock private AuthenticatedUser authenticatedUser;
+
+  private DeletionSettingsService service;
+  private List<DeletionSetting> stored;
+
+  @BeforeEach
+  void setUp() {
+    service =
+        new DeletionSettingsService(
+            settingRepository,
+            changeRepository,
+            adminRepository,
+            authenticatedUser,
+            Clock.fixed(NOW, ZoneOffset.UTC));
+    stored = new ArrayList<>();
+    for (var key : DeletionSettingKey.values()) {
+      stored.add(new DeletionSetting(key.getKey(), key.getDefaultValue().toString(), null, null));
+    }
+    when(settingRepository.findAll()).thenAnswer(i -> stored);
+    when(settingRepository.findAllForUpdate(anyCollection()))
+        .thenAnswer(
+            i -> {
+              Collection<String> keys = i.getArgument(0);
+              return stored.stream().filter(s -> keys.contains(s.getKey())).toList();
+            });
+    when(settingRepository.findById(any()))
+        .thenAnswer(
+            i -> stored.stream().filter(s -> s.getKey().equals(i.getArgument(0))).findFirst());
+    when(authenticatedUser.getUserId()).thenReturn("admin-1");
+    var admin = new Admin();
+    admin.setFirstName("Maria");
+    admin.setLastName("Beispiel");
+    when(adminRepository.findById("admin-1")).thenReturn(Optional.of(admin));
+  }
+
+  @Test
+  void current_listsEveryKeyWithDefaultRangeAndD2Label() {
+    var current = service.current();
+
+    assertThat(current).hasSize(DeletionSettingKey.values().length);
+    var mail = byKey(current, "deletion.chatType.MAIL.readWindow");
+    assertThat(mail.value()).isEqualTo("P14D");
+    assertThat(mail.defaultValue()).isEqualTo("P14D");
+    assertThat(mail.validSince()).isNull();
+    assertThat(mail.appliesTo()).isEqualTo("NEW_ADVICE_SEEKERS");
+    assertThat(mail.inEffect()).isTrue();
+    assertThat(mail.min()).isEqualTo("PT1M");
+    assertThat(mail.max()).isEqualTo("P30D");
+    assertThat(byKey(current, "deletion.chatType.INTERNAL_GROUP_CHAT.retention").appliesTo())
+        .isEqualTo("STAFF_IMMEDIATELY");
+    assertThat(byKey(current, "deletion.chatType.LIVE_CHAT.retention").inEffect()).isFalse();
+  }
+
+  @Test
+  void current_fallsBackToTheDefaultWhenARowIsMissing() {
+    stored.removeIf(s -> s.getKey().equals("deletion.deletedAdviceSeekerNotice"));
+
+    var notice = byKey(service.current(), "deletion.deletedAdviceSeekerNotice");
+
+    assertThat(Duration.parse(notice.value())).isEqualTo(Duration.ofDays(30));
+    assertThat(notice.validSince()).isNull();
+  }
+
+  @Test
+  void update_storesTheValueSetsValidSinceAndLogsOldAndNewWithDisplayName() {
+    var result =
+        service.update(List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D")), null);
+
+    var mail = byKey(result, "deletion.chatType.MAIL.readWindow");
+    assertThat(Duration.parse(mail.value())).isEqualTo(Duration.ofDays(7));
+    assertThat(mail.validSince()).isEqualTo(NOW_UTC);
+    var logged = ArgumentCaptor.forClass(ConfigurationChange.class);
+    verify(changeRepository).save(logged.capture());
+    var row = logged.getValue();
+    assertThat(row.getSettingKey()).isEqualTo("deletion.chatType.MAIL.readWindow");
+    assertThat(row.getSettingGroup()).isEqualTo("DELETION");
+    assertThat(Duration.parse(row.getOldValue())).isEqualTo(Duration.ofDays(14));
+    assertThat(Duration.parse(row.getNewValue())).isEqualTo(Duration.ofDays(7));
+    assertThat(row.getChangedById()).isEqualTo("admin-1");
+    assertThat(row.getChangedByDisplayName()).isEqualTo("Maria Beispiel");
+    assertThat(row.getChangedByRole()).isEqualTo("PLATFORM_ADMIN");
+    assertThat(row.getAppliesTo()).isEqualTo("NEW_ADVICE_SEEKERS");
+    assertThat(row.getChangedAt()).isEqualTo(NOW_UTC);
+    assertThat(row.getPreset()).isNull();
+  }
+
+  @Test
+  void update_logsNothingAndKeepsValidSinceWhenTheValueIsTheSame() {
+    service.update(List.of(new Change("deletion.chatType.MAIL.readWindow", "P14D")), null);
+
+    verify(changeRepository, never()).save(any());
+    assertThat(stored.get(0).getValidSince()).isNull();
+  }
+
+  @Test
+  void update_writesOneRowPerChangedValueWithThePreset() {
+    service.update(
+        List.of(
+            new Change("deletion.chatType.MAIL.readWindow", "P7D"),
+            new Change("deletion.chatType.LIVE_CHAT.retention", "PT24H"),
+            new Change("deletion.chatType.MAIL.retention", "P365D")),
+        Preset.KDG_DEFAULTS);
+
+    var logged = ArgumentCaptor.forClass(ConfigurationChange.class);
+    verify(changeRepository, org.mockito.Mockito.times(2)).save(logged.capture());
+    assertThat(logged.getAllValues())
+        .extracting(ConfigurationChange::getPreset)
+        .containsOnly("KDG_DEFAULTS");
+  }
+
+  @Test
+  void update_rejectsUnknownKeysDuplicatesBadDurationsAndOutOfRange() {
+    assertInvalid(List.of(new Change("deletion.unknown", "P1D")));
+    assertInvalid(
+        List.of(
+            new Change("deletion.chatType.MAIL.readWindow", "P1D"),
+            new Change("deletion.chatType.MAIL.readWindow", "P2D")));
+    assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "P12M")));
+    assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "PT30S")));
+    assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "P31D")));
+    assertInvalid(List.of());
+    assertInvalid(null);
+    verify(changeRepository, never()).save(any());
+  }
+
+  @Test
+  void update_logsWithoutANameWhenTheAdminRowIsMissing() {
+    when(adminRepository.findById("admin-1")).thenReturn(Optional.empty());
+
+    service.update(List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D")), null);
+
+    var logged = ArgumentCaptor.forClass(ConfigurationChange.class);
+    verify(changeRepository).save(logged.capture());
+    assertThat(logged.getValue().getChangedByDisplayName()).isNull();
+  }
+
+  @Test
+  void readWindowForAdviceSeekerDeletion_readsTheStoredMailWindow() {
+    stored.get(0).setValue("PT1M");
+
+    assertThat(service.readWindowForAdviceSeekerDeletion()).isEqualTo(Duration.ofMinutes(1));
+  }
+
+  @Test
+  void readWindowForAdviceSeekerDeletion_fallsBackToTheDefaultOnABrokenRow() {
+    stored.get(0).setValue("garbage");
+
+    assertThat(service.readWindowForAdviceSeekerDeletion()).isEqualTo(Duration.ofDays(14));
+  }
+
+  @Test
+  void format_writesWholeDaysAsDaysThenHoursThenMinutes() {
+    assertThat(DeletionSettingsService.format(Duration.ofHours(48))).isEqualTo("P2D");
+    assertThat(DeletionSettingsService.format(Duration.ofHours(36))).isEqualTo("PT36H");
+    assertThat(DeletionSettingsService.format(Duration.ofMinutes(90))).isEqualTo("PT90M");
+  }
+
+  private void assertInvalid(List<Change> changes) {
+    assertThatThrownBy(() -> service.update(changes, null))
+        .isInstanceOf(InvalidDeletionSettingsException.class);
+  }
+
+  private static DeletionSettingsService.SettingView byKey(
+      List<DeletionSettingsService.SettingView> views, String key) {
+    return views.stream().filter(v -> v.key().equals(key)).findFirst().orElseThrow();
+  }
+}

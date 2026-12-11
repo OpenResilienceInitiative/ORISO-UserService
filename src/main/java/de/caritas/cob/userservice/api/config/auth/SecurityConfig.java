@@ -900,6 +900,22 @@ public class SecurityConfig {
                     "/service/useradmin/tenants/{tenantId:[0-9]+}/contactperson",
                     "/service/useradmin/tenants/{tenantId:[0-9]+}/contactperson/candidates")
                 .hasAnyAuthority(USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
+                // ADR-049: the "Löschen" values and the configuration log. Every admin role reads
+                // them (D4); only the platform admin changes a value.
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/useradmin/deletion-settings",
+                    "/service/useradmin/deletion-settings",
+                    "/useradmin/configuration-changes",
+                    "/service/useradmin/configuration-changes")
+                .hasAnyAuthority(
+                    USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN, RESTRICTED_AGENCY_ADMIN)
+                .requestMatchers(
+                    "/useradmin/deletion-settings",
+                    "/service/useradmin/deletion-settings",
+                    "/useradmin/configuration-changes",
+                    "/service/useradmin/configuration-changes")
+                .access(this::isPlatformAdmin)
                 .requestMatchers(
                     "/useradmin", "/useradmin/**", "/service/useradmin", "/service/useradmin/**")
                 .hasAnyAuthority(USER_ADMIN, TECHNICAL_DEFAULT)

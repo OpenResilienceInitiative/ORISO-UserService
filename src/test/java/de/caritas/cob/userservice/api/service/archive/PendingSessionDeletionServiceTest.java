@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
@@ -37,6 +38,7 @@ class PendingSessionDeletionServiceTest {
 
   @Mock SessionRepository sessionRepository;
   @Mock DeletionAuditService deletionAuditService;
+  @Mock DeletionSettingsService deletionSettingsService;
 
   private PendingSessionDeletionService service;
 
@@ -44,8 +46,13 @@ class PendingSessionDeletionServiceTest {
   void setUp() {
     service =
         new PendingSessionDeletionService(
-            sessionRepository, deletionAuditService, Clock.fixed(NOW, ZoneOffset.UTC));
-    service.setReadWindow(Duration.ofDays(14));
+            sessionRepository,
+            deletionAuditService,
+            deletionSettingsService,
+            Clock.fixed(NOW, ZoneOffset.UTC));
+    org.mockito.Mockito.lenient()
+        .when(deletionSettingsService.readWindowForAdviceSeekerDeletion())
+        .thenReturn(Duration.ofDays(14));
   }
 
   /** The undo reads the row again under a lock; here the stored row is the same object. */
@@ -79,7 +86,8 @@ class PendingSessionDeletionServiceTest {
 
   @Test
   void schedule_takesTheConfiguredWindow_evenOneMinute() {
-    service.setReadWindow(Duration.ofMinutes(1));
+    org.mockito.Mockito.when(deletionSettingsService.readWindowForAdviceSeekerDeletion())
+        .thenReturn(Duration.ofMinutes(1));
     var session = session(SessionStatus.IN_PROGRESS);
 
     assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusMinutes(1));
@@ -98,7 +106,10 @@ class PendingSessionDeletionServiceTest {
   void schedule_twice_keepsTheFirstDeletionDate() {
     var session = session(SessionStatus.IN_PROGRESS);
     service.schedule(session);
-    service.setReadWindow(Duration.ofDays(30));
+    // A later change of the setting never moves a date the advice seeker was already shown (D2).
+    org.mockito.Mockito.lenient()
+        .when(deletionSettingsService.readWindowForAdviceSeekerDeletion())
+        .thenReturn(Duration.ofDays(30));
 
     assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusDays(14));
     assertThat(session.getStatusBeforeDeletion()).isEqualTo(SessionStatus.IN_PROGRESS);
@@ -179,17 +190,5 @@ class PendingSessionDeletionServiceTest {
 
     assertThatThrownBy(() -> service.undoByAdviceSeeker(requested, "asker-1"))
         .isInstanceOf(ForbiddenException.class);
-  }
-
-  @Test
-  void theWindow_mustBeBetweenOneMinuteAnd30Days() {
-    service.setReadWindow(Duration.ofSeconds(30));
-    assertThatThrownBy(service::requireWindowInRange).isInstanceOf(IllegalStateException.class);
-    service.setReadWindow(Duration.ofDays(31));
-    assertThatThrownBy(service::requireWindowInRange).isInstanceOf(IllegalStateException.class);
-    service.setReadWindow(Duration.ofMinutes(1));
-    service.requireWindowInRange();
-    service.setReadWindow(Duration.ofDays(30));
-    service.requireWindowInRange();
   }
 }

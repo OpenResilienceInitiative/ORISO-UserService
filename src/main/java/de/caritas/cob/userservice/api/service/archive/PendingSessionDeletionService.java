@@ -8,15 +8,12 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
-import jakarta.annotation.PostConstruct;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.LocalDateTime;
-import lombok.Setter;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,9 +25,10 @@ import org.springframework.transaction.annotation.Transactional;
  * seeker can undo the deletion. {@code PendingSessionDeletionPurgeService} deletes it once the date
  * has passed.
  *
- * <p>The window is {@code session.deletion.readWindow} (default 14 days, D1) until the deletion
- * settings per chat type replace it. It is fixed on the session when the deletion starts, so a
- * later change of the setting never moves a date that was already shown to the advice seeker (D2).
+ * <p>The window is the stored setting {@code deletion.chatType.MAIL.readWindow} (Admin "Löschen"
+ * card, default 14 days, 1 minute to 30 days, D1/D7). It is fixed on the session when the deletion
+ * starts, so a later change of the setting never moves a date that was already shown to the advice
+ * seeker (D2).
  */
 @Service
 public class PendingSessionDeletionService {
@@ -39,30 +37,17 @@ public class PendingSessionDeletionService {
   private final DeletionAuditService deletionAuditService;
   private final Clock clock;
 
-  @Setter
-  @Value("${session.deletion.readWindow:P14D}")
-  private Duration readWindow;
-
-  /** D1: from one minute to 30 days. A typo in the environment fails the start, not a deletion. */
-  static final Duration MIN_WINDOW = Duration.ofMinutes(1);
-
-  static final Duration MAX_WINDOW = Duration.ofDays(30);
+  private final DeletionSettingsService deletionSettingsService;
 
   public PendingSessionDeletionService(
-      SessionRepository sessionRepository, DeletionAuditService deletionAuditService, Clock clock) {
+      SessionRepository sessionRepository,
+      DeletionAuditService deletionAuditService,
+      DeletionSettingsService deletionSettingsService,
+      Clock clock) {
     this.sessionRepository = sessionRepository;
     this.deletionAuditService = deletionAuditService;
+    this.deletionSettingsService = deletionSettingsService;
     this.clock = clock;
-  }
-
-  @PostConstruct
-  void requireWindowInRange() {
-    if (readWindow == null
-        || readWindow.compareTo(MIN_WINDOW) < 0
-        || readWindow.compareTo(MAX_WINDOW) > 0) {
-      throw new IllegalStateException(
-          "session.deletion.readWindow must be between PT1M and P30D, was " + readWindow);
-    }
   }
 
   /**
@@ -76,7 +61,7 @@ public class PendingSessionDeletionService {
     if (session.isDeletionPending()) {
       return session.getDeletionDueAt();
     }
-    var due = now().plus(readWindow);
+    var due = now().plus(deletionSettingsService.readWindowForAdviceSeekerDeletion());
     session.setStatusBeforeDeletion(session.getStatus());
     session.setStatus(SessionStatus.IN_ARCHIVE);
     session.setDeletionDueAt(due);
