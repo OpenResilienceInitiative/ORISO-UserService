@@ -169,7 +169,10 @@ public class SessionDeleteService {
       return errors;
     }
 
-    if (deactivateIdentityWithLastSession && lastSessionOfUser) {
+    // Only once the row is really gone: a guest whose chat survived keeps their account.
+    if (deactivateIdentityWithLastSession
+        && lastSessionOfUser
+        && deleteSession.isSessionDeleted()) {
       afterCommit(() -> deactivateIdentity(user));
     }
 

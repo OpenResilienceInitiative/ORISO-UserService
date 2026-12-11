@@ -197,6 +197,18 @@ class PendingSessionDeletionServiceTest {
     assertThat(session.isDeletionPending()).isTrue();
   }
 
+  /** The deadline itself belongs to the deletion: an undo at exactly deletionDueAt is late. */
+  @Test
+  void undo_exactlyAtTheDeadline_isRefused() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+    session.setDeletionDueAt(NOW_UTC);
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(session, "asker-1"))
+        .isInstanceOf(CustomValidationHttpStatusException.class);
+    assertThat(session.isDeletionPending()).isTrue();
+  }
+
   @Test
   void undo_whenTheAccountIsDeleted_isRefused() {
     var session = stored(session(SessionStatus.IN_PROGRESS));
