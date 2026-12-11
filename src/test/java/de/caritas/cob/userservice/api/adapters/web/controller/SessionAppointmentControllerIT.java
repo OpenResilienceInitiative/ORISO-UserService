@@ -804,6 +804,19 @@ class SessionAppointmentControllerIT {
   }
 
   @Test
+  void archivingKeepsAFutureReminderSoItIsDeliveredAfterDearchive() throws Exception {
+    actAsCounsellor(counsellor);
+    var start = in(1);
+    var id = createdAppointment(start, in(2));
+    savePushReminder("/users/sessions/" + session.getId() + "/appointments/" + id + "/reminder");
+    finish(SessionStatus.IN_ARCHIVE);
+    dispatch.publish(start.minusSeconds(1800));
+    finish(SessionStatus.IN_PROGRESS);
+    dispatch.publish(start.minusSeconds(900));
+    assertThat(feedKeys(counsellor.getId())).hasSize(1);
+  }
+
+  @Test
   void rollingBackAPushClaimAlsoRollsBackItsFeedEntry() throws Exception {
     actAsCounsellor(counsellor);
     var start = in(1);

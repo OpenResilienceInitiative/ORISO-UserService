@@ -1,13 +1,11 @@
 package de.caritas.cob.userservice.api.service.sessionappointment;
 
-import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.service.appointmentcrypto.AppointmentCryptoException;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceException;
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.*;
 import java.util.function.BiConsumer;
 import lombok.RequiredArgsConstructor;
@@ -98,13 +96,12 @@ class ReminderScan {
         .executeUpdate();
   }
 
-  // Loading the appointment runs its decryption listener. Project the session state so Hibernate
-  // does not hydrate the session and its eager participant accounts for every candidate.
+  // Load the appointment entity so an appointment field decryption listener (#1884) can open its
+  // start time. Select no session columns, so Hibernate does not hydrate the session and its eager
+  // participant accounts for every candidate.
   private record Row(
       long id,
       SessionAppointment appointment,
-      LocalDateTime deletedAt,
-      SessionStatus sessionStatus,
       int leadMinutes,
       boolean push,
       boolean email,
@@ -128,7 +125,7 @@ class ReminderScan {
                   db
                       .createQuery(
                           """
-              select r.id,a,s.deleteDate,s.status,r.leadMinutes,r.push,r.email,r.pushClaim,r.mailClaim
+              select r.id,a,r.leadMinutes,r.push,r.email,r.pushClaim,r.mailClaim
               from PersonalReminder r join r.appointment a join a.session s
               where r.id in :ids and coalesce(s.tenantId,1L)=:tenant
               """,
@@ -159,8 +156,9 @@ class ReminderScan {
   private boolean needsWork(Row r, Instant now) {
     var a = r.appointment();
     var start = a.getStartTime();
-    if (!PersonalReminders.active(a, r.deletedAt(), r.sessionStatus()) || !start.isAfter(now))
-      return true;
+    // Cancelled or started appointments are cleaned up at once. An archived, finished or deleted
+    // conversation waits until its reminder is due, as it may be reopened before then.
+    if (a.getStatus() != SessionAppointment.Status.SCHEDULED || !start.isAfter(now)) return true;
     if (start.minusSeconds(60L * r.leadMinutes()).isAfter(now)) return false;
     var key = occurrenceKey.forClaim(a.getId(), start);
     return (r.push() && !key.equals(r.pushClaim())) || (r.email() && !key.equals(r.mailClaim()));
