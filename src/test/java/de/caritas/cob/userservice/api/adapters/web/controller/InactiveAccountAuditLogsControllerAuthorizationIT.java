@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
 import static de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue.TECHNICAL_DEFAULT;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -11,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import de.caritas.cob.userservice.api.service.InactiveAccountAuditLogsService;
 import de.caritas.cob.userservice.api.service.InactiveAccountAuditLogsService.InactiveAccountAuditLogsResult;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,7 +63,8 @@ class InactiveAccountAuditLogsControllerAuthorizationIT {
 
   @BeforeEach
   void returnEmptyAuditLogPage() {
-    when(inactiveAccountAuditLogsService.listAuditLogs(anyInt(), anyInt(), isNull(), isNull()))
+    when(inactiveAccountAuditLogsService.listAuditLogs(
+            anyInt(), anyInt(), isNull(), isNull(), any(AdminLogFilter.class)))
         .thenReturn(
             InactiveAccountAuditLogsResult.builder()
                 .data(List.of())
@@ -102,22 +105,68 @@ class InactiveAccountAuditLogsControllerAuthorizationIT {
   }
 
   @Test
-  void listAuditLogs_Should_ReturnForbidden_WhenTenantScopedAdminUsesPlatformRoles()
+  void listAuditLogs_Should_ReturnOk_WhenTraegerAdminReadsOwnTenant() throws Exception {
+    // ORISO-Admin#1368: a Träger admin reads the inactivity log of their own Träger; the service
+    // narrows the rows to the accounts of that Träger.
+    mvc.perform(
+            get(ENDPOINT)
+                .with(adminOf(1, "user-admin", "agency-admin", "tenant-admin", "topic-admin")))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void listAuditLogs_Should_ReturnOk_WhenSingleTenantAdminReadsOwnTenant() throws Exception {
+    mvc.perform(get(ENDPOINT).with(adminOf(4, "single-tenant-admin"))).andExpect(status().isOk());
+  }
+
+  @Test
+  void listAuditLogs_Should_ReturnForbidden_WhenAgencyAdmin() throws Exception {
+    mvc.perform(get(ENDPOINT).with(adminOf(1, "restricted-agency-admin", "user-admin")))
+        .andExpect(status().isForbidden());
+
+    verifyNoInteractions(inactiveAccountAuditLogsService);
+  }
+
+  @Test
+  void listAuditLogs_Should_ReturnForbidden_WhenRestrictedAgencyAdminAlsoHoldsTenantRole()
       throws Exception {
+    mvc.perform(get(ENDPOINT).with(adminOf(1, "restricted-agency-admin", "tenant-admin")))
+        .andExpect(status().isForbidden());
+
+    verifyNoInteractions(inactiveAccountAuditLogsService);
+  }
+
+  @Test
+  void listAuditLogs_Should_ReturnForbidden_WhenConsultant() throws Exception {
+    mvc.perform(get(ENDPOINT).with(adminOf(1, "consultant"))).andExpect(status().isForbidden());
+
+    verifyNoInteractions(inactiveAccountAuditLogsService);
+  }
+
+  @Test
+  void listAuditLogs_Should_ReturnForbidden_WhenTenantAdminHasNoTenant() throws Exception {
     mvc.perform(
             get(ENDPOINT)
                 .with(
                     jwt()
                         .jwt(
                             token ->
-                                token
-                                    .claim(
-                                        "realm_access",
-                                        Map.of("roles", List.of("agency-admin", "tenant-admin")))
-                                    .claim("tenantId", 1))))
+                                token.claim(
+                                    "realm_access",
+                                    Map.of("roles", List.of("agency-admin", "tenant-admin"))))))
         .andExpect(status().isForbidden());
 
     verifyNoInteractions(inactiveAccountAuditLogsService);
+  }
+
+  private static org.springframework.test.web.servlet.request.RequestPostProcessor adminOf(
+      Object tenantId, String... roles) {
+    return jwt()
+        .jwt(
+            token ->
+                token
+                    .claim("realm_access", Map.of("roles", List.of(roles)))
+                    .claim("tenantId", tenantId));
   }
 
   @Test
