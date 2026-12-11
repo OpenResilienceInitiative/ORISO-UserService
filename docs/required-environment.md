@@ -146,12 +146,20 @@ held, the counter keeps it as held and the cancellation is never counted.
    The statistics stay correct meanwhile: they count every appointment not in a
    counter from its row.
 2. Once no pod of the old release is running, set it to `true` (or remove it).
-   The first run counts all stored appointments; at most one minute per run, so
-   it can take several runs.
+   The first run goes through all stored appointments. Appointments of tenants
+   with statistics switched off, and of sessions without a tenant, are only
+   marked and never get a counter; appointments of a tenant the TenantService
+   cannot answer for stay unmarked until it can. A run checks its one-minute
+   budget between pages of up to 200 appointments, not during a page, so a slow
+   page can take a run past one minute. The backfill can take several runs.
 3. Rolling back after step 2: the old release ignores the counters and counts
    the rows, so its statistics are right. Before rolling forward again, reset the
    counting, because the old release changed appointments without updating their
-   marks:
+   marks. First make sure no recorder is running: no pod with
+   `APPOINTMENT_STATISTICS_ENABLED=true` (or unset) may be up during the reset.
+   Otherwise such a pod can count an appointment right after the reset, an old
+   pod can then cancel it, and that counter stays wrong, because repeating steps
+   1 and 2 does not reset it again.
 
    ```sql
    START TRANSACTION;
