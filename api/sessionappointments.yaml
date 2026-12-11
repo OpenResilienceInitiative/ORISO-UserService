@@ -378,6 +378,68 @@ paths:
           description: FORBIDDEN - no/invalid role/authorization
       security:
         - Bearer: [ ]
+  /users/sessions/{sessionId}/appointments/{appointmentId}/reminder:
+    get:
+      tags:
+        - session-appointment-controller
+      summary: Get the current participant's personal reminder
+      operationId: getPersonalReminder
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/AppointmentId'
+      responses:
+        200:
+          description: Current reminder
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonalReminderDTO'
+        204:
+          description: No reminder
+        403:
+          description: Not a participant
+      security:
+        - Bearer: [ ]
+    put:
+      tags:
+        - session-appointment-controller
+      summary: Put the current participant's personal reminder
+      operationId: putPersonalReminder
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/AppointmentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonalReminderDTO'
+      responses:
+        200:
+          description: Current reminder
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonalReminderDTO'
+        403:
+          description: Not a participant
+      security:
+        - Bearer: [ ]
+    delete:
+      tags:
+        - session-appointment-controller
+      summary: Delete the current participant's personal reminder
+      operationId: deletePersonalReminder
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/AppointmentId'
+      responses:
+        204:
+          description: No reminder
+        403:
+          description: Not a participant
+      security:
+        - Bearer: [ ]
 components:
   parameters:
     SessionId:
@@ -397,6 +459,21 @@ components:
         type: string
         format: uuid
   schemas:
+    PersonalReminderDTO:
+      type: object
+      required: [leadMinutes, channels]
+      properties:
+        leadMinutes:
+          type: integer
+          minimum: 1
+          maximum: 10080
+        channels:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            type: string
+            pattern: '^(email|push)$'
     SelfBookingMedium:
       type: string
       enum:

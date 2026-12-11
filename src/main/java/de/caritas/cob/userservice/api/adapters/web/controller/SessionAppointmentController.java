@@ -1,10 +1,12 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AppointmentSlotDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.PersonalReminderDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SelfBookingMedium;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentSummaryDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentTimeDTO;
+import de.caritas.cob.userservice.api.service.sessionappointment.PersonalReminders;
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentService;
 import de.caritas.cob.userservice.generated.api.sessionappointment.controller.UsersApi;
 import io.swagger.annotations.Api;
@@ -87,5 +89,27 @@ public class SessionAppointmentController implements UsersApi {
   @Override
   public ResponseEntity<List<SessionAppointmentDTO>> getMyUpcomingSessionAppointments() {
     return ResponseEntity.ok(service.upcoming());
+  }
+
+  private final PersonalReminders reminders;
+
+  @Override
+  public ResponseEntity<PersonalReminderDTO> getPersonalReminder(Long sessionId, UUID id) {
+    return reminders
+        .get(sessionId, id)
+        .map(ResponseEntity::ok)
+        .orElseGet(() -> ResponseEntity.noContent().build());
+  }
+
+  @Override
+  public ResponseEntity<PersonalReminderDTO> putPersonalReminder(
+      Long sessionId, UUID id, PersonalReminderDTO value) {
+    return ResponseEntity.ok(reminders.put(sessionId, id, value));
+  }
+
+  @Override
+  public ResponseEntity<Void> deletePersonalReminder(Long sessionId, UUID id) {
+    reminders.remove(sessionId, id);
+    return ResponseEntity.noContent().build();
   }
 }
