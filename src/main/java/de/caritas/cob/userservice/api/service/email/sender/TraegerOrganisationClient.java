@@ -1,7 +1,5 @@
 package de.caritas.cob.userservice.api.service.email.sender;
 
-import static org.apache.commons.lang3.StringUtils.isBlank;
-
 import de.caritas.cob.userservice.api.config.apiclient.TenantAdminServiceApiControllerFactory;
 import de.caritas.cob.userservice.api.port.out.IdentityAuthentication;
 import de.caritas.cob.userservice.api.port.out.IdentityClientConfig;
@@ -71,11 +69,10 @@ public class TraegerOrganisationClient {
               ? SenderOrganisation.NONE
               // Stored HTML-encoded ("Caritas &amp; Diakonie"); the mail escapes them itself.
               : new SenderOrganisation(
-                  blankToNull(
-                      EmailBrandingResolver.mailSafeName(
-                          isBlank(tenant.getLegalName())
-                              ? tenant.getName()
-                              : tenant.getLegalName())),
+                  // The legal name is stored as plain text, the display name HTML-encoded.
+                  firstNonEmpty(
+                      EmailBrandingResolver.mailSafeText(tenant.getLegalName()),
+                      EmailBrandingResolver.mailSafeName(tenant.getName())),
                   tenant.getAddress() == null ? null : HtmlUtils.htmlUnescape(tenant.getAddress()),
                   SenderOrganisation.contactLine(
                       tenant.getContactEmail(), tenant.getContactPhone()));
@@ -111,7 +108,10 @@ public class TraegerOrganisationClient {
 
   private record Cached(SenderOrganisation organisation, long expiresAtNanos) {}
 
-  private static String blankToNull(String value) {
-    return value == null || value.isEmpty() ? null : value;
+  private static String firstNonEmpty(String preferred, String fallback) {
+    if (!preferred.isEmpty()) {
+      return preferred;
+    }
+    return fallback.isEmpty() ? null : fallback;
   }
 }

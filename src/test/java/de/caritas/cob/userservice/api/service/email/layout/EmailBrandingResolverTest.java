@@ -183,7 +183,7 @@ class EmailBrandingResolverTest {
   // Tenant names are stored HTML-encoded, so a line break arrives as "&#13;&#10;".
   @Test
   void resolveNotification_Should_dropEncodedLineBreaksAndBidiOverrides() {
-    var resolved = tenant("Caritas&#13;&#10;Bcc: x \u202Eabc", null);
+    var resolved = tenant("Cari\u202Etas&#13;&#10;Bcc: x\u0085\u2028abc", null);
     resolved.setSubdomain("nord");
     when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
     when(tenantTemplateSupplier.getTenantBaseUrl(resolved))

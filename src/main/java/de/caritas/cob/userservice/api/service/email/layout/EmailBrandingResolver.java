@@ -228,14 +228,24 @@ public class EmailBrandingResolver {
    * goes into subjects and is escaped by the renderer where needed, so decode it once and keep it
    * on one line: no CR/LF or other control characters in a subject.
    */
+  /** A stored (HTML-encoded) name, decoded and made safe for a subject line or footer. */
   public static String mailSafeName(String storedName) {
-    if (storedName == null) {
+    return storedName == null
+        ? ""
+        : mailSafeText(org.springframework.web.util.HtmlUtils.htmlUnescape(storedName));
+  }
+
+  /**
+   * Plain text made safe for a subject line or footer: control and line-separator characters become
+   * a space; bidi marks and overrides, which could disguise a subject, are dropped.
+   */
+  public static String mailSafeText(String plainText) {
+    if (plainText == null) {
       return "";
     }
-    String decoded = org.springframework.web.util.HtmlUtils.htmlUnescape(storedName);
-    // Control characters (line breaks) and bidi overrides that could disguise a subject.
-    return decoded
-        .replaceAll("[\\p{Cntrl}\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]+", " ")
+    return plainText
+        .replaceAll("[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]", "")
+        .replaceAll("[\\p{Cc}\\p{Zl}\\p{Zp}]+", " ")
         .replaceAll(" {2,}", " ")
         .trim();
   }
