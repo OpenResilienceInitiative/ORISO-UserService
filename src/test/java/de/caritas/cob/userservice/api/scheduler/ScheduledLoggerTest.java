@@ -87,6 +87,29 @@ class ScheduledLoggerTest {
         .isEqualTo(1);
   }
 
+  /**
+   * Two INFO lines per run made a 2-second scheduler alone write about 86,000 lines a day. The
+   * executions counter and duration timer already show every run, so the lines are DEBUG.
+   */
+  @Test
+  void shouldNotWriteInfoLinesForEveryRun() throws Throwable {
+    var logbackLogger =
+        (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ScheduledLogger.class);
+    var appender =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    appender.start();
+    logbackLogger.addAppender(appender);
+    try {
+      new ScheduledLogger(new SimpleMeterRegistry())
+          .logMethod(joinPoint("AgencyDepartmentMembershipScheduler.retry()"));
+    } finally {
+      logbackLogger.detachAppender(appender);
+    }
+
+    assertThat(appender.list)
+        .noneMatch(e -> e.getLevel().isGreaterOrEqual(ch.qos.logback.classic.Level.INFO));
+  }
+
   private ProceedingJoinPoint joinPoint(String task) {
     var joinPoint = mock(ProceedingJoinPoint.class);
     var signature = mock(Signature.class);
