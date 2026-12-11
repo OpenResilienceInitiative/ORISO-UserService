@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.service.SupervisorLogsService.SupervisorLogEntry;
 import de.caritas.cob.userservice.api.service.SupervisorLogsService.SupervisorLogsResult;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -34,7 +35,7 @@ import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 class SupervisorLogsServiceTest {
 
   @Mock private NamedParameterJdbcTemplate namedParameterJdbcTemplate;
-  @Mock private AdminScope adminScope;
+  @Mock private AdminLogReach adminScope;
   @Mock private AdminLogPlaceNames placeNames;
 
   @InjectMocks private SupervisorLogsService service;

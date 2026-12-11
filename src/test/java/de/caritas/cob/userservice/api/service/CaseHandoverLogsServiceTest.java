@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.service.CaseHandoverLogsService.CaseHandoverLogsResult;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.List;
 import java.util.Set;
@@ -32,7 +33,7 @@ import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 class CaseHandoverLogsServiceTest {
 
   @Mock private NamedParameterJdbcTemplate namedParameterJdbcTemplate;
-  @Mock private AdminScope adminScope;
+  @Mock private AdminLogReach adminScope;
   @Mock private AdminLogPlaceNames placeNames;
 
   @InjectMocks private CaseHandoverLogsService service;

@@ -1,8 +1,8 @@
 package de.caritas.cob.userservice.api.service;
 
-import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogScope;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogSql;
 import de.caritas.cob.userservice.api.supervision.SupervisionNotes;
@@ -27,7 +27,7 @@ import org.springframework.stereotype.Service;
 public class SupervisorLogsService {
 
   private final @NonNull NamedParameterJdbcTemplate namedParameterJdbcTemplate;
-  private final @NonNull AdminScope adminScope;
+  private final @NonNull AdminLogReach adminScope;
   private final @NonNull AdminLogPlaceNames placeNames;
 
   /** The supervision event types a log may be filtered by (#2494 *6). */

@@ -23,14 +23,14 @@ import org.junit.jupiter.api.Test;
 class SupervisorLogsQueryTest {
 
   private AdminLogsTestDatabase db;
-  private AdminScope adminScope;
+  private AdminLogReach adminScope;
   private AdminLogPlaceNames placeNames;
   private SupervisorLogsService service;
 
   @BeforeEach
   void seed() {
     db = new AdminLogsTestDatabase("supervisor-logs-" + System.nanoTime());
-    adminScope = mock(AdminScope.class);
+    adminScope = mock(AdminLogReach.class);
     placeNames = mock(AdminLogPlaceNames.class);
     when(placeNames.resolve(any(), any()))
         .thenReturn(
