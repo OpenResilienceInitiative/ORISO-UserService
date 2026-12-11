@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManag
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.IdentityUsernameAvailability;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.consultant.ConsultantChatIdentityService;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import java.io.FileReader;
 import java.io.IOException;
@@ -235,7 +236,14 @@ public class ConsultantImportService {
           logMessage = "Roles: " + String.join(",", roles);
           writeToImportLog(logMessage);
 
-          logMessage = "Matrix-ID: " + consultant.getMatrixUserId();
+          // The Matrix ID is a user identifier and this log is retained; record the outcome only.
+          logMessage =
+              "Chat account: "
+                  + (ConsultantChatIdentityService.hasChatIdentity(consultant)
+                      ? "created"
+                      : "missing, repair via POST /useradmin/consultants/"
+                          + consultant.getId()
+                          + "/chat-identity");
           writeToImportLog(logMessage);
         }
 

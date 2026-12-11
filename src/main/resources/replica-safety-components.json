@@ -1438,6 +1438,30 @@
       }
     },
     {
+      "id": "consultant-chat-identity-backfill",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/consultant/ConsultantChatIdentityBackfillScheduler.java",
+      "kind": "scheduler",
+      "owner": "identity-profile",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "backfill"
+      ],
+      "decision": "Disabled by default. Under a database lease it completes, in id batches, the chat account of consultants stored without one (US#1779) through the same idempotent repair as the admin endpoint, outside the lease transaction: an existing identity is kept and an account minted by an earlier attempt is adopted, never minted twice. The batch cursor and the skip list for conflicts are replica-local; a replica that takes over starts from the first id, which repeats work but converges on the same state.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": ["claims.tryClaimLease(", "TASK", "claims.runIfHeld("]
+          }
+        ]
+      }
+    },
+    {
       "id": "team-session-read-only-repair",
       "source": "src/main/java/de/caritas/cob/userservice/api/service/session/TeamSessionReadOnlyRepairScheduler.java",
       "kind": "scheduler",
@@ -1801,6 +1825,22 @@
         "unwrapped"
       ],
       "decision": "Retain locally: a cache of unwrapped, immutable data-key versions (ADR-042, US#1880). The newest version is read from the database on every write, so a rotation on another replica reaches every transaction that starts after it; a transaction already running finishes with the version it read, and the maintenance job re-seals such rows. Cached versions never change; a master-key change re-wraps the stored key, not the key itself.",
+      "signals": [
+        "userservice.replica.local_state"
+      ],
+      "status": "safe"
+    },
+    {
+      "id": "consultant-chat-identity-backfill-state",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/consultant/ConsultantChatIdentityBackfillScheduler.java",
+      "kind": "local-state",
+      "owner": "identity-profile",
+      "risk": "performance",
+      "components": [
+        "cursor",
+        "needsAnAdministrator"
+      ],
+      "decision": "Replica-local and delay-only: the last consultant id the chat account backfill reached, and the ids whose repair hit a conflict (chat account held by another consultant, or deactivated) so this replica does not retry them. Lost on restart, and another replica that takes the lease starts from the first id; that repeats work but never changes the result, because each repair is idempotent and re-reads the consultant. A conflict skipped here is still listed in the missing-chat-identity report for an administrator. Bounded by the number of consultants without a chat identity.",
       "signals": [
         "userservice.replica.local_state"
       ],

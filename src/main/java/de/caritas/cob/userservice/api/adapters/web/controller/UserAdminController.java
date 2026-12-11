@@ -185,11 +185,6 @@ public class UserAdminController implements UseradminApi {
   public ResponseEntity<ConsultantAdminResponseDTO> createConsultant(
       CreateConsultantDTO createConsultantDTO) {
 
-    // MATRIX MIGRATION: Capture plain username for Matrix user creation
-    // CreateConsultantDTO doesn't use EncodeUsernameJsonDeserializer, so username is plain
-    de.caritas.cob.userservice.api.helper.PlainCredentialsHolder.set(
-        createConsultantDTO.getUsername(), null);
-
     createConsultantDTO.setEmail(createConsultantDTO.getEmail().toLowerCase(Locale.ROOT));
     // #1144: the setup e-mail is the way in, so the first password is one nobody knows. It is
     // generated here, not in the saga, because the setup issuer below needs the same value. An
