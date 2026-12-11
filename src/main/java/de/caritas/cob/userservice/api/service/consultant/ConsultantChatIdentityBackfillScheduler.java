@@ -27,9 +27,10 @@ import org.springframework.stereotype.Component;
  *
  * <p>A transient failure (chat server down) is retried in a later round; the cursor moves past it
  * so it cannot block the others. A conflict (the chat account behind the username is held by
- * another consultant) needs an administrator and is not retried by this process again. The cursor
- * and that skip list are per replica: another replica that takes the lease starts from the
- * beginning, which costs repeated work but never a wrong result.
+ * another consultant, or is deactivated because a deleted colleague released the username) needs an
+ * administrator and is not retried by this process again. The cursor and that skip list are per
+ * replica: another replica that takes the lease starts from the beginning, which costs repeated
+ * work but never a wrong result.
  *
  * <p>Off by default. It creates chat accounts on the chat server, so an operator switches it on per
  * environment with {@code consultant.chat-identity.backfill.enabled=true} and off again once the
@@ -106,7 +107,8 @@ public class ConsultantChatIdentityBackfillScheduler {
       needsAnAdministrator.add(consultantId);
       log.error(
           "Chat account backfill for consultant {} needs an administrator: the chat account behind"
-              + " its username is held by another consultant. Not retried by this process",
+              + " its username is held by another consultant or deactivated. Not retried by this"
+              + " process",
           consultantId);
     } catch (RuntimeException failure) {
       // The repair service already logged the cause; only the id goes here (no user identifiers).

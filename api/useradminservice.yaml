@@ -320,7 +320,8 @@ paths:
         409:
           description: >-
             CONFLICT - the chat account behind this consultant's username is already held by
-            another consultant; it cannot be adopted and the collision has to be resolved first
+            another consultant, or it is deactivated (a deleted colleague released the username);
+            the repair does not adopt or reactivate it, so an administrator has to resolve it first
         424:
           description: >-
             FAILED DEPENDENCY - the chat server could not provision the account; the consultant is

@@ -960,7 +960,7 @@ class MatrixSynapseServiceTest {
             // No display name here: Synapse would set it before reactivating, on the profile row
             // that erasure deleted (US#1779).
             new de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixReactivateUserRequestDTO(
-                false, null));
+                false));
     assertThat(updateCaptor.getAllValues().get(1).getBody())
         .isInstanceOf(MatrixPasswordUpdateRequestDTO.class);
     var passwordUpdate =

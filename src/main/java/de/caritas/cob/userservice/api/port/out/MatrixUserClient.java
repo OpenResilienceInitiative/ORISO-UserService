@@ -40,4 +40,13 @@ public interface MatrixUserClient {
    * @return the full Matrix user id, or {@code null} when there is no usable account
    */
   String findUserId(String localpart);
+
+  /**
+   * Whether the homeserver holds a deactivated account for this localpart, for example after a
+   * deleted colleague released the username. Unknown (lookup failed) answers {@code false}.
+   *
+   * @param localpart the part before {@code :server}
+   * @return {@code true} only when the homeserver confirmed a deactivated account
+   */
+  boolean isDeactivated(String localpart);
 }

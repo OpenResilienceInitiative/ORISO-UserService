@@ -219,7 +219,20 @@ public class ConsultantChatIdentityService {
           lookupFailure);
     }
     if (isBlank(existing)) {
-      // Also covers a deactivated account: MatrixUserClient does not offer one for adoption.
+      // findUserId never offers a deactivated account. The repair never reactivates one either, so
+      // retrying cannot help: an administrator has to decide (US#1779).
+      if (isDeactivated(localpart, consultant)) {
+        log.error(
+            "Refusing to repair the chat identity of consultant {}: the chat account behind this"
+                + " username is deactivated (a deleted colleague released the username). The"
+                + " repair never reactivates an account; an administrator has to resolve it",
+            consultant.getId());
+        throw new ConflictException(
+            String.format(
+                "The chat account for consultant %s is deactivated; the repair does not reactivate"
+                    + " it",
+                consultant.getId()));
+      }
       throw chatServerFailed(cause, consultant);
     }
     log.warn(
@@ -227,6 +240,18 @@ public class ConsultantChatIdentityService {
             + " provisioned it without storing it",
         consultant.getId());
     return existing;
+  }
+
+  private boolean isDeactivated(String localpart, Consultant consultant) {
+    try {
+      return matrixUserClient.isDeactivated(localpart);
+    } catch (Exception lookupFailure) {
+      log.warn(
+          "Could not establish whether the chat account of consultant {} is deactivated",
+          consultant.getId(),
+          lookupFailure);
+      return false;
+    }
   }
 
   /**

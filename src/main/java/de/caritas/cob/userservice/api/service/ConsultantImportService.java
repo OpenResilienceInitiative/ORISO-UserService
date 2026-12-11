@@ -241,7 +241,9 @@ public class ConsultantImportService {
               "Chat account: "
                   + (ConsultantChatIdentityService.hasChatIdentity(consultant)
                       ? "created"
-                      : "missing, repair via POST /useradmin/consultants/{id}/chat-identity");
+                      : "missing, repair via POST /useradmin/consultants/"
+                          + consultant.getId()
+                          + "/chat-identity");
           writeToImportLog(logMessage);
         }
 

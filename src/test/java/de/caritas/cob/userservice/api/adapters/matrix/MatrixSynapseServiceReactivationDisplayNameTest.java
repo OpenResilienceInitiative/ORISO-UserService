@@ -101,7 +101,10 @@ class MatrixSynapseServiceReactivationDisplayNameTest {
     var reactivation =
         (MatrixReactivateUserRequestDTO) reactivationAndPassword.getAllValues().get(0).getBody();
     assertThat(reactivation.isDeactivated()).isFalse();
-    assertThat(reactivation.getDisplayname()).isNull();
+    // The request type cannot carry a name at all, so it cannot be reintroduced by accident.
+    assertThat(MatrixReactivateUserRequestDTO.class.getDeclaredFields())
+        .extracting(java.lang.reflect.Field::getName)
+        .containsExactly("deactivated");
     assertThat(((Map<?, ?>) nameUpdate.getValue().getBody()).get("displayname"))
         .isEqualTo("Beratung 7");
   }

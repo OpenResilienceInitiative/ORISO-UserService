@@ -363,6 +363,18 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     return matrixUserId;
   }
 
+  @Override
+  public boolean isDeactivated(String localpart) {
+    if (localpart == null || localpart.isBlank()) {
+      return false;
+    }
+    var matrixUserId =
+        "@" + localpart.toLowerCase(java.util.Locale.ROOT) + ":" + matrixConfig.getServerName();
+    return readAdminUser(matrixUserId)
+        .map(account -> Boolean.TRUE.equals(account.get("deactivated")))
+        .orElse(false);
+  }
+
   /**
    * The Synapse admin view of one user, or empty when the homeserver does not have it or the lookup
    * failed. Never throws: empty means "no usable account", which is safe for both cases.
@@ -448,7 +460,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       // reactivates, and erasure deleted the profile row, so a name in this request fails on the
       // missing row (Synapse v1.158.0, profile store _check_profile_size). Reactivation recreates
       // the row; the name follows below.
-      var reactivateRequest = new MatrixReactivateUserRequestDTO(false, null);
+      var reactivateRequest = new MatrixReactivateUserRequestDTO(false);
       restTemplate.exchange(
           userUri,
           org.springframework.http.HttpMethod.PUT,

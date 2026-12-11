@@ -414,6 +414,30 @@ class ConsultantChatIdentityServiceTest {
     verify(consultantChatIdentityWriter, never()).attachChatIdentity(anyString(), anyString());
   }
 
+  /**
+   * A username released by a deleted colleague can leave a deactivated account behind. The repair
+   * never reactivates, so retrying cannot help: the caller must see that an administrator is
+   * needed, not a transient chat server failure.
+   */
+  @Test
+  void
+      provisionMissingChatIdentity_Should_answerConflict_When_theAccountBehindTheUsernameIsDeactivated()
+          throws Exception {
+    when(consultantChatIdentityWriter.find(CONSULTANT_ID))
+        .thenReturn(Optional.of(incompleteConsultant));
+    when(userHelper.getRandomPassword()).thenReturn("s3cret-Pass!");
+    when(matrixUserClient.createUserIdWithoutReactivation(anyString(), anyString(), any()))
+        .thenThrow(new MatrixCreateUserException("M_USER_IN_USE"));
+    when(matrixUserClient.findUserId("anna.beispiel")).thenReturn(null);
+    when(matrixUserClient.isDeactivated("anna.beispiel")).thenReturn(true);
+
+    assertThatThrownBy(
+            () -> consultantChatIdentityService.provisionMissingChatIdentity(CONSULTANT_ID))
+        .isInstanceOf(ConflictException.class);
+
+    verify(consultantChatIdentityWriter, never()).attachChatIdentity(anyString(), anyString());
+  }
+
   @Test
   void provisionMissingChatIdentity_Should_neverCallMatrixInsideADatabaseTransaction() {
     // The repair must not be @Transactional: a Synapse call inside a database transaction is
