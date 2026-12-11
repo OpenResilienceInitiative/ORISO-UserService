@@ -64,7 +64,8 @@ class InactiveAccountAuditLogsServiceTest {
         "CREATE TABLE consultant (consultant_id VARCHAR(36) PRIMARY KEY, username VARCHAR(255),"
             + " first_name VARCHAR(255), last_name VARCHAR(255), display_name VARCHAR(255))");
     jdbc.execute(
-        "CREATE TABLE admin (admin_id VARCHAR(36) PRIMARY KEY, tenant_id BIGINT NULL, username"
+        "CREATE TABLE admin (admin_id VARCHAR(36) PRIMARY KEY, tenant_id BIGINT NULL, type"
+            + " VARCHAR(16), username"
             + " VARCHAR(255), first_name VARCHAR(255), last_name VARCHAR(255), email VARCHAR(255))");
     jdbc.execute(
         "CREATE TABLE inactive_account_notification_audit_log (id BIGINT PRIMARY KEY,"
@@ -259,6 +260,33 @@ class InactiveAccountAuditLogsServiceTest {
   }
 
   @Test
+  void tenantAdmin_Should_NotSeeRowsSentToAPlatformAdminFiledUnderOwnTenant() {
+    tenantAdminOf(4L);
+    // A SUPER admin whose tenant column happens to be the caller's Träger is still a platform
+    // recipient (InactiveAccountNotificationRecipientResolver picks TENANT admins per Träger).
+    jdbc.update(
+        "INSERT INTO admin VALUES ('s-4', 4, 'SUPER', 'su', 'Sue', 'Super', 'sue@x.invalid')");
+    log(11, "CONSULTANT", "c-4", 4L, 4L, "s-4", at(12, 1, 10));
+
+    InactiveAccountAuditLogsResult result = list(AdminLogFilter.none());
+
+    assertThat(result.getTotal()).isEqualTo(3);
+    assertThat(result.getData())
+        .extracting(InactiveAccountAuditLogEntry::getId)
+        .doesNotContain(11L);
+  }
+
+  @Test
+  void paging_Should_Refuse_When_TheOffsetWouldOverflow() {
+    tenantAdminOf(4L);
+
+    assertThatThrownBy(
+            () -> service.listAuditLogs(Integer.MAX_VALUE, 200, null, null, AdminLogFilter.none()))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class);
+  }
+
+  @Test
   void tenantAdmin_Should_BeScopedByOwnTenant_EvenWhenNotAPlatformAdminOnTenantZero() {
     // Never "platform" from anything but the platform roles on tenant 0 (or a technical user).
     when(caller.getTenantId()).thenReturn(0L);
@@ -334,9 +362,10 @@ class InactiveAccountAuditLogsServiceTest {
 
   private void admin(String id, Long tenantId, String email, String first, String last) {
     jdbc.update(
-        "INSERT INTO admin VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO admin VALUES (?, ?, ?, ?, ?, ?, ?)",
         id,
         tenantId,
+        tenantId != null && tenantId == 0L ? "SUPER" : "TENANT",
         transcoder.encodeUsername(email),
         first,
         last,

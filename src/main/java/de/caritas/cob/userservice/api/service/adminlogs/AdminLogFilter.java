@@ -117,8 +117,12 @@ public record AdminLogFilter(
       Instant instant = parsed.toInstant();
       requireYear(instant.atOffset(ZoneOffset.UTC).getYear(), name);
       // Exact (the columns hold microseconds); as an upper bound the whole second stays in.
-      return new Bound(
-          utc(instant), utc(instant), utc(instant.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1)));
+      LocalDateTime endExclusive = utc(instant.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1));
+      if ("to".equals(name)) {
+        // The bound sent to the database stays within the allowed years too.
+        requireYear(endExclusive.getYear(), name);
+      }
+      return new Bound(utc(instant), utc(instant), endExclusive);
     } catch (BadRequestException refused) {
       throw refused;
     } catch (DateTimeException unreadable) {

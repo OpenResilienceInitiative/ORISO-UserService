@@ -7,6 +7,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPaging;
 import de.caritas.cob.userservice.api.service.adminlogs.LogPersonNames;
 import de.caritas.cob.userservice.api.workflow.inactiveaccountnotification.model.InactiveAccountRole;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -16,6 +17,7 @@ import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -63,9 +65,10 @@ public class InactiveAccountAuditLogsService {
    */
   public InactiveAccountAuditLogsResult listAuditLogs(
       int page, int perPage, String accountRole, String accountId, AdminLogFilter filter) {
-    final int safePerPage = Math.min(Math.max(perPage, 1), 200);
-    final int safePage = Math.max(page, 1);
-    final int offset = (safePage - 1) * safePerPage;
+    final AdminLogPaging paging = AdminLogPaging.of(page, perPage);
+    final int safePerPage = paging.perPage();
+    final int safePage = paging.page();
+    final long offset = paging.offset();
 
     // Decided like the SecurityConfig gate, from the token alone: AdminScope reads every
     // non-agency admin as "platform" when multitenancy is switched off.
@@ -92,11 +95,13 @@ public class InactiveAccountAuditLogsService {
     }
     if (!platform) {
       // Every platform (SUPER) admin is notified about every account, so each flagged account has
-      // one row per platform admin too. A Träger admin reads only the rows sent to admins of their
-      // own Träger: never a platform admin's name or id, and no duplicate per platform admin.
+      // one row per platform admin too. A Träger admin reads only the rows sent to the Träger
+      // admins
+      // of their own Träger (as InactiveAccountNotificationRecipientResolver picks them): never a
+      // platform admin's name or id, and no duplicate per platform admin.
       where.append(
           " AND EXISTS (SELECT 1 FROM admin own WHERE own.admin_id = l.recipient_admin_id"
-              + " AND own.tenant_id = :tenantId)");
+              + " AND own.tenant_id = :tenantId AND own.type = 'TENANT')");
     }
     String normalizedRole = normalize(accountRole);
     if (normalizedRole != null) {
@@ -228,7 +233,7 @@ public class InactiveAccountAuditLogsService {
     if (value == null || value.trim().isEmpty()) {
       return null;
     }
-    return value.trim().toUpperCase();
+    return value.trim().toUpperCase(Locale.ROOT);
   }
 
   @RequiredArgsConstructor

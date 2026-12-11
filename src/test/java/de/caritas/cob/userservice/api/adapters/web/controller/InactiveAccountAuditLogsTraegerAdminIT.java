@@ -126,6 +126,30 @@ class InactiveAccountAuditLogsTraegerAdminIT {
   }
 
   @Test
+  void hugePage_Should_AnswerBadRequest_NotServerError() throws Exception {
+    mvc.perform(
+            get(ENDPOINT)
+                .param("page", "2147483647")
+                .param("perPage", "200")
+                .with(traegerAdminOf(4)))
+        .andExpect(status().isBadRequest());
+  }
+
+  @Test
+  void traegerAdmin_Should_NotSeeRowsSentToAPlatformAdminFiledUnderOwnTenant() throws Exception {
+    admin("it-s-4", 4L, "sue@x.invalid", "Sue", "Super", Admin.AdminType.SUPER);
+    log("fp-4", InactiveAccountRole.ADMIN, "it-a-n", 4L, "it-s-4", 3);
+    try {
+      mvc.perform(get(ENDPOINT).with(traegerAdminOf(4)))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.total").value(1))
+          .andExpect(content().string(not(org.hamcrest.Matchers.containsString("it-s-4"))));
+    } finally {
+      admins.deleteById("it-s-4");
+    }
+  }
+
+  @Test
   void platformAdmin_Should_SeeEveryRow() throws Exception {
     mvc.perform(get(ENDPOINT).with(traegerAdminOf(0)))
         .andExpect(status().isOk())
