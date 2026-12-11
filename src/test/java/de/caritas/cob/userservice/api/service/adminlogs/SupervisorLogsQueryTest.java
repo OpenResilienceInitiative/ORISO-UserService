@@ -212,6 +212,20 @@ class SupervisorLogsQueryTest {
         .containsExactly(102L, 101L);
   }
 
+  @Test
+  void ordering_Should_ListARemovalBeforeItsAddition_When_BothHaveTheSameTime() {
+    tenantAdminOf(4L);
+    db.supervision(106, 2, "sup", "act", at(12, 5, 10), at(12, 5, 10), "act", null);
+    db.supervision(107, 2, "sup", "act", at(12, 5, 10), null, null, null);
+
+    SupervisorLogsResult result =
+        list(AdminLogFilter.of("2026-12-05", "2026-12-05", null, null, null, types()));
+
+    assertThat(result.getData())
+        .extracting(e -> e.getRelationId() + ":" + e.getAction())
+        .containsExactly("107:ADDED", "106:REMOVED", "106:ADDED");
+  }
+
   private SupervisorLogsResult list(AdminLogFilter filter) {
     return service.listSupervisorLogs(1, 20, filter);
   }

@@ -175,4 +175,21 @@ class CaseHandoverLogsServiceTest {
     assertThat(entry.getReasonCode()).isEqualTo("COUNSELLOR_IS_ILL");
     assertThat(entry.getReasonLabel()).isEqualTo("Unplanned absence");
   }
+
+  @Test
+  void listCaseHandoverLogs_Should_CompareTheStoredStatusDirectly_SoItsIndexIsUsed() {
+    ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
+    when(namedParameterJdbcTemplate.queryForObject(
+            sqlCaptor.capture(), any(SqlParameterSource.class), eq(Long.class)))
+        .thenReturn(0L);
+
+    service.listCaseHandoverLogs(
+        1,
+        10,
+        de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter.of(
+            null, null, null, null, List.of("granted"), CaseHandoverLogsService.TYPES));
+
+    assertThat(sqlCaptor.getValue()).contains("chr.status IN (:filterTypes)");
+    assertThat(sqlCaptor.getValue()).doesNotContain("UPPER(chr.status)");
+  }
 }

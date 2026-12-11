@@ -1,6 +1,11 @@
 package de.caritas.cob.userservice.api.service.adminlogs;
 
-/** API descriptions of the shared admin log filters (ORISO-Admin#1368). */
+/**
+ * API descriptions of the shared admin log filters (ORISO-Admin#1368).
+ *
+ * <p>Callers must URL-encode instants: an offset such as {@code +01:00} arrives as a space
+ * otherwise and the value is refused (400). Send {@code %2B01:00} or use {@code Z}.
+ */
 public final class AdminLogParams {
 
   public static final String FROM =

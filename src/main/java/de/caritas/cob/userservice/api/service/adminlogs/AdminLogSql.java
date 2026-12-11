@@ -48,7 +48,8 @@ public final class AdminLogSql {
     }
     if (!filter.types().isEmpty()) {
       params.addValue("filterTypes", filter.types());
-      sql.append("\n  AND UPPER(").append(type).append(") IN (:filterTypes)");
+      // Types are normalised to upper case, as stored: no UPPER() so an index can be used.
+      sql.append("\n  AND ").append(type).append(" IN (:filterTypes)");
     }
     return sql.toString();
   }

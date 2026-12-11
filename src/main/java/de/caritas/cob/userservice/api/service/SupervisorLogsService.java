@@ -147,7 +147,9 @@ public class SupervisorLogsService {
         namedParameterJdbcTemplate.query(
             "SELECT e.* FROM "
                 + events
-                + "\nORDER BY e.eventDate DESC, e.relationId DESC\n"
+                + "\nORDER BY e.eventDate DESC, e.relationId DESC,"
+                // Same time and relation: the removal happened after the addition.
+                + " CASE e.action WHEN 'REMOVED' THEN 0 ELSE 1 END\n"
                 + "LIMIT :limit OFFSET :offset",
             params,
             new SupervisorLogEntryRowMapper());
@@ -159,6 +161,8 @@ public class SupervisorLogsService {
               data.stream().map(SupervisorLogEntry::getAgencyId).collect(Collectors.toSet()));
       data.forEach(
           entry -> {
+            // A row without tenant is shown under the Träger the tenant filter counts it to.
+            entry.setTenantId(names.tenantIdOf(entry.getTenantId()));
             entry.setTenantName(names.tenantName(entry.getTenantId()));
             entry.setAgencyName(names.agencyName(entry.getAgencyId()));
           });

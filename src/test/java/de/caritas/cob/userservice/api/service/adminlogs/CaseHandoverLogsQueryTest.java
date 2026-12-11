@@ -35,8 +35,9 @@ class CaseHandoverLogsQueryTest {
     when(placeNames.resolve(any(), any()))
         .thenReturn(
             new AdminLogPlaceNames.Names(
-                Map.of(4L, "Caritas Springfield", 5L, "Diakonie Shelbyville"),
-                Map.of(7L, "Beratung Nord", 9L, "Beratung Süd", 11L, "Beratung West")));
+                Map.of(1L, "Caritas Eins", 4L, "Caritas Springfield", 5L, "Diakonie Shelbyville"),
+                Map.of(7L, "Beratung Nord", 9L, "Beratung Süd", 11L, "Beratung West"),
+                1L));
     service = new CaseHandoverLogsService(db.named, adminScope, placeNames);
 
     db.consultant("req", "req.login", "Requester Shown");
@@ -78,6 +79,9 @@ class CaseHandoverLogsQueryTest {
     assertThat(result.getData())
         .extracting(CaseHandoverLogEntry::getRequestId)
         .containsExactly(205L);
+    // The row carries the Träger it was filtered by, not an empty one.
+    assertThat(result.getData().get(0).getTenantId()).isEqualTo(1L);
+    assertThat(result.getData().get(0).getTenantName()).isEqualTo("Caritas Eins");
   }
 
   @Test

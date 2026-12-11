@@ -119,6 +119,8 @@ public class CaseHandoverLogsService {
               data.stream().map(CaseHandoverLogEntry::getAgencyId).collect(Collectors.toSet()));
       data.forEach(
           entry -> {
+            // A row without tenant is shown under the Träger the tenant filter counts it to.
+            entry.setTenantId(names.tenantIdOf(entry.getTenantId()));
             entry.setTenantName(names.tenantName(entry.getTenantId()));
             entry.setAgencyName(names.agencyName(entry.getAgencyId()));
           });
