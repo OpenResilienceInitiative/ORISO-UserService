@@ -52,6 +52,22 @@ public class ConsultantDisplayNameResolver {
   }
 
   /**
+   * The name an <em>advice seeker</em> may be shown in words: the public display name, or nothing.
+   * Unlike {@link #resolveMatrixDisplayName(String, String)} there is no username fallback. The
+   * login reads like an e-mail address ("jacqueline.bouvier_at_trail.ist", ORISO-Frontend#2934) and
+   * must not appear in client-facing text; callers show a neutral label instead.
+   *
+   * @param consultant the counsellor (nullable)
+   * @return the usable public display name, or null
+   */
+  public String resolveClientDisplayName(Consultant consultant) {
+    if (consultant == null || !isUsable(consultant.getDisplayName())) {
+      return null;
+    }
+    return consultant.getDisplayName();
+  }
+
+  /**
    * The name a <em>colleague</em> sees on internal surfaces (team lists, the ADR-008 supervision
    * marker, internal group chats): the #996 rule {@code internalDisplayName ?? displayName}, with
    * the same usability check as {@link #resolveMatrixDisplayName(Consultant)} and the same username
