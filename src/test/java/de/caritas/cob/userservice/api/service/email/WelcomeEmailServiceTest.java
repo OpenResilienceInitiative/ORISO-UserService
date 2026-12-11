@@ -104,7 +104,8 @@ class WelcomeEmailServiceTest {
     verify(dispatcher).send(eq(smtp), eq("jemand@example.org"), email.capture());
     assertThat(email.getValue().html()).doesNotContain("href=\"https://app.example.org");
     // The login link itself, in both parts, not just the footer.
-    assertThat(email.getValue().text()).contains("https://nord.app.example.org");
+    assertThat(email.getValue().html()).contains("<a href=\"https://nord.app.example.org\" ");
+    assertThat(email.getValue().text()).contains("\nhttps://nord.app.example.org\n");
     assertThat(email.getValue().text()).doesNotContain("https://app.example.org");
   }
 
