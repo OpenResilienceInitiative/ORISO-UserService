@@ -80,6 +80,28 @@ class AnonymousUserDeletionCandidatesTest {
   }
 
   @Test
+  void findOverdueAnonymousUserIds_Should_keepTheWholeGuest_When_onlyOneOfTheirChatsIsMarked() {
+    // CodeRabbit on #1926: a guest with one marked and one unmarked overdue archived chat stays;
+    // an unrelated guest without a mark is returned.
+    User kept = anonymousUser();
+    var marked = createSessionForUser(kept, overdueUpdateDate(), SessionStatus.IN_ARCHIVE);
+    marked.setId(11L);
+    var unmarked = createSessionForUser(kept, overdueUpdateDate(), SessionStatus.IN_ARCHIVE);
+    unmarked.setId(12L);
+    kept.setSessions(Set.of(marked, unmarked));
+    User other = new User();
+    other.setUserId("other-guest");
+    var othersChat = createSessionForUser(other, overdueUpdateDate(), SessionStatus.IN_ARCHIVE);
+    othersChat.setId(21L);
+    other.setSessions(Set.of(othersChat));
+    when(sessionRepository.findByStatusInAndRegistrationType(any(), any()))
+        .thenReturn(List.of(unmarked, marked, othersChat));
+    when(archivedBeforeCleanupStart.snapshot()).thenReturn(session -> session.getId() == 11L);
+
+    assertThat(deletionCandidates.findOverdueAnonymousUserIds()).containsExactly("other-guest");
+  }
+
+  @Test
   void findOverdueAnonymousUserIds_Should_returnUserId_When_sessionsAreEndedAndArchived() {
     whenRepositoryReturnsUserSessionsWithStatus(SessionStatus.DONE, SessionStatus.IN_ARCHIVE);
 

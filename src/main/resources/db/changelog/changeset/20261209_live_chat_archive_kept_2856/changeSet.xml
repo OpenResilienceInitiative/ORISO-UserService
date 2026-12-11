@@ -7,7 +7,10 @@
        archived to be kept, so they stay (product decision, Frank, 9 Dec 2026). This marks them once,
        at deploy. session.update_date cannot tell them apart: its trigger rewrites it on every
        update of the row. A restore removes the mark (the chat is then an ended one). -->
-  <changeSet id="20261209-live-chat-archive-kept-2856" author="oriso">
+  <!-- Two steps (CodeRabbit on #1926): MariaDB commits CREATE TABLE at once. If the process stops
+       before the seed, the table exists on restart: the first step is then MARK_RAN, and the seed,
+       which has its own id, still runs. The seed may also run again (it skips marked rows). -->
+  <changeSet id="20261209-live-chat-archive-kept-table-2856" author="oriso">
     <preConditions onFail="MARK_RAN">
       <tableExists tableName="session"/>
       <not>
@@ -15,12 +18,14 @@
       </not>
     </preConditions>
     <!-- The mark goes with its session (cascade); the hourly clean-up also drops marks whose
-         chat left the archive, so a later archive is a new one. -->
+         chat left the archive, so a later archive is a new one. The index is part of the one
+         statement, so no half-created table is left without it. -->
     <sql dbms="mariadb,mysql">
       CREATE TABLE live_chat_archive_kept (
         session_id BIGINT(21) UNSIGNED NOT NULL,
         user_id VARCHAR(36) COLLATE utf8_unicode_ci NOT NULL,
         PRIMARY KEY (session_id),
+        KEY idx_live_chat_archive_kept_user (user_id),
         CONSTRAINT fk_live_chat_archive_kept_session FOREIGN KEY (session_id)
           REFERENCES session (id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8 COLLATE=utf8_unicode_ci
@@ -31,18 +36,23 @@
         user_id VARCHAR(36) NOT NULL,
         CONSTRAINT fk_live_chat_archive_kept_session FOREIGN KEY (session_id)
           REFERENCES session (id) ON DELETE CASCADE
-      )
-    </sql>
-    <createIndex tableName="live_chat_archive_kept" indexName="idx_live_chat_archive_kept_user">
-      <column name="user_id"/>
-    </createIndex>
-    <sql>
-      INSERT INTO live_chat_archive_kept (session_id, user_id)
-      SELECT id, user_id FROM session
-       WHERE status = 4 AND registration_type = 'ANONYMOUS' AND user_id IS NOT NULL
+      );
+      CREATE INDEX idx_live_chat_archive_kept_user ON live_chat_archive_kept (user_id)
     </sql>
     <rollback>
       <dropTable tableName="live_chat_archive_kept"/>
     </rollback>
+  </changeSet>
+  <changeSet id="20261209-live-chat-archive-kept-seed-2856" author="oriso">
+    <preConditions onFail="HALT">
+      <tableExists tableName="live_chat_archive_kept"/>
+    </preConditions>
+    <sql>
+      INSERT INTO live_chat_archive_kept (session_id, user_id)
+      SELECT s.id, s.user_id FROM session s
+       WHERE s.status = 4 AND s.registration_type = 'ANONYMOUS' AND s.user_id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM live_chat_archive_kept k WHERE k.session_id = s.id)
+    </sql>
+    <rollback><!-- The table goes with the first step's rollback. --></rollback>
   </changeSet>
 </databaseChangeLog>

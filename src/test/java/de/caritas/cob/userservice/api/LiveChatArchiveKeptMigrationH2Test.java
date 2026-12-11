@@ -64,4 +64,37 @@ class LiveChatArchiveKeptMigrationH2Test {
       }
     }
   }
+
+  @Test
+  void seedsTheMarks_WhenAnInterruptedRunLeftTheTableBehind() throws Exception {
+    // CodeRabbit on #1926: the table exists, its creation was never recorded, the seed never ran.
+    try (var c =
+        DriverManager.getConnection(
+            "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MariaDB;NON_KEYWORDS=USER", "sa", "")) {
+      var create = c.createStatement();
+      create.execute(
+          "CREATE TABLE session (id BIGINT PRIMARY KEY, user_id VARCHAR(36), status TINYINT,"
+              + " registration_type VARCHAR(20))");
+      create.execute("INSERT INTO session VALUES (1, 'guest-archived', 4, 'ANONYMOUS')");
+      create.execute(
+          "CREATE TABLE live_chat_archive_kept (session_id BIGINT PRIMARY KEY,"
+              + " user_id VARCHAR(36) NOT NULL)");
+      var db =
+          DatabaseFactory.getInstance().findCorrectDatabaseImplementation(new JdbcConnection(c));
+
+      new Liquibase(FILE, new ClassLoaderResourceAccessor(), db)
+          .update(new Contexts(), new LabelExpression());
+      // The seed committed but was not recorded: running it again adds nothing and does not fail.
+      create.execute(
+          "DELETE FROM DATABASECHANGELOG WHERE ID = '20261209-live-chat-archive-kept-seed-2856'");
+      new Liquibase(FILE, new ClassLoaderResourceAccessor(), db)
+          .update(new Contexts(), new LabelExpression());
+
+      try (var result = create.executeQuery("SELECT session_id FROM live_chat_archive_kept")) {
+        assertThat(result.next()).isTrue();
+        assertThat(result.getLong(1)).isEqualTo(1L);
+        assertThat(result.next()).isFalse();
+      }
+    }
+  }
 }
