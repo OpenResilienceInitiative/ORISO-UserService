@@ -913,10 +913,12 @@ public class SecurityConfig {
                 .hasAnyAuthority(USER_ADMIN, TECHNICAL_DEFAULT, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
                 .requestMatchers("/users/case-handover/logs", "/service/users/case-handover/logs")
                 .hasAnyAuthority(USER_ADMIN, TECHNICAL_DEFAULT, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
+                // ORISO-Admin#1368: the platform and Träger admins; the service keeps a Träger
+                // admin to the accounts of their own Träger. Agency admins stay out.
                 .requestMatchers(
                     "/users/inactive-accounts/audit-logs",
                     "/service/users/inactive-accounts/audit-logs")
-                .access(this::canAccessPlatformAuditLogs)
+                .access(this::canAccessInactiveAccountAuditLogs)
                 .requestMatchers(
                     HttpMethod.POST,
                     "/users/deletion-audit-logs",
@@ -1116,6 +1118,52 @@ public class SecurityConfig {
     }
 
     return isPlatformAdmin(authenticationSupplier, requestContext);
+  }
+
+  /**
+   * The inactivity log (ORISO-Admin#1368): what {@link #canAccessPlatformAuditLogs} admits, plus a
+   * Träger admin of a concrete Träger. A Beratungsstellen-Admin (restricted-agency-admin without
+   * agency-admin) never qualifies, whatever else it holds; tenant 0 or no tenant is not a Träger.
+   */
+  private AuthorizationDecision canAccessInactiveAccountAuditLogs(
+      Supplier<? extends Authentication> authenticationSupplier,
+      RequestAuthorizationContext requestContext) {
+    if (canAccessPlatformAuditLogs(authenticationSupplier, requestContext).isGranted()) {
+      return new AuthorizationDecision(true);
+    }
+    if (!(authenticationSupplier.get() instanceof JwtAuthenticationToken jwtAuthentication)
+        || !jwtAuthentication.isAuthenticated()) {
+      return new AuthorizationDecision(false);
+    }
+    Jwt jwt = jwtAuthentication.getToken();
+    Set<String> roles = KeycloakRoles.of(jwt.getClaims());
+    boolean tenantAdmin =
+        roles.contains(UserRole.TENANT_ADMIN.getValue())
+            || roles.contains(UserRole.SINGLE_TENANT_ADMIN.getValue());
+    boolean restrictedAgencyAdmin =
+        roles.contains(UserRole.RESTRICTED_AGENCY_ADMIN.getValue())
+            && !roles.contains(UserRole.AGENCY_ADMIN.getValue());
+    return new AuthorizationDecision(
+        tenantAdmin && !restrictedAgencyAdmin && isConcreteTenant(jwt));
+  }
+
+  /**
+   * A Träger, not the platform (0) and not missing: an integral {@code Integer}/{@code Long} claim
+   * or a string {@link Long#parseLong} reads, above 0. "4.0", "4E0", fractions and overflow fail.
+   */
+  private static boolean isConcreteTenant(Jwt jwt) {
+    Object tenantId = jwt.getClaims().get("tenantId");
+    if (tenantId instanceof Integer || tenantId instanceof Long) {
+      return ((Number) tenantId).longValue() > 0;
+    }
+    if (tenantId instanceof String text) {
+      try {
+        return Long.parseLong(text) > 0;
+      } catch (NumberFormatException notALong) {
+        return false;
+      }
+    }
+    return false;
   }
 
   /**
