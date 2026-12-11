@@ -156,7 +156,7 @@ public class MatrixMessageController {
 
       String accessToken = createCurrentMatrixAccessToken();
       if (accessToken == null) {
-        log.error("Matrix token minting failed for {}", keycloakUsername);
+        log.error("Matrix token minting failed for user id {}", authenticatedUser.getUserId());
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
             .body(Map.of("error", "Matrix token unavailable"));
       }
@@ -177,7 +177,7 @@ public class MatrixMessageController {
                   message,
                   eventId == null ? null : String.valueOf(eventId)));
 
-      log.info("Message sent to room {} by {}", roomId, keycloakUsername);
+      log.info("Message sent for session {}", sessionId);
       return ResponseEntity.ok(Map.of("success", true));
 
     } catch (Exception e) {
@@ -338,11 +338,9 @@ public class MatrixMessageController {
       }
       log.info("📤 Upload: Found authorized Matrix room: {}", authorizedRoom.getMatrixRoomId());
 
-      String keycloakUsername = authenticatedUser.getUsername();
-
       String accessToken = createCurrentMatrixAccessToken();
       if (accessToken == null) {
-        log.error("Matrix token minting failed for {}", keycloakUsername);
+        log.error("Matrix token minting failed for user id {}", authenticatedUser.getUserId());
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
             .body(Map.of("error", "Matrix token unavailable"));
       }
@@ -448,10 +446,10 @@ public class MatrixMessageController {
 
     try {
       log.info(
-          "📥 Download request for media: {}/{} by user: {}",
+          "📥 Download request for media: {}/{} by user id: {}",
           serverName,
           mediaId,
-          authenticatedUser.getUsername());
+          authenticatedUser.getUserId());
 
       // Use admin token for downloads (Matrix media is accessible to all authenticated users)
       String adminToken = matrixSynapseService.getAdminToken();
