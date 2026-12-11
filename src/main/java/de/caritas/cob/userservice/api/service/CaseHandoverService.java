@@ -3537,16 +3537,29 @@ public class CaseHandoverService {
     if (isBlank(consultantId)) {
       return false;
     }
+    Long currentId = current == null ? null : current.getId();
+    // Its own short read-only transaction: a failed query marks the transaction it runs in
+    // rollback-only, and inside the grant's transaction that would undo a valid grant at commit
+    // although the failure is caught here. Only committed history counts, which is all it needs.
+    var lookup = new TransactionTemplate(transactionManager);
+    lookup.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    lookup.setReadOnly(true);
     try {
-      return caseHandoverRequestRepository.findBySessionId(session.getId()).stream()
-          .filter(request -> request != current)
-          .filter(request -> current == null || !Objects.equals(request.getId(), current.getId()))
-          .anyMatch(
-              request ->
-                  isConsultant(request.getPreviousConsultant(), consultantId)
-                      || (EFFECTIVE_TAKEOVER_STATUSES.contains(request.getStatus())
-                          && request.getAccessType() == AccessType.TAKEOVER
-                          && isConsultant(request.getRequesterConsultant(), consultantId)));
+      return Boolean.TRUE.equals(
+          lookup.execute(
+              status ->
+                  caseHandoverRequestRepository.findBySessionId(session.getId()).stream()
+                      .filter(request -> request != current)
+                      .filter(
+                          request ->
+                              currentId == null || !Objects.equals(request.getId(), currentId))
+                      .anyMatch(
+                          request ->
+                              isConsultant(request.getPreviousConsultant(), consultantId)
+                                  || (EFFECTIVE_TAKEOVER_STATUSES.contains(request.getStatus())
+                                      && request.getAccessType() == AccessType.TAKEOVER
+                                      && isConsultant(
+                                          request.getRequesterConsultant(), consultantId)))));
     } catch (RuntimeException lookupFailure) {
       log.warn(
           "Could not tell whether session {} goes back to a previous owner: {}",

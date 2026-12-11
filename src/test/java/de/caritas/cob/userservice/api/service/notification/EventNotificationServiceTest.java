@@ -711,6 +711,9 @@ class EventNotificationServiceTest {
     emittedParams.add(
         eventNotificationService.buildCaseHandoverTakeoverParams(
             session, "Dr. Muster", 88L, "OPT_IN"));
+    // ORISO-Frontend#2934: the hand-back params, named and nameless, go to createEvent too.
+    emittedParams.add(eventNotificationService.buildCaseHandBackParams(session, "Dr. Muster"));
+    emittedParams.add(eventNotificationService.buildCaseHandBackParams(session, null));
     for (String serialized : emittedParams) {
       JsonNode params = objectMapper.readTree(serialized);
       params

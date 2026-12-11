@@ -4036,13 +4036,27 @@ class CaseHandoverServiceTest {
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
     givenAcceptableOffer(recipient);
     when(caseHandoverRequestRepository.findBySessionId(123L))
-        .thenThrow(new IllegalStateException("db hiccup"));
+        .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("db hiccup"));
+    ArgumentCaptor<TransactionDefinition> definitions =
+        ArgumentCaptor.forClass(TransactionDefinition.class);
 
     assertEquals(
         "GRANTED", caseHandoverService.resolveRecipientDecision(123L, 501L, true).getStatus());
 
     verify(matrixSessionSystemMessageService)
         .postCaseHandoverGrantedMessage(eq(session), eq("Recipient"), anyString(), any());
+    // A failed query marks its transaction rollback-only. The lookup therefore runs in a
+    // read-only transaction of its own, which is rolled back alone; the grant's survives.
+    verify(transactionManager, org.mockito.Mockito.atLeastOnce())
+        .getTransaction(definitions.capture());
+    assertTrue(
+        definitions.getAllValues().stream()
+            .anyMatch(
+                definition ->
+                    definition.isReadOnly()
+                        && definition.getPropagationBehavior()
+                            == TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+    verify(transactionManager).rollback(transactionStatus);
   }
 
   /** Inside a sentence the neutral phrase is lower case; at its start upper case. */
