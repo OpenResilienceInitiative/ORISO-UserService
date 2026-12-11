@@ -286,7 +286,7 @@ public class AdviceSeekerReplyEmailService {
               multitenancyEnabled ? tenantTemplates.getTenantBaseUrl(tenant) : applicationBaseUrl);
       setupStage = Stage.TEMPLATE;
       var recipientBrand = branding.resolveNotification(claim.getTenantId(), baseUrl);
-      var values = emailBrand.valuesForResolvedBrand(baseUrl, recipientBrand);
+      var values = emailBrand.valuesForTenantMail(baseUrl, recipientBrand, claim.getTenantId());
       // Name and logo are the Träger's like in every other Träger mail (Frank, 11 Dec,
       // ORISO-Frontend#2926 decision B).
       // The copy stays case-neutral; only branding from this exact recipient tenant varies.

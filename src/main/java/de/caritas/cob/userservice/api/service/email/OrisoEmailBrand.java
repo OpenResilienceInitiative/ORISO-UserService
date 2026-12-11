@@ -48,6 +48,20 @@ public class OrisoEmailBrand {
     return valuesForResolvedBrand(appUrl, brandingResolver.resolve(tenantId));
   }
 
+  /**
+   * A Träger-branded mail: the resolved brand plus the Träger's own organisation in the footer's
+   * sender block, as in {@link TenantEmailBrandValues}. Without it the offered-by line would read
+   * "<Träger> ist ein Angebot von <platform operator>" (ORISO-Frontend#2926, decision B).
+   */
+  public Map<String, String> valuesForTenantMail(
+      String appUrl, EmailBranding branding, Long tenantId) {
+    Map<String, String> values = valuesForResolvedBrand(appUrl, branding);
+    if (tenantId != null && tenantId > 0) {
+      putSender(values, senderOrganisations.forTenant(tenantId));
+    }
+    return values;
+  }
+
   /** Adapts branding already resolved by an invitation or DPA sender without a second lookup. */
   public Map<String, String> valuesForResolvedBrand(String appUrl, EmailBranding branding) {
     String base = requireAbsoluteBaseUrl(appUrl);

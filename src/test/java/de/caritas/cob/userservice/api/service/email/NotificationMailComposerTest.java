@@ -115,9 +115,10 @@ class NotificationMailComposerTest {
 
     var result = composer.compose(mail("inquiry-accepted-notification"), 7L);
 
+    assertThat(result.subject()).isEqualTo("Neue Nachricht auf Träger Sieben");
     assertThat(result.html())
         .contains("https://tenant.example.org/service/tenant/public/branding/7/logo")
-        .contains("Träger Sieben");
+        .doesNotContain("Independent Platform");
   }
 
   @Test

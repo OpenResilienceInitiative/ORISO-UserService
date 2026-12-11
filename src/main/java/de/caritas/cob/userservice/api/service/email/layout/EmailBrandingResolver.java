@@ -177,7 +177,9 @@ public class EmailBrandingResolver {
     Theming theming = tenant == null ? null : tenant.getTheming();
 
     String brandName =
-        tenant != null && !isBlank(tenant.getName()) ? tenant.getName() : configuredPlatformName;
+        tenant != null && !isBlank(tenant.getName())
+            ? mailSafeName(tenant.getName())
+            : configuredPlatformName;
 
     String logoUrl = resolveLogoUrl(tenant, theming);
     EmailLogoDimensions dimensions = resolveLogoDimensions(tenant, theming, logoUrl);
@@ -208,7 +210,8 @@ public class EmailBrandingResolver {
       throw new IllegalArgumentException("Notification URL does not match recipient tenant");
     }
     Theming theming = tenant.getTheming();
-    String brandName = !isBlank(tenant.getName()) ? tenant.getName() : configuredPlatformName;
+    String brandName =
+        !isBlank(tenant.getName()) ? mailSafeName(tenant.getName()) : configuredPlatformName;
     String logoUrl = resolveLogoUrl(tenant, theming);
     EmailLogoDimensions dimensions = resolveLogoDimensions(tenant, theming, logoUrl);
     return new EmailBranding(
@@ -219,6 +222,16 @@ public class EmailBrandingResolver {
         expected + "/datenschutz",
         dimensions == null ? null : dimensions.width(),
         dimensions == null ? null : dimensions.height());
+  }
+
+  /**
+   * TenantService stores names HTML-encoded (its input sanitizer turns "&" into "&amp;"). The name
+   * goes into subjects and is escaped by the renderer where needed, so decode it once and keep it
+   * on one line: no CR/LF or other control characters in a subject.
+   */
+  static String mailSafeName(String storedName) {
+    String decoded = org.springframework.web.util.HtmlUtils.htmlUnescape(storedName);
+    return decoded.replaceAll("\\p{Cntrl}+", " ").replaceAll(" {2,}", " ").trim();
   }
 
   private static String requireBaseUrl(String value) {

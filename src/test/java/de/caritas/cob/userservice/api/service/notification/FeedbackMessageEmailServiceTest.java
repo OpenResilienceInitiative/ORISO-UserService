@@ -342,8 +342,8 @@ class FeedbackMessageEmailServiceTest {
     when(tenantTemplates.getTenantBaseUrl(tenant)).thenReturn("https://tenant.example.net");
     when(branding.resolveNotification(7L, "https://tenant.example.net"))
         .thenReturn(new EmailBranding("ORISO", null, EmailBrandingFixture.TEST_COLOUR, null, null));
-    when(emailBrand.valuesForResolvedBrand(
-            eq("https://tenant.example.net"), any(EmailBranding.class)))
+    when(emailBrand.valuesForTenantMail(
+            eq("https://tenant.example.net"), any(EmailBranding.class), any()))
         .thenReturn(
             new HashMap<>(
                 Map.of("platformName", "Träger Sieben", "offeringName", "Community Hub")));
@@ -384,8 +384,8 @@ class FeedbackMessageEmailServiceTest {
                 "#112233",
                 null,
                 null));
-    when(emailBrand.valuesForResolvedBrand(
-            eq("https://tenant.example.net"), any(EmailBranding.class)))
+    when(emailBrand.valuesForTenantMail(
+            eq("https://tenant.example.net"), any(EmailBranding.class), any()))
         .thenAnswer(invocation -> colouredBrand(invocation.getArgument(1)));
     var tested =
         new FeedbackMessageEmailService(
