@@ -6,8 +6,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.InviteEmailTemplate;
 import de.caritas.cob.userservice.api.port.out.InviteEmailTemplateRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.InviteEmailPreviewService.InviteEmailPreview;
@@ -196,6 +198,52 @@ class InviteEmailPreviewServiceTest {
 
     assertThat(invite.html()).contains("data-notice=\"art14\"");
     assertThat(dpaForward.html()).doesNotContain("data-notice=");
+  }
+
+  /**
+   * US#1029: with neither a sender organisation nor an operator entered, an invitation cannot name
+   * its controller. Sending fails closed; the preview reports that as a 409 with a reason the Admin
+   * can act on, not as a 500 (docs/api-error-contract.md: an expected state never answers 5xx).
+   */
+  @Test
+  void preview_Should_answerConflict_When_noControllerIsEntered() {
+    var previewWithoutController =
+        new InviteEmailPreviewService(
+            templateRepository,
+            accessPolicy,
+            acceptUrlBuilder,
+            new InviteMailDispatchService(
+                de.caritas.cob.userservice.api.service.email.PlatformSmtpSettingsFixture.configured(
+                    "smtp-user", "smtp-pass"),
+                inviteMailTransport,
+                InviteFrameMailRendererFixture.inviteFrameMailRenderer(
+                    emailBrandingResolver,
+                    de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationFixture
+                        .nobody()),
+                de.caritas.cob.userservice.api.service.accountinvite.mail.TenantMailRoutingFixture
+                    .platformRoutes(),
+                de.caritas.cob.userservice.api.service.accountinvite.mail.TenantMailRoutingFixture
+                    .unusedRelay()),
+            new de.caritas.cob.userservice.api.service.notification.AdminPanelUrl(
+                "https://admin.configured.example"));
+
+    assertThatThrownBy(
+            () ->
+                previewWithoutController.preview(
+                    new PreviewCommand(
+                        null, InviteEmailTemplateKind.COUNSELLOR_INVITE, null, null, null)))
+        .isInstanceOf(ConflictException.class)
+        .satisfies(
+            failure ->
+                assertThat(((ConflictException) failure).getReason())
+                    .contains(HttpStatusExceptionReason.DATA_CONTROLLER_NOT_ENTERED));
+    // A mail that carries no notice still previews without a controller.
+    assertThat(
+            previewWithoutController
+                .preview(
+                    new PreviewCommand(null, InviteEmailTemplateKind.DPA_FORWARD, null, null, null))
+                .html())
+        .doesNotContain("data-notice=");
   }
 
   @Test

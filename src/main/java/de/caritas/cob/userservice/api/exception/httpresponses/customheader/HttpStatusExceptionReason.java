@@ -176,5 +176,10 @@ public enum HttpStatusExceptionReason {
    * ORISO-Frontend#2357: the knock's waiting page stopped asking (tab closed, connection lost), so
    * the person is not let in. The knock stays pending and is listed again once the page is back.
    */
-  CALL_KNOCK_NOT_WAITING
+  CALL_KNOCK_NOT_WAITING,
+  /**
+   * US#1029: an invitation's data-protection notice cannot name a controller because neither a
+   * sender organisation nor the platform operator is entered in the Admin (Dokument-Stammdaten).
+   */
+  DATA_CONTROLLER_NOT_ENTERED
 }
