@@ -139,6 +139,26 @@ public class SessionListFacadeTest {
 
   @Test
   public void
+      retrieveTeamSessionsDtoForAuthenticatedConsultant_Should_ReturnChatOnlyEntryWithoutTopicEnrichment() {
+    SessionListQueryParameter sessionListQueryParameter =
+        createStandardSessionListQueryParameterObject(OFFSET_0, COUNT_10, SessionFilter.ALL);
+    var chatOnly =
+        new ConsultantSessionResponseDTO()
+            .chat(new de.caritas.cob.userservice.api.adapters.web.dto.UserChatDTO());
+    when(consultantSessionListService.retrieveTeamSessionsForAuthenticatedConsultant(
+            CONSULTANT, sessionListQueryParameter))
+        .thenReturn(new java.util.ArrayList<>(java.util.List.of(chatOnly)));
+
+    ConsultantSessionListResponseDTO result =
+        sessionListFacade.retrieveTeamSessionsDtoForAuthenticatedConsultant(
+            CONSULTANT, sessionListQueryParameter);
+
+    assertEquals(java.util.List.of(chatOnly), result.getSessions());
+    Mockito.verifyNoInteractions(sessionTopicEnrichmentService);
+  }
+
+  @Test
+  public void
       retrieveSessionsForAuthenticatedConsultant_Should_ReturnCorrectTotalValue_When_CountIsGreaterThanTotal() {
 
     SessionListQueryParameter sessionListQueryParameter =

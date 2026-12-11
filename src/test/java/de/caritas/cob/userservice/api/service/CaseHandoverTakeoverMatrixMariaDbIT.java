@@ -99,6 +99,8 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
   private static final String USER_ID = "takeover-1422-asker";
   private static final String PREVIOUS_ID = "takeover-1422-previous";
   private static final String COLLEAGUE_ID = "takeover-1422-colleague";
+  // Topics are always on: the case and both counsellors share one department (agency x topic).
+  private static final Long TOPIC_ID = 1L;
 
   private static final String ASKER_MXID = FakeSynapseHomeserver.mxid("asker1422");
   private static final String PREVIOUS_MXID = FakeSynapseHomeserver.mxid("previous1422");
@@ -113,6 +115,11 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
   @Autowired private EventNotificationRepository eventNotificationRepository;
   @Autowired private CaseHandoverReasonPolicyRepository caseHandoverReasonPolicyRepository;
   @Autowired private ConsultantAgencyRepository consultantAgencyRepository;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository
+      consultantTopicRepository;
+
   @Autowired private PlatformTransactionManager transactionManager;
 
   @Autowired
@@ -189,6 +196,14 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
                     .createDate(now)
                     .updateDate(now)
                     .build());
+            consultantTopicRepository.save(
+                de.caritas.cob.userservice.api.model.ConsultantTopic.builder()
+                    .consultant(counsellor)
+                    .topicId(TOPIC_ID)
+                    .agencyId(AGENCY_ID)
+                    .createDate(now)
+                    .updateDate(now)
+                    .build());
           }
         });
     homeserver.account(COLLEAGUE_MXID);
@@ -209,6 +224,7 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
             eventNotificationRepository.deleteByRecipientUserId(consultantId);
             consultantAgencyRepository.deleteAll(
                 consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(consultantId));
+            consultantTopicRepository.deleteByConsultantIdAndAgencyId(consultantId, AGENCY_ID);
           }
           consultantRepository.deleteAllById(List.of(PREVIOUS_ID, COLLEAGUE_ID));
           userRepository.deleteById(USER_ID);
@@ -513,6 +529,7 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
                           .consultant(consultantRepository.findById(PREVIOUS_ID).orElseThrow())
                           .tenantId(TENANT_ID)
                           .agencyId(AGENCY_ID)
+                          .mainTopicId(TOPIC_ID)
                           .consultingTypeId(0)
                           .registrationType(REGISTERED)
                           .conversationType(ConversationType.AGENCY_COUNSELLING)
@@ -572,7 +589,13 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
         .thenAnswer(
             ignored ->
                 transactions.execute(
-                    tx -> consultantRepository.findById(consultantId).orElseThrow()));
+                    tx -> {
+                      Consultant consultant =
+                          consultantRepository.findById(consultantId).orElseThrow();
+                      // The department check reads the topics, possibly after this transaction.
+                      org.hibernate.Hibernate.initialize(consultant.getConsultantTopics());
+                      return consultant;
+                    }));
     var caller = mock(AuthenticatedUser.class);
     when(caller.getUserId()).thenReturn(consultantId);
     when(caller.isConsultant()).thenReturn(true);

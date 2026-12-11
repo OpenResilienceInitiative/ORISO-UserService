@@ -276,8 +276,8 @@ public class SessionListFacade {
 
   private void enrichWithTopicData(List<ConsultantSessionResponseDTO> consultantSessionsSublist) {
     if (consultantSessionsSublist != null) {
+      // A chat entry carries no session; only sessions have topics.
       consultantSessionsSublist.stream()
-          .filter(Objects::nonNull)
           .map(ConsultantSessionResponseDTO::getSession)
           .filter(Objects::nonNull)
           .forEach(sessionTopicEnrichmentService::enrichSessionWithTopicData);
