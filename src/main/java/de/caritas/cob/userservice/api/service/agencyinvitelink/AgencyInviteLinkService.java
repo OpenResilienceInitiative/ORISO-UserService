@@ -612,18 +612,22 @@ public class AgencyInviteLinkService {
    *
    * @param chosenUsername the handle a Live Chat guest rolled on the entry page. Required for a
    *     Live Chat link (400 without it, ADR-041); ignored for links that register on the client.
+   * @param chosenPassword the password the Live Chat guest rolled with the handle (FE#2988), so
+   *     they can sign in again after the automatic sign-out. Optional: without it the guest gets a
+   *     random password, as before. Ignored for links that register on the client.
    */
   @Transactional
-  public RedeemContext redeemWithContext(String token, String chosenUsername) {
-    return redeem(token, chosenUsername);
+  public RedeemContext redeemWithContext(
+      String token, String chosenUsername, String chosenPassword) {
+    return redeem(token, chosenUsername, chosenPassword);
   }
 
   @Transactional
   RedeemContext redeem(String token) {
-    return redeem(token, null);
+    return redeem(token, null, null);
   }
 
-  private RedeemContext redeem(String token, String chosenUsername) {
+  private RedeemContext redeem(String token, String chosenUsername, String chosenPassword) {
     // The remote policy reads must not run while the row lock below is held. Read the token
     // unlocked first; status, expiry and the other checks still decide on the locked row.
     repository
@@ -678,7 +682,8 @@ public class AgencyInviteLinkService {
       if (InviteLinkChatType.LIVE_CHAT.name().equals(link.getChatType())) {
         var dto = new CreateAnonymousEnquiryDTO(consultingTypeId).mainTopicId(link.getTopicId());
         var session =
-            createAnonymousEnquiryFacade.createAnonymousEnquiry(dto, true, chosenUsername);
+            createAnonymousEnquiryFacade.createAnonymousEnquiry(
+                dto, true, chosenUsername, chosenPassword);
         // Public Live Chat entry points are reusable until expiry so multiple clients can enter
         // the shared topic queue through the same published link.
         return new RedeemContext(

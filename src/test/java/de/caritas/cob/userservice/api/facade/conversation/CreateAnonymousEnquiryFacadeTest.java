@@ -123,6 +123,69 @@ public class CreateAnonymousEnquiryFacadeTest {
     verifyNoInteractions(createUserFacade, usernameRegistry);
   }
 
+  // --- the password the guest rolled (FE#2988) ------------------------------------------------
+
+  /** Exactly the platform minimum ({@code PasswordPolicy.MIN_LENGTH} = 16). */
+  private static final String ROLLED_PASSWORD = "Mond-Eule-7-Wald";
+
+  @Test
+  void createAnonymousEnquiry_Should_GiveTheGuestThePasswordTheyRolled_So_TheyCanSignInAgain() {
+    when(usernameRegistry.claimChosenUsername(CHOSEN)).thenReturn("enc.katze");
+    givenTheEntryCreatesAGuest();
+
+    createAnonymousEnquiryFacade.createAnonymousEnquiry(
+        new CreateAnonymousEnquiryDTO(CONSULTING_TYPE_ID_SUCHT), true, CHOSEN, ROLLED_PASSWORD);
+
+    var created =
+        org.mockito.ArgumentCaptor.forClass(
+            de.caritas.cob.userservice.api.adapters.web.dto.UserDTO.class);
+    verify(createUserFacade)
+        .createUserAccountWithInitializedConsultingType(
+            created.capture(), eq(RegistrationType.ANONYMOUS));
+    assertEquals(ROLLED_PASSWORD, created.getValue().getPassword());
+    verifyNoInteractions(userHelper);
+  }
+
+  @Test
+  void createAnonymousEnquiry_Should_KeepARandomPassword_When_TheClientSendsNone() {
+    // Backward compatible with a Frontend that does not send a password yet.
+    when(usernameRegistry.claimChosenUsername(CHOSEN)).thenReturn("enc.katze");
+    when(userHelper.getRandomPassword()).thenReturn("server-rolled-random-password");
+    givenTheEntryCreatesAGuest();
+
+    createAnonymousEnquiryFacade.createAnonymousEnquiry(
+        new CreateAnonymousEnquiryDTO(CONSULTING_TYPE_ID_SUCHT), true, CHOSEN, null);
+
+    var created =
+        org.mockito.ArgumentCaptor.forClass(
+            de.caritas.cob.userservice.api.adapters.web.dto.UserDTO.class);
+    verify(createUserFacade)
+        .createUserAccountWithInitializedConsultingType(
+            created.capture(), eq(RegistrationType.ANONYMOUS));
+    assertEquals("server-rolled-random-password", created.getValue().getPassword());
+  }
+
+  @Test
+  void createAnonymousEnquiry_Should_RefuseAndCreateNothing_When_TheRolledPasswordIsTooShort() {
+    for (var weak : new String[] {"", "Mond-Eule-7-Wal"}) {
+      var refused =
+          assertThrows(
+              de.caritas.cob.userservice.api.exception.httpresponses
+                  .CustomValidationHttpStatusException.class,
+              () ->
+                  createAnonymousEnquiryFacade.createAnonymousEnquiry(
+                      new CreateAnonymousEnquiryDTO(CONSULTING_TYPE_ID_SUCHT), true, CHOSEN, weak));
+
+      assertEquals(org.springframework.http.HttpStatus.BAD_REQUEST, refused.getHttpStatus());
+      assertEquals("PASSWORD_NOT_VALID", refused.getCustomHttpHeaders().getFirst("X-Reason"));
+      if (!weak.isEmpty()) {
+        org.junit.jupiter.api.Assertions.assertFalse(
+            String.valueOf(refused.getMessage()).contains(weak), "the password is never echoed");
+      }
+    }
+    verifyNoInteractions(createUserFacade, usernameRegistry, userHelper);
+  }
+
   @Test
   void createAnonymousEnquiry_Should_ReturnTheTokensAndSessionOfTheCreatedGuest() {
     when(usernameRegistry.claimChosenUsername(CHOSEN)).thenReturn("enc.eule");
