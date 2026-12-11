@@ -371,7 +371,7 @@ public class OrisoEmailRenderer {
             || (html.contains("{{dataNoticeBlock}}")
                 && "true".equals(values.get(INVITATION_NOTICE)));
     if (noticeShown) {
-      throw new IllegalStateException(
+      throw new DataControllerMissingException(
           "The data-protection notice of "
               + templateId
               + " names no controller: enter the sender organisation or the platform operator in"

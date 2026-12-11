@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.service.email.DataControllerMissingException;
 import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer.Tone;
 import de.caritas.cob.userservice.api.service.email.layout.BrandedEmail;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBranding;
@@ -139,7 +140,7 @@ class InviteFrameMailRendererTest {
             emailBrandingResolver, SenderOrganisationFixture.nobody());
 
     assertThatThrownBy(() -> renderer.render("Einladung", "Hallo", ACCEPT_URL, 42L, "de"))
-        .isInstanceOf(IllegalStateException.class)
+        .isInstanceOf(DataControllerMissingException.class)
         .hasMessageContaining("names no controller");
   }
 
