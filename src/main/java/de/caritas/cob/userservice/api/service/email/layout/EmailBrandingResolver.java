@@ -189,7 +189,20 @@ public class EmailBrandingResolver {
         resolveFooterUrl(tenant, "/datenschutz"),
         dimensions == null ? null : dimensions.width(),
         dimensions == null ? null : dimensions.height(),
-        resolveFooterUrl(tenant, ""));
+        resolveAppBaseUrl(tenant));
+  }
+
+  /**
+   * The Träger's own app base for the mail's links, with the same rule as notification mails: only
+   * with multitenancy, and never for platform mail. {@code null} lets the caller's URL stand.
+   */
+  private String resolveAppBaseUrl(RestrictedTenantDTO tenant) {
+    if (!multitenancyEnabled
+        || tenant == null
+        || TenantContext.TECHNICAL_TENANT_ID.equals(tenant.getId())) {
+      return null;
+    }
+    return resolveFooterUrl(tenant, "");
   }
 
   /** Notification links must belong to the exact existing recipient tenant. */

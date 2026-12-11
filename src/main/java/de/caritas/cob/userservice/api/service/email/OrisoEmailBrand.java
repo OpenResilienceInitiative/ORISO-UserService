@@ -65,7 +65,7 @@ public class OrisoEmailBrand {
   public Map<String, String> valuesForResolvedBrandOnItsDomain(
       String platformAppUrl, EmailBranding branding) {
     return valuesForResolvedBrand(
-        branding.appBaseUrl() != null ? branding.appBaseUrl() : platformAppUrl, branding);
+        isNotBlank(branding.appBaseUrl()) ? branding.appBaseUrl() : platformAppUrl, branding);
   }
 
   /** Adapts branding already resolved by an invitation or DPA sender without a second lookup. */
