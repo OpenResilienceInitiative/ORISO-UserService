@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkKind;
+import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.service.temporaryaccount.TemporaryAccountExpiryPolicy;
 import de.caritas.cob.userservice.api.service.temporaryaccount.TemporaryAccountExpiryPolicy.ConversationFacts;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
@@ -45,9 +46,10 @@ import org.springframework.web.client.HttpClientErrorException;
  * and the room, and the former guest shows as "Gast (gelöscht)". The Keycloak user goes first, so
  * nobody can sign in while the rest runs, and Matrix access is suspended right after. Then the
  * guest's messages are redacted unless the retention mode keeps them (one Synapse task, polled on
- * later runs), and the Matrix user is deactivated (erased only when the messages go). The account
- * row stays as the tombstone the session points to. A failed Matrix step leaves the row undeleted
- * so the next run retries; every step is safe to repeat.
+ * later runs), and the Matrix user is deactivated (erased only when the messages go). Then the
+ * guest's Matrix id is taken out of the call data (#1627). The account row stays as the tombstone
+ * the session points to. A failed Matrix step leaves the row undeleted so the next run retries;
+ * every step is safe to repeat.
  */
 @Service
 @RequiredArgsConstructor
@@ -64,6 +66,7 @@ public class DirectLinkTemporaryAccountCleanup {
   private final @NonNull MatrixSynapseService matrixSynapseService;
   private final @NonNull IdentityAccountRemover identityAccountRemover;
   private final @NonNull TemporaryAccountExpiryPolicy expiryPolicy;
+  private final @NonNull CallIdentityErasure callIdentityErasure;
 
   /** Ids of live direct-link temporary accounts whose own lifetime is over at {@code now}. */
   @Transactional(readOnly = true)
@@ -186,6 +189,16 @@ public class DirectLinkTemporaryAccountCleanup {
       if (!matrixSynapseService.deactivateUser(matrixUserId, !keep)) {
         return List.of(
             error(userId, DeletionTargetType.MATRIX, "Unable to delete Matrix user account"));
+      }
+      // #1627: the guest's Matrix id leaves the call data at once, not after the call retention.
+      try {
+        callIdentityErasure.eraseMatrixUser(matrixUserId, userId);
+      } catch (RuntimeException exception) {
+        log.error(
+            "Temporary account call identity erasure failed ({})",
+            exception.getClass().getSimpleName());
+        return List.of(
+            error(userId, DeletionTargetType.DATABASE, "Unable to delete call identities"));
       }
     }
     snapshot.setRedactId(null);

@@ -2,11 +2,17 @@ package de.caritas.cob.userservice.api.port.out;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import de.caritas.cob.userservice.api.model.AgencyInviteLink;
 import de.caritas.cob.userservice.api.model.MatrixCallBinding;
 import de.caritas.cob.userservice.api.model.MatrixCallDevice;
 import de.caritas.cob.userservice.api.model.MatrixCallGuest;
 import de.caritas.cob.userservice.api.model.MatrixCallObservation;
 import de.caritas.cob.userservice.api.model.MatrixCallObservationEnd;
+import de.caritas.cob.userservice.api.model.TemporaryAccountSnapshot;
+import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkChatType;
+import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkKind;
+import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkStatus;
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -27,11 +33,15 @@ import org.springframework.test.context.TestPropertySource;
 class MatrixCallBindingRetentionRepositoryIT {
   private static final long CUTOFF = 1_000_000L;
   private static final String PERSON = "@person:example";
+  // Seeded asker (UserServiceDatabase.sql), turned into a direct-link guest where needed.
+  private static final String SEEDED_ASKER = "1da238c6-cd46-4162-80f1-bff74eafe77f";
 
   @Autowired private MatrixCallBindingRepository bindings;
   @Autowired private MatrixCallGuestRepository guests;
   @Autowired private MatrixCallObservationRepository observations;
   @Autowired private MatrixCallObservationEndRepository ends;
+  @Autowired private AgencyInviteLinkRepository links;
+  @Autowired private UserRepository users;
   @Autowired private jakarta.persistence.EntityManager entityManager;
 
   @Test
@@ -52,6 +62,75 @@ class MatrixCallBindingRetentionRepositoryIT {
     assertThat(bindings.findEndedBefore(CUTOFF, 0L, PageRequest.of(0, 1))).containsExactly(old);
     assertThat(bindings.findEndedBefore(CUTOFF, old, PageRequest.of(0, 10)))
         .containsExactly(oldWithTakenBackSeat);
+  }
+
+  @Test
+  void keepsACallWhoseShareLinkAGuestDeletionStillNeeds() {
+    long call = save("guest-pending", "@caller:example", CUTOFF - 10, Set.of(), Map.of());
+    var link =
+        links.saveAndFlush(
+            AgencyInviteLink.builder()
+                .token("retention-guest-link")
+                .tenantId(7L)
+                .linkKind(InviteLinkKind.COUNSELLOR.name())
+                .chatType(InviteLinkChatType.VIDEO.name())
+                .anonymity("NONE")
+                .consultantId("retention-owner")
+                .createdByUserId("retention-owner")
+                .createDate(LocalDateTime.now())
+                .status(InviteLinkStatus.ACTIVE.name())
+                .callBindingId(call)
+                .build());
+    var guestAccount = users.findById(SEEDED_ASKER).orElseThrow();
+    guestAccount.setTemporaryAccount(true);
+    guestAccount.setTemporaryAccountSnapshot(
+        TemporaryAccountSnapshot.builder()
+            .medium(InviteLinkChatType.VIDEO)
+            .inviteLinkId(link.getId())
+            .deletionStartedAt(LocalDateTime.now())
+            .build());
+    users.save(guestAccount);
+    entityManager.flush();
+
+    // The guest's deletion still needs the call room (redaction) through the link.
+    assertThat(bindings.findEndedBefore(CUTOFF, 0L, PageRequest.of(0, 10))).isEmpty();
+
+    guestAccount.getTemporaryAccountSnapshot().setDeletedAt(LocalDateTime.now());
+    users.save(guestAccount);
+    entityManager.flush();
+
+    assertThat(bindings.findEndedBefore(CUTOFF, 0L, PageRequest.of(0, 10))).containsExactly(call);
+  }
+
+  @Test
+  void expiresAStartedCallWhoseLastDeviceWasErased() {
+    long now = 5_000L;
+    var call =
+        MatrixCallBinding.builder()
+            .sourceRoomId("!source-erased-device:example")
+            .callId("call-erased-device")
+            .mediaRoomId("!media-erased-device:example")
+            .callerMatrixId("@caller:example")
+            .chatId(45L)
+            .tenantId(7L)
+            .invitedAt(1L)
+            .inviteExpiresAt(2L)
+            .startedAt(10L)
+            .mediaObservedAt(10L)
+            .invitedMatrixIds(new HashSet<>())
+            .devices(
+                new HashMap<>(
+                    Map.of("d1", new MatrixCallDevice(PERSON, 10L, now + 60_000L, true, "$e"))))
+            .build();
+    bindings.saveAndFlush(call);
+    assertThat(bindings.findExpiryCandidates(now, PageRequest.of(0, 10))).isEmpty();
+
+    // Account deletion takes the only device out of the running call.
+    call.forget(PERSON);
+    bindings.saveAndFlush(call);
+
+    assertThat(bindings.findExpiryCandidates(now, PageRequest.of(0, 10)))
+        .containsExactly("!media-erased-device:example");
   }
 
   @Test

@@ -52,10 +52,15 @@ public class CallIdentityErasure {
    * Takes a deleted account's Matrix id out of every call. Nothing happens while another account
    * that is not deleted still carries the same Matrix id: the calls are that account's too.
    *
+   * <p>Runs in a transaction of its own: a failure is reported to the caller, which keeps the
+   * account for a retry, and must not mark an account deletion that runs in one transaction
+   * (anonymous and temporary accounts) rollback-only. The binding row locks are released at once.
+   * The caller must not hold locks on call rows itself.
+   *
    * @param matrixId the deleted account's Matrix id
    * @param accountId the deleted account's id, which does not count as another account
    */
-  @Transactional
+  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
   public void eraseMatrixUser(String matrixId, String accountId) {
     if (isBlank(matrixId)) {
       return;

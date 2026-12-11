@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.workflow.callbindingretention.scheduler;
 
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import de.caritas.cob.userservice.api.workflow.callbindingretention.service.CallBindingRetentionService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
@@ -29,7 +30,12 @@ public class CallBindingRetentionScheduler {
     if (!taskClaimService.tryClaim(TASK_NAME, claimDuration)) {
       return;
     }
-    tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
-    retentionService.purgeExpired();
+    try {
+      tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
+      retentionService.purgeExpired();
+    } finally {
+      // The scheduler thread is pooled; the technical context must not reach the next task.
+      TenantContext.clear();
+    }
   }
 }

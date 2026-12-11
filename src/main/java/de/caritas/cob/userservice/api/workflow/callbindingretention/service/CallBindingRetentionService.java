@@ -18,8 +18,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * (#1624). A binding holds the Matrix ids of the caller, the invitees, the devices in the call and
  * the guests; it is needed while the call runs and to take guests out of the call room afterwards.
  * It is deleted once the call ended longer ago than the retention period. A running call is never
- * deleted, nor a call that still has a guest seat to take back. Invitees, devices, guest seats and
- * the call's share link go with the binding.
+ * deleted, nor a call that still has a guest seat to take back, nor a call whose share link a
+ * direct-link guest account not yet deleted still points to (its cleanup needs the call room).
+ * Invitees, devices, guest seats and the call's share link go with the binding.
  *
  * <p>Selects in batches of {@code batch-size} ids and deletes each call in its own transaction, so
  * one call that cannot be deleted is skipped and does not hold up the others; a run stops after
@@ -93,13 +94,16 @@ public class CallBindingRetentionService {
   }
 
   /**
-   * Deletes the call under its row lock after checking the rule again, so a call taken over or
-   * given a new seat since the selection stays. Lock order of the call code: the binding first,
-   * then its guest seats.
+   * Deletes the call under its row lock after checking the rule again, so a call taken over, given
+   * a new seat or joined through its share link since the selection stays. Lock order of the call
+   * code: the binding first, then its guest seats.
    */
   private boolean deleteIfStillExpired(Long id, long cutoff) {
     var binding = bindings.lockById(id).orElse(null);
-    if (binding == null || binding.getEndedAt() == null || binding.getEndedAt() >= cutoff) {
+    if (binding == null
+        || binding.getEndedAt() == null
+        || binding.getEndedAt() >= cutoff
+        || bindings.isNeededByAGuestAccount(id)) {
       return false;
     }
     var seats = guests.lockByBindingId(id);

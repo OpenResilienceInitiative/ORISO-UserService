@@ -124,6 +124,17 @@ class CallBindingRetentionServiceTest {
   }
 
   @Test
+  void aCallAGuestAccountStillReadsThroughItsShareLinkStays() {
+    selects(0L, List.of(4L));
+    ended(4L);
+    when(bindings.isNeededByAGuestAccount(4L)).thenReturn(true);
+
+    assertThat(service.purgeExpired()).isZero();
+
+    verify(bindings, never()).delete(any());
+  }
+
+  @Test
   void pagesOnAfterTheLastSelectedIdUntilASmallerBatchComes() {
     selects(0L, List.of(1L, 2L));
     selects(2L, List.of(3L));

@@ -45,6 +45,19 @@ class CallIdentityErasureTest {
   private final CallIdentityErasure erasure =
       new CallIdentityErasure(bindings, guests, observations, ends, users, consultants);
 
+  @Test
+  void erasesAnAccountInATransactionOfItsOwn() throws NoSuchMethodException {
+    // An account deletion that runs in one transaction (anonymous and temporary accounts) must
+    // not be rolled back by a failed erasure, and the call row locks go at once.
+    var transactional =
+        CallIdentityErasure.class
+            .getMethod("eraseMatrixUser", String.class, String.class)
+            .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+
+    assertThat(transactional.propagation())
+        .isEqualTo(org.springframework.transaction.annotation.Propagation.REQUIRES_NEW);
+  }
+
   private static MatrixCallBinding binding(long id, String caller) {
     return MatrixCallBinding.builder()
         .id(id)

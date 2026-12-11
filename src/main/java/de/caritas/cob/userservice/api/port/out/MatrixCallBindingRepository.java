@@ -38,7 +38,10 @@ public interface MatrixCallBindingRepository
           + "where b.endedAt is null and b.mediaObservedAt is not null "
           + "group by b.mediaRoomId, b.startedAt, b.inviteExpiresAt "
           + "having (b.startedAt is null and b.inviteExpiresAt <= :now) "
-          + "or (b.startedAt is not null and max(d.expiresAt) <= :now) order by b.mediaRoomId")
+          // #1627: a started call whose last device was erased with a deleted account has no
+          // device left; it expires like a call whose devices all ran out.
+          + "or (b.startedAt is not null and coalesce(max(d.expiresAt), 0) <= :now) "
+          + "order by b.mediaRoomId")
   java.util.List<String> findExpiryCandidates(
       @org.springframework.data.repository.query.Param("now") long now,
       org.springframework.data.domain.Pageable page);
@@ -105,16 +108,34 @@ public interface MatrixCallBindingRepository
 
   /**
    * #1627 retention: calls after {@code afterId} that ended before the cutoff and whose guest seats
-   * were all taken back, in id order. A running call (no end) and a call that still has a seat to
-   * take back are never selected.
+   * were all taken back, in id order. A running call (no end), a call that still has a seat to take
+   * back and a call whose share link a direct-link guest account not yet deleted still points to
+   * are never selected: that account's cleanup reads the call (end, call room to redact) through
+   * the link, which goes with the binding.
    */
   @org.springframework.data.jpa.repository.Query(
       "select b.id from MatrixCallBinding b where b.id > :afterId and b.endedAt < :cutoff"
           + " and not exists (select g.id from MatrixCallGuest g"
           + " where g.bindingId = b.id and g.revokedAt is null)"
+          + " and not exists (select l.id from AgencyInviteLink l, User u"
+          + " where l.callBindingId = b.id and u.temporaryAccountSnapshot.inviteLinkId = l.id"
+          + " and u.temporaryAccount = true and u.deleteDate is null"
+          + " and u.temporaryAccountSnapshot.deletedAt is null)"
           + " order by b.id")
   java.util.List<Long> findEndedBefore(
       @org.springframework.data.repository.query.Param("cutoff") long cutoffMillis,
       @org.springframework.data.repository.query.Param("afterId") long afterId,
       org.springframework.data.domain.Pageable page);
+
+  /**
+   * #1627 retention, checked again under the binding's row lock: whether a direct-link guest
+   * account not yet deleted still reads this call through its share link.
+   */
+  @org.springframework.data.jpa.repository.Query(
+      "select count(u) > 0 from AgencyInviteLink l, User u"
+          + " where l.callBindingId = :bindingId and u.temporaryAccountSnapshot.inviteLinkId = l.id"
+          + " and u.temporaryAccount = true and u.deleteDate is null"
+          + " and u.temporaryAccountSnapshot.deletedAt is null")
+  boolean isNeededByAGuestAccount(
+      @org.springframework.data.repository.query.Param("bindingId") long bindingId);
 }

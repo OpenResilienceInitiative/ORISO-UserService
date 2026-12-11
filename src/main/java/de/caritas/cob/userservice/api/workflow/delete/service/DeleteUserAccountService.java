@@ -116,7 +116,8 @@ public class DeleteUserAccountService {
         .buildContainerForType(AskerDeletionWorkflowDTO.class)
         .addActionToExecute(DeleteKeycloakAskerAction.class)
         .addActionToExecute(DeleteMatrixAskerAction.class)
-        // Before the sessions go: it needs their ids for the call observations (#1627).
+        // Before the sessions go (#1627): the erasure runs in a transaction of its own and would
+        // wait for the call rows a surrounding deletion transaction removes with the sessions.
         .addActionToExecute(DeleteAskerCallIdentitiesAction.class)
         .addActionToExecute(DeleteAskerRoomsAndSessionsAction.class)
         .addActionToExecute(DeleteDatabaseAskerAgencyAction.class)
