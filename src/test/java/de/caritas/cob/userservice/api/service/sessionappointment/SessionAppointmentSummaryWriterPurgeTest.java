@@ -50,7 +50,7 @@ class SessionAppointmentSummaryWriterPurgeTest {
             counted(one, "2026-03-10T10:00:00Z"),
             counted(two, "2026-02-01T10:00:00Z"),
             counted(one, "2026-04-20T10:00:00Z"),
-            notCounted(two, "2026-05-01T10:00:00Z"),
+            notCounted(two, "2099-05-01T10:00:00Z"),
             counted(one, "2026-01-02T10:00:00Z")));
 
     verify(summaries, times(1)).createIfMissing(1L);
@@ -59,7 +59,7 @@ class SessionAppointmentSummaryWriterPurgeTest {
     verify(summaries, times(1)).findForUpdate(2L);
     assertThat(summaryOfOne.getPurgedLastDate()).isEqualTo("2026-04-20");
     assertThat(summaryOfTwo.getPurgedLastDate())
-        .as("an appointment not counted leaves the date alone")
+        .as("an appointment not counted that has not taken place leaves the date alone")
         .isEqualTo("2026-02-01");
   }
 
@@ -137,12 +137,41 @@ class SessionAppointmentSummaryWriterPurgeTest {
   }
 
   @Test
-  void beforePurge_Should_WriteNothing_WhenNoneWasCounted() {
+  void beforePurge_Should_WriteNothing_WhenNoneWasCountedOrTookPlace() {
     var writer = new SessionAppointmentSummaryWriter(summaries, appointments, transactionManager);
+    var cancelled = notCounted(session(3L), "2026-05-01T10:00:00Z");
+    cancelled.setStatus(Status.CANCELLED);
 
-    writer.beforePurge(List.of(notCounted(session(3L), "2026-05-01T10:00:00Z")));
+    writer.beforePurge(List.of(notCounted(session(3L), "2099-05-01T10:00:00Z"), cancelled));
 
     verify(summaries, never()).createIfMissing(3L);
+  }
+
+  /**
+   * Code review on #1884: an appointment that took place but was never counted (statistics off,
+   * counsellor deletion begun, or the uncounted cap) is deleted by the retention job too. The
+   * summary endpoint counted it live while it was stored; it must keep counting it once it is gone,
+   * as the summary includes deleted appointments.
+   */
+  @Test
+  void beforePurge_Should_KeepAnUncountedAppointmentThatTookPlace_InTheSummary() {
+    var writer = new SessionAppointmentSummaryWriter(summaries, appointments, transactionManager);
+    var one = session(1L);
+    var summary = new SessionAppointmentSummary();
+    summary.setAppointmentCount(1);
+    summary.setLastDate("2026-01-02");
+    when(summaries.findForUpdate(1L)).thenReturn(Optional.of(summary));
+    var purgedA = notCounted(one, "2026-02-01T10:00:00Z");
+    var purgedB = notCounted(one, "2026-03-10T10:00:00Z");
+    when(appointments.findAllOfSession(1L))
+        .thenReturn(List.of(purgedA, purgedB, counted(one, "2026-01-02T10:00:00Z")));
+
+    writer.beforePurge(List.of(purgedA, purgedB));
+
+    verify(summaries, times(1)).findForUpdate(1L);
+    assertThat(summary.getAppointmentCount()).isEqualTo(3);
+    assertThat(summary.getLastDate()).isEqualTo("2026-03-10");
+    assertThat(summary.getPurgedLastDate()).isEqualTo("2026-03-10");
   }
 
   private static Session session(Long id) {

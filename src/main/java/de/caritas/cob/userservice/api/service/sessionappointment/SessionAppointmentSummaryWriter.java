@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryRepository;
 import java.sql.Connection;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Collection;
@@ -75,7 +76,9 @@ public class SessionAppointmentSummaryWriter {
    * The retention job is about to delete these appointments: the date of each counted one is kept
    * as its conversation's fallback for the last date, so retracting a later appointment cannot lose
    * it. One summary write per conversation, in conversation order, however many of its appointments
-   * go (CodeRabbit on #1884). Runs in the job's transaction.
+   * go (CodeRabbit on #1884). Runs in the job's transaction. An appointment that took place but was
+   * never counted is added to the summary as it goes (code review on #1884): the summary endpoint
+   * counted it live while it was stored, and the summary includes deleted appointments.
    *
    * <p>A summary still behind the statistics (counted before it existed, and not yet reached by
    * {@link #repairBehindStatistics}, which takes a bounded number per run) is brought up first,
@@ -85,13 +88,21 @@ public class SessionAppointmentSummaryWriter {
   @Transactional(propagation = Propagation.MANDATORY)
   public void beforePurge(Collection<SessionAppointment> purged) {
     var latestPerSession = new TreeMap<Long, String>();
+    var uncountedPerSession = new HashMap<Long, Integer>();
     var tenantOfSession = new HashMap<Long, Long>();
+    var now = Instant.now();
     for (var appointment : purged) {
       var session = appointment.getSession();
-      if (session == null
-          || appointment.getStatus() != Status.SCHEDULED
-          || !appointment.isStatRecorded()) {
+      if (session == null || appointment.getStatus() != Status.SCHEDULED) {
         continue;
+      }
+      if (!appointment.isStatRecorded()) {
+        if (appointment.getEndTime() == null || appointment.getEndTime().isAfter(now)) {
+          continue;
+        }
+        // Took place but never counted (statistics off, counsellor deletion begun, or given up
+        // on): summary() counted it live while stored; nothing can count it once it is gone.
+        uncountedPerSession.merge(session.getId(), 1, Integer::sum);
       }
       latestPerSession.merge(
           session.getId(), dayOf(appointment).toString(), SessionAppointmentSummaryWriter::later);
@@ -105,6 +116,11 @@ public class SessionAppointmentSummaryWriter {
           bringUpToStatistics(summary, committedRead.execute(status -> countedOf(sessionId)));
           summary.setTenantId(tenantOfSession.get(sessionId));
           summary.setPurgedLastDate(later(summary.getPurgedLastDate(), day));
+          var uncounted = uncountedPerSession.getOrDefault(sessionId, 0);
+          if (uncounted > 0) {
+            summary.setAppointmentCount(summary.getAppointmentCount() + uncounted);
+            summary.setLastDate(later(summary.getLastDate(), day));
+          }
         });
   }
 

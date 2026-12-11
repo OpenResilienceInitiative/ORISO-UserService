@@ -225,7 +225,10 @@ public class AppointmentEncryptionMaintenance {
 
   /**
    * Replaces the plaintext times of once-blockers by their fingerprint. The update is conditional
-   * on the row still holding these times, so a concurrent run or edit is never overwritten.
+   * on the row having no fingerprint yet, so a concurrent run never overwrites another's. It does
+   * not compare the times read (code review on #1884): a snapshot's times are written only when the
+   * one-off is created, never edited in place, so between the read and the update they can change
+   * only through a plaintext writer of an older release during rollout.
    */
   private int fingerprintOnceBlockers(int limit) {
     if (limit <= 0) {

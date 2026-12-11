@@ -37,11 +37,22 @@ public class AppointmentEncryptionMaintenanceScheduler {
     }
   }
 
+  /**
+   * The claim is a lease released when the run ends (code review on #1884): a plain time-window
+   * claim of 30 minutes outlived the 15-minute cron, so every second firing found it still active
+   * and the backfill ran at half the configured rate. The 30 minutes now only bound a run whose
+   * replica died before releasing.
+   */
   @Scheduled(cron = "${appointment.encryption.maintenance-cron:0 */15 * * * ?}")
   public void sealOutstandingRows() {
-    if (!taskClaimService.tryClaim(TASK_NAME, Duration.ofMinutes(30))) {
+    var lease = taskClaimService.tryClaimLease(TASK_NAME, Duration.ofMinutes(30));
+    if (lease.isEmpty()) {
       return;
     }
-    maintenance.run(rowsPerRun);
+    try {
+      maintenance.run(rowsPerRun);
+    } finally {
+      taskClaimService.release(lease.get());
+    }
   }
 }
