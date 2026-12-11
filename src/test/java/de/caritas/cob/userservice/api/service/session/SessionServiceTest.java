@@ -2143,4 +2143,20 @@ class SessionServiceTest {
     assertThat(saved.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
     assertThat(saved.getEnquiryMessageDate()).isNotNull();
   }
+
+  @Test
+  void finalizeEnquiryRecordsTheFirstMessageOnTheAccountBeforeLockingTheSession() {
+    var current = enquiry(1L, null);
+    when(sessionRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(current));
+    when(sessionRepository.save(current)).thenReturn(current);
+
+    var saved = sessionService.finalizeEnquiry(enquiry(1L, null), "de", "!room:example");
+
+    // ORISO-Frontend#1605: account first, session second, the lock order of the deletion job.
+    var order = org.mockito.Mockito.inOrder(sessionRepository);
+    order
+        .verify(sessionRepository)
+        .recordFirstMessageOfUser("asker", saved.getEnquiryMessageDate());
+    order.verify(sessionRepository).findByIdForUpdate(7L);
+  }
 }

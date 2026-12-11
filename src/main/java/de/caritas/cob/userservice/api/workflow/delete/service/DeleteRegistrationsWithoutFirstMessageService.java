@@ -9,12 +9,17 @@ import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivi
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionFailureSummary;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -91,12 +96,31 @@ public class DeleteRegistrationsWithoutFirstMessageService {
     this.jdbc = jdbc;
     this.perAccount = new TransactionTemplate(transactionManager);
     this.perAccount.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    // The re-check runs after waiting for the session locks: it must see what a first message
+    // committed meanwhile, not the snapshot REPEATABLE READ took before the wait.
+    this.perAccount.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     this.hours = hours;
     this.batchSize = Math.max(1, batchSize);
-    this.registeredSince =
-        StringUtils.isBlank(registeredSince)
-            ? NO_FLOOR
-            : LocalDateTime.parse(registeredSince.strip());
+    this.registeredSince = parseFloor(registeredSince);
+  }
+
+  /** A local date-time, or a date meaning its start; empty means no floor. */
+  static LocalDateTime parseFloor(String value) {
+    if (StringUtils.isBlank(value)) {
+      return NO_FLOOR;
+    }
+    var stripped = value.strip();
+    try {
+      return stripped.contains("T")
+          ? LocalDateTime.parse(stripped)
+          : LocalDate.parse(stripped).atStartOfDay();
+    } catch (DateTimeParseException invalid) {
+      throw new IllegalArgumentException(
+          "user.nofirstmessage.deleteWorkflow.registered-since (ASKER_NO_FIRST_MESSAGE_DELETE_"
+              + "REGISTERED_SINCE) must be a date (2026-12-10) or a local date-time"
+              + " (2026-12-10T00:00:00), or empty",
+          invalid);
+    }
   }
 
   /** A deadline of 0 or less switches the deletion off. */
@@ -113,23 +137,59 @@ public class DeleteRegistrationsWithoutFirstMessageService {
   }
 
   /**
-   * The oldest due accounts, at most one batch; the rest follow in the next run. An account whose
-   * deletion failed is tried again once a deadline has passed since, not in every run.
+   * The failure time is recorded on the UTC clock ({@link UserHardDeleteClaimService}), so the
+   * back-off after a failed deletion is measured on that clock too.
+   */
+  LocalDateTime retryBefore() {
+    return LocalDateTime.now(ZoneOffset.UTC).minusHours(hours);
+  }
+
+  /**
+   * All due accounts, oldest first, read one page at a time by position. An account kept for a
+   * lasting reason therefore never holds back the newer ones. An account whose deletion failed is
+   * tried again once a deadline has passed since, not in every run.
    */
   public List<String> dueAccountIds(LocalDateTime cutoff) {
     if (!isEnabled()) {
       return List.of();
     }
-    return userRepository.findIdsOfRegistrationsWithoutFirstMessage(
-        cutoff, registeredSince, PageRequest.of(0, batchSize));
+    var retryBefore = retryBefore();
+    var afterCreateDate = registeredSince.minusSeconds(1);
+    var afterUserId = "";
+    List<String> due = new ArrayList<>();
+    while (true) {
+      var page =
+          userRepository.findRegistrationsWithoutFirstMessage(
+              cutoff,
+              retryBefore,
+              registeredSince,
+              afterCreateDate,
+              afterUserId,
+              PageRequest.of(0, batchSize));
+      page.forEach(key -> due.add(key.getUserId()));
+      if (page.size() < batchSize) {
+        return due;
+      }
+      var last = page.getLast();
+      afterCreateDate = last.getCreateDate();
+      afterUserId = last.getUserId();
+    }
   }
 
   /** Deletes one account if it still qualifies; a failure is returned, never thrown. */
   public Result delete(String userId, LocalDateTime cutoff) {
     Result result;
     try {
-      result = perAccount.execute(status -> deleteLocked(userId, cutoff));
+      var retryBefore = retryBefore();
+      result = perAccount.execute(status -> deleteLocked(userId, cutoff, retryBefore));
       result = result == null ? Result.kept() : result;
+    } catch (PessimisticLockingFailureException busy) {
+      // Another workflow holds the account (a lock wait timed out or a deadlock was resolved):
+      // nothing failed, so try again in the next run instead of reporting a failure.
+      log.info(
+          "Registration without first message is busy and was skipped. Lock type: {}",
+          busy.getClass().getSimpleName());
+      result = Result.kept();
     } catch (RuntimeException exception) {
       log.error(
           "Deletion of a registration without first message failed and was isolated from the"
@@ -143,7 +203,13 @@ public class DeleteRegistrationsWithoutFirstMessageService {
                       .deletionSourceType(ASKER)
                       .deletionTargetType(DeletionTargetType.ALL)
                       .identifier(userId)
-                      .reason("Unable to delete registration without first message")
+                      .reason(
+                          DeletionFailureSummary.blockingReference(exception)
+                              .map(
+                                  reference ->
+                                      "Unable to delete registration without first message: "
+                                          + reference)
+                              .orElse("Unable to delete registration without first message"))
                       .timestamp(nowInUtc())
                       .build()));
     }
@@ -153,7 +219,7 @@ public class DeleteRegistrationsWithoutFirstMessageService {
     return result;
   }
 
-  private Result deleteLocked(String userId, LocalDateTime cutoff) {
+  private Result deleteLocked(String userId, LocalDateTime cutoff, LocalDateTime retryBefore) {
     // Lock order as in the inactivity lifecycle: its row first, then the user row. An account it
     // is suspending, deleting or reactivating belongs to it; a missing row is a legacy identity.
     var lifecycle =
@@ -169,19 +235,23 @@ public class DeleteRegistrationsWithoutFirstMessageService {
       return Result.kept();
     }
     lockSessions(userId);
-    if (!userRepository.isRegistrationWithoutFirstMessage(userId, cutoff, registeredSince)) {
+    if (!userRepository.isRegistrationWithoutFirstMessage(
+        userId, cutoff, retryBefore, registeredSince)) {
       return Result.kept();
     }
     if (mayHoldAMessage(userId)) {
       return Result.kept();
     }
     var errors = deleteUserAccountService.performUserDeletion(user.get());
+    // The asker workflow deletes the account row even when an earlier step (Keycloak, Matrix)
+    // failed. Once the row is gone, close the lifecycle row in the same transaction anyway, so no
+    // later inactivity scan acts on an identity that no longer exists.
+    if (errors.isEmpty() || !userRepository.existsById(userId)) {
+      accountInactivity.closeAfterExternalDeletion(userId);
+    }
     if (!errors.isEmpty()) {
       return new Result(Outcome.FAILED, List.copyOf(errors));
     }
-    // Close the lifecycle row in the same transaction, so no later inactivity scan acts on an
-    // identity that no longer exists.
-    accountInactivity.closeAfterExternalDeletion(userId);
     return new Result(Outcome.DELETED, List.of());
   }
 

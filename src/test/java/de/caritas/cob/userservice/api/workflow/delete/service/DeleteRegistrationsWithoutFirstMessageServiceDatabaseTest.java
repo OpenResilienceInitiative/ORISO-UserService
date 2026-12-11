@@ -85,6 +85,8 @@ class DeleteRegistrationsWithoutFirstMessageServiceDatabaseTest {
   @AfterEach
   void tearDown() {
     jdbc.update("DELETE FROM account_inactivity_journal WHERE identity_id=?", USER_ID);
+    jdbc.update("DELETE FROM account_inactivity_matrix_state WHERE identity_id=?", USER_ID);
+    jdbc.update("DELETE FROM account_inactivity_access_state WHERE identity_id=?", USER_ID);
     jdbc.update("DELETE FROM account_inactivity WHERE identity_id=?", USER_ID);
     users.deleteById(USER_ID);
   }
@@ -102,6 +104,65 @@ class DeleteRegistrationsWithoutFirstMessageServiceDatabaseTest {
             jdbc.queryForObject(
                 "SELECT status FROM account_inactivity WHERE identity_id=?", String.class, USER_ID))
         .isEqualTo("DELETED");
+  }
+
+  @Test
+  void dropsTheRecoveryStateOfAPastSuspension_When_ItClosesTheLifecycle() {
+    enrol("ACTIVE");
+    jdbc.update(
+        "INSERT INTO account_inactivity_access_state"
+            + "(identity_id,keycloak_enabled,restored,deletion_authorized) VALUES (?,TRUE,TRUE,FALSE)",
+        USER_ID);
+    jdbc.update(
+        "INSERT INTO account_inactivity_matrix_state(identity_id,matrix_user_id,original_locked)"
+            + " VALUES (?,'@fe1605:example',FALSE)",
+        USER_ID);
+
+    assertThat(service.delete(USER_ID, service.cutoff()).outcome()).isEqualTo(Outcome.DELETED);
+    assertThat(count("account_inactivity_access_state")).isZero();
+    assertThat(count("account_inactivity_matrix_state")).isZero();
+  }
+
+  @Test
+  void closesTheLifecycle_When_TheWorkflowFailedButTheAccountRowIsGone() {
+    enrol("ACTIVE");
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              users.delete(invocation.getArgument(0));
+              return List.of(
+                  de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
+                      .builder()
+                      .identifier(USER_ID)
+                      .reason("keycloak")
+                      .build());
+            })
+        .when(deletion)
+        .performUserDeletion(any());
+
+    assertThat(service.delete(USER_ID, service.cutoff()).outcome()).isEqualTo(Outcome.FAILED);
+    assertThat(users.findById(USER_ID)).isEmpty();
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT status FROM account_inactivity WHERE identity_id=?", String.class, USER_ID))
+        .isEqualTo("DELETED");
+  }
+
+  @Test
+  void keepsAnAccountThatOnceSentAFirstMessage() {
+    enrol("ACTIVE");
+    jdbc.update(
+        "UPDATE user SET first_message_date=? WHERE user_id=?",
+        Timestamp.valueOf(LocalDateTime.now().minusHours(20)),
+        USER_ID);
+
+    assertThat(service.dueAccountIds(service.cutoff())).doesNotContain(USER_ID);
+    assertThat(service.delete(USER_ID, service.cutoff()).outcome()).isEqualTo(Outcome.KEPT);
+    assertThat(users.findById(USER_ID)).isPresent();
+  }
+
+  private int count(String table) {
+    return jdbc.queryForObject(
+        "SELECT COUNT(*) FROM " + table + " WHERE identity_id=?", Integer.class, USER_ID);
   }
 
   @Test

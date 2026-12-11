@@ -130,6 +130,20 @@ public class User implements TenantAware, NotificationsAware {
   @Column(name = "deletion_failed_at", columnDefinition = "datetime")
   private LocalDateTime deletionFailedAt;
 
+  /**
+   * When the advice seeker's first enquiry was sent (ORISO-Frontend#1605). Unlike the session's
+   * message date it survives the deletion of that session, so an account that once wrote is never
+   * taken for a registration without a first message. Written only by {@link
+   * de.caritas.cob.userservice.api.port.out.SessionRepository#recordFirstMessageOfUser}, so a stale
+   * copy of this entity can never clear it.
+   */
+  @Column(
+      name = "first_message_date",
+      columnDefinition = "datetime",
+      insertable = false,
+      updatable = false)
+  private LocalDateTime firstMessageDate;
+
   @Column(name = "reactivation_operation_id", length = 36)
   private String reactivationOperationId;
 

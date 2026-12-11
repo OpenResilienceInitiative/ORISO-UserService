@@ -45,13 +45,30 @@ class RegistrationWithoutFirstMessageQueryTest {
     cutoff = LocalDateTime.now().minusHours(24);
   }
 
+  private boolean qualifies(String userId, LocalDateTime floor) {
+    return users.isRegistrationWithoutFirstMessage(userId, cutoff, cutoff, floor);
+  }
+
+  private java.util.List<String> due(LocalDateTime floor, int pageSize) {
+    return dueAfter(floor, floor.minusSeconds(1), "", pageSize);
+  }
+
+  private java.util.List<String> dueAfter(
+      LocalDateTime floor, LocalDateTime afterCreateDate, String afterUserId, int pageSize) {
+    return users
+        .findRegistrationsWithoutFirstMessage(
+            cutoff, cutoff, floor, afterCreateDate, afterUserId, PageRequest.of(0, pageSize))
+        .stream()
+        .map(UserRepository.RegistrationKey::getUserId)
+        .toList();
+  }
+
   @Test
   void findsAnAccountWithoutAnySessionRegisteredBeforeTheCutoff() {
     var user = registered("fe1605-no-session", cutoff.minusMinutes(1));
 
     assertThat(dueIds()).contains(user.getUserId());
-    assertThat(users.isRegistrationWithoutFirstMessage(user.getUserId(), cutoff, NO_FLOOR))
-        .isTrue();
+    assertThat(qualifies(user.getUserId(), NO_FLOOR)).isTrue();
   }
 
   @Test
@@ -70,8 +87,7 @@ class RegistrationWithoutFirstMessageQueryTest {
     flush();
 
     assertThat(dueIds()).doesNotContain(user.getUserId());
-    assertThat(users.isRegistrationWithoutFirstMessage(user.getUserId(), cutoff, NO_FLOOR))
-        .isFalse();
+    assertThat(qualifies(user.getUserId(), NO_FLOOR)).isFalse();
   }
 
   @Test
@@ -87,8 +103,7 @@ class RegistrationWithoutFirstMessageQueryTest {
     flush();
 
     assertThat(dueIds()).doesNotContain(user.getUserId());
-    assertThat(users.isRegistrationWithoutFirstMessage(user.getUserId(), cutoff, NO_FLOOR))
-        .isFalse();
+    assertThat(qualifies(user.getUserId(), NO_FLOOR)).isFalse();
   }
 
   @Test
@@ -166,12 +181,10 @@ class RegistrationWithoutFirstMessageQueryTest {
     var recent = registered("fe1605-after-floor", cutoff.minusDays(2));
     var floor = cutoff.minusDays(10);
 
-    var due =
-        users.findIdsOfRegistrationsWithoutFirstMessage(cutoff, floor, PageRequest.of(0, 10_000));
+    var due = due(floor, 10_000);
 
     assertThat(due).contains(recent.getUserId()).doesNotContain(legacy.getUserId());
-    assertThat(users.isRegistrationWithoutFirstMessage(legacy.getUserId(), cutoff, floor))
-        .isFalse();
+    assertThat(qualifies(legacy.getUserId(), floor)).isFalse();
   }
 
   @Test
@@ -198,17 +211,57 @@ class RegistrationWithoutFirstMessageQueryTest {
     var older = registered("fe1605-older", cutoff.minusDays(400));
     var newer = registered("fe1605-newer", cutoff.minusDays(399));
 
-    var firstPage =
-        users.findIdsOfRegistrationsWithoutFirstMessage(cutoff, NO_FLOOR, PageRequest.of(0, 1_000));
+    var firstPage = due(NO_FLOOR, 1_000);
     assertThat(firstPage).containsSubsequence(older.getUserId(), newer.getUserId());
-    assertThat(
-            users.findIdsOfRegistrationsWithoutFirstMessage(cutoff, NO_FLOOR, PageRequest.of(0, 1)))
-        .hasSize(1);
+    assertThat(due(NO_FLOOR, 1)).hasSize(1);
+  }
+
+  @Test
+  void readsTheNextPageAfterAPosition_So_KeptAccountsCannotHoldBackNewerOnes() {
+    var older = registered("fe1605-page-older", cutoff.minusDays(500));
+    var sameTimeA = registered("fe1605-page-a", cutoff.minusDays(499));
+    var sameTimeB = registered("fe1605-page-b", cutoff.minusDays(499));
+    jdbc.update(
+        "UPDATE user SET create_date=? WHERE user_id=?",
+        Timestamp.valueOf(sameTimeA.getCreateDate()),
+        sameTimeB.getUserId());
+
+    var afterOlder = dueAfter(NO_FLOOR, older.getCreateDate(), older.getUserId(), 10_000);
+    assertThat(afterOlder)
+        .doesNotContain(older.getUserId())
+        .containsSubsequence(sameTimeA.getUserId(), sameTimeB.getUserId());
+    var afterA = dueAfter(NO_FLOOR, sameTimeA.getCreateDate(), sameTimeA.getUserId(), 10_000);
+    assertThat(afterA).doesNotContain(older.getUserId(), sameTimeA.getUserId());
+    assertThat(afterA).contains(sameTimeB.getUserId());
+  }
+
+  @Test
+  void keepsAnAccountThatSentAFirstMessage_EvenAfterThatSessionWasDeleted() {
+    var user = registered("fe1605-wrote-then-purged", cutoff.minusDays(2));
+    session(user, session -> {});
+    flush();
+    sessions.recordFirstMessageOfUser(user.getUserId(), cutoff.minusDays(1));
+    // The session with the message is gone (Beratungsstelle deleted, chat deleted); a draft stays.
+    entityManager.clear();
+
+    assertThat(dueIds()).doesNotContain(user.getUserId());
+    assertThat(qualifies(user.getUserId(), NO_FLOOR)).isFalse();
+  }
+
+  @Test
+  void recordsTheFirstMessageOnlyOnce() {
+    var user = registered("fe1605-first-only", cutoff.minusDays(2));
+    var first = cutoff.minusDays(1).withNano(0);
+
+    assertThat(sessions.recordFirstMessageOfUser(user.getUserId(), first)).isOne();
+    assertThat(sessions.recordFirstMessageOfUser(user.getUserId(), cutoff)).isZero();
+    entityManager.clear();
+    assertThat(users.findById(user.getUserId()).orElseThrow().getFirstMessageDate())
+        .isEqualTo(first);
   }
 
   private java.util.List<String> dueIds() {
-    return users.findIdsOfRegistrationsWithoutFirstMessage(
-        cutoff, NO_FLOOR, PageRequest.of(0, 10_000));
+    return due(NO_FLOOR, 10_000);
   }
 
   private User registered(String userId, LocalDateTime createDate) {

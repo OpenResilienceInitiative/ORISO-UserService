@@ -156,20 +156,23 @@ public interface UserRepository extends CrudRepository<User, String> {
 
   /**
    * An advice seeker who registered between {@code :registeredSince} and {@code :cutoff} and never
-   * sent a first message (ORISO-Frontend#1605). An account whose deletion failed at or after the
-   * cutoff waits for the next deadline instead of being tried in every run. Only a plain registered
-   * account qualifies: any session with a first message, any session past the registered draft
-   * (status, counsellor, appointment, live chat, anonymous, direct link or invitation) and any
-   * other kind of participation (group chat, Beratungsstelle membership, join request, invitation,
-   * live chat claim) keeps the account, as do temporary guests, technical group-chat users,
-   * identities that are also a counsellor or an administrator, and accounts already marked for
-   * deletion, paused or read-only.
+   * sent a first message (ORISO-Frontend#1605). An account whose deletion failed at or after {@code
+   * :retryBefore} (the deadline on the UTC clock that records the failure) waits for the next
+   * deadline instead of being tried in every run. {@code firstMessageDate} keeps the account even
+   * after the session with that message was deleted or purged. Only a plain registered account
+   * qualifies: any session with a first message, any session past the registered draft (status,
+   * counsellor, appointment, live chat, anonymous, direct link or invitation) and any other kind of
+   * participation (group chat, Beratungsstelle membership, join request, invitation, live chat
+   * claim) keeps the account, as do temporary guests, technical group-chat users, identities that
+   * are also a counsellor or an administrator, and accounts already marked for deletion, paused or
+   * read-only.
    */
   String REGISTRATION_WITHOUT_FIRST_MESSAGE =
       "u.deleteDate IS NULL"
           + " AND u.createDate < :cutoff"
           + " AND u.createDate >= :registeredSince"
-          + " AND (u.deletionFailedAt IS NULL OR u.deletionFailedAt < :cutoff)"
+          + " AND u.firstMessageDate IS NULL"
+          + " AND (u.deletionFailedAt IS NULL OR u.deletionFailedAt < :retryBefore)"
           + " AND u.temporaryAccount = false"
           + " AND u.guestAccountModeAtEntry IS NULL"
           + " AND u.deletionLifecycleState"
@@ -196,14 +199,30 @@ public interface UserRepository extends CrudRepository<User, String> {
           + " AND NOT EXISTS (SELECT 1 FROM Consultant c WHERE c.id = u.userId)"
           + " AND NOT EXISTS (SELECT 1 FROM Admin ad WHERE ad.id = u.userId)";
 
-  /** Oldest first, a page at a time: see {@link #REGISTRATION_WITHOUT_FIRST_MESSAGE}. */
+  /** The position of a due account in the oldest-first order, for reading the next page. */
+  interface RegistrationKey {
+    String getUserId();
+
+    LocalDateTime getCreateDate();
+  }
+
+  /**
+   * Oldest first, one page after the given position: see {@link
+   * #REGISTRATION_WITHOUT_FIRST_MESSAGE}. Reading by position, not by page number, lets a run walk
+   * past accounts that are kept, so they cannot hold back the newer ones.
+   */
   @Query(
-      "SELECT u.userId FROM User u WHERE "
+      "SELECT u.userId AS userId, u.createDate AS createDate FROM User u WHERE "
           + REGISTRATION_WITHOUT_FIRST_MESSAGE
+          + " AND (u.createDate > :afterCreateDate"
+          + " OR (u.createDate = :afterCreateDate AND u.userId > :afterUserId))"
           + " ORDER BY u.createDate ASC, u.userId ASC")
-  List<String> findIdsOfRegistrationsWithoutFirstMessage(
+  List<RegistrationKey> findRegistrationsWithoutFirstMessage(
       @Param("cutoff") LocalDateTime cutoff,
+      @Param("retryBefore") LocalDateTime retryBefore,
       @Param("registeredSince") LocalDateTime registeredSince,
+      @Param("afterCreateDate") LocalDateTime afterCreateDate,
+      @Param("afterUserId") String afterUserId,
       Pageable pageable);
 
   /** The same rule for one account, checked again under its row lock right before deletion. */
@@ -213,6 +232,7 @@ public interface UserRepository extends CrudRepository<User, String> {
   boolean isRegistrationWithoutFirstMessage(
       @Param("userId") String userId,
       @Param("cutoff") LocalDateTime cutoff,
+      @Param("retryBefore") LocalDateTime retryBefore,
       @Param("registeredSince") LocalDateTime registeredSince);
 
   /**
