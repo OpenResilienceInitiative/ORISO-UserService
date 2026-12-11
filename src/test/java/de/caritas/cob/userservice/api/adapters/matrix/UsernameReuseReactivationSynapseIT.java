@@ -92,6 +92,35 @@ class UsernameReuseReactivationSynapseIT {
                         "mac", registrationMac))
                 .get("access_token");
     assertThat(adminToken).isNotBlank();
+    awaitProfileIndex();
+  }
+
+  /**
+   * A fresh Synapse database builds the unique index on {@code profiles.full_user_id} in a
+   * background update, several seconds after startup. Until then reactivation fails with a 500
+   * (sqlite: "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint" in {@code
+   * create_profile}). A production homeserver has had that index for a long time, so the test waits
+   * for it instead of measuring Synapse's startup.
+   */
+  private static void awaitProfileIndex() throws Exception {
+    var deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
+    while (true) {
+      var pending =
+          SYNAPSE.execInContainer(
+              "python",
+              "-c",
+              "import sqlite3; c = sqlite3.connect('/data/homeserver.db'); print(c.execute("
+                  + "\"SELECT COUNT(*) FROM background_updates"
+                  + " WHERE update_name = 'profiles_full_user_id_key_idx'\").fetchone()[0])");
+      if (pending.getExitCode() == 0 && "0".equals(pending.getStdout().trim())) {
+        return;
+      }
+      if (System.nanoTime() > deadline) {
+        throw new IllegalStateException(
+            "Synapse did not finish building its profile index: " + pending.getStderr());
+      }
+      Thread.sleep(500);
+    }
   }
 
   @Test
