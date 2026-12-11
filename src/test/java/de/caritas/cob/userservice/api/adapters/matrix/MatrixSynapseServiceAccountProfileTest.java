@@ -59,4 +59,13 @@ class MatrixSynapseServiceAccountProfileTest {
     // The best-effort variant keeps its documented answer for its anonymous-registration caller.
     assertThat(gateway.userExists("sam.support")).isFalse();
   }
+
+  @Test
+  void strictExistenceRefusesABlankLocalpartInsteadOfAnsweringAbsent() {
+    // A caller provisions on false; a blank localpart must not read as "free to register".
+    assertThatThrownBy(() -> gateway.userExistsOrFail(" "))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> gateway.userExistsOrFail(null))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
 }

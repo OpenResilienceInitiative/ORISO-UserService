@@ -588,8 +588,12 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    * @return {@code true} for an existing account (deactivated included), {@code false} only for a
    *     confirmed 404
    * @throws ServiceUnavailableException when the homeserver could not answer
+   * @throws IllegalArgumentException for a blank localpart, which no lookup can answer
    */
   public boolean userExistsOrFail(String localpart) {
+    if (localpart == null || localpart.isBlank()) {
+      throw new IllegalArgumentException("Matrix localpart must not be blank");
+    }
     var exists = lookUpExistence(localpart);
     if (exists == null) {
       throw new ServiceUnavailableException("Matrix user existence could not be determined");
