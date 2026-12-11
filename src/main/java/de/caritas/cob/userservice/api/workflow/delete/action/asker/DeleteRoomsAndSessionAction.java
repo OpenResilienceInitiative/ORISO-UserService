@@ -156,6 +156,11 @@ abstract class DeleteRoomsAndSessionAction {
     deleteSessionSupervisors(session, workflowErrors);
     deleteSessionTopics(session, workflowErrors);
     deleteCaseHandoverRequests(session, workflowErrors);
+    // The team discussion purge cannot be rolled back (Matrix room, own transaction): skip it
+    // when an earlier step failed and the session is kept for a retry.
+    if (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore) {
+      return false;
+    }
     deleteTeamDiscussion(session, workflowErrors);
     if (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore) {
       return false;

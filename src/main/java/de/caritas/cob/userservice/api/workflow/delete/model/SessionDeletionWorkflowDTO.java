@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.workflow.delete.model;
 
 import de.caritas.cob.userservice.api.model.Session;
+import java.util.ArrayList;
 import java.util.List;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -20,6 +21,9 @@ public class SessionDeletionWorkflowDTO {
 
   public SessionDeletionWorkflowDTO(
       Session session, List<DeletionWorkflowError> deletionWorkflowErrors) {
-    this(session, deletionWorkflowErrors, false);
+    this(
+        session,
+        deletionWorkflowErrors == null ? new ArrayList<>() : deletionWorkflowErrors,
+        false);
   }
 }

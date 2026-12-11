@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
+import java.util.ArrayList;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -57,6 +58,10 @@ public class DeleteSingleRoomAndSessionAction extends DeleteRoomsAndSessionActio
   public void execute(SessionDeletionWorkflowDTO actionTarget) {
     // ADR-034: capture the ids while the row exists, announce session.deleted once it is gone.
     var deletedSession = DeletedSession.of(actionTarget.getSession());
+    // A DTO built without an error list collects the step errors in a fresh one.
+    if (actionTarget.getDeletionWorkflowErrors() == null) {
+      actionTarget.setDeletionWorkflowErrors(new ArrayList<>());
+    }
     if (performSessionDeletion(
         actionTarget.getSession(),
         actionTarget.getDeletionWorkflowErrors(),

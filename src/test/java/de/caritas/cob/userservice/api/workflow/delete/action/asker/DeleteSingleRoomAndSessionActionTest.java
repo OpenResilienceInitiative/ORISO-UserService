@@ -97,6 +97,20 @@ class DeleteSingleRoomAndSessionActionTest {
   }
 
   @Test
+  void execute_Should_deleteTheSession_When_theWorkflowCarriesNoErrorList() {
+    // Until Dec 2026 SessionDeleteService (single chat deleted by the advice seeker or counsellor)
+    // built the workflow DTO without an error list, and every such deletion failed with an NPE.
+    Session session = new EasyRandom().nextObject(Session.class);
+    SessionDeletionWorkflowDTO workflowDTO = new SessionDeletionWorkflowDTO(session, null, false);
+
+    this.deleteSingleRoomAndSessionAction.execute(workflowDTO);
+
+    verify(this.sessionRepository, times(1)).delete(session);
+    verify(this.lifecycleEventPublisher, times(1)).sessionDeleted(any());
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
+  @Test
   void execute_Should_returnExpectedWorkflowErrors_When_noUserSessionDeletedStepIsSuccessful()
       throws Exception {
     Session session = new EasyRandom().nextObject(Session.class);
@@ -299,6 +313,24 @@ class DeleteSingleRoomAndSessionActionTest {
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
     verify(this.sessionRepository, never()).delete(any());
     verify(this.lifecycleEventPublisher, never()).sessionDeleted(any());
+  }
+
+  @Test
+  void execute_Should_notPurgeTheTeamDiscussion_When_anEarlierStepFailsAndTheFlagIsSet() {
+    Session session = new EasyRandom().nextObject(Session.class);
+    doThrow(new RuntimeException()).when(this.sessionTopicRepository).deleteAllBySessionId(any());
+    org.mockito.Mockito.lenient()
+        .when(this.teamDiscussionRepository.findBySessionId(session.getId()))
+        .thenReturn(
+            java.util.Optional.of(
+                new EasyRandom()
+                    .nextObject(de.caritas.cob.userservice.api.model.TeamDiscussion.class)));
+    var workflowDTO = new SessionDeletionWorkflowDTO(session, new ArrayList<>(), true);
+
+    this.deleteSingleRoomAndSessionAction.execute(workflowDTO);
+
+    verify(this.teamDiscussionPurgeService, never()).purge(any(), any());
+    verify(this.sessionRepository, never()).delete(any());
   }
 
   @Test

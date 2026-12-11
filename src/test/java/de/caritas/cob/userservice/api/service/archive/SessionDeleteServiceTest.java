@@ -126,6 +126,75 @@ class SessionDeleteServiceTest {
   }
 
   @Test
+  void deleteSession_Should_passAnErrorListAndKeepTheSessionOnAFailedStep() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    var captor = org.mockito.ArgumentCaptor.forClass(SessionDeletionWorkflowDTO.class);
+    verify(delete).executeActions(captor.capture());
+    org.assertj.core.api.Assertions.assertThat(captor.getValue().getDeletionWorkflowErrors())
+        .isNotNull()
+        .isEmpty();
+    org.assertj.core.api.Assertions.assertThat(captor.getValue().isKeepSessionOnChildFailure())
+        .isTrue();
+  }
+
+  @Test
+  void deleteSession_Should_answer500AndKeepTheAccount_When_aCleanupStepFailed() {
+    var sessionId = givenAPresentSession(true);
+    var delete = givenActionRegistryDeletesSession();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              SessionDeletionWorkflowDTO dto = invocation.getArgument(0);
+              dto.getDeletionWorkflowErrors()
+                  .add(
+                      de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
+                          .builder()
+                          .build());
+              return null;
+            })
+        .when(delete)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
+
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+    org.mockito.Mockito.verifyNoInteractions(claims);
+    verify(matrixSessionSystemMessageService, org.mockito.Mockito.never())
+        .postUserLeftChatMessage(any(), any());
+  }
+
+  @Test
+  void deleteSession_Should_deactivateTheLastSessionsAccountOnlyAfterTheDeletion() {
+    var sessionId = givenAPresentSession(true);
+    var delete = givenActionRegistryDeletesSession();
+    var deactivate = givenActionRegistryDeactivatesKeycloakUser();
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    var order = org.mockito.Mockito.inOrder(delete, deactivate);
+    order.verify(delete).executeActions(any(SessionDeletionWorkflowDTO.class));
+    order.verify(deactivate).executeActions(any(User.class));
+  }
+
+  @Test
+  void deleteSession_Should_stillSucceed_When_theDeactivationAfterTheDeletionFails() {
+    var sessionId = givenAPresentSession(true);
+    givenActionRegistryDeletesSession();
+    var deactivate = givenActionRegistryDeactivatesKeycloakUser();
+    org.mockito.Mockito.doThrow(new RuntimeException("keycloak down"))
+        .when(deactivate)
+        .executeActions(any(User.class));
+
+    org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+        () -> sessionDeleteService.deleteSession(sessionId));
+  }
+
+  @Test
   void deleteSession_Should_refuseAConsultantWhoIsNoParticipantOfAMembersOnlyChat() {
     var sessionId = givenAPresentSession(false);
     when(authenticatedUser.getUserId()).thenReturn("outsider");
