@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SupervisionNoticeTemplate;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SupervisionNoticeTemplateRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import java.time.LocalDateTime;
@@ -33,7 +34,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *   <li><b>At most once per session.</b> {@link SessionRepository#claimSupervisionActiveNotice}
  *       sets a marker on the session before anything is sent, so a re-assignment or a case handover
  *       that attaches the next standing supervisor posts nothing. The claim is given back only when
- *       the notice certainly did not reach the room.
+ *       the notice certainly did not reach the room (no supervisor reads along any more, no client
+ *       room or counsellor Matrix account, or a failure before the Matrix send).
  *   <li><b>Best-effort.</b> Nothing here throws to the caller: the case stays accepted and
  *       supervised whatever happens to the notice.
  * </ul>
@@ -96,6 +98,7 @@ public class SupervisionActiveNotice {
   private final @NonNull SupervisionNoticeTemplateRepository templateRepository;
   private final @NonNull AgencyService agencyService;
   private final @NonNull MatrixSessionSystemMessageService systemMessages;
+  private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
 
   /**
    * Tells the advice seeker of this session that a supervisor reads along, unless she was told
@@ -109,7 +112,8 @@ public class SupervisionActiveNotice {
       // Only a real transaction can still roll the attach back. An empty synchronization scope
       // (e.g. @Transactional(NEVER) on the accept endpoint) committed the attach already, and a
       // later failure there would skip afterCommit and leave her untold.
-      if (TransactionSynchronizationManager.isActualTransactionActive()) {
+      if (TransactionSynchronizationManager.isActualTransactionActive()
+          && TransactionSynchronizationManager.isSynchronizationActive()) {
         TransactionSynchronizationManager.registerSynchronization(
             new TransactionSynchronization() {
               @Override
@@ -127,7 +131,6 @@ public class SupervisionActiveNotice {
 
   private void postOnce(Long sessionId) {
     boolean claimed = false;
-    boolean sendAttempted = false;
     try {
       if (sessionId == null
           || sessionRepository.claimSupervisionActiveNotice(sessionId, LocalDateTime.now()) != 1) {
@@ -135,12 +138,14 @@ public class SupervisionActiveNotice {
       }
       claimed = true;
       Session session = sessionRepository.findById(sessionId).orElse(null);
-      String body = session == null ? null : body(session);
+      String body = canPost(session) ? body(session) : null;
       if (body == null) {
         release(sessionId);
         return;
       }
-      sendAttempted = true;
+      // postSystemMessage throws only before the Matrix send, which reports every failure as an
+      // "error" result instead. A throw therefore means nothing reached her: the catch below gives
+      // the claim back.
       if (!systemMessages.postSystemMessage(session, body, true)) {
         // Kept claimed: the Matrix client reports a read timeout after Synapse stored the event
         // the same way as a refusal, so "not accepted" may still mean "she has it". At most once
@@ -150,13 +155,36 @@ public class SupervisionActiveNotice {
             sessionId);
       }
     } catch (RuntimeException exception) {
-      // Once the send was attempted the claim stays, for the same reason. Before it nothing
-      // reached her, so the claim is given back and the next successful attach may tell her.
-      if (claimed && !sendAttempted) {
+      if (claimed) {
         release(sessionId);
       }
       logSkipped(sessionId, exception);
     }
+  }
+
+  /**
+   * Whether the notice can and still should go out: a supervisor still reads along (an opt-out or a
+   * removal may have committed since the attach), and the client room and the counsellor's Matrix
+   * account exist, so a refusal for those reasons does not use up the one notice.
+   */
+  private boolean canPost(Session session) {
+    if (session == null) {
+      return false;
+    }
+    if (Boolean.TRUE.equals(session.getSupervisionOptedOut())
+        || sessionSupervisorRepository.countBySessionIdAndIsActiveTrue(session.getId()) == 0) {
+      log.info(
+          "Supervision notice for session {} skipped: no supervisor reads along", session.getId());
+      return false;
+    }
+    if (isBlank(session.getMatrixRoomId())
+        || !systemMessages.hasConsultantMatrixIdentity(session)) {
+      log.warn(
+          "Supervision notice for session {} skipped: no client room or counsellor Matrix account",
+          session.getId());
+      return false;
+    }
+    return true;
   }
 
   private String body(Session session) {

@@ -147,13 +147,17 @@ class SessionRepositoryIT {
       stale = detachedReader.find(Session.class, id);
     }
     var now = java.time.LocalDateTime.now();
+    var version = stale.getRowVersion();
 
     assertEquals(1, underTest.claimSupervisionActiveNotice(id, now));
     assertEquals(0, underTest.claimSupervisionActiveNotice(id, now.plusMinutes(5)));
-    assertTrue(underTest.findById(id).orElseThrow().getSupervisionActiveNoticeAt() != null);
+    var claimed = underTest.findById(id).orElseThrow();
+    assertTrue(claimed.getSupervisionActiveNoticeAt() != null);
+    // The claim leaves ownership and the optimistic version alone.
+    assertEquals(version, claimed.getRowVersion());
 
     stale.setPostcode("54321");
-    underTest.save(stale);
+    session = underTest.save(stale);
     assertTrue(underTest.findById(id).orElseThrow().getSupervisionActiveNoticeAt() != null);
 
     assertEquals(1, underTest.releaseSupervisionActiveNotice(id));

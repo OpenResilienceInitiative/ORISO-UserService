@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SupervisionNoticeTemplate;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SupervisionNoticeTemplateRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import java.util.Map;
@@ -55,6 +56,7 @@ class SupervisionActiveNoticeTest {
   @Mock private SupervisionNoticeTemplateRepository templateRepository;
   @Mock private AgencyService agencyService;
   @Mock private MatrixSessionSystemMessageService systemMessages;
+  @Mock private SessionSupervisorRepository sessionSupervisorRepository;
 
   private Session session;
 
@@ -71,6 +73,8 @@ class SupervisionActiveNoticeTest {
         .thenReturn(new AgencyDTO().id(AGENCY_ID).name(AGENCY_NAME));
     when(templateRepository.findById(anyString())).thenReturn(Optional.empty());
     when(systemMessages.postSystemMessage(any(), anyString(), anyBoolean())).thenReturn(true);
+    when(systemMessages.hasConsultantMatrixIdentity(session)).thenReturn(true);
+    when(sessionSupervisorRepository.countBySessionIdAndIsActiveTrue(SESSION_ID)).thenReturn(1L);
   }
 
   @AfterEach
@@ -141,15 +145,67 @@ class SupervisionActiveNoticeTest {
   }
 
   @Test
-  void announce_Should_neverThrow_andKeepTheClaim_whenTheSendIsUncertain() {
-    // A send that threw may have reached the room: keeping the marker prefers "told once, maybe
-    // missed" over "told twice".
+  void announce_Should_neverThrow_andReleaseTheClaim_whenThePostThrows() {
+    // The Matrix send itself never throws (it reports every failure as an "error" map), so a throw
+    // comes from before it (counsellor lookup, token login): nothing reached her.
     when(systemMessages.postSystemMessage(any(), anyString(), anyBoolean()))
-        .thenThrow(new IllegalStateException("timeout"));
+        .thenThrow(new IllegalStateException("db blip"));
 
     assertThatCode(() -> notice.announce(SESSION_ID)).doesNotThrowAnyException();
 
-    verify(sessionRepository, never()).releaseSupervisionActiveNotice(any());
+    verify(sessionRepository).releaseSupervisionActiveNotice(SESSION_ID);
+  }
+
+  @Test
+  void announce_Should_releaseTheClaim_withoutSending_whenTheSessionHasNoClientRoom() {
+    session.setMatrixRoomId(null);
+
+    notice.announce(SESSION_ID);
+
+    verify(systemMessages, never()).postSystemMessage(any(), anyString(), anyBoolean());
+    verify(sessionRepository).releaseSupervisionActiveNotice(SESSION_ID);
+  }
+
+  @Test
+  void announce_Should_releaseTheClaim_withoutSending_whenTheCounsellorHasNoMatrixAccount() {
+    when(systemMessages.hasConsultantMatrixIdentity(session)).thenReturn(false);
+
+    notice.announce(SESSION_ID);
+
+    verify(systemMessages, never()).postSystemMessage(any(), anyString(), anyBoolean());
+    verify(sessionRepository).releaseSupervisionActiveNotice(SESSION_ID);
+  }
+
+  @Test
+  void announce_Should_postNothing_andReleaseTheClaim_whenNoSupervisorReadsAlongAnyMore() {
+    // An opt-out or a removal committed between the attach and the notice: telling her now would
+    // be false, and the marker must stay free for a later real attach.
+    when(sessionSupervisorRepository.countBySessionIdAndIsActiveTrue(SESSION_ID)).thenReturn(0L);
+
+    notice.announce(SESSION_ID);
+
+    verify(systemMessages, never()).postSystemMessage(any(), anyString(), anyBoolean());
+    verify(sessionRepository).releaseSupervisionActiveNotice(SESSION_ID);
+  }
+
+  @Test
+  void announce_Should_postNothing_andReleaseTheClaim_whenTheSessionOptedOut() {
+    session.setSupervisionOptedOut(true);
+
+    notice.announce(SESSION_ID);
+
+    verify(systemMessages, never()).postSystemMessage(any(), anyString(), anyBoolean());
+    verify(sessionRepository).releaseSupervisionActiveNotice(SESSION_ID);
+  }
+
+  @Test
+  void announce_Should_postAtOnce_whenATransactionIsActiveWithoutSynchronization() {
+    // Registering a callback would throw here and drop the notice.
+    TransactionSynchronizationManager.setActualTransactionActive(true);
+
+    notice.announce(SESSION_ID);
+
+    verify(systemMessages).postSystemMessage(eq(session), anyString(), eq(true));
   }
 
   @Test
