@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -299,8 +300,9 @@ class SessionSupervisorControllerTest {
 
     controller.addSupervisor(57L, request);
 
-    verify(eventNotificationService)
-        .createSupervisorAddedNotification(any(), eq("u-1"), eq("beraterin1"));
+    // ORISO-Frontend#2934 (Frank, 11 Dec): no login either. Without a public display name the
+    // entry carries no name; the stored text falls back to "A supervisor".
+    verify(eventNotificationService).createSupervisorAddedNotification(any(), eq("u-1"), isNull());
   }
 
   @Test
@@ -315,7 +317,27 @@ class SessionSupervisorControllerTest {
     controller.removeSupervisor(92L, 21L);
 
     verify(eventNotificationService)
-        .createSupervisorRemovedNotification(any(), eq("u-2"), eq("beraterin1"));
+        .createSupervisorRemovedNotification(any(), eq("u-2"), isNull());
+  }
+
+  @Test
+  void replaceSupervisor_Should_NameNoLoginToTheAdviceSeeker_When_TheSupervisorsHaveNoPseudonym() {
+    var current = consultant("current-1", "Current");
+    var replacement = replacement();
+    replacement.replaced().getSupervisorConsultant().setDisplayName(null);
+    replacement.replaced().getSupervisorConsultant().setUsername("mona.simpson_at_trail.ist");
+    replacement.added().getSupervisorConsultant().setDisplayName(null);
+    replacement.added().getSupervisorConsultant().setUsername("beraterin1");
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(current);
+    when(authenticatedUser.getAccessToken()).thenReturn("token");
+    when(sessionSupervisorFacade.replaceSupervisor(
+            77L, 30L, "sup-new", current, null, "Elternzeit", false))
+        .thenReturn(replacement);
+
+    controller.replaceSupervisor(77L, 30L, replaceRequest(null));
+
+    verify(eventNotificationService)
+        .createSupervisorReplacedNotification(any(), eq("u-9"), isNull(), isNull());
   }
 
   /** A supervisor with a real name and no stored pseudonym — the fallback case that leaked. */
