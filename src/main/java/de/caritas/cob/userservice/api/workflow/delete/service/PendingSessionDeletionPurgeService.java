@@ -1,0 +1,114 @@
+package de.caritas.cob.userservice.api.workflow.delete.service;
+
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.List;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * ORISO-Frontend#2974, ADR-049: deletes, from the archive, a chat whose read window has passed.
+ *
+ * <p>Each chat goes in a transaction of its own and is read again there with a row lock, so an undo
+ * by the advice seeker and the purge never both win: whichever locks the row first decides, and the
+ * purge skips a chat that is no longer pending or not yet due. The deletion date alone decides: a
+ * chat the advice seeker deleted is deleted even if something moved it out of the archive. A chat
+ * whose advice seeker an admin has put on a deletion pause waits, as the account deletion does. A
+ * failed cleanup step keeps the chat for the next run; the deletion log gets EXECUTED only for a
+ * chat that is gone.
+ */
+@Slf4j
+@Service
+public class PendingSessionDeletionPurgeService {
+
+  private final SessionRepository sessionRepository;
+  private final SessionDeleteService sessionDeleteService;
+  private final DeletionAuditService deletionAuditService;
+  private final TransactionTemplate ownTransaction;
+  private final Clock clock;
+
+  public PendingSessionDeletionPurgeService(
+      SessionRepository sessionRepository,
+      SessionDeleteService sessionDeleteService,
+      DeletionAuditService deletionAuditService,
+      PlatformTransactionManager transactionManager,
+      Clock clock) {
+    this.sessionRepository = sessionRepository;
+    this.sessionDeleteService = sessionDeleteService;
+    this.deletionAuditService = deletionAuditService;
+    this.ownTransaction = new TransactionTemplate(transactionManager);
+    this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    this.clock = clock;
+  }
+
+  /** The chats whose deletion date has passed, as candidates; each is checked again when purged. */
+  public List<Long> dueSessionIds() {
+    return sessionRepository.findAllByDeletionDueAtLessThanEqual(now()).stream()
+        .map(Session::getId)
+        .toList();
+  }
+
+  /**
+   * Deletes the chat if it is still due. Never throws: a failure is logged and the chat stays for
+   * the next run.
+   *
+   * @return whether the chat was deleted
+   */
+  public boolean purge(Long sessionId) {
+    try {
+      var tenantId = ownTransaction.execute(status -> purgeIfStillDue(sessionId));
+      if (tenantId == null) {
+        return false;
+      }
+      deletionAuditService.recordAsSystem(
+          DeletionAuditTargetType.SESSION,
+          String.valueOf(sessionId),
+          tenantId.orElse(null),
+          DeletionAuditOutcome.EXECUTED);
+      return true;
+    } catch (RuntimeException e) {
+      log.error("Could not delete archived session {}; the next run tries again", sessionId, e);
+      return false;
+    }
+  }
+
+  /**
+   * @return the tenant of the deleted chat (possibly empty), or null when nothing was deleted
+   */
+  private java.util.Optional<Long> purgeIfStillDue(Long sessionId) {
+    var session = sessionRepository.findByIdForUpdate(sessionId).orElse(null);
+    if (session == null
+        || !session.isDeletionPending()
+        || session.getDeletionDueAt().isAfter(now())
+        || isDeletionPaused(session)) {
+      return null;
+    }
+    var tenantId = java.util.Optional.ofNullable(session.getTenantId());
+    var failed = sessionDeleteService.purgeArchivedChat(session);
+    if (!failed.isEmpty()) {
+      log.warn(
+          "Archived session {} kept: {} cleanup step(s) failed; the next run tries again",
+          sessionId,
+          failed.size());
+      return null;
+    }
+    return tenantId;
+  }
+
+  private boolean isDeletionPaused(Session session) {
+    var pausedUntil = session.getUser() == null ? null : session.getUser().getDeletionPausedUntil();
+    return pausedUntil != null && pausedUntil.isAfter(now());
+  }
+
+  private LocalDateTime now() {
+    return LocalDateTime.now(clock);
+  }
+}

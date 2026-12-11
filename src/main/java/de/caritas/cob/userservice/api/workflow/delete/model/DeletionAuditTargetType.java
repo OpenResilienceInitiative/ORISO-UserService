@@ -8,5 +8,7 @@ public enum DeletionAuditTargetType {
   STATISTICS_READER,
   /** Written by AgencyService/TenantService once they report their deletions (not yet wired). */
   AGENCY,
-  TENANT
+  TENANT,
+  /** One conversation an advice seeker deleted (ORISO-Frontend#2974, ADR-049). */
+  SESSION
 }

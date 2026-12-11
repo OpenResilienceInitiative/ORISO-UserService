@@ -225,6 +225,32 @@ public class Session implements TenantAware, SessionRoom {
   @Column(name = "delete_date", columnDefinition = "datetime")
   private LocalDateTime deleteDate;
 
+  /**
+   * ORISO-Frontend#2974 / ADR-049: when a deletion the advice seeker asked for is carried out.
+   * Until then the session sits read-only in the archive ({@link SessionStatus#IN_ARCHIVE}); the
+   * advice seeker can still undo it. Null when no such deletion is pending.
+   */
+  @Column(name = "deletion_due_at", columnDefinition = "datetime")
+  @Nullable
+  private LocalDateTime deletionDueAt;
+
+  /** Who asked for the pending deletion; null when none is pending. */
+  @Column(name = "deletion_requested_by", length = 16)
+  @Enumerated(EnumType.STRING)
+  @Nullable
+  private SessionDeletionRequester deletionRequestedBy;
+
+  /** The status an undo of the pending deletion restores; null when none is pending. */
+  @Column(name = "status_before_deletion", columnDefinition = "tinyint")
+  @JdbcTypeCode(SqlTypes.TINYINT)
+  @Nullable
+  private SessionStatus statusBeforeDeletion;
+
+  /** Whether a deletion is pending: the session waits read-only in the archive (ADR-049). */
+  public boolean isDeletionPending() {
+    return deletionDueAt != null;
+  }
+
   @Column(name = "tenant_id")
   private Long tenantId;
 

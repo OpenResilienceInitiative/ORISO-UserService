@@ -629,6 +629,9 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   /** Sessions waiting for the nightly purge (ORISO-Admin#1524). */
   List<Session> findAllByDeleteDateNotNull();
 
+  /** Chats whose read window after the advice seeker's deletion has passed (ADR-049). */
+  List<Session> findAllByDeletionDueAtLessThanEqual(LocalDateTime now);
+
   /** Scoped current read even when a roster transaction has an earlier snapshot. */
   @Lock(LockModeType.PESSIMISTIC_READ)
   @Query(

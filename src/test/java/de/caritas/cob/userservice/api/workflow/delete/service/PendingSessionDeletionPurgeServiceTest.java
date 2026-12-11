@@ -1,0 +1,160 @@
+package de.caritas.cob.userservice.api.workflow.delete.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.Session.SessionStatus;
+import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+
+/** ORISO-Frontend#2974, ADR-049: the archive is the only door to deletion. */
+@ExtendWith(MockitoExtension.class)
+class PendingSessionDeletionPurgeServiceTest {
+
+  private static final Instant NOW = Instant.parse("2026-12-25T10:00:00Z");
+  private static final LocalDateTime NOW_UTC = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+
+  @Mock SessionRepository sessionRepository;
+  @Mock SessionDeleteService sessionDeleteService;
+  @Mock DeletionAuditService deletionAuditService;
+  @Mock PlatformTransactionManager transactionManager;
+
+  private PendingSessionDeletionPurgeService service;
+
+  @BeforeEach
+  void setUp() {
+    org.mockito.Mockito.lenient()
+        .when(transactionManager.getTransaction(any()))
+        .thenReturn(new SimpleTransactionStatus());
+    service =
+        new PendingSessionDeletionPurgeService(
+            sessionRepository,
+            sessionDeleteService,
+            deletionAuditService,
+            transactionManager,
+            Clock.fixed(NOW, ZoneOffset.UTC));
+  }
+
+  @Test
+  void dueSessionIds_listsTheChatsWhoseWindowHasPassed() {
+    when(sessionRepository.findAllByDeletionDueAtLessThanEqual(NOW_UTC))
+        .thenReturn(List.of(due(1L), due(2L)));
+
+    assertThat(service.dueSessionIds()).containsExactly(1L, 2L);
+  }
+
+  @Test
+  void purge_deletesTheLockedChatFromTheArchive_andLogsIt() {
+    var session = givenLocked(due(1L));
+    when(sessionDeleteService.purgeArchivedChat(session)).thenReturn(List.of());
+
+    assertThat(service.purge(1L)).isTrue();
+
+    verify(deletionAuditService)
+        .recordAsSystem(DeletionAuditTargetType.SESSION, "1", 3L, DeletionAuditOutcome.EXECUTED);
+  }
+
+  @Test
+  void purge_keepsTheChatForTheNextRun_whenACleanupStepFailed() {
+    var session = givenLocked(due(1L));
+    when(sessionDeleteService.purgeArchivedChat(session))
+        .thenReturn(List.of(DeletionWorkflowError.builder().reason("matrix").build()));
+
+    assertThat(service.purge(1L)).isFalse();
+
+    verifyNoInteractions(deletionAuditService);
+  }
+
+  @Test
+  void purge_neverThrows_andLogsNothing_whenTheDeletionFails() {
+    var session = givenLocked(due(1L));
+    when(sessionDeleteService.purgeArchivedChat(session))
+        .thenThrow(new IllegalStateException("invited guest still in the room"));
+
+    assertThat(service.purge(1L)).isFalse();
+
+    verifyNoInteractions(deletionAuditService);
+  }
+
+  @Test
+  void purge_skipsAChatTheAdviceSeekerUndidMeanwhile() {
+    var undone = due(1L);
+    undone.setDeletionDueAt(null);
+    givenLocked(undone);
+
+    assertThat(service.purge(1L)).isFalse();
+
+    verify(sessionDeleteService, never()).purgeArchivedChat(any());
+  }
+
+  /** The deletion date alone decides: the advice seeker's deletion wins over a status change. */
+  @Test
+  void purge_deletesAPendingChatEvenIfSomethingMovedItOutOfTheArchive() {
+    var reopened = due(1L);
+    reopened.setStatus(SessionStatus.IN_PROGRESS);
+    givenLocked(reopened);
+    when(sessionDeleteService.purgeArchivedChat(reopened)).thenReturn(List.of());
+
+    assertThat(service.purge(1L)).isTrue();
+  }
+
+  @Test
+  void purge_skipsAChatThatIsNotDueYet() {
+    var notYet = due(1L);
+    notYet.setDeletionDueAt(NOW_UTC.plusSeconds(30));
+    givenLocked(notYet);
+
+    assertThat(service.purge(1L)).isFalse();
+
+    verify(sessionDeleteService, never()).purgeArchivedChat(any());
+  }
+
+  /** An admin's deletion pause on the advice seeker holds their chats as well as their account. */
+  @Test
+  void purge_waits_whileAnAdminPausedTheAdviceSeekersDeletion() {
+    var paused = due(1L);
+    paused.getUser().setDeletionPausedUntil(NOW_UTC.plusMonths(3));
+    givenLocked(paused);
+
+    assertThat(service.purge(1L)).isFalse();
+
+    verify(sessionDeleteService, never()).purgeArchivedChat(any());
+  }
+
+  private Session givenLocked(Session session) {
+    when(sessionRepository.findByIdForUpdate(session.getId())).thenReturn(Optional.of(session));
+    return session;
+  }
+
+  private static Session due(long id) {
+    var session = new Session();
+    session.setId(id);
+    session.setTenantId(3L);
+    session.setUser(new User());
+    session.setStatus(SessionStatus.IN_ARCHIVE);
+    session.setDeletionDueAt(NOW_UTC.minusMinutes(1));
+    return session;
+  }
+}

@@ -1,0 +1,133 @@
+package de.caritas.cob.userservice.api.service.archive;
+
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.Session.SessionStatus;
+import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
+import jakarta.annotation.PostConstruct;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import lombok.Setter;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * ORISO-Frontend#2974, ADR-049: nothing an advice seeker deletes is deleted directly. The chat goes
+ * into the archive, read-only for everyone, with a deletion date at the end of the read window.
+ * During the window the counsellor can still read it and document the case elsewhere; the advice
+ * seeker can undo the deletion. {@code PendingSessionDeletionPurgeService} deletes it once the date
+ * has passed.
+ *
+ * <p>The window is {@code session.deletion.readWindow} (default 14 days, D1) until the deletion
+ * settings per chat type replace it. It is fixed on the session when the deletion starts, so a
+ * later change of the setting never moves a date that was already shown to the advice seeker (D2).
+ */
+@Service
+public class PendingSessionDeletionService {
+
+  private final SessionRepository sessionRepository;
+  private final DeletionAuditService deletionAuditService;
+  private final Clock clock;
+
+  @Setter
+  @Value("${session.deletion.readWindow:P14D}")
+  private Duration readWindow;
+
+  /** D1: from one minute to 30 days. A typo in the environment fails the start, not a deletion. */
+  static final Duration MIN_WINDOW = Duration.ofMinutes(1);
+
+  static final Duration MAX_WINDOW = Duration.ofDays(30);
+
+  public PendingSessionDeletionService(
+      SessionRepository sessionRepository, DeletionAuditService deletionAuditService, Clock clock) {
+    this.sessionRepository = sessionRepository;
+    this.deletionAuditService = deletionAuditService;
+    this.clock = clock;
+  }
+
+  @PostConstruct
+  void requireWindowInRange() {
+    if (readWindow == null
+        || readWindow.compareTo(MIN_WINDOW) < 0
+        || readWindow.compareTo(MAX_WINDOW) > 0) {
+      throw new IllegalStateException(
+          "session.deletion.readWindow must be between PT1M and P30D, was " + readWindow);
+    }
+  }
+
+  /**
+   * Archives the session read-only and sets its deletion date. A second request keeps the first
+   * date, so asking twice never extends the window.
+   *
+   * @return when the session is deleted
+   */
+  @Transactional
+  public LocalDateTime schedule(Session session) {
+    if (session.isDeletionPending()) {
+      return session.getDeletionDueAt();
+    }
+    var due = now().plus(readWindow);
+    session.setStatusBeforeDeletion(session.getStatus());
+    session.setStatus(SessionStatus.IN_ARCHIVE);
+    session.setDeletionDueAt(due);
+    session.setDeletionRequestedBy(SessionDeletionRequester.ADVICE_SEEKER);
+    sessionRepository.save(session);
+    audit(session, DeletionAuditOutcome.SCHEDULED);
+    return due;
+  }
+
+  /**
+   * D3: only the advice seeker who deleted the chat can bring it back, only during the window, and
+   * only while their account exists. The chat returns with the status it had before.
+   */
+  @Transactional
+  public void undoByAdviceSeeker(Session requested, String callerUserId) {
+    // Locked against the purge: whichever takes the row first decides (ADR-049).
+    var session =
+        sessionRepository
+            .findByIdForUpdate(requested.getId())
+            .orElseThrow(
+                () -> new NotFoundException("Session with id %s not found.", requested.getId()));
+    if (!session.isDeletionPending() || !session.isAdvised(callerUserId)) {
+      throw new ForbiddenException(
+          "Only the advice seeker can undo the deletion of session %s.", session.getId());
+    }
+    if (session.getUser().getDeleteDate() != null) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.ACCOUNT_DELETED, HttpStatus.CONFLICT);
+    }
+    if (!now().isBefore(session.getDeletionDueAt())) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
+    var previous = session.getStatusBeforeDeletion();
+    session.setStatus(previous != null ? previous : SessionStatus.IN_ARCHIVE);
+    session.setDeletionDueAt(null);
+    session.setDeletionRequestedBy(null);
+    session.setStatusBeforeDeletion(null);
+    sessionRepository.save(session);
+    audit(session, DeletionAuditOutcome.CANCELLED);
+  }
+
+  private void audit(Session session, DeletionAuditOutcome outcome) {
+    deletionAuditService.recordAsCurrentActor(
+        DeletionAuditTargetType.SESSION,
+        String.valueOf(session.getId()),
+        session.getTenantId(),
+        outcome);
+  }
+
+  private LocalDateTime now() {
+    return LocalDateTime.now(clock);
+  }
+}
