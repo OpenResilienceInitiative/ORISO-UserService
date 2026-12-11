@@ -4030,6 +4030,32 @@ class CaseHandoverServiceTest {
         .postCaseHandBackMessage(eq(session), eq("Recipient"), anyString(), any());
   }
 
+  /**
+   * Review on #1927: rows from before access types were stored carry none. A granted takeover among
+   * them still made its requester the owner, so it still counts for the hand-back.
+   */
+  @Test
+  void acceptedOffer_backToACoverCounsellorFromALegacyRowWithoutAccessType_postsTheHandBackCard() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    CaseHandoverRequest request = givenAcceptableOffer(recipient);
+    CaseHandoverRequest legacyTakeover =
+        CaseHandoverRequest.builder()
+            .id(399L)
+            .session(session)
+            .previousConsultant(requester)
+            .requesterConsultant(recipient)
+            .reasonCode("COUNSELLOR_IS_ILL")
+            .status(CaseHandoverRequest.Status.RECLAIMED)
+            .build();
+    when(caseHandoverRequestRepository.findBySessionId(123L))
+        .thenReturn(List.of(legacyTakeover, request));
+
+    caseHandoverService.resolveRecipientDecision(123L, 501L, true);
+
+    verify(matrixSessionSystemMessageService)
+        .postCaseHandBackMessage(eq(session), eq("Recipient"), anyString(), any());
+  }
+
   /** A failing history lookup must never fail the grant; it reads as a takeover. */
   @Test
   void acceptedOffer_whenTheOwnerHistoryCannotBeRead_stillGrantsWithTheTakeoverCard() {
