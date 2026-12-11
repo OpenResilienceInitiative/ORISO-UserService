@@ -151,8 +151,22 @@ without a valid positive tenant ID receives `403`.
 
 `POST /users/invitelinks/{token}/redeem`
 
-The visitor calls this endpoint without `Authorization` or `X-Tenant-Id`. For Live Chat, an
-optional JSON body can supply the rolled `username`. If absent, the service chooses the handle.
+The visitor calls this endpoint without `Authorization` or `X-Tenant-Id`. A Live Chat redeem needs
+a JSON body with the `username` the guest rolled (400 without it, ADR-041) and may carry the
+`password` rolled with it (ORISO-Frontend#2988):
+
+```json
+{ "username": "katze_sam_4821", "password": "<at least 16 characters>" }
+```
+
+With `password` the guest account gets exactly that password, so after the automatic sign-out the
+guest signs in again with name and password and returns to the same chat. Without it the server
+sets a random password nobody learns (behaviour before #2988). A `password` shorter than the platform
+minimum (`PasswordPolicy.MIN_LENGTH` = 16, the rule for every user-chosen password), longer than 128
+characters or blank is refused with `400` and `X-Reason: PASSWORD_NOT_VALID` before any account,
+session or Matrix user is created. A password the identity provider's own policy refuses is reported
+the same way; the account it was being set on is rolled back. The password is never logged or
+echoed. Registration links ignore both fields.
 
 **Live Chat response `200 OK`:**
 
@@ -184,7 +198,8 @@ guide registration. A call share link is handled by the separate call entry flow
 
 | Code | Reason |
 |---|---|
-| 400 | link inactive / expired / missing required routing metadata |
+| 400 | link inactive / expired / missing required routing metadata / Live Chat without a rolled `username` |
+| 400 + `X-Reason: PASSWORD_NOT_VALID` | Live Chat `password` shorter than 16 or longer than 128 characters, blank, or refused by the identity provider's password policy (that account is rolled back) |
 | 404 | token doesn't exist |
 | 410 | paused live-chat link (`INVITE_LINK_PAUSED`), switched-off direct link (`DIRECT_LINK_INACTIVE`), or expired or replaced scheduled direct link (`DIRECT_LINK_EXPIRED`) |
 

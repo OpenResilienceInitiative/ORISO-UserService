@@ -213,7 +213,7 @@ class AgencyInviteLinkControllerTest {
     when(session.getExpiresIn()).thenReturn(60);
     when(session.getRefreshToken()).thenReturn("refresh");
     when(session.getRefreshExpiresIn()).thenReturn(120);
-    when(agencyInviteLinkService.redeemWithContext("token-1", null))
+    when(agencyInviteLinkService.redeemWithContext("token-1", null, null))
         .thenReturn(new RedeemContext(session, 7L, 9L, 5, 99L));
 
     var response = controller.redeem("token-1", null);
@@ -229,7 +229,7 @@ class AgencyInviteLinkControllerTest {
     request.setUsername("katze_sam_4821");
     var session = mock(CreateAnonymousEnquiryResponseDTO.class);
     when(session.getUserName()).thenReturn("enc.katze");
-    when(agencyInviteLinkService.redeemWithContext("token-3", "katze_sam_4821"))
+    when(agencyInviteLinkService.redeemWithContext("token-3", "katze_sam_4821", null))
         .thenReturn(new RedeemContext(session, 7L, null, 5, 99L));
 
     var response = controller.redeem("token-3", request);
@@ -238,10 +238,36 @@ class AgencyInviteLinkControllerTest {
   }
 
   @Test
+  void redeem_Should_PassTheRolledPasswordThrough_So_TheGuestCanSignInAgain() {
+    // FE#2988: name and password are one identity; after sign-out the guest signs in with both.
+    var request = new AgencyInviteLinkController.RedeemRequestDTO();
+    request.setUsername("katze_sam_4821");
+    request.setPassword("Mond-Eule-7-Wald");
+    var session = mock(CreateAnonymousEnquiryResponseDTO.class);
+    when(session.getUserName()).thenReturn("enc.katze");
+    when(agencyInviteLinkService.redeemWithContext("token-4", "katze_sam_4821", "Mond-Eule-7-Wald"))
+        .thenReturn(new RedeemContext(session, 7L, null, 5, 99L));
+
+    var response = controller.redeem("token-4", request);
+
+    assertEquals("enc.katze", response.getBody().getUserName());
+  }
+
+  @Test
+  void redeemRequest_Should_NeverPrintThePassword() {
+    var request = new AgencyInviteLinkController.RedeemRequestDTO();
+    request.setUsername("katze_sam_4821");
+    request.setPassword("Mond-Eule-7-Wald");
+
+    org.junit.jupiter.api.Assertions.assertFalse(
+        String.valueOf(request).contains("Mond-Eule-7-Wald"));
+  }
+
+  @Test
   void redeem_existingTokenWithoutSession_returnsMetadataOnly() {
     // Business reason: metadata-only redemption must still unblock frontends that create sessions
     // later.
-    when(agencyInviteLinkService.redeemWithContext("token-2", null))
+    when(agencyInviteLinkService.redeemWithContext("token-2", null, null))
         .thenReturn(new RedeemContext(null, 8L, 10L, 6, 100L));
 
     var response = controller.redeem("token-2", null);
