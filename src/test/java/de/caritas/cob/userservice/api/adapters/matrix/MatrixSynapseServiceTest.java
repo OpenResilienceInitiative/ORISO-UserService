@@ -929,17 +929,6 @@ class MatrixSynapseServiceTest {
             any(HttpEntity.class),
             eq(Map.class)))
         .thenReturn(ResponseEntity.ok(Map.of()));
-    // US#1779: the reactivated account gets the new holder's display name.
-    when(restTemplate.exchange(
-            eq(
-                URI.create(
-                    "https://matrix.example.com/_synapse/admin/v2/users/"
-                        + "%40newuser%3Amatrix.example.com")),
-            eq(HttpMethod.PUT),
-            any(HttpEntity.class),
-            eq(String.class)))
-        .thenReturn(ResponseEntity.ok("{}"));
-
     var response = matrixSynapseService().createUser("newuser", "new-secret", "New User");
 
     assertThat(response.getBody().getUserId()).isEqualTo("@newuser:matrix.example.com");
@@ -957,8 +946,9 @@ class MatrixSynapseServiceTest {
     assertThat(updateCaptor.getAllValues().get(0).getBody())
         .usingRecursiveComparison()
         .isEqualTo(
+            // US#1779: the new holder's display name travels with the reactivation.
             new de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixReactivateUserRequestDTO(
-                false));
+                false, "New User"));
     assertThat(updateCaptor.getAllValues().get(1).getBody())
         .isInstanceOf(MatrixPasswordUpdateRequestDTO.class);
     var passwordUpdate =

@@ -444,7 +444,11 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
             String.format("Matrix user (%s) is already active", redactor.pseudonym(username)));
       }
 
-      var reactivateRequest = new MatrixReactivateUserRequestDTO(false);
+      // The reactivated account belongs to a new person now (a username is only released after
+      // its account was deactivated and erased, ORISO-Admin#1489). Their display name travels in
+      // the reactivation request itself: if Synapse refuses it, the account stays deactivated and
+      // a retry can reactivate it again, instead of being left active and referenced by nobody.
+      var reactivateRequest = new MatrixReactivateUserRequestDTO(false, displayName);
       restTemplate.exchange(
           userUri,
           org.springframework.http.HttpMethod.PUT,
@@ -459,14 +463,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           org.springframework.http.HttpMethod.PUT,
           new HttpEntity<>(passwordRequest, headers),
           java.util.Map.class);
-
-      // The reactivated account belongs to a new person now (a username is only released after
-      // its account was deactivated and erased, ORISO-Admin#1489): publish their display name, or
-      // fail so the caller stores no identity and the chat-identity repair can adopt it later.
-      if (displayName != null && !updateUserDisplayName(matrixUserId, displayName)) {
-        throw new MatrixCreateUserException(
-            "The reactivated Matrix account's display name could not be set");
-      }
 
       var body = new MatrixCreateUserResponseDTO();
       body.setUserId(matrixUserId);

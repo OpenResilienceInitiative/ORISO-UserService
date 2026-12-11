@@ -90,7 +90,12 @@ public class ConsultantChatIdentityBackfillScheduler {
       }
     } finally {
       TenantContext.clear();
-      claims.release(lease.get());
+      try {
+        claims.release(lease.get());
+      } catch (RuntimeException failure) {
+        // Must not replace a failure of the round itself; the lease expires on its own.
+        log.warn("Could not release the chat account backfill lease", failure);
+      }
     }
   }
 

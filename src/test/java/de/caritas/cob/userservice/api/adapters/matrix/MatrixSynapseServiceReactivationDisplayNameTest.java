@@ -5,11 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateUserResponseDTO;
+import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixReactivateUserRequestDTO;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -32,7 +35,8 @@ import org.springframework.web.client.RestTemplate;
 /**
  * US#1779: since invited and imported counsellors now get a chat account at creation, the
  * reactivation of a released username is reached from those paths too. A reactivated account must
- * carry the new counsellor's public display name, not none.
+ * carry the new counsellor's public display name, not none, and a refused reactivation must not
+ * leave a live account that no caller references.
  */
 @ExtendWith(MockitoExtension.class)
 class MatrixSynapseServiceReactivationDisplayNameTest {
@@ -65,32 +69,46 @@ class MatrixSynapseServiceReactivationDisplayNameTest {
                 StandardCharsets.UTF_8));
     when(rest.exchange(any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
         .thenReturn(ResponseEntity.ok(Map.of("deactivated", true)));
-    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class)))
-        .thenReturn(ResponseEntity.ok(Map.of()));
   }
 
   @Test
-  void createUserId_Should_publishTheDisplayName_When_aReleasedUsernameIsReactivated()
+  void createUserId_Should_reactivateWithTheDisplayName_When_aReleasedUsernameIsReactivated()
       throws Exception {
-    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(String.class)))
-        .thenReturn(ResponseEntity.ok("{}"));
+    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class)))
+        .thenReturn(ResponseEntity.ok(Map.of()));
 
     String userId = service.createUserId("otter", "pw", "Beratung 7");
 
     assertThat(userId).isEqualTo("@otter:matrix.example.com");
     @SuppressWarnings("rawtypes")
     ArgumentCaptor<HttpEntity> request = ArgumentCaptor.forClass(HttpEntity.class);
-    verify(rest).exchange(any(URI.class), eq(HttpMethod.PUT), request.capture(), eq(String.class));
-    assertThat(((Map<?, ?>) request.getValue().getBody()).get("displayname"))
-        .isEqualTo("Beratung 7");
+    verify(rest, times(2))
+        .exchange(any(URI.class), eq(HttpMethod.PUT), request.capture(), eq(Map.class));
+    // The name travels with the reactivation itself, so the account never becomes active without
+    // it, and no separate display-name call can fail after the account is live again.
+    var reactivation = (MatrixReactivateUserRequestDTO) request.getAllValues().get(0).getBody();
+    assertThat(reactivation.isDeactivated()).isFalse();
+    assertThat(reactivation.getDisplayname()).isEqualTo("Beratung 7");
+    verify(rest, never())
+        .exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(String.class));
   }
 
   @Test
-  void createUserId_Should_fail_When_theReactivatedAccountsDisplayNameCannotBeSet() {
-    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(String.class)))
-        .thenReturn(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("{}"));
+  void createUserId_Should_failAndLeaveTheAccountDeactivated_When_theReactivationIsRefused() {
+    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(
+            HttpClientErrorException.create(
+                HttpStatus.BAD_REQUEST,
+                "refused",
+                HttpHeaders.EMPTY,
+                new byte[0],
+                StandardCharsets.UTF_8));
 
     assertThatThrownBy(() -> service.createUserId("otter", "pw", "Beratung 7"))
         .isInstanceOf(MatrixCreateUserException.class);
+    // One PUT only (the refused reactivation): no password reset, no separate name update, so
+    // the account stays deactivated and a retry can reactivate it again.
+    verify(rest, times(1))
+        .exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class));
   }
 }

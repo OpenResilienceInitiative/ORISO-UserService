@@ -1,9 +1,11 @@
 package de.caritas.cob.userservice.api.service.consultant;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -159,6 +161,20 @@ class ConsultantChatIdentityBackfillSchedulerTest {
 
     verify(chatIdentities, never()).provisionMissingChatIdentity(anyString());
     verify(claims).release(LEASE);
+  }
+
+  @Test
+  void backfill_Should_keepTheBatchFailure_When_releasingTheLeaseAlsoFails() {
+    when(claims.tryClaimLease(ConsultantChatIdentityBackfillScheduler.TASK, Duration.ofMinutes(10)))
+        .thenReturn(Optional.of(LEASE));
+    when(chatIdentities.findIdsWithoutChatIdentityAfter("", 2))
+        .thenThrow(new IllegalStateException("database down"));
+    doThrow(new IllegalStateException("release failed")).when(claims).release(LEASE);
+
+    // The cause of the failed round is what an operator needs; a failed release only delays the
+    // next claim until the lease expires.
+    assertThatThrownBy(() -> scheduler.backfill()).hasMessage("database down");
+    assertThat(TenantContext.getCurrentTenant()).isNull();
   }
 
   /** A lease lost between two repairs stops the batch there; the next round resumes after it. */
