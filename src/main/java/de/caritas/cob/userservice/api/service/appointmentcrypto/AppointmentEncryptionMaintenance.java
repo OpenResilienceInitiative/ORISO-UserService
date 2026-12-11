@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
 import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Clock;
@@ -14,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.hibernate.engine.spi.SessionImplementor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -121,14 +123,29 @@ public class AppointmentEncryptionMaintenance {
   private final Clock clock;
   private final Duration retiredGrace;
   private final BlockerFingerprint blockerFingerprint;
+  private final boolean multitenancy;
 
+  /** Single tenancy: a row without a tenant is sealed for the default tenant. */
+  public AppointmentEncryptionMaintenance(
+      EntityManager entityManager,
+      PlatformTransactionManager transactionManager,
+      AppointmentKeyring keyring,
+      Clock clock,
+      Duration retiredGrace,
+      BlockerFingerprint blockerFingerprint) {
+    this(
+        entityManager, transactionManager, keyring, clock, retiredGrace, blockerFingerprint, false);
+  }
+
+  @Autowired
   public AppointmentEncryptionMaintenance(
       EntityManager entityManager,
       PlatformTransactionManager transactionManager,
       AppointmentKeyring keyring,
       Clock clock,
       @Value("${appointment.encryption.retired-key-grace:P2D}") Duration retiredGrace,
-      BlockerFingerprint blockerFingerprint) {
+      BlockerFingerprint blockerFingerprint,
+      @Value("${multitenancy.enabled:false}") boolean multitenancy) {
     if (retiredGrace.compareTo(MIN_RETIRED_GRACE) < 0) {
       throw new IllegalStateException(
           "appointment.encryption.retired-key-grace must be at least "
@@ -142,10 +159,20 @@ public class AppointmentEncryptionMaintenance {
     this.keyring = keyring;
     this.clock = clock;
     this.retiredGrace = retiredGrace;
+    this.multitenancy = multitenancy;
   }
 
-  /** Seals up to {@code maxRows} rows, then removes unused old key versions. */
+  /**
+   * Seals up to {@code maxRows} rows, then removes unused old key versions. Runs in the technical
+   * tenant (review on #1884): the scheduler has no tenant context, and with multitenancy on the
+   * tenant filter would hide every session and consultant, so each row's tenant would read as NULL
+   * and the row would be sealed under the wrong tenant's key.
+   */
   public Result run(int maxRows) {
+    return TenantContext.supplyAcrossTenants(() -> runAcrossTenants(maxRows));
+  }
+
+  private Result runAcrossTenants(int maxRows) {
     var sealed = 0;
     for (var target : TARGETS) {
       var ids = dueIds(target, maxRows - sealed);
@@ -169,26 +196,42 @@ public class AppointmentEncryptionMaintenance {
   /** A row to seal and the tenant to seal it for; null keeps the tenant the row has. */
   private record Due(Object id, Long tenant) {}
 
+  /** The tenant a row without one is sealed for in single tenancy, as the listener does. */
+  private static final long DEFAULT_TENANT = 0L;
+
   /** Rows still in plaintext, with their tenant, then rows on an older key version. */
   private List<Due> dueIds(Target target, int limit) {
     if (limit <= 0) {
       return List.of();
     }
     var due = new ArrayList<Due>();
+    var plaintext =
+        " FROM " + target.entity() + " e WHERE e.keyVersion IS NULL AND " + target.hasPlaintext();
+    // With multitenancy a row whose tenant cannot be resolved must not default to another tenant's
+    // key (review on #1884): it stays in plaintext, is left out of the batch so it cannot crowd out
+    // the others, and is reported.
+    var resolvable = multitenancy ? " AND (" + target.tenant() + ") IS NOT NULL" : "";
     entityManager
         .createQuery(
-            "SELECT e."
-                + target.id()
-                + ", "
-                + target.tenant()
-                + " FROM "
-                + target.entity()
-                + " e WHERE e.keyVersion IS NULL AND "
-                + target.hasPlaintext(),
+            "SELECT e." + target.id() + ", " + target.tenant() + plaintext + resolvable,
             Object[].class)
         .setMaxResults(limit)
         .getResultList()
-        .forEach(row -> due.add(new Due(row[0], row[1] == null ? 0L : (Long) row[1])));
+        .forEach(row -> due.add(new Due(row[0], row[1] == null ? DEFAULT_TENANT : (Long) row[1])));
+    if (multitenancy) {
+      var unresolved =
+          entityManager
+              .createQuery(
+                  "SELECT COUNT(e)" + plaintext + " AND (" + target.tenant() + ") IS NULL",
+                  Long.class)
+              .getSingleResult();
+      if (unresolved > 0) {
+        log.warn(
+            "Appointment encryption: {} {} rows left in plaintext because their tenant is unknown",
+            unresolved,
+            target.type().getSimpleName());
+      }
+    }
     for (var tenant : keyring.tenants()) {
       if (due.size() >= limit) {
         break;
