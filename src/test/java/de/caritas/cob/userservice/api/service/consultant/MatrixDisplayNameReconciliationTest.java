@@ -188,6 +188,38 @@ class MatrixDisplayNameReconciliationTest {
   }
 
   @Test
+  void anActiveCounsellorDecidesTheName_whenASoftDeletedRowSharesTheAccount() {
+    // A re-created counsellor reactivates the same Matrix account, so a soft-deleted row and the
+    // active one point at it. The soft-deleted row must not decide the name, even when it sorts
+    // first.
+    var active = consultant("c-new", "nina.n", "Nina", "Neu", "Beraterin N", "Nina Neu");
+    consultants.remove(active);
+    var old = consultant("c-old", "nina.n", "Nina", "Neu", null, "Nina Neu");
+    old.setDeleteDate(LocalDateTime.now());
+    consultants.remove(old);
+    consultants.add(0, old);
+    consultants.add(active);
+
+    var report = reconciliation.run(false);
+
+    assertThat(synapse.profiles).containsEntry(mxid("nina.n"), "Beraterin N");
+    assertThat(report.plannedUserIds()).contains("c-new").doesNotContain("c-old");
+  }
+
+  @Test
+  void anUnexpectedReadFailureIsLoggedByItsKind_notByItsMessage() {
+    // A failure that is not the client's own may quote the request path, which carries the
+    // Matrix id.
+    synapse.foreignFailure.add(mxid("carl.c"));
+
+    var report = reconciliation.run(true);
+
+    assertThat(report.unreadable()).isEqualTo(1);
+    var text = logs.list.stream().map(ILoggingEvent::getFormattedMessage).toList().toString();
+    assertThat(text).doesNotContain("carl.c").doesNotContain(SERVER).contains("c-clean");
+  }
+
+  @Test
   void realNameDetection() {
     assertThat(MatrixDisplayNameReconciliation.isRealName("Anna Altmann", "Anna", "Altmann"))
         .isTrue();
@@ -263,12 +295,16 @@ class MatrixDisplayNameReconciliationTest {
     private final List<String> updates = new ArrayList<>();
     private final Set<String> unreadable = new HashSet<>();
     private final Set<String> refused = new HashSet<>();
+    private final Set<String> foreignFailure = new HashSet<>();
     private boolean down;
 
     @Override
     public String readDisplayName(String matrixUserId) {
       if (down || unreadable.contains(matrixUserId)) {
         throw new IllegalStateException("Could not read the Matrix profile");
+      }
+      if (foreignFailure.contains(matrixUserId)) {
+        throw new IllegalArgumentException("Invalid character in path " + matrixUserId);
       }
       return profiles.get(matrixUserId);
     }

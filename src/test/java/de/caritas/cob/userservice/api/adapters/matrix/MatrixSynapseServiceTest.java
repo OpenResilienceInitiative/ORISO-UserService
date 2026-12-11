@@ -974,7 +974,11 @@ class MatrixSynapseServiceTest {
             eq(unknown), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
         .thenThrow(
             HttpClientErrorException.create(
-                HttpStatus.NOT_FOUND, "Not Found", null, new byte[0], StandardCharsets.UTF_8));
+                HttpStatus.NOT_FOUND,
+                "Not Found",
+                null,
+                "{\"errcode\":\"M_NOT_FOUND\"}".getBytes(StandardCharsets.UTF_8),
+                StandardCharsets.UTF_8));
 
     assertThat(matrixSynapseService().readDisplayName("@known:matrix.example.com"))
         .isEqualTo("known.user");
@@ -994,6 +998,44 @@ class MatrixSynapseServiceTest {
     assertThatThrownBy(() -> matrixSynapseService().readDisplayName("@known:matrix.example.com"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageNotContaining("known");
+  }
+
+  @Test
+  void readDisplayName_failsOnA404ThatIsNotSynapsesUnknownUser() {
+    // A wrong API path or a proxy route also answers 404. Reading that as "no such account" would
+    // let the reconciliation report every legacy real-name profile as clean.
+    matrixConfig.setServerName("matrix.example.com");
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(
+            HttpClientErrorException.create(
+                HttpStatus.NOT_FOUND, "Not Found", null, new byte[0], StandardCharsets.UTF_8));
+
+    assertThatThrownBy(() -> matrixSynapseService().readDisplayName("@known:matrix.example.com"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageNotContaining("known");
+  }
+
+  @Test
+  void readDisplayName_dropsARejectedAdminToken_soTheNextReadLogsInAgain() {
+    matrixConfig.setServerName("matrix.example.com");
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(new HttpClientErrorException(HttpStatus.UNAUTHORIZED))
+        .thenReturn(ResponseEntity.ok(Map.of("displayname", "known.user")));
+    var service = matrixSynapseService();
+
+    assertThatThrownBy(() -> service.readDisplayName("@known:matrix.example.com"))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(service.readDisplayName("@known:matrix.example.com")).isEqualTo("known.user");
+
+    verify(restTemplate, times(2))
+        .postForEntity(
+            eq("https://matrix.example.com/_matrix/client/r0/login"),
+            any(HttpEntity.class),
+            eq(Map.class));
   }
 
   @Test

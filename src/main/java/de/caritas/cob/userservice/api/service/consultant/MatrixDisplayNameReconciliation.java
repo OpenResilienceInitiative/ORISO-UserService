@@ -77,23 +77,29 @@ public class MatrixDisplayNameReconciliation {
   public Report run(boolean dryRun) {
     var run = new Run(dryRun);
     var consultantAccounts = new HashSet<String>();
-    forEachPage(
-        run,
-        consultantRepository::findAll,
-        consultant -> {
-          // Soft-deleted counsellors too: their account stays in its rooms until the deletion
-          // workflow erases it, and an erased profile reads as no name and is skipped.
-          if (isBlank(consultant.getMatrixUserId())) {
-            return;
-          }
-          consultantAccounts.add(consultant.getMatrixUserId());
-          run.reconcile(
-              consultant.getId(),
-              consultant.getMatrixUserId(),
-              consultant.getFirstName(),
-              consultant.getLastName(),
-              consultantDisplayNameResolver.resolveMatrixDisplayName(consultant));
-        });
+    // Active counsellors first: a re-created counsellor reactivates the account of a soft-deleted
+    // row, and the active row's public display name must decide the name. Each account is
+    // reconciled once.
+    for (boolean deletedRows : new boolean[] {false, true}) {
+      forEachPage(
+          run,
+          consultantRepository::findAll,
+          consultant -> {
+            // Soft-deleted counsellors too: their account stays in its rooms until the deletion
+            // workflow erases it, and an erased profile reads as no name and is skipped.
+            if ((consultant.getDeleteDate() != null) != deletedRows
+                || isBlank(consultant.getMatrixUserId())
+                || !consultantAccounts.add(consultant.getMatrixUserId())) {
+              return;
+            }
+            run.reconcile(
+                consultant.getId(),
+                consultant.getMatrixUserId(),
+                consultant.getFirstName(),
+                consultant.getLastName(),
+                consultantDisplayNameResolver.resolveMatrixDisplayName(consultant));
+          });
+    }
     forEachPage(
         run,
         adminRepository::findAll,
@@ -216,7 +222,11 @@ public class MatrixDisplayNameReconciliation {
         log.warn(
             "Could not read the Matrix profile of user {} ({}); skipped",
             userId,
-            unreadableProfile.getMessage());
+            // The client's own failures name only the cause; any other message may quote the
+            // request path, which carries the Matrix id.
+            unreadableProfile instanceof IllegalStateException
+                ? unreadableProfile.getMessage()
+                : unreadableProfile.getClass().getSimpleName());
         if (++consecutiveUnreadable >= MAX_CONSECUTIVE_UNREADABLE) {
           aborted = true;
           log.warn(

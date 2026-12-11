@@ -388,12 +388,12 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     if (adminToken == null) {
       throw new IllegalStateException("no admin token for a Matrix user lookup");
     }
-    URI url =
-        MatrixUrlBuilder.buildUrl(
-            matrixConfig, ENDPOINT_UPDATE_USER_ADMIN, java.util.Map.of("userId", matrixUserId));
     var headers = new HttpHeaders();
     headers.setBearerAuth(adminToken);
     try {
+      URI url =
+          MatrixUrlBuilder.buildUrl(
+              matrixConfig, ENDPOINT_UPDATE_USER_ADMIN, java.util.Map.of("userId", matrixUserId));
       var response =
           restTemplate.exchange(
               url,
@@ -404,8 +404,17 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       java.util.Map<String, Object> body = response.getBody();
       return body;
     } catch (org.springframework.web.client.HttpClientErrorException.NotFound ex) {
-      return null;
+      // Only Synapse's own "unknown user" means no account; a 404 from a wrong path or a proxy
+      // route is a homeserver that could not answer.
+      if (isMatrixRoomNotFound(ex)) {
+        return null;
+      }
+      throw new IllegalStateException("Matrix user lookup answered 404 without M_NOT_FOUND");
     } catch (HttpStatusCodeException ex) {
+      if (ex.getStatusCode().value() == 401) {
+        // The cached admin token is no longer accepted: log in again on the next call.
+        invalidateAdminAccessToken();
+      }
       throw new IllegalStateException("Matrix user lookup answered " + ex.getStatusCode().value());
     } catch (Exception ex) {
       throw new IllegalStateException(
