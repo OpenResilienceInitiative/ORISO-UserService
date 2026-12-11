@@ -124,20 +124,26 @@ abstract class DeleteRoomsAndSessionAction {
   /**
    * #1627: the call observations and ends of the session have no foreign key on it and would
    * otherwise stay until the call retention; its call bindings go with the session row.
+   *
+   * @return whether they were deleted. Otherwise the session must stay: once its row is gone, no
+   *     later run finds them by it. The failure counts as uncleared user content, so the account
+   *     row stays as well and the next run retries.
    */
-  void deleteCallObservations(Session session, List<DeletionWorkflowError> workflowErrors) {
+  boolean deleteCallObservations(Session session, List<DeletionWorkflowError> workflowErrors) {
     try {
       this.callIdentityErasure.eraseSessionCalls(List.of(session.getId()));
+      return true;
     } catch (Exception e) {
       log.error("UserService delete workflow error: ", e);
       workflowErrors.add(
           DeletionWorkflowError.builder()
               .deletionSourceType(ASKER)
-              .deletionTargetType(DeletionTargetType.DATABASE)
+              .deletionTargetType(DeletionTargetType.USER_CONTENT)
               .identifier(String.valueOf(session.getId()))
               .reason("Unable to delete call observations for session")
               .timestamp(nowInUtc())
               .build());
+      return false;
     }
   }
 
@@ -179,8 +185,8 @@ abstract class DeleteRoomsAndSessionAction {
     deleteSessionTopics(session, workflowErrors);
     deleteCaseHandoverRequests(session, workflowErrors);
     deleteTeamDiscussion(session, workflowErrors);
-    deleteCallObservations(session, workflowErrors);
-    if (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore) {
+    if (!deleteCallObservations(session, workflowErrors)
+        || (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore)) {
       return false;
     }
     return deleteSession(session, workflowErrors);

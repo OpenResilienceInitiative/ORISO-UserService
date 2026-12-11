@@ -433,4 +433,25 @@ class DeleteAskerRoomsAndSessionsActionTest {
         workflowDTO.getDeletionWorkflowErrors().get(0).getReason(),
         is("Unable to delete call observations for session"));
   }
+
+  @Test
+  void execute_Should_keepTheSessionAndTheAccountForARetry_When_theCallObservationDeletionFails() {
+    // Observations name the session without a foreign key: once the session row is gone, no
+    // later run finds them by it. The session stays, and the account with it (user content).
+    Session session = new EasyRandom().nextObject(Session.class);
+    when(this.sessionRepository.findByUser(any())).thenReturn(singletonList(session));
+    org.mockito.Mockito.doThrow(new IllegalStateException("db"))
+        .when(callIdentityErasure)
+        .eraseSessionCalls(any());
+    AskerDeletionWorkflowDTO workflowDTO =
+        new AskerDeletionWorkflowDTO(new User(), new java.util.ArrayList<>());
+
+    this.deleteAskerRoomsAndSessionsAction.execute(workflowDTO);
+
+    verify(this.sessionRepository, never()).delete(any(Session.class));
+    verify(this.lifecycleEventPublisher, never()).sessionDeleted(any());
+    assertThat(
+        workflowDTO.getDeletionWorkflowErrors().get(0).getDeletionTargetType(),
+        is(de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType.USER_CONTENT));
+  }
 }

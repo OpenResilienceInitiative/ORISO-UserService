@@ -170,6 +170,35 @@ class CallBindingRetentionServiceTest {
   }
 
   @Test
+  void aCallWhoseDeleteFailsAfterItsSeatsWentIsRolledBackAndRetriedOnTheNextRun() {
+    selects(0L, List.of(1L, 2L));
+    selects(2L, List.of());
+    var failing = binding(1L, LONG_AGO);
+    when(bindings.lockById(1L)).thenReturn(Optional.of(failing));
+    ended(2L);
+    var status1 = mock(org.springframework.transaction.TransactionStatus.class);
+    var status2 = mock(org.springframework.transaction.TransactionStatus.class);
+    var status3 = mock(org.springframework.transaction.TransactionStatus.class);
+    when(transactions.getTransaction(any())).thenReturn(status1, status2, status3);
+    org.mockito.Mockito.doThrow(new IllegalStateException("db"))
+        .doNothing()
+        .when(bindings)
+        .delete(failing);
+
+    assertThat(service.purgeExpired()).isEqualTo(1);
+
+    // Selection, the failed call, the next call: each in its own transaction.
+    verify(guests, org.mockito.Mockito.atLeastOnce()).deleteAll(List.of());
+    verify(transactions).rollback(status2);
+    verify(transactions, org.mockito.Mockito.atLeastOnce()).commit(status3);
+    verify(transactions, never()).commit(status2);
+
+    selects(0L, List.of(1L));
+    assertThat(service.purgeExpired()).isEqualTo(1);
+    verify(bindings, times(2)).delete(failing);
+  }
+
+  @Test
   void aNonPositivePeriodDisablesThePurgeInsteadOfDeletingEverything() {
     setField(service, "retentionDays", 0L);
     assertThat(service.purgeExpired()).isZero();

@@ -2,7 +2,6 @@ package de.caritas.cob.userservice.api.workflow.callbindingretention.scheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.util.ReflectionTestUtils.setField;
@@ -33,8 +32,9 @@ class CallBindingRetentionSchedulerTest {
 
     scheduler.purgeExpiredBindings();
 
-    verify(tenants).setTechnicalContextIfMultiTenancyIsEnabled();
-    verify(service).purgeExpired();
+    var order = org.mockito.Mockito.inOrder(tenants, service);
+    order.verify(tenants).setTechnicalContextIfMultiTenancyIsEnabled();
+    order.verify(service).purgeExpired();
   }
 
   @Test
@@ -47,13 +47,19 @@ class CallBindingRetentionSchedulerTest {
             })
         .when(tenants)
         .setTechnicalContextIfMultiTenancyIsEnabled();
-    when(service.purgeExpired()).thenThrow(new IllegalStateException("db"));
+    when(service.purgeExpired())
+        .thenAnswer(
+            invocation -> {
+              // The purge runs under the technical context ...
+              assertThat(TenantContext.isTechnicalOrSuperAdminContext()).isTrue();
+              throw new IllegalStateException("db");
+            });
 
     try {
-      scheduler.purgeExpiredBindings();
-    } catch (IllegalStateException expected) {
-      // the purge failure itself is not what this test is about
+      org.assertj.core.api.Assertions.assertThatThrownBy(scheduler::purgeExpiredBindings)
+          .hasMessage("db");
     } finally {
+      // ... and the pooled thread is left without it, also after a failure.
       assertThat(TenantContext.contextIsSet()).isFalse();
       TenantContext.clear();
     }

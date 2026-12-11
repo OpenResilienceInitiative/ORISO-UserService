@@ -155,6 +155,26 @@ class MatrixCallBindingRetentionRepositoryIT {
   }
 
   @Test
+  void deletesAPersonsEndedCallsAndThoseWhoseLeaseRunsOutNow() {
+    long now = 5L;
+    long endedEarly = observation("ended-early", PERSON, 1L, null, now + 100);
+    entityManager.flush();
+    entityManager
+        .createQuery("update MatrixCallObservation o set o.endedAt = 3 where o.id = :id")
+        .setParameter("id", endedEarly)
+        .executeUpdate();
+    observation("lease-out-now", PERSON, 1L, null, now);
+    long running = observation("still-running", PERSON, 1L, null, now + 1);
+
+    assertThat(observations.deleteFinishedByCreatorMatrixId(PERSON, now)).isEqualTo(2);
+
+    entityManager.clear();
+    assertThat(observations.findAll())
+        .extracting(MatrixCallObservation::getId)
+        .containsOnly(running);
+  }
+
+  @Test
   void deletesObservationsAndEndsByPersonChatAndSession() {
     observation("by-person", PERSON, 1L, null);
     long running = observation("running-by-person", PERSON, 1L, null, 10L);
