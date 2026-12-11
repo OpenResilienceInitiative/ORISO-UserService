@@ -249,8 +249,14 @@ class InactiveAccountAuditLogsServiceTest {
   @Test
   void tenantAdmin_Should_NeverSeeRowsSentToAdminsOutsideOwnTenant() {
     tenantAdminOf(4L);
+    // An own-Träger account whose notice went to a TENANT admin of another Träger.
+    log(12, "CONSULTANT", "c-4", 4L, 4L, "r-5", at(12, 1, 11));
 
     InactiveAccountAuditLogsResult result = list(AdminLogFilter.none());
+
+    assertThat(result.getData())
+        .extracting(InactiveAccountAuditLogEntry::getId)
+        .containsExactlyInAnyOrder(1L, 2L, 3L);
 
     assertThat(result.getData())
         .allSatisfy(e -> assertThat(e.getRecipientAdminId()).isEqualTo("r-4"));

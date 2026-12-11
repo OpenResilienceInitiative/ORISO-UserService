@@ -18,6 +18,7 @@ import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.lang.reflect.Method;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -165,7 +166,9 @@ class InactiveAccountAuditLogsControllerTest {
         .listAuditLogs(eq(1), eq(20), isNull(), isNull(), filter.capture());
     assertEquals(4L, filter.getValue().tenantId());
     assertEquals(Set.of("ASKER"), filter.getValue().types());
-    assertNotNull(filter.getValue().from());
+    // Plain dates are whole Europe/Berlin days, stored in UTC; `to` keeps its whole day.
+    assertEquals(LocalDateTime.of(2026, 11, 30, 23, 0), filter.getValue().from());
+    assertEquals(LocalDateTime.of(2026, 12, 2, 23, 0), filter.getValue().toExclusive());
   }
 
   @Test
