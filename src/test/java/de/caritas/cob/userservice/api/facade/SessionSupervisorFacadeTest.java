@@ -923,6 +923,48 @@ class SessionSupervisorFacadeTest {
     assertThat(active.getIsActive()).isFalse();
   }
 
+  // --- releaseObservedRoomBeforeRetention (#1117) ---
+
+  @Test
+  void releaseObservedRoomBeforeRetention_Should_kickFromTheClientRoomOnly() {
+    SessionSupervisor active = activeSupervisorRow(1L);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(active));
+    when(matrixSynapseService.removeUserFromRoom(any(), any(), any())).thenReturn(true);
+
+    facade.releaseObservedRoomBeforeRetention(1L);
+
+    verify(matrixSynapseService).removeUserFromRoom(CLIENT_ROOM, SUPERVISOR_MXID, "tok");
+    // The side room is the retention job's to purge.
+    verify(matrixSynapseService, never()).removeUserFromRoom(eq(SIDE_ROOM), any(), any());
+    verify(repairs, never()).enqueueRemovalInCurrentTransaction(any(), any(), any(), any());
+  }
+
+  @Test
+  void releaseObservedRoomBeforeRetention_Should_queueADurableKick_When_noKickWorksNow() {
+    SessionSupervisor active = activeSupervisorRow(1L);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(active));
+    when(matrixSynapseService.removeUserFromRoom(any(), any(), any())).thenReturn(false);
+    when(matrixSynapseService.leaveRoom(any(), any())).thenReturn(false);
+
+    facade.releaseObservedRoomBeforeRetention(1L);
+
+    verify(repairs)
+        .enqueueRemovalInCurrentTransaction(
+            CLIENT_ROOM, SUPERVISOR_MXID, CONSULTANT_MXID, SESSION_ID);
+  }
+
+  @Test
+  void releaseObservedRoomBeforeRetention_Should_doNothing_When_theSupervisionHasEnded() {
+    SessionSupervisor removed = activeSupervisorRow(1L);
+    removed.setIsActive(false);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(removed));
+
+    facade.releaseObservedRoomBeforeRetention(1L);
+
+    verify(matrixSynapseService, never()).removeUserFromRoom(any(), any(), any());
+    verify(matrixSynapseService, never()).leaveRoom(any(), any());
+  }
+
   // --- removeSupervisor ---
 
   @Test

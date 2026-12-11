@@ -772,6 +772,37 @@ public class SessionSupervisorFacade {
   }
 
   /**
+   * #1117 retention: takes a still-active supervisor out of the client room they observed, just
+   * before the retention job deletes their row. Archiving does not end a supervision; without this
+   * the supervisor would stay in the client room with no row that shows them or lets anyone remove
+   * them, also after a later dearchive. A kick that does not happen is queued durably, as on every
+   * other removal. The side room is the job's to purge. Nothing happens for an ended supervision.
+   *
+   * @param sessionSupervisorId the supervision row about to be deleted
+   */
+  @Transactional
+  public void releaseObservedRoomBeforeRetention(Long sessionSupervisorId) {
+    SessionSupervisor supervisor =
+        sessionSupervisorRepository.findById(sessionSupervisorId).orElse(null);
+    if (supervisor == null || !Boolean.TRUE.equals(supervisor.getIsActive())) {
+      return;
+    }
+    Consultant supervisorConsultant = supervisor.getSupervisorConsultant();
+    String supervisorMatrixUserId =
+        supervisorConsultant == null ? null : supervisorConsultant.getMatrixUserId();
+    if (supervisorMatrixUserId == null || supervisorMatrixUserId.isEmpty()) {
+      return;
+    }
+    Session session = supervisor.getSession();
+    removeFromRoomOrQueue(
+        observedRoomOf(session),
+        supervisorMatrixUserId,
+        kickOperatorsOf(session, null),
+        supervisor,
+        "client");
+  }
+
+  /**
    * Get all active supervisors for a session.
    *
    * @param sessionId the session ID

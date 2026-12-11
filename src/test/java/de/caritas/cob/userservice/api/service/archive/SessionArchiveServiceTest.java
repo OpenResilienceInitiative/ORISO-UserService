@@ -568,7 +568,11 @@ public class SessionArchiveServiceTest {
 
     sessionArchiveService.dearchiveSession(SESSION_ID);
 
-    verify(sessionSupervisorRepository).clearSessionEndSeenOf(SESSION_ID);
+    // Cleared before the status save: a failed clear leaves the case archived, and a failed save
+    // only delays the next stamp. The period can then start late, never early.
+    var order = Mockito.inOrder(sessionSupervisorRepository, sessionRepository);
+    order.verify(sessionSupervisorRepository).clearSessionEndSeenOf(SESSION_ID);
+    order.verify(sessionRepository).save(session);
   }
 
   @Test
@@ -579,7 +583,9 @@ public class SessionArchiveServiceTest {
 
     sessionArchiveService.reopenBySystem(session);
 
-    verify(sessionSupervisorRepository).clearSessionEndSeenOf(SESSION_ID);
+    var order = Mockito.inOrder(sessionSupervisorRepository, sessionRepository);
+    order.verify(sessionSupervisorRepository).clearSessionEndSeenOf(SESSION_ID);
+    order.verify(sessionRepository).save(session);
   }
 
   @Test

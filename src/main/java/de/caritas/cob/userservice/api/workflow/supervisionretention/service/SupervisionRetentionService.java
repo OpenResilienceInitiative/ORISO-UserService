@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.supervisionretention.service;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.RoomPurgeOutcome;
+import de.caritas.cob.userservice.api.facade.SessionSupervisorFacade;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.matrix.OrisoRoomRegistry;
@@ -11,8 +12,10 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -57,6 +60,7 @@ public class SupervisionRetentionService {
   private final @NonNull SupervisionRetentionWriter writer;
   private final @NonNull MatrixSynapseService matrixSynapseService;
   private final @NonNull OrisoRoomRegistry roomRegistry;
+  private final @NonNull SessionSupervisorFacade supervisorFacade;
 
   @Value("${supervision.notes.retention.days:90}")
   private int retentionDays;
@@ -159,11 +163,24 @@ public class SupervisionRetentionService {
   private void purgeRoom(
       String room, SessionSupervisor anyRow, LocalDateTime cutoff, Map<String, int[]> counts) {
     List<SessionSupervisor> rowsOfRoom = repository.findAllByMatrixRoomId(room);
+    if (rowsOfRoom.isEmpty()) {
+      // Deleted by another workflow since the batch read: nothing proves the room expired.
+      return;
+    }
     List<SessionSupervisor> expiredRows =
         rowsOfRoom.stream().filter(row -> isExpired(row, cutoff)).toList();
     if (expiredRows.size() < rowsOfRoom.size()) {
-      // The case still runs with a current supervisor: the room and its pointer stay.
-      deleteRows(expiredRows, counts);
+      // The case still runs with a current supervisor: the room and its pointer stay. An original
+      // row that a current temporary stand-in points at carries the pending return: it stays too.
+      Set<Long> replacedByCurrent =
+          rowsOfRoom.stream()
+              .filter(row -> !isExpired(row, cutoff))
+              .map(SessionSupervisor::getReplacesSessionSupervisorId)
+              .filter(Objects::nonNull)
+              .collect(Collectors.toSet());
+      deleteRows(
+          expiredRows.stream().filter(row -> !replacedByCurrent.contains(row.getId())).toList(),
+          counts);
       return;
     }
     if (roomRegistry.isConversationRoomOutsideSupervision(room)) {
@@ -193,6 +210,12 @@ public class SupervisionRetentionService {
     List<Long> ids = new ArrayList<>(rows.size());
     rows.forEach(row -> ids.add(row.getId()));
     try {
+      // An active row of an ended case: its supervisor still observes the client room.
+      for (SessionSupervisor row : rows) {
+        if (Boolean.TRUE.equals(row.getIsActive())) {
+          supervisorFacade.releaseObservedRoomBeforeRetention(row.getId());
+        }
+      }
       writer.deleteRows(ids);
       tenantCounts(counts, first)[DELETED] += ids.size();
     } catch (RuntimeException ex) {

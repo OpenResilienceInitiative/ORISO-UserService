@@ -223,9 +223,11 @@ public class SessionArchiveService {
     if (session.getStatus() != SessionStatus.IN_ARCHIVE) {
       return;
     }
+    // #1117: cleared before the save. A failed clear leaves the case archived; a failed save only
+    // makes the next nightly run stamp the end again. The period can start late, never early.
+    sessionSupervisorRepository.clearSessionEndSeenOf(session.getId());
     session.setStatus(SessionStatus.IN_PROGRESS);
     sessionRepository.save(session);
-    sessionSupervisorRepository.clearSessionEndSeenOf(session.getId());
   }
 
   /**
@@ -309,12 +311,13 @@ public class SessionArchiveService {
 
   private void executeArchiving(SessionStatus sessionStatusTo, Session session) {
     try {
-      session.setStatus(sessionStatusTo);
-      sessionRepository.save(session);
       if (sessionStatusTo == SessionStatus.IN_PROGRESS) {
         // #1117: the case runs again; the supervision retention period restarts at its next end.
+        // Cleared before the save, so a failure can delay the period but never shorten it.
         sessionSupervisorRepository.clearSessionEndSeenOf(session.getId());
       }
+      session.setStatus(sessionStatusTo);
+      sessionRepository.save(session);
     } catch (InternalServerErrorException ex) {
       throw new InternalServerErrorException(
           String.format(

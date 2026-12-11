@@ -15,6 +15,7 @@ import static org.springframework.test.util.ReflectionTestUtils.setField;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.RoomPurgeOutcome;
+import de.caritas.cob.userservice.api.facade.SessionSupervisorFacade;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
@@ -44,6 +45,7 @@ class SupervisionRetentionServiceTest {
   @Mock private SupervisionRetentionWriter writer;
   @Mock private MatrixSynapseService matrixSynapseService;
   @Mock private OrisoRoomRegistry roomRegistry;
+  @Mock private SessionSupervisorFacade supervisorFacade;
 
   @BeforeEach
   void setUp() {
@@ -59,7 +61,7 @@ class SupervisionRetentionServiceTest {
     assertThat(underTest.isEnabled()).isFalse();
     assertThat(underTest.purgeExpired().rowsDeleted()).isZero();
 
-    verifyNoInteractions(repository, writer, matrixSynapseService, roomRegistry);
+    verifyNoInteractions(repository, writer, matrixSynapseService, roomRegistry, supervisorFacade);
   }
 
   @Test
@@ -263,6 +265,76 @@ class SupervisionRetentionServiceTest {
     // The room was tried once; its second row does not trigger a second Synapse call.
     verify(matrixSynapseService, times(1)).purgeRoomOrConfirmGone(SIDE_ROOM);
     assertThat(summary.purgeFailures()).isEqualTo(1);
+  }
+
+  /**
+   * Archiving does not end a supervision, so a row of an ended case can still be active. Its
+   * supervisor observes the client room: they are taken out of it before the row goes, or they
+   * would stay in the case with no supervision row that shows them or lets anyone remove them.
+   */
+  @Test
+  void purgeExpired_takesAnActiveSupervisorOutOfTheClientRoom_beforeDeletingTheirRow() {
+    SessionSupervisor removed = row(1L, SIDE_ROOM, false, LONG_AGO, LONG_AGO);
+    SessionSupervisor active = row(2L, SIDE_ROOM, true, null, LONG_AGO);
+    givenExpired(removed, active);
+    when(repository.findAllByMatrixRoomId(SIDE_ROOM)).thenReturn(List.of(removed, active));
+    when(matrixSynapseService.purgeRoomOrConfirmGone(SIDE_ROOM))
+        .thenReturn(RoomPurgeOutcome.PURGED);
+
+    underTest.purgeExpired();
+
+    var order = inOrder(supervisorFacade, writer);
+    order.verify(supervisorFacade).releaseObservedRoomBeforeRetention(2L);
+    order.verify(writer).deleteRows(List.of(1L, 2L));
+    verify(supervisorFacade, never()).releaseObservedRoomBeforeRetention(1L);
+  }
+
+  @Test
+  void purgeExpired_keepsTheRows_When_theActiveSupervisorCannotBeReleased() {
+    SessionSupervisor active = row(2L, null, true, null, LONG_AGO);
+    givenExpired(active);
+    doThrow(new IllegalStateException("db"))
+        .when(supervisorFacade)
+        .releaseObservedRoomBeforeRetention(2L);
+
+    var summary = underTest.purgeExpired();
+
+    verify(writer, never()).deleteRows(any());
+    assertThat(summary.deleteFailures()).isEqualTo(1);
+  }
+
+  /**
+   * A temporary stand-in points at the original supervisor's row, which carries the pending return.
+   * That row stays while the stand-in is current, or the return and every later swap would break.
+   */
+  @Test
+  void purgeExpired_keepsTheOriginalRowOfACurrentTemporaryStandIn() {
+    SessionSupervisor original = row(1L, SIDE_ROOM, false, LONG_AGO, null);
+    SessionSupervisor otherRemoved = row(3L, SIDE_ROOM, false, LONG_AGO, null);
+    SessionSupervisor standIn = row(2L, SIDE_ROOM, true, null, null);
+    standIn.setReplacesSessionSupervisorId(1L);
+    givenExpired(original, otherRemoved);
+    when(repository.findAllByMatrixRoomId(SIDE_ROOM))
+        .thenReturn(List.of(original, standIn, otherRemoved));
+
+    underTest.purgeExpired();
+
+    verify(matrixSynapseService, never()).purgeRoomOrConfirmGone(any());
+    verify(writer).deleteRows(List.of(3L));
+  }
+
+  /** Rows deleted by another workflow since the batch read prove nothing: leave the room alone. */
+  @Test
+  void purgeExpired_doesNotPurgeARoom_When_itsRowsAreGoneMeanwhile() {
+    SessionSupervisor removed = row(1L, SIDE_ROOM, false, LONG_AGO, null);
+    givenExpired(removed);
+    when(repository.findAllByMatrixRoomId(SIDE_ROOM)).thenReturn(List.of());
+
+    var summary = underTest.purgeExpired();
+
+    verifyNoInteractions(matrixSynapseService);
+    verify(writer, never()).deleteRows(any());
+    assertThat(summary.sideRoomsPurged()).isZero();
   }
 
   private void givenExpired(SessionSupervisor... rows) {
