@@ -90,6 +90,34 @@ class ReminderClaimMigrationMariaDbIT {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "'UNIQUE KEY claim_idx(push_claim, scope_id)', false",
+    "'UNIQUE KEY claim_idx(scope_id, mail_claim)', false",
+    "'KEY claim_idx(push_claim, scope_id)', true",
+    "'UNIQUE KEY scope_idx(scope_id, id)', true"
+  })
+  void acceptsCompositeIndexesOnlyWhenTheyDoNotMakeAClaimUnique(String index, boolean compatible)
+      throws Exception {
+    sql.execute(
+        "create table personal_reminder(id bigint primary key,scope_id bigint,push_claim varchar(64),mail_claim varchar(64),"
+            + index
+            + ")");
+    sql.execute("insert into personal_reminder values(1,7,'held-push','held-mail')");
+    if (compatible) {
+      migration.update(new Contexts(), new LabelExpression());
+    } else {
+      assertThatThrownBy(() -> migration.update(new Contexts(), new LabelExpression()))
+          .hasStackTraceContaining("Incompatible personal reminder claim column");
+    }
+    try (var rows =
+        sql.executeQuery("select push_claim,mail_claim from personal_reminder where id=1")) {
+      assertThat(rows.next()).isTrue();
+      assertThat(rows.getString(1)).isEqualTo("held-push");
+      assertThat(rows.getString(2)).isEqualTo("held-mail");
+    }
+  }
+
   @Test
   void bothManuallyInstalledClaimColumnsAreAdoptedWithoutRewritingValues() throws Exception {
     sql.execute(

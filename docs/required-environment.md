@@ -171,6 +171,28 @@ the one that catches an entity change nobody wrote a changeset for, so the guard
 accepts no other value — `update` and `create` let Hibernate alter the schema
 behind Liquibase's back, and `none` skips the comparison entirely.
 
+### Upgrading personal reminder delivery (#1844)
+
+During the first upgrade to opaque delivery claims, an old scheduler can send a
+push or email again after a new scheduler converts or records its claim. Use a
+stop-then-start rollout even when appointment encryption is switched off.
+
+1. Gracefully scale the old UserService release to zero. Allow enough shutdown
+   time for in-flight reminder scans and delivery calls to finish. Confirm all
+   old replicas have stopped.
+2. Start the new replicas with the normal reminder schedule. Keep the existing
+   `STATISTICS_MESSAGE_COUNT_HMAC_SECRET` identical across replicas and stable
+   while any claimed occurrence is outstanding. Changing it can make a delivered
+   reminder eligible again.
+3. After the first complete, successful scan, verify the following count is zero.
+   Once conversion starts, roll forward with a claims-aware release. Restarting
+   an old scheduler can repeat a delivery.
+
+   ```sql
+   SELECT COUNT(*) FROM personal_reminder
+   WHERE push_start IS NOT NULL OR mail_start IS NOT NULL;
+   ```
+
 ### Rolling out the appointment statistics (#1880)
 
 `APPOINTMENT_STATISTICS_ENABLED` (default `true`) switches the job that counts
