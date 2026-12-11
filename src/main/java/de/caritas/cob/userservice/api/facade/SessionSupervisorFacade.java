@@ -480,7 +480,8 @@ public class SessionSupervisorFacade {
                 new PendingReturn(
                     row.getId(),
                     row.getSession().getId(),
-                    displayNames.resolveInternalDisplayName(row.getSupervisorConsultant())))
+                    // Display name only, never the login (ORISO-Frontend#2951 / #2934).
+                    displayNames.resolveColleagueDisplayName(row.getSupervisorConsultant())))
         .toList();
   }
 
