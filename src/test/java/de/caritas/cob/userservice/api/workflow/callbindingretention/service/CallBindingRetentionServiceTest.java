@@ -175,6 +175,16 @@ class CallBindingRetentionServiceTest {
     selects(2L, List.of());
     var failing = binding(1L, LONG_AGO);
     when(bindings.lockById(1L)).thenReturn(Optional.of(failing));
+    // CodeRabbit 4891567489: the failed call carries a taken-back seat, so its deletion must be
+    // part of the rolled back transaction, not of a later call's.
+    var seat =
+        MatrixCallGuest.builder()
+            .bindingId(1L)
+            .matrixUserId("@guest:matrix.test")
+            .admittedByMatrixId("@caller:matrix.test")
+            .revokedAt(LONG_AGO)
+            .build();
+    when(guests.lockByBindingId(1L)).thenReturn(List.of(seat));
     ended(2L);
     var status1 = mock(org.springframework.transaction.TransactionStatus.class);
     var status2 = mock(org.springframework.transaction.TransactionStatus.class);
@@ -187,15 +197,19 @@ class CallBindingRetentionServiceTest {
 
     assertThat(service.purgeExpired()).isEqualTo(1);
 
-    // Selection, the failed call, the next call: each in its own transaction.
-    verify(guests, org.mockito.Mockito.atLeastOnce()).deleteAll(List.of());
-    verify(transactions).rollback(status2);
+    // Selection, the failed call, the next call: each in its own transaction. The seat went in the
+    // failed call's transaction before its binding delete failed, and that transaction rolled back.
+    var order = org.mockito.Mockito.inOrder(transactions, guests, bindings);
+    order.verify(guests).deleteAll(List.of(seat));
+    order.verify(bindings).delete(failing);
+    order.verify(transactions).rollback(status2);
     verify(transactions, org.mockito.Mockito.atLeastOnce()).commit(status3);
     verify(transactions, never()).commit(status2);
 
     selects(0L, List.of(1L));
     assertThat(service.purgeExpired()).isEqualTo(1);
     verify(bindings, times(2)).delete(failing);
+    verify(guests, times(2)).deleteAll(List.of(seat));
   }
 
   @Test

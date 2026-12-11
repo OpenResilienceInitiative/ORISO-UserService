@@ -28,6 +28,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 
 class CallIdentityErasureTest {
 
@@ -42,21 +46,71 @@ class CallIdentityErasureTest {
       mock(MatrixCallObservationEndRepository.class);
   private final UserRepository users = mock(UserRepository.class);
   private final ConsultantRepository consultants = mock(ConsultantRepository.class);
+  private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
   private final CallIdentityErasure erasure =
-      new CallIdentityErasure(bindings, guests, observations, ends, users, consultants);
+      new CallIdentityErasure(
+          bindings, guests, observations, ends, users, consultants, transactions);
 
   @Test
-  void erasesAnAccountInATransactionOfItsOwn() throws NoSuchMethodException {
+  void erasesAnAccountInATransactionOfItsOwn() {
     // An account deletion that runs in one transaction (anonymous and temporary accounts) must
     // not be rolled back by a failed erasure, and the call row locks go at once.
-    var transactional =
-        CallIdentityErasure.class
-            .getMethod(
-                "eraseMatrixUser", String.class, String.class, CallIdentityErasure.Account.class)
-            .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.ASKER);
 
-    assertThat(transactional.propagation())
-        .isEqualTo(org.springframework.transaction.annotation.Propagation.REQUIRES_NEW);
+    var definition = ArgumentCaptor.forClass(TransactionDefinition.class);
+    verify(transactions).getTransaction(definition.capture());
+    assertThat(definition.getValue().getPropagationBehavior())
+        .isEqualTo(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    verify(transactions).commit(any());
+  }
+
+  @Test
+  void aCounsellorErasureWaitsForAdmissionsInFlightBeforeItReadsAnyCall() {
+    // CodeRabbit 4891567423: an admission re-checks its admitter under a shared lock on the
+    // counsellor row before it writes the seat. The erasure takes that row exclusively first, in
+    // a transaction of its own that commits before any call row is read or locked: a seat in
+    // flight is committed and seen, a later admission sees the deletion mark and stops, and the
+    // erasure never holds the counsellor row while it waits for a binding (no deadlock).
+    var barrier = mock(TransactionStatus.class);
+    var erase = mock(TransactionStatus.class);
+    when(transactions.getTransaction(any())).thenReturn(barrier, erase);
+    when(consultants.findIdsAmong(List.of("account"))).thenReturn(List.of("account"));
+    when(bindings.findIdsNamingMatrixUser(GONE)).thenReturn(List.of());
+
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.COUNSELLOR);
+
+    var definitions = ArgumentCaptor.forClass(TransactionDefinition.class);
+    verify(transactions, org.mockito.Mockito.times(2)).getTransaction(definitions.capture());
+    assertThat(definitions.getAllValues())
+        .extracting(TransactionDefinition::getPropagationBehavior)
+        .containsOnly(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    var order = inOrder(transactions, consultants, bindings);
+    order.verify(consultants).lockConsultant("account");
+    order.verify(transactions).commit(barrier);
+    order.verify(bindings).findIdsNamingMatrixUser(GONE);
+    order.verify(transactions).commit(erase);
+  }
+
+  @Test
+  void aCounsellorRowNoOtherTransactionCanSeeIsNotWaitedFor() {
+    // The rollback of a counsellor creation erases inside the transaction that inserted the row;
+    // a lock on that row would wait for the creating transaction itself. Nobody could have been
+    // admitted on its authority.
+    when(consultants.findIdsAmong(List.of("account"))).thenReturn(List.of());
+
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.COUNSELLOR);
+
+    verify(consultants, never()).lockConsultant(anyString());
+    verify(bindings).findIdsNamingMatrixUser(GONE);
+  }
+
+  @Test
+  void anAskerErasureLocksNoCounsellorRow() {
+    // Only a counsellor admits call guests.
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.ASKER);
+
+    verify(consultants, never()).findIdsAmong(any());
+    verify(consultants, never()).lockConsultant(anyString());
   }
 
   private static MatrixCallBinding binding(long id, String caller) {

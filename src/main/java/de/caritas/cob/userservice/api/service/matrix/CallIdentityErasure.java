@@ -18,7 +18,10 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Removes call identities when an account, a session or a chat is deleted (#1627), instead of
@@ -47,6 +50,7 @@ public class CallIdentityErasure {
   private final @NonNull MatrixCallObservationEndRepository ends;
   private final @NonNull UserRepository users;
   private final @NonNull ConsultantRepository consultants;
+  private final @NonNull PlatformTransactionManager transactionManager;
 
   /**
    * Takes a deleted account's Matrix id out of every call. Nothing happens while another account
@@ -55,18 +59,43 @@ public class CallIdentityErasure {
    * <p>Runs in a transaction of its own: a failure is reported to the caller, which keeps the
    * account for a retry, and must not mark an account deletion that runs in one transaction
    * (anonymous and temporary accounts) rollback-only. The binding row locks are released at once.
-   * The caller must not hold locks on call rows itself.
+   * The caller must not hold locks on call rows or on the counsellor's row itself.
+   *
+   * <p>A counsellor may be admitting a call guest right now (CodeRabbit 4891567423): the admission
+   * checks the counsellor again under a shared lock on their row just before its seat commits
+   * ({@code MatrixCallGuestService}). Before anything else the erasure takes that row exclusively,
+   * in a short transaction of its own: an admission that passed its check commits first and its
+   * seat is erased below; a later one sees the deletion mark, which the hard-delete claim committed
+   * before (it takes the same row lock), and writes no seat. That transaction commits before any
+   * call row is read or locked, so the erasure never holds the counsellor row while it waits for a
+   * binding an admission holds (lock order: see {@code MatrixCallGuestService#seat}).
    *
    * @param matrixId the deleted account's Matrix id
    * @param accountId the deleted account's id, which does not count as another account
    * @param account whether the deleted account is an advice seeker or a counsellor; an account of
    *     the other kind with the same id is another account
    */
-  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
   public void eraseMatrixUser(String matrixId, String accountId, Account account) {
     if (isBlank(matrixId)) {
       return;
     }
+    var ownTransaction = new TransactionTemplate(transactionManager);
+    ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    if (account == Account.COUNSELLOR && accountId != null) {
+      // Only counsellors admit call guests. A row no other transaction can see yet (the rollback of
+      // a counsellor creation erases inside the transaction that inserted it) vouched for nobody,
+      // and locking it would wait for that very transaction.
+      ownTransaction.executeWithoutResult(
+          status -> {
+            if (!consultants.findIdsAmong(List.of(accountId)).isEmpty()) {
+              consultants.lockConsultant(accountId);
+            }
+          });
+    }
+    ownTransaction.executeWithoutResult(status -> erase(matrixId, accountId, account));
+  }
+
+  private void erase(String matrixId, String accountId, Account account) {
     if (usedByAnotherAccount(matrixId, accountId, account)) {
       log.info("Call identity erasure skipped: the Matrix id belongs to another account too");
       return;
