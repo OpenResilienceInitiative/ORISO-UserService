@@ -140,9 +140,12 @@ class SessionAppointmentControllerIT {
   @Test
   void create_Should_ReturnTheSameAppointment_When_TheSameTimeIsSavedAgain() throws Exception {
     actAsCounsellor(counsellor);
-    var first = createdAppointment(in(1), in(2));
+    // Fix the times once: two calls to in() can straddle a second and yield different times.
+    var start = in(1);
+    var end = in(2);
+    var first = createdAppointment(start, end);
 
-    var repeat = createdAppointment(in(1), in(2));
+    var repeat = createdAppointment(start, end);
     var other = createdAppointment(in(3), in(4));
 
     assertThat(repeat).isEqualTo(first);
