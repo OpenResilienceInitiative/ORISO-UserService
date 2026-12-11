@@ -178,7 +178,8 @@ class TutorialProgressServiceTest {
         "feature-access",
         "agency-go-live",
         "contract-signature",
-        "registration-journeys"
+        "registration-journeys",
+        "responsibility-cascade"
       })
   void upsertOwnProgress_acceptsTheTenantAdminWalkthroughsOnlyOnTheAdminSurface(String tourId) {
     when(tutorialProgressStore.upsert(any(), anyInt())).thenAnswer(inv -> inv.getArgument(0));
