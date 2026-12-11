@@ -4031,8 +4031,10 @@ class CaseHandoverServiceTest {
   }
 
   /**
-   * Review on #1927: rows from before access types were stored carry none. A granted takeover among
-   * them still made its requester the owner, so it still counts for the hand-back.
+   * Review on #1927: {@code access_type} stays nullable. Migration 0094 filled in the rows it
+   * found, but a pod from before 0094 still running in a rolling deploy writes rows without one. A
+   * granted takeover among them still made its requester the owner, so it still counts for the
+   * hand-back.
    */
   @Test
   void acceptedOffer_backToACoverCounsellorFromALegacyRowWithoutAccessType_postsTheHandBackCard() {
