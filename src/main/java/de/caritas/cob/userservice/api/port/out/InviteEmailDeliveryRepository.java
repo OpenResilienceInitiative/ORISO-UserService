@@ -87,13 +87,21 @@ public interface InviteEmailDeliveryRepository extends JpaRepository<InviteEmail
   int deleteByIdIn(@Param("ids") Collection<Long> ids);
 
   /**
-   * Account deletion: removes the deliveries of every invite the account accepted or was
-   * provisioned from (UserService#1026).
+   * Account deletion: removes the deliveries of every invite the account was created from or
+   * accepted (UserService#1026). The account of an invite is {@code COALESCE(provisionedUserId,
+   * acceptedByUserId)}, as in {@code AccountInviteRepository}: a caller-supplied accepting id that
+   * differs from the provisioned account does not link the invite to another account. The invite
+   * ids are read first, so the delete uses the invite index instead of a dependent subquery that
+   * would scan and lock the whole table while the caller waits on the identity provider.
    */
   @Transactional
-  @Modifying(clearAutomatically = true, flushAutomatically = true)
+  default int deleteByInviteAccountUserId(String userId) {
+    List<Long> inviteIds = findInviteIdsOfAccount(userId);
+    return inviteIds.isEmpty() ? 0 : deleteByAccountInviteIdIn(inviteIds);
+  }
+
   @Query(
-      "DELETE FROM InviteEmailDelivery d WHERE d.accountInviteId IN (SELECT i.id FROM AccountInvite"
-          + " i WHERE i.acceptedByUserId = :userId OR i.provisionedUserId = :userId)")
-  int deleteByInviteAccountUserId(@Param("userId") String userId);
+      "SELECT i.id FROM AccountInvite i"
+          + " WHERE COALESCE(i.provisionedUserId, i.acceptedByUserId) = :userId")
+  List<Long> findInviteIdsOfAccount(@Param("userId") String userId);
 }

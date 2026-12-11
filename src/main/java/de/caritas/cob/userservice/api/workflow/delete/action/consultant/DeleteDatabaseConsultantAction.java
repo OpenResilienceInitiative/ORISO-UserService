@@ -187,7 +187,11 @@ public class DeleteDatabaseConsultantAction
         : DeletionAuditOutcome.PARTIAL_FAILURE;
   }
 
-  private static boolean wentThroughDeletionLifecycle(Consultant consultant) {
+  /**
+   * False for the rollback of a consultant whose creation failed half-way, which runs this workflow
+   * too ({@code RollbackFacade}).
+   */
+  static boolean wentThroughDeletionLifecycle(Consultant consultant) {
     var state = consultant.getDeletionLifecycleState();
     return state != null && state != DeletionLifecycleState.ACTIVE;
   }

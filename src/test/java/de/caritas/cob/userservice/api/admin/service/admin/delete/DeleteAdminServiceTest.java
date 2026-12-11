@@ -73,6 +73,37 @@ public class DeleteAdminServiceTest {
     order.verify(identityAccountRemover).deleteUser(VALID_ADMIN_ID);
   }
 
+  /** A failed invite-mail cleanup stops the deletion before anything irreversible happens. */
+  @Test
+  void deleteAgencyAdmin_Should_StopBeforeTheIdentityAccount_When_TheInviteMailCleanupFails() {
+    org.mockito.Mockito.doThrow(new IllegalStateException("db"))
+        .when(inviteEmailDeliveryRepository)
+        .deleteByInviteAccountUserId(VALID_ADMIN_ID);
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class, () -> deleteAdminService.deleteAgencyAdmin(VALID_ADMIN_ID));
+
+    verify(identityAccountRemover, never()).deleteUser(any());
+    verify(adminRepository, never()).deleteById(any());
+    verify(contactPersonReferences, never()).forgetAdmin(any());
+    verify(deletionAuditService, never()).recordAsCurrentActor(any(), any(), any(), any());
+  }
+
+  @Test
+  void deleteTenantAdmin_Should_StopBeforeTheIdentityAccount_When_TheInviteMailCleanupFails() {
+    org.mockito.Mockito.doThrow(new IllegalStateException("db"))
+        .when(inviteEmailDeliveryRepository)
+        .deleteByInviteAccountUserId(VALID_ADMIN_ID);
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class, () -> deleteAdminService.deleteTenantAdmin(VALID_ADMIN_ID));
+
+    verify(identityAccountRemover, never()).deleteUser(any());
+    verify(adminRepository, never()).deleteById(any());
+    verify(contactPersonReferences, never()).forgetAdmin(any());
+    verify(deletionAuditService, never()).recordAsCurrentActor(any(), any(), any(), any());
+  }
+
   @Test
   public void deleteAgencyAdmin_Should_deleteAdminAndRelation_When_adminIdIsProvided() {
     // given

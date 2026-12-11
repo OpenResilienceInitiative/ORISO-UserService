@@ -41,7 +41,7 @@ public class InviteRetentionScheduler {
       inviteRetentionService.purge();
     } catch (RuntimeException failure) {
       // The mail retention below does not depend on the invite purge; the next night retries.
-      log.warn("Invite purge failed", failure);
+      log.error("Invite purge failed", failure);
     }
     inviteMailRetentionService.purge();
   }

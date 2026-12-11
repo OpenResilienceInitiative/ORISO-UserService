@@ -16,6 +16,10 @@ import org.springframework.stereotype.Component;
 /**
  * Removes the stored invite mails (subject, body, recipient) of the invites the consultant accepted
  * or was created from, so they do not outlive the account (UserService#1026).
+ *
+ * <p>Skipped when a half-created consultant is rolled back after a failed invite acceptance: that
+ * invite stays open for a retry and keeps its mail history (the invite board shows it, and its
+ * newest sent row decides the template of a re-send).
  */
 @Slf4j
 @Component
@@ -27,6 +31,9 @@ public class DeleteConsultantInviteEmailDeliveriesAction
 
   @Override
   public void execute(ConsultantDeletionWorkflowDTO target) {
+    if (!DeleteDatabaseConsultantAction.wentThroughDeletionLifecycle(target.getConsultant())) {
+      return;
+    }
     try {
       repository.deleteByInviteAccountUserId(target.getConsultant().getId());
     } catch (Exception failure) {

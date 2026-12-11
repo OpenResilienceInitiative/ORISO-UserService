@@ -155,7 +155,7 @@ class InviteMailRetentionServiceIT {
   }
 
   @Test
-  void eachStage_Should_BeSwitchedOff_ByANonPositivePeriod() {
+  void bothStages_Should_BeSwitchedOff_ByANonPositivePeriod() {
     AccountInvite accepted = invite(AccountInviteStatus.ACCEPTED);
     InviteEmailDelivery old = delivery(accepted, InviteEmailDeliveryStatus.SENT, daysAgo(500));
     ReflectionTestUtils.setField(retention, "bodyRetentionDays", 0L);
@@ -181,6 +181,41 @@ class InviteMailRetentionServiceIT {
     assertThat(result.deleted()).isZero();
     assertThat(result.blanked()).isEqualTo(1);
     assertThat(deliveries.findById(old.getId()).orElseThrow().getBodySnapshot()).isNull();
+  }
+
+  @Test
+  void theRowStage_Should_RunAlone_When_OnlyTheBodyStageIsOff() {
+    InviteEmailDelivery old =
+        delivery(
+            invite(AccountInviteStatus.ACCEPTED), InviteEmailDeliveryStatus.SENT, daysAgo(500));
+    InviteEmailDelivery younger =
+        delivery(invite(AccountInviteStatus.ACCEPTED), InviteEmailDeliveryStatus.SENT, daysAgo(40));
+    ReflectionTestUtils.setField(retention, "bodyRetentionDays", 0L);
+
+    var result = retention.purge();
+
+    assertThat(result.deleted()).isEqualTo(1);
+    assertThat(result.blanked()).isZero();
+    assertThat(deliveries.findById(old.getId())).isEmpty();
+    assertThat(deliveries.findById(younger.getId()).orElseThrow().getBodySnapshot())
+        .isEqualTo("Hello Ada, welcome");
+  }
+
+  /** Two rows written in the same instant: the higher id counts as the newer one and stays. */
+  @Test
+  void rowsOfAnOpenInviteWithTheSameCreateDate_Should_KeepTheHigherId() {
+    AccountInvite open = invite(AccountInviteStatus.EMAIL_SENT);
+    LocalDateTime sameInstant = daysAgo(400);
+    InviteEmailDelivery lower = delivery(open, InviteEmailDeliveryStatus.SENT, sameInstant);
+    InviteEmailDelivery higher = delivery(open, InviteEmailDeliveryStatus.SENT, sameInstant);
+
+    var result = retention.purge();
+
+    assertThat(result.deleted()).isEqualTo(1);
+    assertThat(deliveries.findAll())
+        .extracting(InviteEmailDelivery::getId)
+        .containsExactly(higher.getId())
+        .doesNotContain(lower.getId());
   }
 
   @Test
@@ -211,17 +246,26 @@ class InviteMailRetentionServiceIT {
     AccountInvite someoneElse = invite(AccountInviteStatus.ACCEPTED);
     someoneElse.setAcceptedByUserId("user-2");
     invites.save(someoneElse);
+    // The provisioned account is the one the invite created; a caller-supplied accepting user id
+    // that differs from it does not link the invite to that other account.
+    AccountInvite provisionedForOther = invite(AccountInviteStatus.ACCEPTED);
+    provisionedForOther.setAcceptedByUserId("user-1");
+    provisionedForOther.setProvisionedUserId("user-3");
+    invites.save(provisionedForOther);
     delivery(acceptedByUser, InviteEmailDeliveryStatus.SENT, daysAgo(1));
     delivery(acceptedByUser, InviteEmailDeliveryStatus.FAILED, daysAgo(2));
     delivery(provisionedForUser, InviteEmailDeliveryStatus.SENT, daysAgo(1));
     InviteEmailDelivery kept = delivery(someoneElse, InviteEmailDeliveryStatus.SENT, daysAgo(1));
+    InviteEmailDelivery keptForOther =
+        delivery(provisionedForOther, InviteEmailDeliveryStatus.SENT, daysAgo(1));
 
     int removed = deliveries.deleteByInviteAccountUserId("user-1");
 
     assertThat(removed).isEqualTo(3);
     assertThat(deliveries.findAll())
         .extracting(InviteEmailDelivery::getId)
-        .containsExactly(kept.getId());
+        .containsExactlyInAnyOrder(kept.getId(), keptForOther.getId());
+    assertThat(deliveries.deleteByInviteAccountUserId("nobody")).isZero();
   }
 
   // --- helpers ----------------------------------------------------------------------------------
