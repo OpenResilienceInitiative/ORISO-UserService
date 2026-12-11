@@ -340,6 +340,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET, "/service/conversations/anonymous/{sessionId:[0-9]+}")
                 .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT)
+                // ADR-049 D1: the read windows the delete dialog names. Live chat guests keep the
+                // ADR-044 clean-up and never reach this deletion.
+                .requestMatchers(
+                    HttpMethod.GET, "/users/deletion-windows", "/service/users/deletion-windows")
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers("/users/data")
                 .hasAnyAuthority(
                     ANONYMOUS_DEFAULT,
@@ -909,7 +914,12 @@ public class SecurityConfig {
                     "/useradmin/configuration-changes",
                     "/service/useradmin/configuration-changes")
                 .hasAnyAuthority(
-                    USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN, RESTRICTED_AGENCY_ADMIN)
+                    USER_ADMIN,
+                    TENANT_ADMIN,
+                    SINGLE_TENANT_ADMIN,
+                    RESTRICTED_AGENCY_ADMIN,
+                    CONSULTANT_CREATE,
+                    GLOBAL_SUPPORT_ADMIN)
                 .requestMatchers(
                     "/useradmin/deletion-settings",
                     "/service/useradmin/deletion-settings",

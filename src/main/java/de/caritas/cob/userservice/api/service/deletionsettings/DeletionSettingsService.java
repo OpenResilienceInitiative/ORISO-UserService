@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.service.deletionsettings;
 
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.ConfigurationChange;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.DeletionSetting;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.ConfigurationChangeRepository;
@@ -10,6 +11,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -29,6 +31,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @Service
 public class DeletionSettingsService {
+
+  /** Width of configuration_change.changed_by_display_name. */
+  private static final int DISPLAY_NAME_MAX = 255;
 
   /** One click on a preset in the card. Written to each log row it causes. */
   public enum Preset {
@@ -80,7 +85,8 @@ public class DeletionSettingsService {
   public List<SettingView> update(List<Change> changes, Preset preset) {
     var parsed = validate(changes);
     var locked = storedByKey(settingRepository.findAllForUpdate(parsed.keySet()));
-    var now = LocalDateTime.now(clock);
+    // The columns hold whole seconds; the response must show what a later read returns.
+    var now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
     var actorId = authenticatedUser.getUserId();
     String actorName = null;
     for (var entry : parsed.entrySet()) {
@@ -88,18 +94,23 @@ public class DeletionSettingsService {
       var newValue = entry.getValue();
       var row = locked.get(key.getKey());
       var oldValue = row == null ? key.getDefaultValue() : parseOrDefault(key, row.getValue());
-      if (row != null && oldValue.equals(newValue) && isWellFormed(row.getValue())) {
+      var changed = !oldValue.equals(newValue);
+      if (!changed && row != null && isUsable(key, row.getValue())) {
         continue;
       }
       if (row == null) {
         row = new DeletionSetting(key.getKey(), null, null, null);
       }
       row.setValue(format(newValue));
-      row.setValidSince(now);
       row.setUpdatedBy(actorId);
+      // A broken row that is only repaired keeps its date: what applied did not change, and every
+      // "Gilt seit" date has a matching log entry.
+      if (changed) {
+        row.setValidSince(now);
+      }
       settingRepository.save(row);
       locked.put(key.getKey(), row);
-      if (oldValue.equals(newValue)) {
+      if (!changed) {
         continue;
       }
       if (actorName == null) {
@@ -123,12 +134,18 @@ public class DeletionSettingsService {
   }
 
   /**
-   * ADR-049 D1: how long the counsellor can still read a chat after the advice seeker deleted it. A
-   * broken row never blocks a deletion: it falls back to the default and is logged.
+   * ADR-049 D1/D2: how long the counsellor can still read a chat after the advice seeker deleted
+   * it, by the chat's own type. A self-help group uses the group-chat window; 1:1 counselling and
+   * rooms from before ADR-006 use the mail window. (Live chat guests and internal groups never
+   * reach the advice seeker's deletion.) A broken row never blocks a deletion: it falls back to the
+   * default and is logged.
    */
   @Transactional(readOnly = true)
-  public Duration readWindowForAdviceSeekerDeletion() {
-    var key = DeletionSettingKey.MAIL_READ_WINDOW;
+  public Duration readWindowForAdviceSeekerDeletion(ConversationType conversationType) {
+    var key =
+        conversationType == ConversationType.SELF_HELP
+            ? DeletionSettingKey.GROUP_CHAT_READ_WINDOW
+            : DeletionSettingKey.MAIL_READ_WINDOW;
     return settingRepository
         .findById(key.getKey())
         .map(row -> parseOrDefault(key, row.getValue()))
@@ -136,7 +153,7 @@ public class DeletionSettingsService {
   }
 
   /** Whole days as days, then whole hours, then minutes, so the card and the log read the same. */
-  static String format(Duration duration) {
+  public static String format(Duration duration) {
     if (duration.toMinutes() % (24 * 60) == 0) {
       return "P" + duration.toDays() + "D";
     }
@@ -165,7 +182,7 @@ public class DeletionSettingsService {
       }
       var value = parse(change.value());
       if (value == null
-          || value.toSeconds() % 60 != 0
+          || !isWholeMinutes(value)
           || value.compareTo(key.getMin()) < 0
           || value.compareTo(key.getMax()) > 0) {
         throw new InvalidDeletionSettingsException(
@@ -184,7 +201,8 @@ public class DeletionSettingsService {
     }
     return adminRepository
         .findById(actorId)
-        .map(a -> (a.getFirstName() + " " + a.getLastName()).trim())
+        .map(a -> (nullToEmpty(a.getFirstName()) + " " + nullToEmpty(a.getLastName())).trim())
+        .map(name -> name.length() > DISPLAY_NAME_MAX ? name.substring(0, DISPLAY_NAME_MAX) : name)
         .orElse("");
   }
 
@@ -215,19 +233,31 @@ public class DeletionSettingsService {
   }
 
   private static Duration parseOrDefault(DeletionSettingKey key, String stored) {
-    var value = parse(stored);
-    if (value == null || value.compareTo(key.getMin()) < 0 || value.compareTo(key.getMax()) > 0) {
+    if (!isUsable(key, stored)) {
       log.error(
           "Stored deletion setting {} is invalid; using the default {}",
           key.getKey(),
           format(key.getDefaultValue()));
       return key.getDefaultValue();
     }
-    return value;
+    return parse(stored);
   }
 
-  private static boolean isWellFormed(String stored) {
-    return parse(stored) != null;
+  /** The same rule for what is saved and for what is read back: whole minutes within the range. */
+  private static boolean isUsable(DeletionSettingKey key, String stored) {
+    var value = parse(stored);
+    return value != null
+        && isWholeMinutes(value)
+        && value.compareTo(key.getMin()) >= 0
+        && value.compareTo(key.getMax()) <= 0;
+  }
+
+  private static boolean isWholeMinutes(Duration value) {
+    return value.getNano() == 0 && value.getSeconds() % 60 == 0;
+  }
+
+  private static String nullToEmpty(String value) {
+    return value == null ? "" : value;
   }
 
   private static Duration parse(String value) {

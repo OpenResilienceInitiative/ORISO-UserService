@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.ConfigurationChange;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.DeletionSetting;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.ConfigurationChangeRepository;
@@ -30,6 +31,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -183,17 +186,90 @@ class DeletionSettingsServiceTest {
   }
 
   @Test
-  void readWindowForAdviceSeekerDeletion_readsTheStoredMailWindow() {
-    stored.get(0).setValue("PT1M");
+  void readWindowForAdviceSeekerDeletion_readsTheStoredMailWindowForCounselling() {
+    setStored("deletion.chatType.MAIL.readWindow", "PT1M");
 
-    assertThat(service.readWindowForAdviceSeekerDeletion()).isEqualTo(Duration.ofMinutes(1));
+    assertThat(service.readWindowForAdviceSeekerDeletion(ConversationType.AGENCY_COUNSELLING))
+        .isEqualTo(Duration.ofMinutes(1));
+    assertThat(service.readWindowForAdviceSeekerDeletion(null)).isEqualTo(Duration.ofMinutes(1));
   }
 
   @Test
-  void readWindowForAdviceSeekerDeletion_fallsBackToTheDefaultOnABrokenRow() {
-    stored.get(0).setValue("garbage");
+  void readWindowForAdviceSeekerDeletion_readsTheGroupChatWindowForSelfHelpGroups() {
+    setStored("deletion.chatType.MAIL.readWindow", "P30D");
+    setStored("deletion.chatType.GROUP_CHAT.readWindow", "PT1M");
 
-    assertThat(service.readWindowForAdviceSeekerDeletion()).isEqualTo(Duration.ofDays(14));
+    assertThat(service.readWindowForAdviceSeekerDeletion(ConversationType.SELF_HELP))
+        .isEqualTo(Duration.ofMinutes(1));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"garbage", "P31D", "PT30S", "PT0S", "-P1D", "PT1M0.5S"})
+  void readWindowForAdviceSeekerDeletion_fallsBackToTheDefaultOnABrokenOrOutOfRangeRow(
+      String broken) {
+    setStored("deletion.chatType.MAIL.readWindow", broken);
+
+    assertThat(service.readWindowForAdviceSeekerDeletion(ConversationType.AGENCY_COUNSELLING))
+        .isEqualTo(Duration.ofDays(14));
+  }
+
+  @Test
+  void update_rejectsFractionsOfASecond() {
+    assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "P14DT0.5S")));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"garbage", "P31D", "PT30S"})
+  void update_repairsABrokenRowWithoutMovingValidSinceWhenTheEffectiveValueStaysTheSame(
+      String broken) {
+    var since = LocalDateTime.of(2026, 1, 2, 3, 4, 5);
+    var row = setStored("deletion.chatType.MAIL.readWindow", broken);
+    row.setValidSince(since);
+
+    var mail =
+        byKey(
+            service.update(List.of(new Change("deletion.chatType.MAIL.readWindow", "P14D")), null),
+            "deletion.chatType.MAIL.readWindow");
+
+    assertThat(row.getValue()).isEqualTo("P14D");
+    assertThat(mail.validSince()).isEqualTo(since);
+    verify(changeRepository, never()).save(any());
+  }
+
+  @Test
+  void update_storesValidSinceAndChangedAtInWholeSeconds() {
+    var fractional = Instant.parse("2026-12-11T18:40:00.734Z");
+    service =
+        new DeletionSettingsService(
+            settingRepository,
+            changeRepository,
+            adminRepository,
+            authenticatedUser,
+            Clock.fixed(fractional, ZoneOffset.UTC));
+
+    var mail =
+        byKey(
+            service.update(List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D")), null),
+            "deletion.chatType.MAIL.readWindow");
+
+    assertThat(mail.validSince()).isEqualTo(NOW_UTC);
+    var logged = ArgumentCaptor.forClass(ConfigurationChange.class);
+    verify(changeRepository).save(logged.capture());
+    assertThat(logged.getValue().getChangedAt()).isEqualTo(NOW_UTC);
+  }
+
+  @Test
+  void update_cutsAnOverlongDisplayNameToTheColumnWidth() {
+    var admin = new Admin();
+    admin.setFirstName("A".repeat(200));
+    admin.setLastName("B".repeat(200));
+    when(adminRepository.findById("admin-1")).thenReturn(Optional.of(admin));
+
+    service.update(List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D")), null);
+
+    var logged = ArgumentCaptor.forClass(ConfigurationChange.class);
+    verify(changeRepository).save(logged.capture());
+    assertThat(logged.getValue().getChangedByDisplayName()).hasSize(255);
   }
 
   @Test
@@ -206,6 +282,12 @@ class DeletionSettingsServiceTest {
   private void assertInvalid(List<Change> changes) {
     assertThatThrownBy(() -> service.update(changes, null))
         .isInstanceOf(InvalidDeletionSettingsException.class);
+  }
+
+  private DeletionSetting setStored(String key, String value) {
+    var row = stored.stream().filter(s -> s.getKey().equals(key)).findFirst().orElseThrow();
+    row.setValue(value);
+    return row;
   }
 
   private static DeletionSettingsService.SettingView byKey(

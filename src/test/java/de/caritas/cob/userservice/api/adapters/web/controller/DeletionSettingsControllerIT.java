@@ -66,6 +66,7 @@ class DeletionSettingsControllerIT {
 
   private static final String SETTINGS = "/service/useradmin/deletion-settings";
   private static final String LOG = "/service/useradmin/configuration-changes";
+  private static final String WINDOWS = "/service/users/deletion-windows";
   private static final String MAIL_WINDOW = "deletion.chatType.MAIL.readWindow";
 
   @MockitoBean
@@ -151,6 +152,11 @@ class DeletionSettingsControllerIT {
         .andExpect(status().isOk());
     mvc.perform(get(SETTINGS).with(roles(7, "restricted-agency-admin"))).andExpect(status().isOk());
     mvc.perform(get(LOG).with(roles(7, "restricted-agency-admin"))).andExpect(status().isOk());
+    mvc.perform(get(SETTINGS).with(roles(7, "restricted-consultant-admin")))
+        .andExpect(status().isOk());
+    mvc.perform(get(LOG).with(roles(7, "restricted-consultant-admin"))).andExpect(status().isOk());
+    mvc.perform(get(SETTINGS).with(roles(0, "global-support-admin"))).andExpect(status().isOk());
+    mvc.perform(get(LOG).with(roles(0, "global-support-admin"))).andExpect(status().isOk());
     mvc.perform(get(SETTINGS).with(roles(7, "consultant"))).andExpect(status().isForbidden());
     mvc.perform(get(LOG).with(roles(7, "user"))).andExpect(status().isForbidden());
 
@@ -159,6 +165,8 @@ class DeletionSettingsControllerIT {
                 .with(roles(7, "agency-admin", "tenant-admin")))
         .andExpect(status().isForbidden());
     mvc.perform(putJson(change(MAIL_WINDOW, "P7D", null)).with(roles(7, "restricted-agency-admin")))
+        .andExpect(status().isForbidden());
+    mvc.perform(putJson(change(MAIL_WINDOW, "P7D", null)).with(roles(0, "global-support-admin")))
         .andExpect(status().isForbidden());
     org.assertj.core.api.Assertions.assertThat(changeRepository.count()).isZero();
   }
@@ -182,7 +190,15 @@ class DeletionSettingsControllerIT {
         .andExpect(jsonPath("$.settings[0].value").value("PT1M"))
         .andExpect(jsonPath("$.settings[0].validSince").exists());
 
-    org.assertj.core.api.Assertions.assertThat(service.readWindowForAdviceSeekerDeletion())
+    // The advice seeker's dialog names the same window the deletion then uses (D1).
+    mvc.perform(get(WINDOWS).with(roles(7, "user")))
+        .andExpect(status().isOk())
+        .andExpect(
+            header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")))
+        .andExpect(jsonPath("$.sessionReadWindow").value("PT1M"))
+        .andExpect(jsonPath("$.groupChatReadWindow").value("P14D"));
+
+    org.assertj.core.api.Assertions.assertThat(service.readWindowForAdviceSeekerDeletion(null))
         .isEqualTo(Duration.ofMinutes(1));
 
     mvc.perform(get(LOG).param("settingKey", MAIL_WINDOW).with(roles(7, "restricted-agency-admin")))
@@ -205,6 +221,16 @@ class DeletionSettingsControllerIT {
   }
 
   @Test
+  void advisingPeopleReadTheEffectiveWindows_nobodyElse() throws Exception {
+    mvc.perform(get(WINDOWS)).andExpect(status().isUnauthorized());
+    mvc.perform(get(WINDOWS).with(roles(7, "user")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.sessionReadWindow").value("P14D"));
+    mvc.perform(get(WINDOWS).with(roles(7, "consultant"))).andExpect(status().isOk());
+    mvc.perform(get(WINDOWS).with(roles(7, "anonymous"))).andExpect(status().isForbidden());
+  }
+
+  @Test
   void invalidValuesAreRejected_andLeaveNoLogRow() throws Exception {
     when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
 
@@ -216,6 +242,8 @@ class DeletionSettingsControllerIT {
         .andExpect(status().isBadRequest());
     mvc.perform(putJson("{}").with(platformAdmin())).andExpect(status().isBadRequest());
     mvc.perform(get(LOG).param("perPage", "500").with(platformAdmin()))
+        .andExpect(status().isBadRequest());
+    mvc.perform(get(LOG).param("page", "2147483647").with(platformAdmin()))
         .andExpect(status().isBadRequest());
     org.assertj.core.api.Assertions.assertThat(changeRepository.count()).isZero();
   }

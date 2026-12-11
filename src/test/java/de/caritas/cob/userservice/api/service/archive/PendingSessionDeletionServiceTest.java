@@ -51,7 +51,9 @@ class PendingSessionDeletionServiceTest {
             deletionSettingsService,
             Clock.fixed(NOW, ZoneOffset.UTC));
     org.mockito.Mockito.lenient()
-        .when(deletionSettingsService.readWindowForAdviceSeekerDeletion())
+        .when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
         .thenReturn(Duration.ofDays(14));
   }
 
@@ -86,11 +88,25 @@ class PendingSessionDeletionServiceTest {
 
   @Test
   void schedule_takesTheConfiguredWindow_evenOneMinute() {
-    org.mockito.Mockito.when(deletionSettingsService.readWindowForAdviceSeekerDeletion())
+    org.mockito.Mockito.when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
         .thenReturn(Duration.ofMinutes(1));
     var session = session(SessionStatus.IN_PROGRESS);
 
     assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusMinutes(1));
+  }
+
+  @Test
+  void schedule_asksForTheWindowOfTheChatsOwnConversationType() {
+    var session = session(SessionStatus.IN_PROGRESS);
+    session.setConversationType(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+    org.mockito.Mockito.when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP))
+        .thenReturn(Duration.ofHours(2));
+
+    assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusHours(2));
   }
 
   @Test
@@ -108,7 +124,9 @@ class PendingSessionDeletionServiceTest {
     service.schedule(session);
     // A later change of the setting never moves a date the advice seeker was already shown (D2).
     org.mockito.Mockito.lenient()
-        .when(deletionSettingsService.readWindowForAdviceSeekerDeletion())
+        .when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
         .thenReturn(Duration.ofDays(30));
 
     assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusDays(14));

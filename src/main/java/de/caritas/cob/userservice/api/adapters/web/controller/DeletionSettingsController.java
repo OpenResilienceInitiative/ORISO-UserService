@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.service.deletionsettings.ConfigurationChangeService;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.Change;
@@ -51,6 +52,12 @@ public class DeletionSettingsController {
 
   public record UpdateDTO(List<Change> changes, Preset preset) {}
 
+  /** What the advice seeker's delete dialog names and what the deletion then uses (D1). */
+  public record DeletionWindowsDTO(String sessionReadWindow, String groupChatReadWindow) {}
+
+  /** Keeps the page offset far below what the database paging can take. */
+  private static final int MAX_PAGE = 100_000;
+
   private final @NonNull AuthenticatedUser authenticatedUser;
   private final @NonNull DeletionSettingsService deletionSettingsService;
   private final @NonNull ConfigurationChangeService configurationChangeService;
@@ -74,9 +81,24 @@ public class DeletionSettingsController {
     } catch (InvalidDeletionSettingsException invalid) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid.getMessage());
     } catch (DataIntegrityViolationException e) {
+      // Two first saves of a missing row at once; the display name is cut to its column width.
       throw new ResponseStatusException(
           HttpStatus.CONFLICT, "Reload the current settings before saving");
     }
+  }
+
+  @GetMapping({"/users/deletion-windows", "/service/users/deletion-windows"})
+  public ResponseEntity<DeletionWindowsDTO> getDeletionWindows() {
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(
+            new DeletionWindowsDTO(
+                DeletionSettingsService.format(
+                    deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                        ConversationType.AGENCY_COUNSELLING)),
+                DeletionSettingsService.format(
+                    deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                        ConversationType.SELF_HELP))));
   }
 
   @GetMapping({"/useradmin/configuration-changes", "/service/useradmin/configuration-changes"})
@@ -88,7 +110,7 @@ public class DeletionSettingsController {
       @RequestParam(name = "to", required = false)
           @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
           Instant to,
-      @RequestParam(name = "page", defaultValue = "1") @Min(1) int page,
+      @RequestParam(name = "page", defaultValue = "1") @Min(1) @Max(MAX_PAGE) int page,
       @RequestParam(name = "perPage", defaultValue = "20") @Min(1) @Max(200) int perPage) {
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())

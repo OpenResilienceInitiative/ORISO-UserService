@@ -61,7 +61,11 @@ public class PendingSessionDeletionService {
     if (session.isDeletionPending()) {
       return session.getDeletionDueAt();
     }
-    var due = now().plus(deletionSettingsService.readWindowForAdviceSeekerDeletion());
+    var due =
+        now()
+            .plus(
+                deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                    session.getConversationType()));
     session.setStatusBeforeDeletion(session.getStatus());
     session.setStatus(SessionStatus.IN_ARCHIVE);
     session.setDeletionDueAt(due);
