@@ -8,9 +8,9 @@ import lombok.Getter;
 /**
  * Synapse admin request used only to reactivate a previously deleted ORISO identity.
  *
- * <p>The new holder's display name goes into the same request (US#1779): Synapse applies it with
- * the reactivation, so the account never becomes active without it, and there is no separate call
- * that could fail after the account is live again.
+ * <p>{@code displayname} stays {@code null} for an erased account: Synapse sets a display name
+ * before it reactivates, and erasure deleted the profile row, so the name is published in a
+ * separate call after reactivation (US#1779). With {@code null} the field is not sent.
  */
 @Getter
 @AllArgsConstructor

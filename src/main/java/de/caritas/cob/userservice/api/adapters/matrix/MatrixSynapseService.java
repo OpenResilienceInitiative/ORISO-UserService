@@ -444,11 +444,11 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
             String.format("Matrix user (%s) is already active", redactor.pseudonym(username)));
       }
 
-      // The reactivated account belongs to a new person now (a username is only released after
-      // its account was deactivated and erased, ORISO-Admin#1489). Their display name travels in
-      // the reactivation request itself: if Synapse refuses it, the account stays deactivated and
-      // a retry can reactivate it again, instead of being left active and referenced by nobody.
-      var reactivateRequest = new MatrixReactivateUserRequestDTO(false, displayName);
+      // Reactivate without the display name: Synapse's admin PUT sets a display name before it
+      // reactivates, and erasure deleted the profile row, so a name in this request fails on the
+      // missing row (Synapse v1.158.0, profile store _check_profile_size). Reactivation recreates
+      // the row; the name follows below.
+      var reactivateRequest = new MatrixReactivateUserRequestDTO(false, null);
       restTemplate.exchange(
           userUri,
           org.springframework.http.HttpMethod.PUT,
@@ -463,6 +463,16 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           org.springframework.http.HttpMethod.PUT,
           new HttpEntity<>(passwordRequest, headers),
           java.util.Map.class);
+
+      // The reactivated account belongs to a new person now (a username is only released after
+      // its account was deactivated and erased, ORISO-Admin#1489): publish their display name. A
+      // refusal must not orphan the account, which would block every later create for this
+      // username (askers included); it keeps its new holder and only the alias is missing.
+      if (displayName != null && !updateUserDisplayName(matrixUserId, displayName)) {
+        log.warn(
+            "Reactivated Matrix user {} but could not set the display name; it stays unset",
+            redactor.pseudonym(matrixUserId));
+      }
 
       var body = new MatrixCreateUserResponseDTO();
       body.setUserId(matrixUserId);

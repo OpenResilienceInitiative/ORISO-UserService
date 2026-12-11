@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -71,26 +70,57 @@ class MatrixSynapseServiceReactivationDisplayNameTest {
         .thenReturn(ResponseEntity.ok(Map.of("deactivated", true)));
   }
 
+  /**
+   * Synapse v1.158.0 sets a display name in the admin PUT before it reactivates, and erasure
+   * deletes the profile row, so a display name in the reactivation request fails on the missing row
+   * (synapse/storage/databases/main/profile.py, _check_profile_size). The name therefore goes in a
+   * separate call once reactivation has recreated the profile.
+   */
   @Test
-  void createUserId_Should_reactivateWithTheDisplayName_When_aReleasedUsernameIsReactivated()
-      throws Exception {
+  void createUserId_Should_reactivateFirst_andThenPublishTheDisplayName() throws Exception {
     when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class)))
         .thenReturn(ResponseEntity.ok(Map.of()));
+    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(String.class)))
+        .thenReturn(ResponseEntity.ok("{}"));
 
     String userId = service.createUserId("otter", "pw", "Beratung 7");
 
     assertThat(userId).isEqualTo("@otter:matrix.example.com");
     @SuppressWarnings("rawtypes")
-    ArgumentCaptor<HttpEntity> request = ArgumentCaptor.forClass(HttpEntity.class);
-    verify(rest, times(2))
-        .exchange(any(URI.class), eq(HttpMethod.PUT), request.capture(), eq(Map.class));
-    // The name travels with the reactivation itself, so the account never becomes active without
-    // it, and no separate display-name call can fail after the account is live again.
-    var reactivation = (MatrixReactivateUserRequestDTO) request.getAllValues().get(0).getBody();
+    ArgumentCaptor<HttpEntity> reactivationAndPassword = ArgumentCaptor.forClass(HttpEntity.class);
+    var order = org.mockito.Mockito.inOrder(rest);
+    order
+        .verify(rest, times(2))
+        .exchange(
+            any(URI.class), eq(HttpMethod.PUT), reactivationAndPassword.capture(), eq(Map.class));
+    @SuppressWarnings("rawtypes")
+    ArgumentCaptor<HttpEntity> nameUpdate = ArgumentCaptor.forClass(HttpEntity.class);
+    order
+        .verify(rest)
+        .exchange(any(URI.class), eq(HttpMethod.PUT), nameUpdate.capture(), eq(String.class));
+    var reactivation =
+        (MatrixReactivateUserRequestDTO) reactivationAndPassword.getAllValues().get(0).getBody();
     assertThat(reactivation.isDeactivated()).isFalse();
-    assertThat(reactivation.getDisplayname()).isEqualTo("Beratung 7");
-    verify(rest, never())
-        .exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(String.class));
+    assertThat(reactivation.getDisplayname()).isNull();
+    assertThat(((Map<?, ?>) nameUpdate.getValue().getBody()).get("displayname"))
+        .isEqualTo("Beratung 7");
+  }
+
+  /**
+   * A refused display name must not orphan the reactivated account (it would block every later
+   * create for this username, askers included): the account keeps its new holder, only the alias is
+   * missing.
+   */
+  @Test
+  void createUserId_Should_keepTheReactivatedAccount_When_theDisplayNameIsRefused()
+      throws Exception {
+    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class)))
+        .thenReturn(ResponseEntity.ok(Map.of()));
+    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(String.class)))
+        .thenReturn(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("{}"));
+
+    assertThat(service.createUserId("otter", "pw", "Beratung 7"))
+        .isEqualTo("@otter:matrix.example.com");
   }
 
   @Test
