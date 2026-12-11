@@ -80,6 +80,8 @@ public class CreateAnonymousEnquiryFacade {
         .sessionId(guest.sessionId());
   }
 
+  private static final int MAX_GUEST_PASSWORD_LENGTH = 128;
+
   /** A guest without a password of their own: the server rolls one nobody learns. */
   public CreateAnonymousEnquiryResponseDTO createAnonymousEnquiry(
       CreateAnonymousEnquiryDTO createAnonymousEnquiryDTO,
@@ -105,7 +107,12 @@ public class CreateAnonymousEnquiryFacade {
       // ADR-041: the server never rolls a guest name, and never falls back to anon_N.
       throw new BadRequestException("A guest name rolled by the client is required");
     }
-    if (chosenPassword != null && !PasswordPolicy.isLongEnough(chosenPassword)) {
+    // #2988 review: a public field, so also an upper bound and no blank-only value, before
+    // Keycloak sees it.
+    if (chosenPassword != null
+        && (!PasswordPolicy.isLongEnough(chosenPassword)
+            || chosenPassword.length() > MAX_GUEST_PASSWORD_LENGTH
+            || chosenPassword.isBlank())) {
       // Same rule and reason as a password the identity provider refuses; the text never holds it.
       throw new CustomValidationHttpStatusException(PASSWORD_NOT_VALID, HttpStatus.BAD_REQUEST);
     }

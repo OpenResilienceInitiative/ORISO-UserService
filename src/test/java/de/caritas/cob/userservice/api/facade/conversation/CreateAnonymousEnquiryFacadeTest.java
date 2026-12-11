@@ -167,7 +167,7 @@ public class CreateAnonymousEnquiryFacadeTest {
 
   @Test
   void createAnonymousEnquiry_Should_RefuseAndCreateNothing_When_TheRolledPasswordIsTooShort() {
-    for (var weak : new String[] {"", "Mond-Eule-7-Wal"}) {
+    for (var weak : new String[] {"", "Mond-Eule-7-Wal", "x".repeat(129), " ".repeat(20)}) {
       var refused =
           assertThrows(
               de.caritas.cob.userservice.api.exception.httpresponses
