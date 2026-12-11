@@ -179,9 +179,9 @@ class CallIdentityErasureTest {
   }
 
   @Test
-  void sessionAndChatErasureRunInATransactionOfTheirOwn() throws NoSuchMethodException {
-    // A failure must not mark a one-transaction account deletion rollback-only, and the
-    // observation row locks must not be held while the caller goes on to lock the session.
+  void sessionAndChatErasureJoinTheCallersTransaction() throws NoSuchMethodException {
+    // Chat stop, chat deletion and counsellor deletion roll back when a later Matrix step fails;
+    // the observations must then stay with the chat or session that stays.
     for (var method :
         List.of(
             CallIdentityErasure.class.getMethod("eraseSessionCalls", java.util.Collection.class),
@@ -190,7 +190,7 @@ class CallIdentityErasureTest {
               method
                   .getAnnotation(org.springframework.transaction.annotation.Transactional.class)
                   .propagation())
-          .isEqualTo(org.springframework.transaction.annotation.Propagation.REQUIRES_NEW);
+          .isEqualTo(org.springframework.transaction.annotation.Propagation.REQUIRED);
     }
   }
 

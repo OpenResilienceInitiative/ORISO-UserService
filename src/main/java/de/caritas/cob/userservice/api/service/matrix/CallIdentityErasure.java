@@ -95,12 +95,12 @@ public class CallIdentityErasure {
   }
 
   /**
-   * Deletes the call observations and ends of the given sessions, which are being deleted. Runs in
-   * a transaction of its own, like {@link #eraseMatrixUser}: a failure does not mark the caller's
-   * deletion rollback-only, and the observation row locks are not held while the caller goes on to
-   * lock and delete the session (the call code locks the session first).
+   * Deletes the call observations and ends of the given sessions, which are being deleted. Joins
+   * the caller's transaction on purpose: several callers roll back the whole deletion when a later
+   * step fails (Matrix shutdown, access revocation), and the observations must then stay with the
+   * session or chat that stays.
    */
-  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+  @Transactional
   public void eraseSessionCalls(Collection<Long> sessionIds) {
     if (sessionIds == null || sessionIds.isEmpty()) {
       return;
@@ -109,8 +109,8 @@ public class CallIdentityErasure {
     ends.deleteBySessionIdIn(sessionIds);
   }
 
-  /** Deletes the call observations and ends of a chat that is being deleted, as above. */
-  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+  /** Deletes the call observations and ends of a chat that is being deleted; joins as above. */
+  @Transactional
   public void eraseChatCalls(Long chatId) {
     if (chatId == null) {
       return;
