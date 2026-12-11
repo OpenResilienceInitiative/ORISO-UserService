@@ -1,11 +1,15 @@
 package de.caritas.cob.userservice.api.workflow.appointmentretention.scheduler;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.service.appointmentretention.AppointmentRetentionService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import de.caritas.cob.userservice.api.workflow.appointmentstatistics.scheduler.AppointmentStatisticsScheduler;
 import org.junit.jupiter.api.Test;
@@ -65,5 +69,32 @@ class AppointmentRetentionSchedulerTest {
     scheduler.run(new DefaultApplicationArguments());
 
     verifyNoInteractions(statistics, retention);
+  }
+
+  /**
+   * A failing start-up run (a lock wait timeout, one unreadable row) must not stop the start: every
+   * replica would fail the same way and keep restarting. The daily run retries (#1883 review).
+   */
+  @Test
+  void startUp_Should_StartAnyway_When_TheStartUpRunFails() {
+    ReflectionTestUtils.setField(scheduler, "runOnStartup", true);
+    when(retention.purgesForRealAtStartUp()).thenReturn(true);
+    when(retention.runAtStartUp()).thenThrow(new IllegalStateException("lock wait timeout"));
+
+    assertThatCode(() -> scheduler.run(new DefaultApplicationArguments()))
+        .doesNotThrowAnyException();
+    assertThat(TenantContext.getCurrentTenant()).isNull();
+  }
+
+  /** The statistics walk before a real purge fails: the purge still runs. */
+  @Test
+  void startUp_Should_StillPurge_When_TheStatisticsWalkFails() {
+    ReflectionTestUtils.setField(scheduler, "runOnStartup", true);
+    when(retention.purgesForRealAtStartUp()).thenReturn(true);
+    doThrow(new IllegalStateException("db down")).when(statistics).recordAllSettledAppointments();
+
+    assertThatCode(() -> scheduler.run(new DefaultApplicationArguments()))
+        .doesNotThrowAnyException();
+    verify(retention).runAtStartUp();
   }
 }

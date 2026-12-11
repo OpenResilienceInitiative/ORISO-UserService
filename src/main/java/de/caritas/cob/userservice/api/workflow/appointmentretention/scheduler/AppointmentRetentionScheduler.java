@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import de.caritas.cob.userservice.api.workflow.appointmentstatistics.scheduler.AppointmentStatisticsScheduler;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -19,8 +20,10 @@ import org.springframework.stereotype.Component;
  * first counts the settled appointments into the statistics, all of them however many, because the
  * purge holds back the ones not counted yet; on the first start with the counters that is every
  * stored appointment. Switched off or in dry run, it skips that walk: the scheduled statistics job,
- * under its own setting, counts them.
+ * under its own setting, counts them. A failing start-up run is logged and does not stop the start:
+ * it would fail on every replica alike, and the daily run retries.
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class AppointmentRetentionScheduler implements ApplicationRunner {
@@ -39,12 +42,26 @@ public class AppointmentRetentionScheduler implements ApplicationRunner {
 
   @Override
   public void run(ApplicationArguments args) {
-    if (runOnStartup) {
-      if (retention.purgesForRealAtStartUp()) {
+    if (!runOnStartup) {
+      return;
+    }
+    if (retention.purgesForRealAtStartUp()) {
+      try {
         // Sets and clears its own technical tenant context, so it runs outside run(...).
         statistics.recordAllSettledAppointments();
+      } catch (RuntimeException e) {
+        // Best-effort: the purge holds back what is not counted yet.
+        log.error("Appointment retention (start-up): counting the statistics first failed", e);
       }
+    }
+    try {
       run(retention::runAtStartUp);
+    } catch (RuntimeException e) {
+      // Every replica would fail the same way and keep restarting (#1883 review).
+      log.error(
+          "Appointment retention (start-up): run failed, the service starts anyway and the daily"
+              + " run retries",
+          e);
     }
   }
 
