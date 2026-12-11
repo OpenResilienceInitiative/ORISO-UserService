@@ -17,9 +17,11 @@ class LiveChatAccountClaimServiceTest {
   private final UserRepository users = mock(UserRepository.class);
   private final SessionRepository sessions = mock(SessionRepository.class);
   private final LiveChatAccountClaimRepository records = mock(LiveChatAccountClaimRepository.class);
+  private final ArchivedBeforeCleanupStart archivedBeforeStart =
+      mock(ArchivedBeforeCleanupStart.class);
   private final LiveChatAccountClaimService claims =
       new LiveChatAccountClaimService(
-          mock(LiveChatInactivityFence.class), users, sessions, records);
+          mock(LiveChatInactivityFence.class), users, sessions, records, archivedBeforeStart);
   private static final String INTENT = "123e4567-e89b-12d3-a456-426614174000";
 
   @Test
@@ -193,6 +195,20 @@ class LiveChatAccountClaimServiceTest {
   }
 
   @Test
+  void overdueCleanupKeepsAChatArchivedBeforeTheCleanupOfArchivedChatsStarted() {
+    // #2856: archived before the deploy, archived to be kept; it stays.
+    var user = guest();
+    var cutoff = java.time.LocalDateTime.of(2026, 12, 12, 12, 0);
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, cutoff.minusDays(5));
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+    when(archivedBeforeStart.keeps(archived)).thenReturn(true);
+
+    assertThat(claims.claimOverdueCleanup("guest", cutoff)).isFalse();
+    verify(records, never()).save(any());
+  }
+
+  @Test
   void restoringAnArchivedLiveChatIsRefusedOnceItsCleanupStarted() {
     var user = guest();
     var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
@@ -222,7 +238,10 @@ class LiveChatAccountClaimServiceTest {
     claims.restoreArchivedLiveChat(7L, "guest", ignored -> {});
 
     assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.DONE);
-    verify(sessions).save(archived);
+    verify(sessions)
+        .save(archived); // #2856: a restored chat is an ended one from now on; its mark from the
+    // deploy goes.
+    verify(archivedBeforeStart).forget(7L);
   }
 
   /**

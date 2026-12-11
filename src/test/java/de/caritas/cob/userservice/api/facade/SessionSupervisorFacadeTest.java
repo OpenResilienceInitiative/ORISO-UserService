@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
+import de.caritas.cob.userservice.api.service.conversationfeature.ConversationFeature;
 import de.caritas.cob.userservice.api.supervision.SupervisionConsent;
 import de.caritas.cob.userservice.api.supervision.SupervisionNotes;
 import de.caritas.cob.userservice.api.supervision.SupervisionReason;
@@ -72,6 +73,7 @@ class SessionSupervisorFacadeTest {
       conversationFeatureGate;
 
   @Mock private SessionSupervisorRepository sessionSupervisorRepository;
+  @Mock private org.springframework.transaction.PlatformTransactionManager transactions;
   @Mock private SessionRepository sessionRepository;
   @Mock private ConsultantRepository consultantRepository;
   @Mock private ConsultantAgencyRepository consultantAgencyRepository;
@@ -107,6 +109,7 @@ class SessionSupervisorFacadeTest {
     session.setConsultant(addedBy); // assigned consultant == addedBy → has permission
 
     when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(sessionRepository.findByIdForUpdate(SESSION_ID)).thenReturn(Optional.of(session));
     when(consultantRepository.findById(SUPERVISOR_ID)).thenReturn(Optional.of(supervisor));
     when(sessionSupervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
             SESSION_ID, SUPERVISOR_ID))
@@ -1443,6 +1446,183 @@ class SessionSupervisorFacadeTest {
   private static final String NEW_SUPERVISOR_ID = "sup-2";
   private static final String NEW_SUPERVISOR_MXID = "@sup2:oriso";
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {
+        "deleted",
+        "done",
+        "archived",
+        "role",
+        "agency",
+        "tenant",
+        "inactive",
+        "private",
+        "permanent"
+      })
+  void staleReturnIsNeitherVisibleNorActionable(String change) {
+    var original = activeSupervisorRow(1L);
+    original.setIsActive(false);
+    var cover = activeSupervisorRow(2L);
+    cover.setSupervisorConsultant(newSupervisorInSameAgency());
+    cover.setReplacesSessionSupervisorId(1L);
+    cover.setTemporary(true);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTenantId(1L);
+    supervisor.setTenantId(1L);
+    when(sessionSupervisorRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(cover));
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(original));
+    when(sessionSupervisorRepository.pendingReturns(SUPERVISOR_ID)).thenReturn(List.of(cover));
+    assertThat(facade.pendingReturns(supervisor)).hasSize(1);
+    switch (change) {
+      case "deleted" -> session.setDeleteDate(java.time.LocalDateTime.now());
+      case "done" -> session.setStatus(Session.SessionStatus.DONE);
+      case "archived" -> session.setStatus(Session.SessionStatus.IN_ARCHIVE);
+      case "role" -> supervisor.setSupervisor(false);
+      case "agency" -> session.setAgencyId(8L);
+      case "tenant" -> session.setTenantId(2L);
+      case "private" -> when(membersOnlyChatAccess.excludes(session, supervisor)).thenReturn(true);
+      case "inactive" -> cover.setIsActive(false);
+      case "permanent" -> cover.setTemporary(false);
+    }
+    assertThat(facade.pendingReturns(supervisor)).isEmpty();
+    for (String decision : List.of("take_back", "keep_permanent", "later")) {
+      org.assertj.core.api.Assertions.assertThatThrownBy(
+              () -> facade.answerReturn(SESSION_ID, 2L, supervisor, decision))
+          .isInstanceOf(NotFoundException.class);
+    }
+    verify(matrixSynapseService, never()).loginAsUserAccessToken(any());
+  }
+
+  @Test
+  void onlyOriginalMayResolvePendingReturnAndLaterLeavesItOpen() {
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    var original = activeSupervisorRow(1L);
+    original.setIsActive(false);
+    var cover = activeSupervisorRow(2L);
+    cover.setSupervisorConsultant(newSupervisorInSameAgency());
+    cover.setReplacesSessionSupervisorId(1L);
+    cover.setTemporary(true);
+    when(sessionSupervisorRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(cover));
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(original));
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.answerReturn(SESSION_ID, 2L, addedBy, "keep_permanent"))
+        .isInstanceOf(NotFoundException.class);
+    assertThat(facade.answerReturn(SESSION_ID, 2L, supervisor, "later")).isEmpty();
+    assertThat(cover.isTemporary()).isTrue();
+    assertThat(facade.answerReturn(SESSION_ID, 2L, supervisor, "keep_permanent")).isEmpty();
+    assertThat(cover.isTemporary()).isFalse();
+    cover.setTemporary(true);
+    when(matrixSynapseService.removeUserFromRoom(any(), any(), any())).thenReturn(true);
+    when(matrixSynapseService.loginAsUserAccessToken(CONSULTANT_MXID)).thenReturn("owner-token");
+    var result = facade.answerReturn(SESSION_ID, 2L, supervisor, "take_back").orElseThrow();
+    verify(matrixSynapseService).setUserPowerLevel(CLIENT_ROOM, SUPERVISOR_MXID, 10, "owner-token");
+    assertThat(result.added().getSupervisorConsultant()).isSameAs(supervisor);
+    assertThat(result.added().isTemporary()).isFalse();
+    assertThat(cover.getIsActive()).isFalse();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void onlyTheOriginalMayDecideAnUnresolvedReturn(boolean temporary) {
+    var old = activeSupervisorRow(1L);
+    old.setTemporary(true);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    var next = newSupervisorInSameAgency();
+    when(sessionSupervisorRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(old));
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                facade.replaceSupervisor(
+                    SESSION_ID, 1L, NEW_SUPERVISOR_ID, addedBy, null, null, temporary))
+        .isInstanceOf(BadRequestException.class);
+    old.setIsActive(false);
+    var cover = activeSupervisorRow(2L);
+    cover.setSupervisorConsultant(next);
+    cover.setTemporary(true);
+    cover.setReplacesSessionSupervisorId(1L);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(old));
+    when(sessionSupervisorRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(cover));
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.answerReturn(SESSION_ID, 2L, supervisor, "keep_permanent"))
+        .isInstanceOf(NotFoundException.class);
+    verify(matrixSynapseService, never()).loginAsUserAccessToken(any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void returnRequiresAnActiveOwnerWithAChatIdentityBeforeTouchingRooms(boolean deleted) {
+    var original = activeSupervisorRow(1L);
+    original.setIsActive(false);
+    var cover = activeSupervisorRow(2L);
+    cover.setSupervisorConsultant(newSupervisorInSameAgency());
+    cover.setTemporary(true);
+    cover.setReplacesSessionSupervisorId(1L);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    if (deleted) addedBy.setDeleteDate(java.time.LocalDateTime.now());
+    else addedBy.setMatrixUserId(" ");
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(original));
+    when(sessionSupervisorRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(cover));
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.answerReturn(SESSION_ID, 2L, supervisor, "take_back"))
+        .isInstanceOf(BadRequestException.class);
+    verify(matrixSynapseService, never()).loginAsUserAccessToken(any());
+    assertThat(cover.getIsActive()).isTrue();
+  }
+
+  @Test
+  void staleAssignmentCannotAttachAFormerOwnersStandingSupervisor() {
+    var current = new Consultant();
+    current.setId("subsequent-owner");
+    session.setConsultant(current);
+    addedBy.setAssignedSupervisorId(SUPERVISOR_ID);
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(addedBy.getId()))
+        .thenReturn(List.of(ConsultantAgency.builder().agencyId(7L).build()));
+    facade.attachStandingSupervisorIfAssigned(SESSION_ID, addedBy);
+    verify(matrixSynapseService, never()).loginAsUserAccessToken(any());
+    verify(sessionSupervisorRepository, never()).save(any());
+  }
+
+  @Test
+  void standingAttachmentContainsEvenACommitFailure() {
+    addedBy.setAssignedSupervisorId(SUPERVISOR_ID);
+    org.mockito.Mockito.doThrow(
+            new org.springframework.transaction.UnexpectedRollbackException("failed commit"))
+        .when(transactions)
+        .commit(any());
+    facade.attachStandingSupervisorIfAssigned(SESSION_ID, addedBy);
+    verify(transactions)
+        .getTransaction(
+            org.mockito.ArgumentMatchers.argThat(
+                tx ->
+                    tx.getPropagationBehavior()
+                        == org.springframework.transaction.TransactionDefinition
+                            .PROPAGATION_REQUIRES_NEW));
+    verify(transactions).commit(any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(longs = {0, 1})
+  void allowedAddsConsultTheMultipleSupervisorGateOnlyForAdditionalSupervisors(long count) {
+    newSupervisorInSameAgency();
+    when(sessionSupervisorRepository.countBySessionIdAndIsActiveTrue(SESSION_ID)).thenReturn(count);
+    var added = facade.addSupervisor(SESSION_ID, NEW_SUPERVISOR_ID, addedBy, null, null);
+    assertThat(added.getSupervisorConsultant().getId()).isEqualTo(NEW_SUPERVISOR_ID);
+    verify(conversationFeatureGate, org.mockito.Mockito.times((int) count))
+        .require(ConversationFeature.MULTIPLE_SUPERVISORS, session);
+  }
+
+  @Test
+  void secondSupervisorRequiresApprovalBeforeOpeningRooms() throws Exception {
+    newSupervisorInSameAgency();
+    when(sessionSupervisorRepository.countBySessionIdAndIsActiveTrue(SESSION_ID)).thenReturn(1L);
+    org.mockito.Mockito.doThrow(new ForbiddenException("Disabled"))
+        .when(conversationFeatureGate)
+        .require(ConversationFeature.MULTIPLE_SUPERVISORS, session);
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.addSupervisor(SESSION_ID, NEW_SUPERVISOR_ID, addedBy, null, null))
+        .isInstanceOf(ForbiddenException.class);
+    verify(matrixSynapseService, never()).createRoom(any(), any(), any());
+  }
+
   private Consultant newSupervisorInSameAgency() {
     Consultant next = new Consultant();
     next.setId(NEW_SUPERVISOR_ID);
@@ -1469,7 +1649,8 @@ class SessionSupervisorFacadeTest {
 
     var result =
         facade.replaceSupervisor(
-            SESSION_ID, 1L, NEW_SUPERVISOR_ID, addedBy, "PEER_SUPPORT", "Elternzeit");
+            SESSION_ID, 1L, NEW_SUPERVISOR_ID, addedBy, "PEER_SUPPORT", "Elternzeit", true);
+    assertThat(result.added().isTemporary()).isTrue();
 
     // Same side room: the new supervisor continues the history, no second room.
     assertThat(result.added().getMatrixRoomId()).isEqualTo(SIDE_ROOM);

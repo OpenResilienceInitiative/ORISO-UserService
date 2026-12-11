@@ -280,6 +280,7 @@ class UserDtoMapperTest {
     dto.setAvailable(false);
     dto.setLiveChatViaSidebar(true);
     dto.setDisplayViaSidebar(false);
+    dto.setLanguageViaSidebar(false);
     var toggleDaily = new EmailToggle();
     toggleDaily.setName(EmailType.DAILY_ENQUIRY);
     toggleDaily.setState(true);
@@ -304,6 +305,7 @@ class UserDtoMapperTest {
         .containsEntry("available", false)
         .containsEntry("liveChatViaSidebar", true)
         .containsEntry("displayViaSidebar", false)
+        .containsEntry("languageViaSidebar", false)
         .containsEntry("notifyEnquiriesRepeating", true)
         .containsEntry("notifyNewChatMessageFromAdviceSeeker", false);
   }

@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.facade.assignsession;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -12,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionAssignmentChatGateway;
+import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,6 +40,7 @@ class AssignSessionFacadeTest {
   @Mock SessionToConsultantVerifier sessionToConsultantVerifier;
   @Mock UnauthorizedMembersProvider unauthorizedMembersProvider;
   @Mock SessionSupervisorFacade sessionSupervisorFacade;
+  @Mock CaseHandoverService caseHandoverService;
   @Mock Session session;
   @Mock User user;
   @Mock Consultant consultantToAssign;
@@ -112,6 +115,40 @@ class AssignSessionFacadeTest {
     verify(teamSessionReadOnly).reenforceAfterCommitIfMarked(42L);
     verify(teamSessionReadOnly, org.mockito.Mockito.never())
         .enforceAfterCommit(org.mockito.ArgumentMatchers.any());
+  }
+
+  /** ORISO-Frontend#2934: a case in progress that moves from B to A tells the advice seeker. */
+  @Test
+  void assignSession_tellsTheAdviceSeekerWhenACaseInProgressChangesCounsellor() {
+    Consultant previousOwner = org.mockito.Mockito.mock(Consultant.class);
+    when(previousOwner.getId()).thenReturn("previous-consultant");
+    when(session.getConsultant()).thenReturn(previousOwner);
+
+    assignSessionFacade.assignSession(session, consultantToAssign, authenticatedConsultant);
+
+    verify(caseHandoverService, org.mockito.Mockito.times(1))
+        .notifyClientOfReassignment(session, consultantToAssign);
+  }
+
+  /** The first assignment of an enquiry is not an owner change. */
+  @Test
+  void assignSession_doesNotTellTheAdviceSeekerWhenANewEnquiryIsAssigned() {
+    when(session.getStatus()).thenReturn(SessionStatus.NEW);
+
+    assignSessionFacade.assignSession(session, consultantToAssign, authenticatedConsultant);
+
+    verify(caseHandoverService, org.mockito.Mockito.never())
+        .notifyClientOfReassignment(any(), any());
+  }
+
+  @Test
+  void assignSession_doesNotTellTheAdviceSeekerWhenTheOwnerStaysTheSame() {
+    when(session.getConsultant()).thenReturn(consultantToAssign);
+
+    assignSessionFacade.assignSession(session, consultantToAssign, authenticatedConsultant);
+
+    verify(caseHandoverService, org.mockito.Mockito.never())
+        .notifyClientOfReassignment(any(), any());
   }
 
   /** FE#2494 *4: accepting an enquiry through this path makes the team colleagues readers. */
