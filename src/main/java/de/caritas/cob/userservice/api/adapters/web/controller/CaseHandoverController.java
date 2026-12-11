@@ -10,7 +10,10 @@ import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.CaseHandoverService.CaseHandoverReason;
 import de.caritas.cob.userservice.api.service.CaseHandoverService.CaseHandoverRecipient;
 import de.caritas.cob.userservice.api.service.CaseHandoverService.CaseHandoverStatus;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogParams;
 import io.swagger.annotations.Api;
+import io.swagger.annotations.ApiParam;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -243,11 +246,29 @@ public class CaseHandoverController {
     return ResponseEntity.status(HttpStatus.CREATED).body(results);
   }
 
+  /**
+   * Case handover requests, newest first. Every filter is optional and only narrows what the caller
+   * may read anyway (ORISO-Admin#1368); see {@link AdminLogFilter} for the date rules.
+   */
   @GetMapping({"/users/case-handover/logs", "/service/users/case-handover/logs"})
   public ResponseEntity<CaseHandoverLogsResponseDTO> listLogs(
       @RequestParam(name = "page", defaultValue = "1") @Min(1) int page,
-      @RequestParam(name = "perPage", defaultValue = "20") @Min(1) @Max(200) int perPage) {
-    CaseHandoverLogsResult result = caseHandoverLogsService.listCaseHandoverLogs(page, perPage);
+      @RequestParam(name = "perPage", defaultValue = "20") @Min(1) @Max(200) int perPage,
+      @ApiParam(value = AdminLogParams.FROM) @RequestParam(name = "from", required = false)
+          String from,
+      @ApiParam(value = AdminLogParams.TO) @RequestParam(name = "to", required = false) String to,
+      @ApiParam(value = AdminLogParams.TENANT) @RequestParam(name = "tenantId", required = false)
+          Long tenantId,
+      @ApiParam(value = AdminLogParams.AGENCY) @RequestParam(name = "agencyId", required = false)
+          Long agencyId,
+      @ApiParam(value = "Request status, e.g. GRANTED or DENIED; repeat or comma-separate")
+          @RequestParam(name = "type", required = false)
+          List<String> type) {
+    CaseHandoverLogsResult result =
+        caseHandoverLogsService.listCaseHandoverLogs(
+            page,
+            perPage,
+            AdminLogFilter.of(from, to, tenantId, agencyId, type, CaseHandoverLogsService.TYPES));
     return ResponseEntity.ok(
         new CaseHandoverLogsResponseDTO(
             result.getData(), result.getTotal(), result.getPage(), result.getPerPage()));

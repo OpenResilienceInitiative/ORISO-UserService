@@ -1,13 +1,18 @@
 package de.caritas.cob.userservice.api.service;
 
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogScope;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogSql;
 import de.caritas.cob.userservice.api.supervision.SupervisionNotes;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NonNull;
@@ -23,23 +28,26 @@ public class SupervisorLogsService {
 
   private final @NonNull NamedParameterJdbcTemplate namedParameterJdbcTemplate;
   private final @NonNull AdminScope adminScope;
+  private final @NonNull AdminLogPlaceNames placeNames;
+
+  /** The supervision event types a log may be filtered by (#2494 *6). */
+  public static final Set<String> TYPES = Set.of("ADDED", "REMOVED", "REPLACED");
 
   public SupervisorLogsResult listSupervisorLogs(int page, int perPage) {
+    return listSupervisorLogs(page, perPage, AdminLogFilter.none());
+  }
+
+  public SupervisorLogsResult listSupervisorLogs(int page, int perPage, AdminLogFilter filter) {
     final int safePerPage = Math.min(Math.max(perPage, 1), 200);
     final int safePage = Math.max(page, 1);
     final int offset = (safePage - 1) * safePerPage;
 
-    // One reach for both filters: the platform reads every Träger, everyone else their own.
-    final AdminScope.Reach reach = adminScope.current();
-    final Long tenantId = reach.tenantId();
-    final Optional<Set<Long>> agencyIds =
-        reach instanceof AdminScope.Agencies agencies
-            ? Optional.of(agencies.ids())
-            : Optional.empty();
-
-    // Fail closed: a Beratungsstellen-Admin without a single agency assignment reads nothing —
-    // never the whole tenant, and never an `IN ()` that the database would reject.
-    if (agencyIds.isPresent() && agencyIds.get().isEmpty()) {
+    // One reach for every filter: the platform reads every Träger, everyone else their own. A
+    // requested Träger or Beratungsstelle only narrows it (ORISO-Admin#1368).
+    final AdminLogScope scope =
+        AdminLogScope.narrow(adminScope.current(), filter.tenantId(), filter.agencyId());
+    if (!(scope instanceof AdminLogScope.Rows rows)) {
+      // Fail closed: no agency assignment, or a foreign Träger/Beratungsstelle, reads nothing.
       return SupervisorLogsResult.builder()
           .data(List.of())
           .total(0L)
@@ -48,116 +56,113 @@ public class SupervisorLogsService {
           .build();
     }
 
-    // Empty for tenant-wide admins, an agency filter for Beratungsstellen-Admins. Appended rather
-    // than parameterised because a NULL collection cannot be expanded into an `IN` list.
-    final String agencyFilter = agencyIds.isPresent() ? "\n  AND s.agency_id IN (:agencyIds)" : "";
-
     MapSqlParameterSource params =
-        new MapSqlParameterSource()
-            .addValue("tenantId", tenantId)
-            .addValue("limit", safePerPage)
-            .addValue("offset", offset);
-    agencyIds.ifPresent(ids -> params.addValue("agencyIds", ids));
+        new MapSqlParameterSource().addValue("limit", safePerPage).addValue("offset", offset);
+    final String scopeFilter = AdminLogSql.scopeFilter(rows, "s", params);
+    final String eventFilter = AdminLogSql.eventFilter(filter, "e.eventDate", "e.action", params);
 
     // ORISO-Frontend#2494 *6: a swap is ONE event. The new row (it carries
     // replaces_session_supervisor_id) is listed as REPLACED with the previous supervisor; the
     // removal half of the old row is not listed on its own. Removals name who made them
     // (removed_by_consultant_id; NULL for rows recorded before, shown as unknown).
-    final String tenantFilter =
-        "(:tenantId IS NULL OR s.tenant_id = :tenantId OR (:tenantId = 1 AND s.tenant_id IS NULL))"
-            + agencyFilter;
     final String notReplaced =
         "NOT EXISTS (SELECT 1 FROM session_supervisor nx"
             + " WHERE nx.replaces_session_supervisor_id = ss.id)";
 
+    final String events =
+        "(\n"
+            + "  SELECT\n"
+            + "    ss.id AS relationId,\n"
+            + "    ss.session_id AS sessionId,\n"
+            + "    s.tenant_id AS tenantId,\n"
+            + "    s.agency_id AS agencyId,\n"
+            + "    CASE WHEN ss.replaces_session_supervisor_id IS NULL THEN 'ADDED' ELSE 'REPLACED' END AS action,\n"
+            + "    ss.added_date AS eventDate,\n"
+            + "    ss.supervisor_consultant_id AS supervisorConsultantId,\n"
+            + "    sup.username AS supervisorUsername,\n"
+            + "    "
+            + nameOf("sup")
+            + " AS supervisorName,\n"
+            + "    prev.consultant_id AS previousSupervisorConsultantId,\n"
+            + "    prev.username AS previousSupervisorUsername,\n"
+            + "    "
+            + nameOf("prev")
+            + " AS previousSupervisorName,\n"
+            + "    ss.added_by_consultant_id AS actorConsultantId,\n"
+            + "    act.username AS actorUsername,\n"
+            + "    "
+            + nameOf("act")
+            + " AS actorName,\n"
+            + "    ss.notes AS notes\n"
+            + "  FROM session_supervisor ss\n"
+            + "  JOIN session s ON s.id = ss.session_id\n"
+            + "  JOIN consultant sup ON sup.consultant_id = ss.supervisor_consultant_id\n"
+            + "  JOIN consultant act ON act.consultant_id = ss.added_by_consultant_id\n"
+            + "  LEFT JOIN session_supervisor pss ON pss.id = ss.replaces_session_supervisor_id\n"
+            + "  LEFT JOIN consultant prev ON prev.consultant_id = pss.supervisor_consultant_id\n"
+            + "  WHERE 1 = 1"
+            + scopeFilter
+            + "\n"
+            + "\n"
+            + "  UNION ALL\n"
+            + "\n"
+            + "  SELECT\n"
+            + "    ss.id AS relationId,\n"
+            + "    ss.session_id AS sessionId,\n"
+            + "    s.tenant_id AS tenantId,\n"
+            + "    s.agency_id AS agencyId,\n"
+            + "    'REMOVED' AS action,\n"
+            + "    ss.removed_date AS eventDate,\n"
+            + "    ss.supervisor_consultant_id AS supervisorConsultantId,\n"
+            + "    sup.username AS supervisorUsername,\n"
+            + "    "
+            + nameOf("sup")
+            + " AS supervisorName,\n"
+            + "    NULL AS previousSupervisorConsultantId,\n"
+            + "    NULL AS previousSupervisorUsername,\n"
+            + "    NULL AS previousSupervisorName,\n"
+            + "    ss.removed_by_consultant_id AS actorConsultantId,\n"
+            + "    rem.username AS actorUsername,\n"
+            + "    "
+            + nameOf("rem")
+            + " AS actorName,\n"
+            + "    ss.notes AS notes\n"
+            + "  FROM session_supervisor ss\n"
+            + "  JOIN session s ON s.id = ss.session_id\n"
+            + "  JOIN consultant sup ON sup.consultant_id = ss.supervisor_consultant_id\n"
+            + "  LEFT JOIN consultant rem ON rem.consultant_id = ss.removed_by_consultant_id\n"
+            + "  WHERE ss.removed_date IS NOT NULL\n"
+            + "    AND "
+            + notReplaced
+            + scopeFilter
+            + "\n) e\n"
+            + "WHERE 1 = 1"
+            + eventFilter;
+
     Long total =
         namedParameterJdbcTemplate.queryForObject(
-            "SELECT\n"
-                + "  (SELECT COUNT(*) FROM session_supervisor ss JOIN session s ON s.id = ss.session_id\n"
-                + "   WHERE "
-                + tenantFilter
-                + ")\n"
-                + "  +\n"
-                + "  (SELECT COUNT(*) FROM session_supervisor ss JOIN session s ON s.id = ss.session_id\n"
-                + "   WHERE ss.removed_date IS NOT NULL AND "
-                + notReplaced
-                + " AND "
-                + tenantFilter
-                + ") AS total",
-            params,
-            Long.class);
+            "SELECT COUNT(*) FROM " + events, params, Long.class);
 
     List<SupervisorLogEntry> data =
         namedParameterJdbcTemplate.query(
-            "SELECT e.*\n"
-                + "FROM (\n"
-                + "  SELECT\n"
-                + "    ss.id AS relationId,\n"
-                + "    ss.session_id AS sessionId,\n"
-                + "    CASE WHEN ss.replaces_session_supervisor_id IS NULL THEN 'ADDED' ELSE 'REPLACED' END AS action,\n"
-                + "    ss.added_date AS eventDate,\n"
-                + "    ss.supervisor_consultant_id AS supervisorConsultantId,\n"
-                + "    sup.username AS supervisorUsername,\n"
-                + "    "
-                + nameOf("sup")
-                + " AS supervisorName,\n"
-                + "    prev.consultant_id AS previousSupervisorConsultantId,\n"
-                + "    prev.username AS previousSupervisorUsername,\n"
-                + "    "
-                + nameOf("prev")
-                + " AS previousSupervisorName,\n"
-                + "    ss.added_by_consultant_id AS actorConsultantId,\n"
-                + "    act.username AS actorUsername,\n"
-                + "    "
-                + nameOf("act")
-                + " AS actorName,\n"
-                + "    ss.notes AS notes\n"
-                + "  FROM session_supervisor ss\n"
-                + "  JOIN session s ON s.id = ss.session_id\n"
-                + "  JOIN consultant sup ON sup.consultant_id = ss.supervisor_consultant_id\n"
-                + "  JOIN consultant act ON act.consultant_id = ss.added_by_consultant_id\n"
-                + "  LEFT JOIN session_supervisor pss ON pss.id = ss.replaces_session_supervisor_id\n"
-                + "  LEFT JOIN consultant prev ON prev.consultant_id = pss.supervisor_consultant_id\n"
-                + "  WHERE "
-                + tenantFilter
-                + "\n"
-                + "\n"
-                + "  UNION ALL\n"
-                + "\n"
-                + "  SELECT\n"
-                + "    ss.id AS relationId,\n"
-                + "    ss.session_id AS sessionId,\n"
-                + "    'REMOVED' AS action,\n"
-                + "    ss.removed_date AS eventDate,\n"
-                + "    ss.supervisor_consultant_id AS supervisorConsultantId,\n"
-                + "    sup.username AS supervisorUsername,\n"
-                + "    "
-                + nameOf("sup")
-                + " AS supervisorName,\n"
-                + "    NULL AS previousSupervisorConsultantId,\n"
-                + "    NULL AS previousSupervisorUsername,\n"
-                + "    NULL AS previousSupervisorName,\n"
-                + "    ss.removed_by_consultant_id AS actorConsultantId,\n"
-                + "    rem.username AS actorUsername,\n"
-                + "    "
-                + nameOf("rem")
-                + " AS actorName,\n"
-                + "    ss.notes AS notes\n"
-                + "  FROM session_supervisor ss\n"
-                + "  JOIN session s ON s.id = ss.session_id\n"
-                + "  JOIN consultant sup ON sup.consultant_id = ss.supervisor_consultant_id\n"
-                + "  LEFT JOIN consultant rem ON rem.consultant_id = ss.removed_by_consultant_id\n"
-                + "  WHERE ss.removed_date IS NOT NULL\n"
-                + "    AND "
-                + notReplaced
-                + "\n"
-                + "    AND "
-                + tenantFilter
-                + "\n) e\n"
-                + "ORDER BY e.eventDate DESC\n"
+            "SELECT e.* FROM "
+                + events
+                + "\nORDER BY e.eventDate DESC, e.relationId DESC\n"
                 + "LIMIT :limit OFFSET :offset",
             params,
             new SupervisorLogEntryRowMapper());
+
+    if (!data.isEmpty()) {
+      AdminLogPlaceNames.Names names =
+          placeNames.resolve(
+              data.stream().map(SupervisorLogEntry::getTenantId).collect(Collectors.toSet()),
+              data.stream().map(SupervisorLogEntry::getAgencyId).collect(Collectors.toSet()));
+      data.forEach(
+          entry -> {
+            entry.setTenantName(names.tenantName(entry.getTenantId()));
+            entry.setAgencyName(names.agencyName(entry.getAgencyId()));
+          });
+    }
 
     return SupervisorLogsResult.builder()
         .data(data)
@@ -191,6 +196,8 @@ public class SupervisorLogsService {
       return SupervisorLogEntry.builder()
           .relationId(rs.getLong("relationId"))
           .sessionId(rs.getLong("sessionId"))
+          .tenantId(rs.getObject("tenantId", Long.class))
+          .agencyId(rs.getObject("agencyId", Long.class))
           .action(rs.getString("action"))
           .eventDate(rs.getObject("eventDate", LocalDateTime.class))
           .supervisorConsultantId(rs.getString("supervisorConsultantId"))
@@ -209,22 +216,40 @@ public class SupervisorLogsService {
     }
   }
 
+  /** A login is no name to show (ORISO-Admin#1368); the field goes in a follow-up. */
+  static final String DEPRECATED_LOGIN =
+      "Deprecated: a login, not a name to show. Use the matching *Name field.";
+
   @Data
   @Builder
   public static class SupervisorLogEntry {
     private Long relationId;
     private Long sessionId;
+    // ORISO-Admin#1368: where the event happened; names resolved once per page.
+    private Long tenantId;
+    private String tenantName;
+    private Long agencyId;
+    private String agencyName;
     private String action; // ADDED | REMOVED | REPLACED (#2494 *6)
     private LocalDateTime eventDate;
     private String supervisorConsultantId;
+
+    @Schema(deprecated = true, description = DEPRECATED_LOGIN)
     private String supervisorUsername;
+
     private String supervisorName;
     // REPLACED only: the supervisor who was replaced.
     private String previousSupervisorConsultantId;
+
+    @Schema(deprecated = true, description = DEPRECATED_LOGIN)
     private String previousSupervisorUsername;
+
     private String previousSupervisorName;
     private String actorConsultantId;
+
+    @Schema(deprecated = true, description = DEPRECATED_LOGIN)
     private String actorUsername;
+
     private String actorName;
     // ADR-008: the human justification (decoded from the stored note; raw JSON is never exposed).
     private String notes;

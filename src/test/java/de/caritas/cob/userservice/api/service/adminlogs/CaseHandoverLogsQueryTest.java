@@ -1,0 +1,184 @@
+package de.caritas.cob.userservice.api.service.adminlogs;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
+import de.caritas.cob.userservice.api.service.CaseHandoverLogsService;
+import de.caritas.cob.userservice.api.service.CaseHandoverLogsService.CaseHandoverLogEntry;
+import de.caritas.cob.userservice.api.service.CaseHandoverLogsService.CaseHandoverLogsResult;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** Runs the real case-handover-log SQL: scope, filters and names together. */
+class CaseHandoverLogsQueryTest {
+
+  private AdminLogsTestDatabase db;
+  private AdminScope adminScope;
+  private AdminLogPlaceNames placeNames;
+  private CaseHandoverLogsService service;
+
+  @BeforeEach
+  void seed() {
+    db = new AdminLogsTestDatabase("handover-logs-" + System.nanoTime());
+    adminScope = mock(AdminScope.class);
+    placeNames = mock(AdminLogPlaceNames.class);
+    when(placeNames.resolve(any(), any()))
+        .thenReturn(
+            new AdminLogPlaceNames.Names(
+                Map.of(4L, "Caritas Springfield", 5L, "Diakonie Shelbyville"),
+                Map.of(7L, "Beratung Nord", 9L, "Beratung Süd", 11L, "Beratung West")));
+    service = new CaseHandoverLogsService(db.named, adminScope, placeNames);
+
+    db.consultant("req", "req.login", "Requester Shown");
+    db.session(1, 4L, 7L);
+    db.session(2, 4L, 9L);
+    db.session(3, 5L, 11L);
+    db.session(4, null, 12L);
+
+    db.handover(201, 1, "GRANTED", "req", LocalDateTime.of(2026, 12, 1, 10, 0));
+    db.handover(202, 2, "DENIED", "req", LocalDateTime.of(2026, 12, 2, 10, 0));
+    db.handover(203, 3, "GRANTED", "req", LocalDateTime.of(2026, 12, 2, 11, 0));
+    db.handover(204, 2, "WITHDRAWN", "req", LocalDateTime.of(2026, 12, 3, 22, 59, 59));
+    db.handover(205, 4, "GRANTED", "req", LocalDateTime.of(2026, 12, 4, 9, 0));
+  }
+
+  @AfterEach
+  void close() {
+    db.close();
+  }
+
+  @Test
+  void tenantAdmin_Should_ReadOnlyOwnTenant() {
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(4L));
+
+    CaseHandoverLogsResult result = list(AdminLogFilter.none());
+
+    assertThat(result.getTotal()).isEqualTo(3);
+    assertThat(result.getData())
+        .extracting(CaseHandoverLogEntry::getRequestId)
+        .containsExactly(204L, 202L, 201L);
+  }
+
+  @Test
+  void tenantOneAdmin_Should_StillReadLegacyRowsWithoutTenant() {
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(1L));
+
+    CaseHandoverLogsResult result = list(filter(1L, null));
+
+    assertThat(result.getData())
+        .extracting(CaseHandoverLogEntry::getRequestId)
+        .containsExactly(205L);
+  }
+
+  @Test
+  void tenantAdmin_Should_ReadNothing_When_ForeignTenantRequested() {
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(4L));
+
+    CaseHandoverLogsResult result = list(filter(5L, null));
+
+    assertThat(result.getTotal()).isZero();
+    assertThat(result.getData()).isEmpty();
+    verifyNoInteractions(placeNames);
+  }
+
+  @Test
+  void tenantAdmin_Should_ReadNothing_When_AgencyOfAnotherTenantRequested() {
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(4L));
+
+    CaseHandoverLogsResult result = list(filter(null, 11L));
+
+    assertThat(result.getTotal()).isZero();
+  }
+
+  @Test
+  void agencyAdmin_Should_ReadNothing_When_ForeignAgencyRequested() {
+    when(adminScope.current()).thenReturn(new AdminScope.Agencies(4L, Set.of(7L)));
+
+    CaseHandoverLogsResult result = list(filter(null, 9L));
+
+    assertThat(result.getTotal()).isZero();
+    assertThat(result.getData()).isEmpty();
+  }
+
+  @Test
+  void agencyAdmin_Should_ReadOnlyOwnAgency() {
+    when(adminScope.current()).thenReturn(new AdminScope.Agencies(4L, Set.of(7L)));
+
+    CaseHandoverLogsResult result = list(AdminLogFilter.none());
+
+    assertThat(result.getData())
+        .extracting(CaseHandoverLogEntry::getRequestId)
+        .containsExactly(201L);
+  }
+
+  @Test
+  void platform_Should_NarrowToTenantAndAgency() {
+    when(adminScope.current()).thenReturn(new AdminScope.Platform());
+
+    assertThat(list(AdminLogFilter.none()).getTotal()).isEqualTo(5);
+    assertThat(list(filter(4L, 9L)).getData())
+        .extracting(CaseHandoverLogEntry::getRequestId)
+        .containsExactly(204L, 202L);
+  }
+
+  @Test
+  void dateFilter_Should_KeepWholeBerlinDays_InclusiveOfTheLastSecond() {
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(4L));
+    // 2..3 Dec Berlin = 1 Dec 23:00 .. 3 Dec 23:00 UTC (exclusive): 202 and 204 (22:59:59).
+    CaseHandoverLogsResult result =
+        list(
+            AdminLogFilter.of(
+                "2026-12-02", "2026-12-03", null, null, null, CaseHandoverLogsService.TYPES));
+
+    assertThat(result.getData())
+        .extracting(CaseHandoverLogEntry::getRequestId)
+        .containsExactly(204L, 202L);
+    assertThat(result.getTotal()).isEqualTo(2);
+  }
+
+  @Test
+  void typeFilter_Should_KeepOnlyTheRequestedStatuses() {
+    when(adminScope.current()).thenReturn(new AdminScope.Platform());
+
+    CaseHandoverLogsResult result =
+        list(
+            AdminLogFilter.of(
+                null, null, null, null, List.of("granted"), CaseHandoverLogsService.TYPES));
+
+    assertThat(result.getTotal()).isEqualTo(3);
+    assertThat(result.getData()).allSatisfy(e -> assertThat(e.getStatus()).isEqualTo("GRANTED"));
+  }
+
+  @Test
+  void rows_Should_CarryTenantAndAgencyNames() {
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(4L));
+
+    CaseHandoverLogsResult result = list(AdminLogFilter.none());
+
+    CaseHandoverLogEntry first = result.getData().get(0);
+    assertThat(first.getTenantId()).isEqualTo(4L);
+    assertThat(first.getTenantName()).isEqualTo("Caritas Springfield");
+    assertThat(first.getAgencyId()).isEqualTo(9L);
+    assertThat(first.getAgencyName()).isEqualTo("Beratung Süd");
+    assertThat(first.getRequesterName()).isEqualTo("Requester Shown");
+    verify(placeNames).resolve(Set.of(4L), Set.of(7L, 9L));
+  }
+
+  private CaseHandoverLogsResult list(AdminLogFilter filter) {
+    return service.listCaseHandoverLogs(1, 20, filter);
+  }
+
+  private static AdminLogFilter filter(Long tenantId, Long agencyId) {
+    return AdminLogFilter.of(null, null, tenantId, agencyId, null, CaseHandoverLogsService.TYPES);
+  }
+}

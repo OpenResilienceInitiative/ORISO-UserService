@@ -1,0 +1,234 @@
+package de.caritas.cob.userservice.api.service.adminlogs;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
+import de.caritas.cob.userservice.api.service.SupervisorLogsService;
+import de.caritas.cob.userservice.api.service.SupervisorLogsService.SupervisorLogEntry;
+import de.caritas.cob.userservice.api.service.SupervisorLogsService.SupervisorLogsResult;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** Runs the real supervision-log SQL: scope, filters and names together. */
+class SupervisorLogsQueryTest {
+
+  private AdminLogsTestDatabase db;
+  private AdminScope adminScope;
+  private AdminLogPlaceNames placeNames;
+  private SupervisorLogsService service;
+
+  @BeforeEach
+  void seed() {
+    db = new AdminLogsTestDatabase("supervisor-logs-" + System.nanoTime());
+    adminScope = mock(AdminScope.class);
+    placeNames = mock(AdminLogPlaceNames.class);
+    when(placeNames.resolve(any(), any()))
+        .thenReturn(
+            new AdminLogPlaceNames.Names(
+                Map.of(4L, "Caritas Springfield", 5L, "Diakonie Shelbyville"),
+                Map.of(7L, "Beratung Nord", 9L, "Beratung Süd", 11L, "Beratung West")));
+    service = new SupervisorLogsService(db.named, adminScope, placeNames);
+
+    db.consultant("sup", "sup.login", "Sup One");
+    db.consultant("act", "act.login", "");
+    db.session(1, 4L, 7L);
+    db.session(2, 4L, 9L);
+    db.session(3, 5L, 11L);
+
+    db.supervision(105, 1, "sup", "act", at(11, 30, 9), at(12, 4, 9), "act", null);
+    db.supervision(101, 1, "sup", "act", at(12, 1, 10), null, null, null);
+    db.supervision(102, 2, "sup", "act", at(12, 2, 10), at(12, 3, 10), "act", null);
+    db.supervision(103, 3, "sup", "act", at(12, 2, 12), null, null, null);
+    db.supervision(104, 1, "sup", "act", at(12, 4, 10), null, null, 105L);
+  }
+
+  @AfterEach
+  void close() {
+    db.close();
+  }
+
+  @Test
+  void tenantAdmin_Should_ReadOnlyOwnTenant_When_NoFilter() {
+    tenantAdminOf(4L);
+
+    SupervisorLogsResult result = list(AdminLogFilter.none());
+
+    assertThat(result.getTotal()).isEqualTo(5);
+    assertThat(result.getData())
+        .extracting(SupervisorLogEntry::getAction)
+        .containsExactly("REPLACED", "REMOVED", "ADDED", "ADDED", "ADDED");
+    assertThat(result.getData()).allSatisfy(e -> assertThat(e.getTenantId()).isEqualTo(4L));
+  }
+
+  @Test
+  void tenantAdmin_Should_ReadNothing_When_ForeignTenantRequested() {
+    tenantAdminOf(4L);
+
+    SupervisorLogsResult result = list(filter(5L, null));
+
+    assertThat(result.getTotal()).isZero();
+    assertThat(result.getData()).isEmpty();
+    verifyNoInteractions(placeNames);
+  }
+
+  @Test
+  void tenantAdmin_Should_ReadNothing_When_AgencyOfAnotherTenantRequested() {
+    tenantAdminOf(4L);
+
+    SupervisorLogsResult result = list(filter(null, 11L));
+
+    assertThat(result.getTotal()).isZero();
+    assertThat(result.getData()).isEmpty();
+  }
+
+  @Test
+  void agencyAdmin_Should_ReadNothing_When_ForeignAgencyRequested() {
+    when(adminScope.current()).thenReturn(new AdminScope.Agencies(4L, Set.of(9L)));
+
+    SupervisorLogsResult result = list(filter(null, 7L));
+
+    assertThat(result.getTotal()).isZero();
+    assertThat(result.getData()).isEmpty();
+    verifyNoInteractions(placeNames);
+  }
+
+  @Test
+  void agencyAdmin_Should_ReadOnlyTheRequestedOwnAgency() {
+    when(adminScope.current()).thenReturn(new AdminScope.Agencies(4L, Set.of(7L, 9L)));
+
+    SupervisorLogsResult result = list(filter(null, 9L));
+
+    assertThat(result.getTotal()).isEqualTo(2);
+    assertThat(result.getData()).allSatisfy(e -> assertThat(e.getAgencyId()).isEqualTo(9L));
+  }
+
+  @Test
+  void agencyAdmin_Should_ReadOnlyOwnAgencies_When_NoFilter() {
+    when(adminScope.current()).thenReturn(new AdminScope.Agencies(4L, Set.of(9L)));
+
+    SupervisorLogsResult result = list(AdminLogFilter.none());
+
+    assertThat(result.getTotal()).isEqualTo(2);
+    assertThat(result.getData()).allSatisfy(e -> assertThat(e.getAgencyId()).isEqualTo(9L));
+  }
+
+  @Test
+  void platform_Should_ReadTheRequestedTenant() {
+    when(adminScope.current()).thenReturn(new AdminScope.Platform());
+
+    SupervisorLogsResult result = list(filter(5L, null));
+
+    assertThat(result.getTotal()).isEqualTo(1);
+    assertThat(result.getData().get(0).getRelationId()).isEqualTo(103L);
+  }
+
+  @Test
+  void platform_Should_ReadAllTenants_When_NoFilter() {
+    when(adminScope.current()).thenReturn(new AdminScope.Platform());
+
+    assertThat(list(AdminLogFilter.none()).getTotal()).isEqualTo(6);
+  }
+
+  @Test
+  void dateFilter_Should_KeepTheWholeBerlinDay() {
+    tenantAdminOf(4L);
+    // 2 Dec Berlin = 1 Dec 23:00 .. 2 Dec 23:00 UTC: only the 10:00 UTC addition of 102.
+    SupervisorLogsResult result =
+        list(AdminLogFilter.of("2026-12-02", "2026-12-02", null, null, null, types()));
+
+    assertThat(result.getTotal()).isEqualTo(1);
+    assertThat(result.getData().get(0).getRelationId()).isEqualTo(102L);
+    assertThat(result.getData().get(0).getAction()).isEqualTo("ADDED");
+  }
+
+  @Test
+  void dateFilter_Should_IncludeBothExactInstantBounds() {
+    tenantAdminOf(4L);
+
+    SupervisorLogsResult result =
+        list(
+            AdminLogFilter.of(
+                "2026-12-03T10:00:00Z", "2026-12-04T10:00:00Z", null, null, null, types()));
+
+    assertThat(result.getData())
+        .extracting(SupervisorLogEntry::getAction)
+        .containsExactly("REPLACED", "REMOVED");
+    assertThat(result.getTotal()).isEqualTo(2);
+  }
+
+  @Test
+  void typeFilter_Should_KeepOnlyTheRequestedActions_InDataAndTotal() {
+    tenantAdminOf(4L);
+
+    SupervisorLogsResult result =
+        list(AdminLogFilter.of(null, null, null, null, List.of("REMOVED", "REPLACED"), types()));
+
+    assertThat(result.getTotal()).isEqualTo(2);
+    assertThat(result.getData())
+        .extracting(SupervisorLogEntry::getAction)
+        .containsExactly("REPLACED", "REMOVED");
+  }
+
+  @Test
+  void rows_Should_CarryTenantAndAgencyNames_ResolvedOnceForThePage() {
+    tenantAdminOf(4L);
+
+    SupervisorLogsResult result = list(AdminLogFilter.none());
+
+    SupervisorLogEntry replaced = result.getData().get(0);
+    assertThat(replaced.getTenantId()).isEqualTo(4L);
+    assertThat(replaced.getTenantName()).isEqualTo("Caritas Springfield");
+    assertThat(replaced.getAgencyId()).isEqualTo(7L);
+    assertThat(replaced.getAgencyName()).isEqualTo("Beratung Nord");
+    assertThat(replaced.getSupervisorName()).isEqualTo("Sup One");
+    // No display name: first and last name, never the login.
+    assertThat(replaced.getActorName()).isEqualTo("First Last");
+    assertThat(replaced.getPreviousSupervisorName()).isEqualTo("Sup One");
+    verify(placeNames).resolve(Set.of(4L), Set.of(7L, 9L));
+  }
+
+  @Test
+  void paging_Should_ApplyAfterFilters() {
+    tenantAdminOf(4L);
+
+    SupervisorLogsResult result = service.listSupervisorLogs(2, 2, AdminLogFilter.none());
+
+    assertThat(result.getTotal()).isEqualTo(5);
+    assertThat(result.getData())
+        .extracting(SupervisorLogEntry::getAction)
+        .containsExactly("ADDED", "ADDED");
+    assertThat(result.getData())
+        .extracting(SupervisorLogEntry::getRelationId)
+        .containsExactly(102L, 101L);
+  }
+
+  private SupervisorLogsResult list(AdminLogFilter filter) {
+    return service.listSupervisorLogs(1, 20, filter);
+  }
+
+  private void tenantAdminOf(Long tenantId) {
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(tenantId));
+  }
+
+  private static AdminLogFilter filter(Long tenantId, Long agencyId) {
+    return AdminLogFilter.of(null, null, tenantId, agencyId, null, types());
+  }
+
+  private static Set<String> types() {
+    return SupervisorLogsService.TYPES;
+  }
+
+  private static LocalDateTime at(int month, int day, int hour) {
+    return LocalDateTime.of(2026, month, day, hour, 0);
+  }
+}

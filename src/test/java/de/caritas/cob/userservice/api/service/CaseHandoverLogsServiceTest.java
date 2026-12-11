@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.service.CaseHandoverLogsService.CaseHandoverLogsResult;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.List;
 import java.util.Set;
@@ -32,12 +33,15 @@ class CaseHandoverLogsServiceTest {
 
   @Mock private NamedParameterJdbcTemplate namedParameterJdbcTemplate;
   @Mock private AdminScope adminScope;
+  @Mock private AdminLogPlaceNames placeNames;
 
   @InjectMocks private CaseHandoverLogsService service;
 
   @BeforeEach
   void tenantWideByDefault() {
     when(adminScope.current()).thenReturn(new AdminScope.Tenant(1L));
+    when(placeNames.resolve(any(), any()))
+        .thenReturn(new AdminLogPlaceNames.Names(java.util.Map.of(), java.util.Map.of()));
   }
 
   @AfterEach
@@ -59,7 +63,7 @@ class CaseHandoverLogsServiceTest {
 
     assertThat(result.getTotal()).isEqualTo(2L);
     assertThat(sqlCaptor.getAllValues())
-        .allSatisfy(sql -> assertThat(sql).doesNotContain("agencyIds"));
+        .allSatisfy(sql -> assertThat(sql).doesNotContain("scopeAgencyIds"));
   }
 
   /** #200: the extension time outlives the expiry sweep that overwrites the outcome. */
@@ -91,8 +95,8 @@ class CaseHandoverLogsServiceTest {
     service.listCaseHandoverLogs(1, 10);
 
     assertThat(sqlCaptor.getAllValues())
-        .allSatisfy(sql -> assertThat(sql).contains("s.agency_id IN (:agencyIds)"));
-    assertThat(paramsCaptor.getValue().getValue("agencyIds")).isEqualTo(Set.of(11L));
+        .allSatisfy(sql -> assertThat(sql).contains("s.agency_id IN (:scopeAgencyIds)"));
+    assertThat(paramsCaptor.getValue().getValue("scopeAgencyIds")).isEqualTo(Set.of(11L));
   }
 
   @Test
@@ -143,7 +147,10 @@ class CaseHandoverLogsServiceTest {
 
     service.listCaseHandoverLogs(1, 10);
 
-    assertThat(paramsCaptor.getValue().getValue("tenantId")).isEqualTo(tenantId);
+    SqlParameterSource bound = paramsCaptor.getValue();
+    // The platform is not narrowed to a Träger: no tenant is bound at all.
+    assertThat(bound.hasValue("scopeTenantId") ? bound.getValue("scopeTenantId") : null)
+        .isEqualTo(tenantId);
   }
 
   @Test
