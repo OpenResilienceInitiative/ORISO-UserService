@@ -91,6 +91,8 @@ class SessionAppointmentServiceDelegateCancelTest {
   @Test
   void cancel_ShouldCancel_WhenTheOwnerLetsTheColleagueManageHerAppointments() {
     when(delegation.mayManageAppointmentsOf(MARGE, AGENCY_ID, HERB)).thenReturn(true);
+    // Already counted as realised: the case where the retraction moves a counter.
+    appointment.setStatRecorded(true);
     var statusAtRetraction = new Status[1];
     doAnswer(
             invocation -> {

@@ -352,6 +352,32 @@ class CalendarMoveProposalControllerIT {
     assertThat(Instant.parse((String) upcoming.get(0).get("startTime"))).isEqualTo(in(72));
   }
 
+  /**
+   * The move joins the accept's transaction, so that one decides the isolation: READ COMMITTED, as
+   * every path that retracts a counted appointment (review on #1884).
+   */
+  @Test
+  void accept_Should_MoveTheAppointmentAtReadCommitted() throws Exception {
+    var appointment = appointmentOf(in(48), in(49));
+    actAsCounsellor(proposer);
+    var accepted = propose(appointment, in(72), in(73));
+    var isolation = new java.util.concurrent.atomic.AtomicReference<Integer>();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              isolation.set(
+                  org.springframework.transaction.support.TransactionSynchronizationManager
+                      .getCurrentTransactionIsolationLevel());
+              return invocation.callRealMethod();
+            })
+        .when(sessionAppointments)
+        .reschedule(any(), any(), any());
+
+    actAsCounsellor(owner);
+    body(csrf(post(PROPOSALS + "/" + accepted.get("id") + "/accept")));
+
+    assertThat(isolation.get()).isEqualTo(java.sql.Connection.TRANSACTION_READ_COMMITTED);
+  }
+
   @Test
   void accept_Should_Conflict_When_TheAppointmentWasMovedMeanwhile() throws Exception {
     var appointment = appointmentOf(in(48), in(49));
