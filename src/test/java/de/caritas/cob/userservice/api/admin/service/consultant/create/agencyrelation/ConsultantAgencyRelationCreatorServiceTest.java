@@ -155,7 +155,7 @@ public class ConsultantAgencyRelationCreatorServiceTest {
     when(agencyService.getAgency(280L)).thenReturn(agency);
     doThrow(new BadRequestException("topics do not match the requested agency"))
         .when(consultantTopicAgencyCompatibilityValidator)
-        .validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(any(), any(), any());
+        .validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(any(), any(), any(), any());
 
     assertThrows(
         BadRequestException.class,
@@ -202,7 +202,8 @@ public class ConsultantAgencyRelationCreatorServiceTest {
     when(agencyService.getAgency(eq(2L))).thenReturn(agencyDTO);
     doThrow(new BadRequestException("topic not covered"))
         .when(consultantTopicAgencyCompatibilityValidator)
-        .validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(anyString(), any(), any());
+        .validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+            anyString(), any(), any(), any());
 
     CreateConsultantAgencyDTO createConsultantAgencyDTO =
         new CreateConsultantAgencyDTO().roleSetKey("valid role set").agencyId(2L);

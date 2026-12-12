@@ -45,6 +45,7 @@ import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -512,7 +513,9 @@ class ConsultantAdminFacadeTest {
     verify(consultantAgencyAdminService)
         .markConsultantAgenciesForDeletion("consultantId", Lists.newArrayList(2L));
     verify(relationCreatorService)
-        .createNewConsultantAgency(eq("consultantId"), argThatAgencyId(3L));
+        .createNewConsultantAgency(eq("consultantId"), argThatAgencyId(3L), eq(Set.of(1L, 2L)));
+    verify(relationCreatorService, never())
+        .createNewConsultantAgency(eq("consultantId"), argThatAgencyId(1L), any());
     verify(relationCreatorService, never())
         .createNewConsultantAgency(eq("consultantId"), argThatAgencyId(1L));
     verify(consultantAgencyAdminService, never()).findConsultantAgencies(any());
@@ -532,7 +535,7 @@ class ConsultantAdminFacadeTest {
     verify(consultantAgencyAdminService, never())
         .markConsultantAgenciesForDeletion(any(), anyList());
     verify(relationCreatorService)
-        .createNewConsultantAgency(eq("consultantId"), argThatAgencyId(2L));
+        .createNewConsultantAgency(eq("consultantId"), argThatAgencyId(2L), eq(Set.of(1L)));
     verify(consultantAgencyAdminService, never()).findConsultantAgencies(any());
   }
 
@@ -542,7 +545,7 @@ class ConsultantAdminFacadeTest {
         .thenReturn(Lists.newArrayList());
     doThrow(new BadRequestException("topic not covered"))
         .when(relationCreatorService)
-        .createNewConsultantAgency(eq("consultantId"), any());
+        .createNewConsultantAgency(eq("consultantId"), any(), any());
 
     assertThrows(
         BadRequestException.class,
@@ -570,7 +573,24 @@ class ConsultantAdminFacadeTest {
             consultantAdminFacade.setConsultantAgencies(
                 "consultantId", Lists.newArrayList(new CreateConsultantAgencyDTO().agencyId(3L))));
 
-    verify(relationCreatorService, never()).createNewConsultantAgency(any(), any());
+    verifyNoInteractions(relationCreatorService);
+  }
+
+  /**
+   * ORISO-UserService#1420: the centres held before the request decide which Träger a counsellor
+   * without Träger keeps, so they are read under the counsellor's row lock and cannot be stale.
+   */
+  @Test
+  void setConsultantAgencies_Should_lockTheCounsellorBeforeReadingTheHeldCentres() {
+    when(consultantAgencyAdminService.findConsultantAgencyIds("consultantId"))
+        .thenReturn(Lists.newArrayList(1L));
+
+    consultantAdminFacade.setConsultantAgencies(
+        "consultantId", Lists.newArrayList(new CreateConsultantAgencyDTO().agencyId(1L)));
+
+    var inOrder = org.mockito.Mockito.inOrder(consultantAgencyAdminService);
+    inOrder.verify(consultantAgencyAdminService).lockConsultant("consultantId");
+    inOrder.verify(consultantAgencyAdminService).findConsultantAgencyIds("consultantId");
   }
 
   @Test
