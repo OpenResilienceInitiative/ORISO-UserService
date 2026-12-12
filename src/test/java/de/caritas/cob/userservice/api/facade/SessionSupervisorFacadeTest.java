@@ -1416,6 +1416,37 @@ class SessionSupervisorFacadeTest {
     verify(matrixSynapseService, never()).loginAsUserAccessToken(any());
   }
 
+  /**
+   * ORISO-Frontend#2951 / #2934: the return dialog named the stand-in by login
+   * ("jacqueline.bouvier_at_..."). Display name only: internal, else public, else no name.
+   */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource(
+      value = {"Frau V.,,Frau V.", ",Herr P.,Herr P.", ",,"},
+      nullValues = "")
+  void pendingReturnNamesTheStandInByDisplayNameOnly(
+      String internalName, String publicName, String expected) {
+    var original = activeSupervisorRow(1L);
+    original.setIsActive(false);
+    var cover = activeSupervisorRow(2L);
+    var standIn = newSupervisorInSameAgency();
+    standIn.setUsername("jacqueline.bouvier_at_trail.ist");
+    standIn.setInternalDisplayName(internalName);
+    standIn.setDisplayName(publicName);
+    cover.setSupervisorConsultant(standIn);
+    cover.setReplacesSessionSupervisorId(1L);
+    cover.setTemporary(true);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTenantId(1L);
+    supervisor.setTenantId(1L);
+    when(sessionSupervisorRepository.pendingReturns(SUPERVISOR_ID)).thenReturn(List.of(cover));
+
+    var returns = facade.pendingReturns(supervisor);
+
+    assertThat(returns).hasSize(1);
+    assertThat(returns.get(0).standInName()).isEqualTo(expected);
+  }
+
   @Test
   void onlyOriginalMayResolvePendingReturnAndLaterLeavesItOpen() {
     session.setStatus(Session.SessionStatus.IN_PROGRESS);

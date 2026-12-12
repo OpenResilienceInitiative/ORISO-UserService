@@ -130,4 +130,30 @@ class ConsultantDisplayNameResolverTest {
     assertThat(resolver.resolveInternalDisplayName(consultant)).isEqualTo("Team Angela");
     assertThat(resolver.resolveInternalDisplayName((Consultant) null)).isNull();
   }
+
+  @Test
+  void resolveColleagueDisplayName_prefersInternalThenPublicAndNeverFallsBackToTheLogin() {
+    var consultant = new Consultant();
+    consultant.setUsername("jacqueline.bouvier_at_trail.ist");
+    assertThat(resolver.resolveColleagueDisplayName(consultant)).isNull();
+    consultant.setDisplayName("Herr P.");
+    assertThat(resolver.resolveColleagueDisplayName(consultant)).isEqualTo("Herr P.");
+    consultant.setInternalDisplayName("Frau V.");
+    assertThat(resolver.resolveColleagueDisplayName(consultant)).isEqualTo("Frau V.");
+    assertThat(resolver.resolveColleagueDisplayName(null)).isNull();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"", "   ", "enc.QW5nZWxh"})
+  void resolveColleagueDisplayName_skipsAnUnusableInternalNameAndNeverFallsBackToTheLogin(
+      String unusable) {
+    var consultant = new Consultant();
+    consultant.setUsername("jacqueline.bouvier_at_trail.ist");
+    consultant.setInternalDisplayName(unusable);
+    consultant.setDisplayName("Herr P.");
+    assertThat(resolver.resolveColleagueDisplayName(consultant)).isEqualTo("Herr P.");
+
+    consultant.setDisplayName(unusable);
+    assertThat(resolver.resolveColleagueDisplayName(consultant)).isNull();
+  }
 }

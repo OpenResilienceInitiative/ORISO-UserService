@@ -3284,7 +3284,7 @@ paths:
                   properties:
                     id: {type: integer, format: int64}
                     sessionId: {type: integer, format: int64}
-                    standInName: {type: string}
+                    standInName: {type: string, nullable: true}
   /users/sessions/{sessionId}/supervisors/{supervisorId}/return:
     put:
       tags: [session-supervisor-controller]
