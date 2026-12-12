@@ -1,0 +1,71 @@
+package de.caritas.cob.userservice.api.adapters.matrix;
+
+import static de.caritas.cob.userservice.api.adapters.matrix.FakeSynapseHomeserver.mxid;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
+import org.junit.jupiter.api.Test;
+
+/**
+ * ORISO-UserService#1203: the account operations in front of Matrix provisioning, against a
+ * homeserver that keeps profiles. A reactivated account must not keep the name an earlier
+ * provisioning left on it, and an existence check that cannot answer must say so.
+ */
+class MatrixSynapseServiceAccountProfileTest {
+
+  private final FakeSynapseHomeserver synapse = new FakeSynapseHomeserver();
+  private final MatrixSynapseService gateway = synapse.gateway();
+
+  @Test
+  void reactivationSetsTheDisplayNameItWasAskedFor() throws Exception {
+    synapse.deactivated(mxid("alex.counsellor"));
+
+    var matrixUserId = gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym");
+
+    assertThat(matrixUserId).isEqualTo(mxid("alex.counsellor"));
+    assertThat(synapse.isDeactivated(matrixUserId)).isFalse();
+    assertThat(synapse.displayNameOf(matrixUserId)).isEqualTo("Alex Pseudonym");
+  }
+
+  @Test
+  void anActiveAccountUnderTheLocalpartIsNeitherReactivatedNorRenamed() {
+    synapse.account(mxid("alex.counsellor"), "Alex Example");
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "alex.counsellor"))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException.class);
+    assertThat(synapse.displayNameOf(mxid("alex.counsellor"))).isEqualTo("Alex Example");
+  }
+
+  @Test
+  void strictExistenceAnswersTrueForAnExistingAccount() {
+    synapse.account(mxid("sam.support"), "sam.support");
+
+    assertThat(gateway.userExistsOrFail("sam.support")).isTrue();
+  }
+
+  @Test
+  void strictExistenceAnswersFalseOnlyForAConfirmedAbsence() {
+    assertThat(gateway.userExistsOrFail("nobody.here")).isFalse();
+  }
+
+  @Test
+  void strictExistenceFailsWhenTheHomeserverCannotAnswer() {
+    synapse.userLookupsFail();
+
+    assertThatThrownBy(() -> gateway.userExistsOrFail("sam.support"))
+        .isInstanceOf(ServiceUnavailableException.class);
+    // The best-effort variant keeps its documented answer for its anonymous-registration caller.
+    assertThat(gateway.userExists("sam.support")).isFalse();
+  }
+
+  @Test
+  void strictExistenceRefusesABlankLocalpartInsteadOfAnsweringAbsent() {
+    // A caller provisions on false; a blank localpart must not read as "free to register".
+    assertThatThrownBy(() -> gateway.userExistsOrFail(" "))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> gateway.userExistsOrFail(null))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+}

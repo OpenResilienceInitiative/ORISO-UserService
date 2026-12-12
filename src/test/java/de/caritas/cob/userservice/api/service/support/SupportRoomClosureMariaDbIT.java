@@ -184,7 +184,8 @@ class SupportRoomClosureMariaDbIT {
             admins,
             consultants,
             matrix,
-            mock(MatrixConfig.class));
+            mock(MatrixConfig.class),
+            mock(SupportAdminMatrixAccount.class));
     ReflectionTestUtils.setField(service, "sweepBatchSize", 20);
     return service;
   }

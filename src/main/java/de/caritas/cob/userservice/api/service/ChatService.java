@@ -16,6 +16,8 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.facade.ChatConverter;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.helper.ColleagueChatDisplayName;
+import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Chat.ChatInterval;
 import de.caritas.cob.userservice.api.model.Chat.ChatModality;
@@ -83,6 +85,7 @@ public class ChatService {
   private final @NonNull MembersOnlyRevocation membersOnlyRevocation;
   private final @NonNull MatrixChatShutdownService matrixChatShutdownService;
   private final @NonNull GroupChatInviteTokenService groupChatInviteTokenService;
+  private final @NonNull ConsultantDisplayNameResolver consultantDisplayNameResolver;
 
   /**
    * Returns a list of current chats for the provided {@link Consultant}
@@ -394,7 +397,7 @@ public class ChatService {
                   .role(GroupChatParticipantDTO.RoleEnum.fromValue(participant.getRole().name()))
                   .displayName(
                       consultant
-                          .map(this::resolveParticipantDisplayName)
+                          .map(c -> resolveParticipantDisplayName(chat, c))
                           .orElse(participant.getConsultantId()))
                   .avatarKind(
                       consultant.map(Consultant::getAvatarKind).map(Enum::name).orElse(null))
@@ -403,21 +406,18 @@ public class ChatService {
         .toList();
   }
 
-  private String resolveParticipantDisplayName(Consultant consultant) {
-    if (consultant.getDisplayName() != null && !consultant.getDisplayName().isBlank()) {
-      return consultant.getDisplayName();
+  /**
+   * The participant list reaches the advice seeker's own chat list ({@code /users/sessions/askers},
+   * {@code /users/sessions/room}), so the public rule applies: display name, else the username the
+   * Matrix ID already shows, never the real name (ORISO-UserService#1203). Only a members-only
+   * internal group chat of colleagues, which no advice seeker joins, lists colleagues by name.
+   */
+  private String resolveParticipantDisplayName(Chat chat, Consultant consultant) {
+    if (ColleagueChatDisplayName.isColleagueOnly(chat)) {
+      return ColleagueChatDisplayName.of(consultant);
     }
-    var fullName =
-        Stream.of(consultant.getFirstName(), consultant.getLastName())
-            .filter(name -> name != null && !name.isBlank())
-            .collect(Collectors.joining(" "));
-    if (!fullName.isBlank()) {
-      return fullName;
-    }
-    if (consultant.getUsername() != null && !consultant.getUsername().isBlank()) {
-      return consultant.getUsername();
-    }
-    return consultant.getId();
+    var name = consultantDisplayNameResolver.resolveMatrixDisplayName(consultant);
+    return name == null || name.isBlank() ? consultant.getId() : name;
   }
 
   private Set<ChatAgency> loadChatAgencies(Long chatId) {
