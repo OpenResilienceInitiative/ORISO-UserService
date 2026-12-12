@@ -155,6 +155,87 @@ public interface UserRepository extends CrudRepository<User, String> {
   List<User> findAllByDeleteDateNullAndNoRunningSessionsAndCreateDateOlderThan(LocalDateTime date);
 
   /**
+   * An advice seeker who registered between {@code :registeredSince} and {@code :cutoff} and never
+   * sent a first message (ORISO-Frontend#1605). An account whose deletion failed at or after {@code
+   * :retryBefore} (the deadline on the UTC clock that records the failure) waits for the next
+   * deadline instead of being tried in every run. {@code firstMessageDate} keeps the account even
+   * after the session with that message was deleted or purged. Only a plain registered account
+   * qualifies: any session with a first message, any session past the registered draft (status,
+   * counsellor, appointment, live chat, anonymous, direct link or invitation) and any other kind of
+   * participation (group chat, Beratungsstelle membership, join request, invitation, live chat
+   * claim) keeps the account, as do temporary guests, technical group-chat users, identities that
+   * are also a counsellor or an administrator, and accounts already marked for deletion, paused or
+   * read-only.
+   */
+  String REGISTRATION_WITHOUT_FIRST_MESSAGE =
+      "u.deleteDate IS NULL"
+          + " AND u.createDate < :cutoff"
+          + " AND u.createDate >= :registeredSince"
+          + " AND u.firstMessageDate IS NULL"
+          + " AND (u.deletionFailedAt IS NULL OR u.deletionFailedAt < :retryBefore)"
+          + " AND u.temporaryAccount = false"
+          + " AND u.guestAccountModeAtEntry IS NULL"
+          + " AND u.deletionLifecycleState"
+          + " = de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.ACTIVE"
+          + " AND u.deletionReadOnlyUntil IS NULL"
+          + " AND u.deletionPausedUntil IS NULL"
+          + " AND u.userId NOT LIKE 'group-chat-system%'"
+          + " AND NOT EXISTS (SELECT 1 FROM Session s WHERE s.user = u AND ("
+          + "   s.enquiryMessageDate IS NOT NULL"
+          + "   OR s.status <> 0"
+          + "   OR s.registrationType"
+          + "     <> de.caritas.cob.userservice.api.model.Session.RegistrationType.REGISTERED"
+          + "   OR (s.conversationType IS NOT NULL AND s.conversationType"
+          + "     <> de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING)"
+          + "   OR s.consultant IS NOT NULL"
+          + "   OR s.directInvitationConversation = true"
+          + "   OR s.directLinkMedium IS NOT NULL"
+          + "   OR EXISTS (SELECT 1 FROM SessionAppointment a WHERE a.session = s)))"
+          + " AND NOT EXISTS (SELECT 1 FROM UserAgency ua WHERE ua.user = u)"
+          + " AND NOT EXISTS (SELECT 1 FROM UserChat uc WHERE uc.user = u)"
+          + " AND NOT EXISTS (SELECT 1 FROM GroupChatJoinRequest jr WHERE jr.userId = u.userId)"
+          + " AND NOT EXISTS (SELECT 1 FROM DirectInvitationMember dm WHERE dm.userId = u.userId)"
+          + " AND NOT EXISTS (SELECT 1 FROM LiveChatAccountClaim lc WHERE lc.userId = u.userId)"
+          + " AND NOT EXISTS (SELECT 1 FROM Consultant c WHERE c.id = u.userId)"
+          + " AND NOT EXISTS (SELECT 1 FROM Admin ad WHERE ad.id = u.userId)";
+
+  /** The position of a due account in the oldest-first order, for reading the next page. */
+  interface RegistrationKey {
+    String getUserId();
+
+    LocalDateTime getCreateDate();
+  }
+
+  /**
+   * Oldest first, one page after the given position: see {@link
+   * #REGISTRATION_WITHOUT_FIRST_MESSAGE}. Reading by position, not by page number, lets a run walk
+   * past accounts that are kept, so they cannot hold back the newer ones.
+   */
+  @Query(
+      "SELECT u.userId AS userId, u.createDate AS createDate FROM User u WHERE "
+          + REGISTRATION_WITHOUT_FIRST_MESSAGE
+          + " AND (u.createDate > :afterCreateDate"
+          + " OR (u.createDate = :afterCreateDate AND u.userId > :afterUserId))"
+          + " ORDER BY u.createDate ASC, u.userId ASC")
+  List<RegistrationKey> findRegistrationsWithoutFirstMessage(
+      @Param("cutoff") LocalDateTime cutoff,
+      @Param("retryBefore") LocalDateTime retryBefore,
+      @Param("registeredSince") LocalDateTime registeredSince,
+      @Param("afterCreateDate") LocalDateTime afterCreateDate,
+      @Param("afterUserId") String afterUserId,
+      Pageable pageable);
+
+  /** The same rule for one account, checked again under its row lock right before deletion. */
+  @Query(
+      "SELECT COUNT(u) > 0 FROM User u WHERE u.userId = :userId AND "
+          + REGISTRATION_WITHOUT_FIRST_MESSAGE)
+  boolean isRegistrationWithoutFirstMessage(
+      @Param("userId") String userId,
+      @Param("cutoff") LocalDateTime cutoff,
+      @Param("retryBefore") LocalDateTime retryBefore,
+      @Param("registeredSince") LocalDateTime registeredSince);
+
+  /**
    * Ids of temporary accounts created before {@code createdBefore} and not already being deleted.
    */
   @Query(

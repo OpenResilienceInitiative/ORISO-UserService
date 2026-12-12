@@ -1102,4 +1102,17 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       WHERE ss.matrixRoomId IS NOT NULL AND ss.session.agencyId IN :agencyIds
       """)
   List<SessionRoomRow> findSideRoomsOfAgencies(@Param("agencyIds") Collection<Long> agencyIds);
+
+  /**
+   * Records once, on the advice seeker's account, that a first enquiry was sent
+   * (ORISO-Frontend#1605). The account row is the only place that outlives the session, so the
+   * deletion of registrations without a first message keeps this account for good.
+   */
+  @Modifying
+  @Query(
+      value =
+          "UPDATE user SET first_message_date = :at"
+              + " WHERE user_id = :userId AND first_message_date IS NULL",
+      nativeQuery = true)
+  int recordFirstMessageOfUser(@Param("userId") String userId, @Param("at") LocalDateTime at);
 }

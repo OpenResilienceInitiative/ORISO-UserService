@@ -407,6 +407,11 @@ public class SessionService {
   /** Finalizes only the still-current enquiry after encrypted Matrix event readback. */
   @Transactional
   public Session finalizeEnquiry(Session expected, String language, String matrixRoomId) {
+    var sentAt = nowInUtc();
+    // ORISO-Frontend#1605: mark the account before the session is locked. The deletion of
+    // registrations without a first message locks the account first and the sessions second, so
+    // the same order here cannot deadlock with it. A refused finalization rolls this back.
+    sessionRepository.recordFirstMessageOfUser(expected.getUser().getUserId(), sentAt);
     var current =
         sessionRepository
             .findByIdForUpdate(expected.getId())
@@ -423,7 +428,7 @@ public class SessionService {
     current.setMatrixRoomId(matrixRoomId);
     current.setStatus(
         current.getConsultant() == null ? SessionStatus.NEW : SessionStatus.IN_PROGRESS);
-    current.setEnquiryMessageDate(nowInUtc());
+    current.setEnquiryMessageDate(sentAt);
     if (language != null) current.setLanguageCode(LanguageCode.getByCode(language));
     return saveSession(current);
   }

@@ -748,6 +748,30 @@
       }
     },
     {
+      "id": "registration-without-first-message-deletion-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/scheduler/DeleteRegistrationsWithoutFirstMessageScheduler.java",
+      "kind": "scheduler",
+      "owner": "identity-profile",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "performDeletionWorkflow"
+      ],
+      "decision": "A lease is claimed per run (registration-without-first-message-deletion) and each account is deleted under the locked lease row (runIfHeld), so a second replica skips the run; the lease is released in finally. Each deletion runs in its own transaction, locks the inactivity lifecycle row, the user row and the sessions, re-checks the rule and treats an already deleted user as kept.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": ["taskClaimService.tryClaimLease(TASK_NAME, claimDuration)", "taskClaimService.runIfHeld("]
+          }
+        ]
+      }
+    },
+    {
       "id": "temporary-account-deletion-scheduler",
       "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/scheduler/DeleteTemporaryAccountsScheduler.java",
       "kind": "scheduler",

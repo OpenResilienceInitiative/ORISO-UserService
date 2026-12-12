@@ -1,0 +1,336 @@
+package de.caritas.cob.userservice.api.workflow.delete.service;
+
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
+import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType.ASKER;
+
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionFailureSummary;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * Deletes advice seeker accounts that never sent a first message within the deadline after
+ * registration (ORISO-Frontend#1605; deadline counted from registration, no warning, product
+ * decision of 10 Dec 2026).
+ *
+ * <p>Which accounts qualify is {@link UserRepository#REGISTRATION_WITHOUT_FIRST_MESSAGE}. Each
+ * account is deleted in a transaction of its own through the ordinary asker deletion ({@link
+ * DeleteUserAccountService#performUserDeletion}), so Keycloak, Matrix, drafts and the database are
+ * cleaned as for every other asker. Before that, the account's inactivity lifecycle row, its user
+ * row and its sessions are locked in that order and the rule is checked again: a first message
+ * finalized meanwhile, or an inactivity action that took the account over, keeps it. A message
+ * already in a conversation room whose enquiry was never finalized also keeps it, and so does a
+ * room that cannot be read.
+ */
+@Service
+@Slf4j
+public class DeleteRegistrationsWithoutFirstMessageService {
+
+  /** Used when no registration floor is configured: older than every account. */
+  private static final LocalDateTime NO_FLOOR = LocalDateTime.of(1970, 1, 1, 0, 0);
+
+  /** What happened to one account. */
+  public enum Outcome {
+    DELETED,
+    KEPT,
+    FAILED
+  }
+
+  /** One account's outcome and the workflow errors to report, if any. */
+  public record Result(Outcome outcome, List<DeletionWorkflowError> errors) {
+    static Result kept() {
+      return new Result(Outcome.KEPT, List.of());
+    }
+  }
+
+  private final UserRepository userRepository;
+  private final DeleteUserAccountService deleteUserAccountService;
+  private final UserHardDeleteClaimService failureRecorder;
+  private final AccountInactivityService accountInactivity;
+  private final MatrixSynapseService matrix;
+  private final WorkflowErrorMailService workflowErrorMailService;
+  private final JdbcTemplate jdbc;
+  private final TransactionTemplate perAccount;
+  private final int hours;
+  private final int batchSize;
+  private final LocalDateTime registeredSince;
+
+  @SuppressWarnings("java:S107") // Spring wiring: every collaborator is used by the deletion.
+  public DeleteRegistrationsWithoutFirstMessageService(
+      UserRepository userRepository,
+      DeleteUserAccountService deleteUserAccountService,
+      UserHardDeleteClaimService failureRecorder,
+      AccountInactivityService accountInactivity,
+      MatrixSynapseService matrix,
+      WorkflowErrorMailService workflowErrorMailService,
+      JdbcTemplate jdbc,
+      PlatformTransactionManager transactionManager,
+      @Value("${user.nofirstmessage.deleteWorkflow.hours:24}") int hours,
+      @Value("${user.nofirstmessage.deleteWorkflow.batch-size:200}") int batchSize,
+      @Value("${user.nofirstmessage.deleteWorkflow.registered-since:}") String registeredSince) {
+    this.userRepository = userRepository;
+    this.deleteUserAccountService = deleteUserAccountService;
+    this.failureRecorder = failureRecorder;
+    this.accountInactivity = accountInactivity;
+    this.matrix = matrix;
+    this.workflowErrorMailService = workflowErrorMailService;
+    this.jdbc = jdbc;
+    this.perAccount = new TransactionTemplate(transactionManager);
+    this.perAccount.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    // The re-check runs after waiting for the session locks: it must see what a first message
+    // committed meanwhile, not the snapshot REPEATABLE READ took before the wait.
+    this.perAccount.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    this.hours = hours;
+    this.batchSize = Math.max(1, batchSize);
+    this.registeredSince = parseFloor(registeredSince);
+  }
+
+  /** A local date-time, or a date meaning its start; empty means no floor. */
+  static LocalDateTime parseFloor(String value) {
+    if (StringUtils.isBlank(value)) {
+      return NO_FLOOR;
+    }
+    var stripped = value.strip();
+    try {
+      return stripped.contains("T")
+          ? LocalDateTime.parse(stripped)
+          : LocalDate.parse(stripped).atStartOfDay();
+    } catch (DateTimeParseException invalid) {
+      throw new IllegalArgumentException(
+          "user.nofirstmessage.deleteWorkflow.registered-since (ASKER_NO_FIRST_MESSAGE_DELETE_"
+              + "REGISTERED_SINCE) must be a date (2026-12-10) or a local date-time"
+              + " (2026-12-10T00:00:00), or empty",
+          invalid);
+    }
+  }
+
+  /** A deadline of 0 or less switches the deletion off. */
+  public boolean isEnabled() {
+    return hours > 0;
+  }
+
+  /**
+   * Accounts registered before this instant are due. The user's create date is written by JPA
+   * auditing with the JVM's local clock, so the cutoff is taken on the same clock.
+   */
+  public LocalDateTime cutoff() {
+    return LocalDateTime.now().minusHours(hours);
+  }
+
+  /**
+   * The failure time is recorded on the UTC clock ({@link UserHardDeleteClaimService}), so the
+   * back-off after a failed deletion is measured on that clock too.
+   */
+  LocalDateTime retryBefore() {
+    return LocalDateTime.now(ZoneOffset.UTC).minusHours(hours);
+  }
+
+  /**
+   * All due accounts, oldest first, read one page at a time by position. An account kept for a
+   * lasting reason therefore never holds back the newer ones. An account whose deletion failed is
+   * tried again once a deadline has passed since, not in every run.
+   */
+  public List<String> dueAccountIds(LocalDateTime cutoff) {
+    if (!isEnabled()) {
+      return List.of();
+    }
+    var retryBefore = retryBefore();
+    var afterCreateDate = registeredSince.minusSeconds(1);
+    var afterUserId = "";
+    List<String> due = new ArrayList<>();
+    while (true) {
+      var page =
+          userRepository.findRegistrationsWithoutFirstMessage(
+              cutoff,
+              retryBefore,
+              registeredSince,
+              afterCreateDate,
+              afterUserId,
+              PageRequest.of(0, batchSize));
+      page.forEach(key -> due.add(key.getUserId()));
+      if (page.size() < batchSize) {
+        return due;
+      }
+      var last = page.getLast();
+      afterCreateDate = last.getCreateDate();
+      afterUserId = last.getUserId();
+    }
+  }
+
+  /** Deletes one account if it still qualifies; a failure is returned, never thrown. */
+  public Result delete(String userId, LocalDateTime cutoff) {
+    Result result;
+    try {
+      var retryBefore = retryBefore();
+      result = perAccount.execute(status -> deleteLocked(userId, cutoff, retryBefore));
+      result = result == null ? Result.kept() : result;
+    } catch (PessimisticLockingFailureException busy) {
+      // Another workflow holds the account (a lock wait timed out or a deadlock was resolved):
+      // nothing failed, so try again in the next run instead of reporting a failure.
+      log.info(
+          "Registration without first message is busy and was skipped. Lock type: {}",
+          busy.getClass().getSimpleName());
+      result = Result.kept();
+    } catch (RuntimeException exception) {
+      log.error(
+          "Deletion of a registration without first message failed and was isolated from the"
+              + " rest. Failure type: {}",
+          exception.getClass().getSimpleName());
+      result =
+          new Result(
+              Outcome.FAILED,
+              List.of(
+                  DeletionWorkflowError.builder()
+                      .deletionSourceType(ASKER)
+                      .deletionTargetType(DeletionTargetType.ALL)
+                      .identifier(userId)
+                      .reason(
+                          DeletionFailureSummary.blockingReference(exception)
+                              .map(
+                                  reference ->
+                                      "Unable to delete registration without first message: "
+                                          + reference)
+                              .orElse("Unable to delete registration without first message"))
+                      .timestamp(nowInUtc())
+                      .build()));
+    }
+    if (result.outcome() == Outcome.FAILED) {
+      recordFailure(userId, result.errors());
+    }
+    return result;
+  }
+
+  private Result deleteLocked(String userId, LocalDateTime cutoff, LocalDateTime retryBefore) {
+    // Lock order as in the inactivity lifecycle: its row first, then the user row. An account it
+    // is suspending, deleting or reactivating belongs to it; a missing row is a legacy identity.
+    var lifecycle =
+        jdbc.query(
+            "SELECT status FROM account_inactivity WHERE identity_id=? FOR UPDATE",
+            (row, number) -> row.getString(1),
+            userId);
+    if (!lifecycle.isEmpty() && !"ACTIVE".equals(lifecycle.getFirst())) {
+      return Result.kept();
+    }
+    var user = userRepository.findByUserIdForUpdate(userId);
+    if (user.isEmpty()) {
+      return Result.kept();
+    }
+    lockSessions(userId);
+    if (!userRepository.isRegistrationWithoutFirstMessage(
+        userId, cutoff, retryBefore, registeredSince)) {
+      return Result.kept();
+    }
+    if (mayHoldAMessage(userId)) {
+      return Result.kept();
+    }
+    var errors = deleteUserAccountService.performUserDeletion(user.get());
+    // The asker workflow deletes the account row even when an earlier step (Keycloak, Matrix)
+    // failed. Once the row is gone, close the lifecycle row in the same transaction anyway, so no
+    // later inactivity scan acts on an identity that no longer exists.
+    if (errors.isEmpty() || !userRepository.existsById(userId)) {
+      accountInactivity.closeAfterExternalDeletion(userId);
+    }
+    if (!errors.isEmpty()) {
+      return new Result(Outcome.FAILED, List.copyOf(errors));
+    }
+    return new Result(Outcome.DELETED, List.of());
+  }
+
+  /**
+   * A first message is finalized under the session row lock: hold the sessions until commit, so an
+   * enquiry is either finalized before the re-check or finds its session gone. Locked by primary
+   * key, so no range of the user index is locked while the deletion calls Keycloak and Matrix.
+   */
+  private void lockSessions(String userId) {
+    var sessionIds =
+        jdbc.query(
+            "SELECT id FROM session WHERE user_id=?", (row, number) -> row.getLong(1), userId);
+    if (sessionIds.isEmpty()) {
+      return;
+    }
+    jdbc.query(
+        "SELECT id FROM session WHERE id IN ("
+            + String.join(",", Collections.nCopies(sessionIds.size(), "?"))
+            + ") FOR UPDATE",
+        (row, number) -> row.getLong(1),
+        sessionIds.toArray());
+  }
+
+  /**
+   * The message reaches the conversation room before its enquiry is finalized. If finalizing
+   * failed, the room holds a message without a message date: keep such an account, and keep it
+   * while a room cannot be read.
+   */
+  private boolean mayHoldAMessage(String userId) {
+    var rooms =
+        jdbc.query(
+            "SELECT matrix_room_id FROM session WHERE user_id=? AND matrix_room_id IS NOT NULL",
+            (row, number) -> row.getString(1),
+            userId);
+    for (String room : rooms) {
+      if (StringUtils.isBlank(room)) {
+        continue;
+      }
+      try {
+        if (matrix.latestMessageTimestamp(room) > 0) {
+          return true;
+        }
+      } catch (MatrixSynapseService.RoomEventUnavailableException unavailable) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Best effort, in a transaction of its own: the failure is shown like any other deletion failure,
+   * and the account is tried again only once a deadline has passed since.
+   */
+  private void recordFailure(String userId, List<DeletionWorkflowError> errors) {
+    var summary = DeletionFailureSummary.of(errors);
+    if (summary == null) {
+      return;
+    }
+    try {
+      failureRecorder.recordFailure(userId, summary);
+    } catch (RuntimeException recordingFailed) {
+      log.error(
+          "Could not record a failed deletion of a registration without first message ({})",
+          recordingFailed.getClass().getSimpleName());
+    }
+  }
+
+  /** Sends the workflow error mail once per run, if any deletion failed. */
+  public void notifyAbout(List<DeletionWorkflowError> workflowErrors) {
+    if (workflowErrors.isEmpty()) {
+      return;
+    }
+    try {
+      workflowErrorMailService.buildAndSendErrorMail(workflowErrors);
+    } catch (RuntimeException exception) {
+      log.error(
+          "Deletion workflow error notification failed; completed deletions are retained. "
+              + "Failure type: {}",
+          exception.getClass().getSimpleName());
+    }
+  }
+}
