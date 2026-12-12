@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.service.email.OrisoEmailDispatcher;
 import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer;
 import de.caritas.cob.userservice.api.service.email.PlatformSmtpSettingsProvider;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -78,12 +79,26 @@ public class TenantSystemEmailDelivery {
       String recipient,
       OrisoEmailRenderer.RenderedEmail email,
       UUID correlationId) {
+    return prepareConfirmed(tenantId, route, purpose, recipient, email, correlationId)
+        .getAsBoolean();
+  }
+
+  /** Resolves platform settings before the caller commits to a transport attempt. */
+  public BooleanSupplier prepareConfirmed(
+      long tenantId,
+      TenantSystemEmailRouteService.Route route,
+      Purpose purpose,
+      String recipient,
+      OrisoEmailRenderer.RenderedEmail email,
+      UUID correlationId) {
     if (route.mode() == TenantSystemEmailRouteService.Mode.OWN) {
-      tenantClient.deliver(tenantId, purpose.name(), recipient, email, correlationId);
-      return true;
+      return () -> {
+        tenantClient.deliver(tenantId, purpose.name(), recipient, email, correlationId);
+        return true;
+      };
     }
-    return platformDispatcher.send(
-        platformSettings.requireConfigured(), recipient, email, correlationId);
+    var settings = platformSettings.requireConfigured();
+    return () -> platformDispatcher.send(settings, recipient, email, correlationId);
   }
 
   /** For durable reply mail, any transport exception has an uncertain SMTP outcome. */

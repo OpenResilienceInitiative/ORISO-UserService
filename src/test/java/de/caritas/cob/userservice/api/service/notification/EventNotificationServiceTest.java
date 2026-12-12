@@ -273,6 +273,22 @@ class EventNotificationServiceTest {
   }
 
   @Test
+  void buildCaseHandBackParams_marksAHandBackAndOmitsAMissingName() throws Exception {
+    // ORISO-Frontend#2934: the notification centre words the case going back, not a new owner.
+    JsonNode named =
+        objectMapper.readTree(
+            eventNotificationService.buildCaseHandBackParams(sessionMock(), "Jacqueline B."));
+    assertThat(named.get("handBack").asBoolean()).isTrue();
+    assertThat(named.get("accessType").asText()).isEqualTo("TAKEOVER");
+    assertThat(named.get("requesterName").asText()).isEqualTo("Jacqueline B.");
+
+    JsonNode nameless =
+        objectMapper.readTree(
+            eventNotificationService.buildCaseHandBackParams(sessionMock(), null));
+    assertThat(nameless.has("requesterName")).isFalse();
+  }
+
+  @Test
   void buildCaseHandoverParams_marksTheExistingConsentCardAsOptOutVariant() throws Exception {
     JsonNode parsed =
         objectMapper.readTree(
@@ -585,6 +601,8 @@ class EventNotificationServiceTest {
             "caseHandoverRequestId",
             "requesterName",
             "accessType",
+            // ORISO-Frontend#2934: the case went back to a counsellor who had it before.
+            "handBack",
             // #924: opaque Matrix event id, so a timeline card can correlate
             // with the exact message. An identifier, never content.
             "matrixEventId",
@@ -693,6 +711,9 @@ class EventNotificationServiceTest {
     emittedParams.add(
         eventNotificationService.buildCaseHandoverTakeoverParams(
             session, "Dr. Muster", 88L, "OPT_IN"));
+    // ORISO-Frontend#2934: the hand-back params, named and nameless, go to createEvent too.
+    emittedParams.add(eventNotificationService.buildCaseHandBackParams(session, "Dr. Muster"));
+    emittedParams.add(eventNotificationService.buildCaseHandBackParams(session, null));
     for (String serialized : emittedParams) {
       JsonNode params = objectMapper.readTree(serialized);
       params
@@ -910,6 +931,33 @@ class EventNotificationServiceTest {
   // ---------------------------------------------------------------------------
   // createSupervisorAssignedNotification
   // ---------------------------------------------------------------------------
+
+  @Test
+  void replacementLinksTheAdviceSeekerToTheUserView() {
+    var session = sessionMock();
+    var owner = new de.caritas.cob.userservice.api.model.Consultant();
+    owner.setId("owner");
+    when(session.getConsultant()).thenReturn(owner);
+    eventNotificationService.createSupervisorReplacedNotification(
+        session, "client", "Patty", "Selma");
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    assertEquals(
+        "/sessions/user/view/!room-1:matrix.example/100", eventCaptor.getValue().getActionPath());
+  }
+
+  @Test
+  void replacementLinksTheAssignedCounsellorToTheConsultantView() {
+    var session = sessionMock();
+    var owner = new de.caritas.cob.userservice.api.model.Consultant();
+    owner.setId("owner");
+    when(session.getConsultant()).thenReturn(owner);
+    eventNotificationService.createSupervisorReplacedNotification(
+        session, "owner", "Patty", "Selma");
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    assertEquals(
+        "/sessions/consultant/sessionView/!room-1:matrix.example/100",
+        eventCaptor.getValue().getActionPath());
+  }
 
   @Test
   void createSupervisorAssignedNotification_setsParamsAndConsultantActionPath() throws Exception {

@@ -29,7 +29,12 @@ public class FirebasePushMessageService {
   @Value("${firebase.configuration.notification.message}")
   private String pushNotificationMessage;
 
-  private FirebaseMessaging firebaseMessaging;
+  private volatile FirebaseMessaging firebaseMessaging;
+
+  /** Whether device delivery must wait for the application-ready listener to install the client. */
+  public boolean isAwaitingInitialization() {
+    return isEnabled && firebaseMessaging == null;
+  }
 
   /** Initializes the basic firebase configuration. */
   @SneakyThrows
@@ -57,12 +62,20 @@ public class FirebasePushMessageService {
    * @param registrationToken the mobile device identifier
    */
   public void pushNewMessageEvent(String registrationToken) {
+    send(registrationToken, pushNotificationMessage);
+  }
+
+  public void pushAppointmentReminder(String token, String title) {
+    send(token, title);
+  }
+
+  private void send(String registrationToken, String body) {
     if (!this.isEnabled) {
       return;
     }
     var message =
         Message.builder()
-            .setNotification(Notification.builder().setBody(this.pushNotificationMessage).build())
+            .setNotification(Notification.builder().setBody(body).build())
             .setToken(registrationToken)
             .build();
 
