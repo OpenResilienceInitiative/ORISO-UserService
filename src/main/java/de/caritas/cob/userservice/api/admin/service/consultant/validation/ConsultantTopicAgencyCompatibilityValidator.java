@@ -329,6 +329,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
       Collection<Long> agencyIdsHeldBeforeRequest) {
     var tenantIds = tenantIdsOf(agencies);
     if (tenantIds.size() <= 1) {
+      assertNotMovedToAnotherTraeger(tenantIds, agencies, agencyIdsHeldBeforeRequest);
       return;
     }
     var heldTenantIds =
@@ -351,6 +352,29 @@ public class ConsultantTopicAgencyCompatibilityValidator {
             "Agency ids %s belong to more than one Träger (tenant ids %s). A counsellor without"
                 + " a Träger can only be assigned to counselling centres of one Träger.",
             agencyIds, tenantIds));
+  }
+
+  /**
+   * Frank's decision 5b (ORISO-UserService#1420): the admin's PUT of the complete centre set must
+   * not move a counsellor without Träger from the Träger they held to another one. It would bypass
+   * the Träger change (#1419) and leave their open cases behind. Swaps inside a held Träger stay
+   * allowed, as does the first Träger of a counsellor who held only centres without a tenant.
+   */
+  private void assertNotMovedToAnotherTraeger(
+      Set<Long> tenantIds, List<AgencyDTO> agencies, Collection<Long> agencyIdsHeldBeforeRequest) {
+    if (tenantIds.isEmpty() || agencyIdsHeldBeforeRequest.isEmpty()) {
+      return;
+    }
+    var heldTenantIds = tenantIdsHeldBeforeRequest(agencies, agencyIdsHeldBeforeRequest);
+    if (heldTenantIds.isEmpty() || heldTenantIds.containsAll(tenantIds)) {
+      return;
+    }
+    throw new AgencyOutsideTenantException(
+        String.format(
+            "A counsellor without a Träger cannot be moved from Träger %s to Träger %s by"
+                + " replacing their counselling centres. A platform admin has to use the Träger"
+                + " change instead (PUT /useradmin/consultants/{consultantId}/tenant).",
+            heldTenantIds, tenantIds));
   }
 
   /**

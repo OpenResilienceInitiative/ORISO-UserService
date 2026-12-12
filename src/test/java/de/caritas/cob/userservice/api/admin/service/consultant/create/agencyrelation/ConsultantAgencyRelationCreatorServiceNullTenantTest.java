@@ -249,6 +249,121 @@ class ConsultantAgencyRelationCreatorServiceNullTenantTest {
     verify(consultantAgencyService, never()).saveConsultantAgency(any());
   }
 
+  /**
+   * Frank's decision 5b: a counsellor without Träger who holds only centres of Träger A must not be
+   * moved to Träger B by the admin's PUT of the complete centre set {B}: A1 is marked deleted
+   * before B is created. That bypasses the Träger change (#1419) and leaves the cases at A behind.
+   */
+  @Test
+  void refusesMovingACounsellorWithoutTraegerToAnotherTraegerThroughTheCompleteCentreSet() {
+    givenAssignedCentres();
+
+    var refusal =
+        assertThrows(
+            AgencyOutsideTenantException.class,
+            () ->
+                service.createNewConsultantAgency(
+                    CONSULTANT_ID,
+                    new CreateConsultantAgencyDTO().agencyId(CENTRE_B),
+                    Set.of(CENTRE_A1)));
+
+    assertThat(refusal.getMessage())
+        .contains("Träger change")
+        .contains("/useradmin/consultants/{consultantId}/tenant")
+        .contains("[8]")
+        .contains("[7]");
+    verify(consultantAgencyService, never()).saveConsultantAgency(any());
+  }
+
+  /** Decision 5b keeps swaps inside the held Träger: PUT {A2} for a counsellor in A1 only. */
+  @Test
+  void allowsSwappingACentreForAnotherOfTheSameTraegerThroughTheCompleteCentreSet() {
+    givenAssignedCentres();
+
+    assertDoesNotThrow(
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID,
+                new CreateConsultantAgencyDTO().agencyId(CENTRE_A2),
+                Set.of(CENTRE_A1)));
+
+    verify(consultantAgencyService).saveConsultantAgency(any(ConsultantAgency.class));
+  }
+
+  /** PUT {A1, B}: A1 stays, B is added; the existing one-Träger rule still refuses it. */
+  @Test
+  void stillRefusesAddingASecondTraegerThroughTheCompleteCentreSet() {
+    givenAssignedCentres(CENTRE_A1);
+
+    var refusal =
+        assertThrows(
+            AgencyOutsideTenantException.class,
+            () ->
+                service.createNewConsultantAgency(
+                    CONSULTANT_ID,
+                    new CreateConsultantAgencyDTO().agencyId(CENTRE_B),
+                    Set.of(CENTRE_A1)));
+
+    assertThat(refusal.getMessage()).contains("more than one Träger");
+    verify(consultantAgencyService, never()).saveConsultantAgency(any());
+  }
+
+  /** Data from before #1420 (A1 and B): PUT {B2} drops both and keeps a held Träger. */
+  @Test
+  void allowsACounsellorAlreadyInTwoTraegerToKeepOneOfThemThroughTheCompleteCentreSet() {
+    givenAssignedCentres();
+
+    assertDoesNotThrow(
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID,
+                new CreateConsultantAgencyDTO().agencyId(CENTRE_B2),
+                Set.of(CENTRE_A1, CENTRE_B)));
+
+    verify(consultantAgencyService).saveConsultantAgency(any(ConsultantAgency.class));
+  }
+
+  /** Centres without a tenant are no Träger: PUT {B} for a counsellor in such a centre is fine. */
+  @Test
+  void allowsTheFirstTraegerForACounsellorWhoHeldOnlyCentresWithoutTenant() {
+    givenAssignedCentres();
+
+    assertDoesNotThrow(
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID,
+                new CreateConsultantAgencyDTO().agencyId(CENTRE_B),
+                Set.of(CENTRE_WITHOUT_TENANT_1)));
+
+    verify(consultantAgencyService).saveConsultantAgency(any(ConsultantAgency.class));
+  }
+
+  /** A counsellor with a Träger keeps the tenant rule, without the decision 5b refusal text. */
+  @Test
+  void leavesACounsellorWithATraegerToTheTenantRuleThroughTheCompleteCentreSet() {
+    consultant.setTenantId(TRAEGER_A);
+    givenAssignedCentres();
+
+    assertDoesNotThrow(
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID,
+                new CreateConsultantAgencyDTO().agencyId(CENTRE_A2),
+                Set.of(CENTRE_A1)));
+    var refusal =
+        assertThrows(
+            AgencyOutsideTenantException.class,
+            () ->
+                service.createNewConsultantAgency(
+                    CONSULTANT_ID,
+                    new CreateConsultantAgencyDTO().agencyId(CENTRE_B),
+                    Set.of(CENTRE_A1)));
+
+    assertThat(refusal.getMessage())
+        .contains("do not belong to consultant tenant 7")
+        .doesNotContain("Träger change");
+  }
+
   private void prepare(long agencyId, Set<Long> requestedAgencyIds, Set<Long> heldBefore) {
     service.prepareConsultantAgencyRelation(
         new CreateConsultantAgencyDTOInputAdapter(
