@@ -3,11 +3,14 @@ package de.caritas.cob.userservice.api.config;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.io.Reader;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Properties;
 import java.util.regex.Pattern;
-import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
@@ -22,16 +25,14 @@ class NoPackagedCredentialDefaultsTest {
 
   private static final Path RESOURCES = Path.of("src/main/resources");
 
-  /** {@code some.secret=value}; group 2 is the value. */
-  private static final Pattern CREDENTIAL =
-      Pattern.compile("^\\s*([\\w.\\-\\[\\]]*(?i:secret|password|key))\\s*[=:]\\s*(.*)$");
+  private static final Pattern CREDENTIAL_KEY = Pattern.compile("(?i).*(secret|password|key)");
 
   /**
    * What a credential may be set to: empty, or a placeholder whose default is empty or another
-   * placeholder.
+   * placeholder without a default of its own.
    */
   private static final Pattern FROM_ENVIRONMENT =
-      Pattern.compile("|\\$\\{[^}:]+(:(\\$\\{[^}]+\\})?)?\\}");
+      Pattern.compile("|\\$\\{[^}:]+(:(\\$\\{[^}:]+:?\\})?)?\\}");
 
   @Test
   void packagedProperties_defaultNoCredential() throws IOException {
@@ -46,34 +47,48 @@ class NoPackagedCredentialDefaultsTest {
     assertThat(violations).isEmpty();
   }
 
+  // Properties.load parses entries the way Spring does: any separator, continuation lines.
   private Stream<String> violationsIn(Path file) {
-    try {
-      List<String> lines = Files.readAllLines(file);
-      return IntStream.range(0, lines.size())
-          .filter(i -> isPackagedCredentialDefault(lines.get(i)))
-          .mapToObj(i -> file + ":" + (i + 1) + " " + lines.get(i).strip());
+    try (Reader reader = Files.newBufferedReader(file, StandardCharsets.ISO_8859_1)) {
+      return violationsIn(reader).map(entry -> file + ": " + entry);
     } catch (IOException e) {
       throw new IllegalStateException(e);
     }
   }
 
-  static boolean isPackagedCredentialDefault(String line) {
-    var credential = CREDENTIAL.matcher(line);
-    return !line.stripLeading().startsWith("#")
-        && credential.matches()
-        && !FROM_ENVIRONMENT.matcher(credential.group(2).strip()).matches();
+  private static Stream<String> violationsIn(Reader reader) throws IOException {
+    var properties = new Properties();
+    properties.load(reader);
+    return properties.stringPropertyNames().stream()
+        .sorted()
+        .filter(key -> isPackagedCredentialDefault(key, properties.getProperty(key)))
+        .map(key -> key + "=" + properties.getProperty(key));
+  }
+
+  static boolean isPackagedCredentialDefault(String key, String value) {
+    return CREDENTIAL_KEY.matcher(key).matches()
+        && !FROM_ENVIRONMENT.matcher(value.strip()).matches();
+  }
+
+  private static boolean flagged(String text) throws IOException {
+    return violationsIn(new StringReader(text)).findAny().isPresent();
   }
 
   @Test
-  void rule_flagsLiteralsAndLiteralDefaults_butNotEnvironmentOrReferences() {
-    assertThat(isPackagedCredentialDefault("a.hmac-secret=${A_SECRET:test-hmac-secret}")).isTrue();
-    assertThat(isPackagedCredentialDefault("spring.datasource.password=test")).isTrue();
-    assertThat(isPackagedCredentialDefault("x.api-key=${X_KEY:abc}")).isTrue();
-    assertThat(isPackagedCredentialDefault("a.hmac-secret=${A_SECRET:}")).isFalse();
-    assertThat(isPackagedCredentialDefault("a.hmac-secret=${A_SECRET}")).isFalse();
-    assertThat(isPackagedCredentialDefault("calendar.feed.secret=${F:${a.hmac-secret}}")).isFalse();
-    assertThat(isPackagedCredentialDefault("a.password=")).isFalse();
-    assertThat(isPackagedCredentialDefault("# a.secret=${A:old}")).isFalse();
-    assertThat(isPackagedCredentialDefault("a.secret-id=${A:abc}")).isFalse();
+  void rule_flagsLiteralsAndLiteralDefaults_butNotEnvironmentOrReferences() throws IOException {
+    assertThat(flagged("a.hmac-secret=${A_SECRET:test-hmac-secret}")).isTrue();
+    assertThat(flagged("spring.datasource.password=test")).isTrue();
+    assertThat(flagged("x.api-key=${X_KEY:abc}")).isTrue();
+    assertThat(flagged("a.hmac-secret=${A_SECRET:${B_SECRET:published-secret}}")).isTrue();
+    assertThat(flagged("spring.datasource.password published-password")).isTrue();
+    assertThat(flagged("spring.datasource.\\\n  password=published-password")).isTrue();
+    assertThat(flagged("a.password=${A:}\\\n  published")).isTrue();
+    assertThat(flagged("a.hmac-secret=${A_SECRET:}")).isFalse();
+    assertThat(flagged("a.hmac-secret=${A_SECRET}")).isFalse();
+    assertThat(flagged("calendar.feed.secret=${F:${a.hmac-secret}}")).isFalse();
+    assertThat(flagged("a.hmac-secret=${A_SECRET:${B_SECRET:}}")).isFalse();
+    assertThat(flagged("a.password=")).isFalse();
+    assertThat(flagged("# a.secret=${A:old}")).isFalse();
+    assertThat(flagged("a.secret-id=${A:abc}")).isFalse();
   }
 }
