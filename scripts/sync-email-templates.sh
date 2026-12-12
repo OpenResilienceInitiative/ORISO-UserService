@@ -25,7 +25,13 @@ if [[ -n "$(git -C "$frontend" status --porcelain -- src/emails)" ]]; then
 fi
 
 target="$(cd "$(dirname "$0")/.." && pwd)/src/main/resources/emails"
-if [[ ! -x "$frontend/node_modules/.bin/vite-node" ]]; then
+# The Frontend runs its TypeScript CLIs through scripts/run-vite-script.mjs (Vite SSR loader);
+# older checkouts shipped vite-node instead.
+if [[ -f "$frontend/scripts/run-vite-script.mjs" && -d "$frontend/node_modules/vite" ]]; then
+  run_ts() { (cd "$frontend" && node scripts/run-vite-script.mjs "$@"); }
+elif [[ -x "$frontend/node_modules/.bin/vite-node" ]]; then
+  run_ts() { "$frontend/node_modules/.bin/vite-node" --root / "$@"; }
+else
   echo "Frontend dependencies are required to export e-mail fragments: run npm ci in $frontend" >&2
   exit 1
 fi
@@ -33,8 +39,7 @@ stage="$(mktemp -d "$(dirname "$target")/.emails-sync.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 cp -R "$src/plain/." "$stage/"
 cp "$src/catalogue.json" "$stage/catalogue.json"
-"$frontend/node_modules/.bin/vite-node" --root / \
-  "$(cd "$(dirname "$0")" && pwd)/export-email-fragments.mts" \
+run_ts "$(cd "$(dirname "$0")" && pwd)/export-email-fragments.mts" \
   "$(cd "$frontend" && pwd)" "$stage/fragments"
 frontend_commit="$(git -C "$frontend" rev-parse HEAD)"
 python3 "$(cd "$(dirname "$0")" && pwd)/email-template-integrity.py" \

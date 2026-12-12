@@ -194,6 +194,22 @@ public class InviteMailDispatchService {
         subject, bodyContent, primaryActionUrl, tenantId, language);
   }
 
+  /**
+   * As {@link #renderBrandedMail(String, String, String, Long, String)}, stating whether the mail
+   * is an invitation and therefore carries the data-protection notice (US#1029). For the Admin
+   * preview, whose sample accept link does not make every template kind an invitation.
+   */
+  public BrandedEmail renderBrandedMail(
+      String subject,
+      String bodyContent,
+      String primaryActionUrl,
+      Long tenantId,
+      String language,
+      boolean invitation) {
+    return inviteFrameMailRenderer.render(
+        subject, bodyContent, primaryActionUrl, tenantId, language, invitation);
+  }
+
   private InviteSmtpSettings resolveGlobalSmtpSettings() {
     try {
       var settings = platformSmtpSettings.requireConfigured();

@@ -71,12 +71,40 @@ public class InviteFrameMailRenderer {
    */
   public BrandedEmail render(
       String subject, String bodyContent, String primaryActionUrl, Long tenantId, String language) {
-    return render(subject, bodyContent, primaryActionUrl, tenantId, Labels.forLanguage(language));
+    return render(
+        subject, bodyContent, primaryActionUrl, tenantId, language, !isBlank(primaryActionUrl));
+  }
+
+  /**
+   * As above, stating whether the mail is an invitation: only an invitation carries the Art. 14
+   * GDPR / § 16 KDG data-protection notice (US#1029). Decided by the caller, not by whether the
+   * accept URL survives {@link #safeActionUrl}, so a rejected URL never drops the notice.
+   */
+  public BrandedEmail render(
+      String subject,
+      String bodyContent,
+      String primaryActionUrl,
+      Long tenantId,
+      String language,
+      boolean invitation) {
+    return render(
+        subject, bodyContent, primaryActionUrl, tenantId, Labels.forLanguage(language), invitation);
   }
 
   /** As above, with the frame wording already chosen; lets a test reach every catalogue tone. */
   BrandedEmail render(
       String subject, String bodyContent, String primaryActionUrl, Long tenantId, Labels labels) {
+    return render(
+        subject, bodyContent, primaryActionUrl, tenantId, labels, !isBlank(primaryActionUrl));
+  }
+
+  private BrandedEmail render(
+      String subject,
+      String bodyContent,
+      String primaryActionUrl,
+      Long tenantId,
+      Labels labels,
+      boolean invitation) {
     // Keep the invitation's labels in the same approved language as the template frame.
     labels = Labels.of(orisoEmailRenderer.deliveryTone(labels.tone()));
     EmailBranding branding = emailBrandingResolver.resolvePendingTenant(tenantId);
@@ -100,6 +128,9 @@ public class InviteFrameMailRenderer {
     // mail is one): {{assuranceBlock}} then drops the "do not pass this link on" line, and the
     // footer must not claim the mail belongs to an invitation either.
     values.put("footerNote", actionUrl != null ? labels.invitationNote() : labels.neutralNote());
+    if (invitation) {
+      values.put(OrisoEmailRenderer.INVITATION_NOTICE, "true");
+    }
 
     RenderedEmail rendered =
         orisoEmailRenderer.render(

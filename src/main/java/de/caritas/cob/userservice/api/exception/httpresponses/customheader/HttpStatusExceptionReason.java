@@ -186,5 +186,10 @@ public enum HttpStatusExceptionReason {
    * ORISO-Admin#940: the e-mail second factor is active and sends its codes to the account's e-mail
    * address. Changing or removing the address needs DELETE /users/2fa first.
    */
-  EMAIL_SECOND_FACTOR_ACTIVE
+  EMAIL_SECOND_FACTOR_ACTIVE,
+  /**
+   * US#1029: an invitation's data-protection notice cannot name a controller because neither a
+   * sender organisation nor the platform operator is entered in the Admin (Dokument-Stammdaten).
+   */
+  DATA_CONTROLLER_NOT_ENTERED
 }
