@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.model;
 
+import de.caritas.cob.userservice.api.service.appointmentcrypto.BlockerFingerprint;
 import jakarta.persistence.Column;
 import jakarta.persistence.Embeddable;
 import java.time.Instant;
@@ -29,23 +30,45 @@ public class CalendarConsultationOnceBlocker {
   @Column(name = "blocker_id", columnDefinition = "char(36)", nullable = false)
   private UUID blockerId;
 
-  @Column(name = "start_time", nullable = false)
+  /** Plaintext, only while appointment encryption is off. */
+  @Column(name = "start_time")
   private Instant startTime;
 
-  @Column(name = "end_time", nullable = false)
+  @Column(name = "end_time")
   private Instant endTime;
 
-  /** The blocker as it is now, in the precision the database keeps. */
-  public static CalendarConsultationOnceBlocker of(CalendarBlocker blocker) {
+  /** With appointment encryption on: the keyed fingerprint instead of the times. */
+  @Column(name = "fingerprint", length = 32)
+  private byte[] fingerprint;
+
+  /**
+   * The blocker as it is now, in the precision the database keeps: as a fingerprint when one is
+   * given (encryption on), else as its times.
+   */
+  public static CalendarConsultationOnceBlocker of(
+      CalendarBlocker blocker, BlockerFingerprint fingerprint) {
+    if (fingerprint != null) {
+      return new CalendarConsultationOnceBlocker(
+          blocker.getId(),
+          null,
+          null,
+          fingerprint.of(blocker.getId().toString(), blocker.getStartTime(), blocker.getEndTime()));
+    }
     return new CalendarConsultationOnceBlocker(
-        blocker.getId(), micros(blocker.getStartTime()), micros(blocker.getEndTime()));
+        blocker.getId(), micros(blocker.getStartTime()), micros(blocker.getEndTime()), null);
   }
 
   /** Whether the blocker [start, end) of this id is this one, unmoved. */
-  public boolean isUnchanged(String id, Instant start, Instant end) {
-    return blockerId.toString().equals(id)
-        && startTime.equals(micros(start))
-        && endTime.equals(micros(end));
+  public boolean isUnchanged(
+      String id, Instant start, Instant end, BlockerFingerprint fingerprintOfNow) {
+    if (!blockerId.toString().equals(id)) {
+      return false;
+    }
+    if (fingerprint != null) {
+      return fingerprintOfNow != null
+          && java.security.MessageDigest.isEqual(fingerprint, fingerprintOfNow.of(id, start, end));
+    }
+    return startTime != null && startTime.equals(micros(start)) && endTime.equals(micros(end));
   }
 
   private static Instant micros(Instant instant) {
