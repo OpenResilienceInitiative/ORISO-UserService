@@ -31,6 +31,7 @@ public class PlatformOperatorOrganisationClient {
   private final RestTemplate restTemplate;
   private final String url;
   private final AtomicReference<Cached> cache = new AtomicReference<>();
+  private final AtomicReference<Cached> legalCache = new AtomicReference<>();
 
   public PlatformOperatorOrganisationClient(
       @NonNull RestTemplate restTemplate,
@@ -53,6 +54,41 @@ public class PlatformOperatorOrganisationClient {
       return Optional.empty();
     }
     cache.set(new Cached(organisation, System.nanoTime() + CACHE_TTL.toNanos()));
+    return organisation;
+  }
+
+  /**
+   * The platform owner as the legal entity an invitation's privacy notice names as controller
+   * (ORISO-UserService#1029): the entered legal name only — a short name is not a legal entity — so
+   * the name is {@code null} when none was entered.
+   *
+   * @throws IllegalStateException when the master data cannot be read: the invitation must not go
+   *     out without its controller, so it fails like any other preparation error
+   */
+  public SenderOrganisation legalEntity() {
+    Cached cached = legalCache.get();
+    if (cached != null && System.nanoTime() - cached.expiresAtNanos() < 0) {
+      return cached.organisation().orElse(SenderOrganisation.NONE);
+    }
+    Object operator;
+    try {
+      @SuppressWarnings("unchecked")
+      Map<String, Object> response = restTemplate.getForObject(url, Map.class);
+      operator = response == null ? null : response.get("operator");
+    } catch (RuntimeException exception) {
+      throw new IllegalStateException(
+          "The platform operator's master data could not be read", exception);
+    }
+    if (!(operator instanceof Map<?, ?> fields)) {
+      throw new IllegalStateException("The platform operator's master data was not in the answer");
+    }
+    SenderOrganisation organisation =
+        new SenderOrganisation(
+            text(fields, "legalName"),
+            text(fields, "address"),
+            SenderOrganisation.contactLine(
+                text(fields, "contactEmail"), text(fields, "contactPhone")));
+    legalCache.set(new Cached(Optional.of(organisation), System.nanoTime() + CACHE_TTL.toNanos()));
     return organisation;
   }
 

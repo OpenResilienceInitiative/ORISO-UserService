@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.email.sender;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -151,5 +152,111 @@ class TraegerOrganisationClientTest {
     assertThat(client.fetch(null)).isEmpty();
     assertThat(client.fetch(0L)).isEmpty();
     verifyNoInteractions(identityAuthentication);
+  }
+
+  // --- The controller an invitation's privacy notice names (ORISO-UserService#1029) ---
+
+  @Test
+  void legalEntityUsesOnlyTheLegalName_withTheTraegersOwnAddressAndContact() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(
+            new TenantDTO()
+                .id(TRAEGER_ID)
+                .name("Caritas Nord")
+                .legalName("Caritasverband Nord e.V.")
+                .address("Nordstraße 5, Kiel")
+                .contactEmail("info@caritas-nord.example"));
+
+    assertThat(client.legalEntity(TRAEGER_ID))
+        .contains(
+            new SenderOrganisation(
+                "Caritasverband Nord e.V.", "Nordstraße 5, Kiel", "info@caritas-nord.example"));
+  }
+
+  /**
+   * Without a legal name the notice names the Träger's own display name, read from the same answer.
+   * It must never fall through to the merged footer organisation, which a failed footer lookup
+   * fills with the platform operator, the Träger's processor and never its controller.
+   */
+  @Test
+  void legalEntityNamesTheTraegersDisplayName_When_noLegalNameIsEntered() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(new TenantDTO().id(TRAEGER_ID).name("Online-Beratung Nord").legalName(" "));
+
+    assertThat(client.legalEntity(TRAEGER_ID))
+        .contains(new SenderOrganisation("Online-Beratung Nord", null, null));
+  }
+
+  /** A Träger that has no name at all cannot be named: the invitation fails closed. */
+  @Test
+  void legalEntityFails_When_theTraegerHasNoNameAtAll() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(new TenantDTO().id(TRAEGER_ID).name(" ").legalName(null));
+
+    assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void legalEntityIsEmpty_forNoTenantOrThePlatformTenant() {
+    assertThat(client.legalEntity(null)).isEmpty();
+    assertThat(client.legalEntity(0L)).isEmpty();
+    verifyNoInteractions(tenantControllerApi);
+  }
+
+  /**
+   * The caller passes no id for a Träger that is only reserved, so a 404 here is a stale id, not a
+   * Träger in the making: naming the operator instead would be wrong, so it fails.
+   */
+  @Test
+  void legalEntityFails_When_theTraegerDoesNotExist() {
+    when(tenantControllerApi.getTenantById(anyLong()))
+        .thenThrow(
+            HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null));
+
+    assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void legalEntityFails_When_tenantServiceAnswersWithoutATenant() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID)).thenReturn(null);
+
+    assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void legalEntityFails_When_theTraegerCannotBeRead() {
+    when(tenantControllerApi.getTenantById(anyLong()))
+        .thenThrow(
+            HttpClientErrorException.create(HttpStatus.FORBIDDEN, "Forbidden", null, null, null));
+
+    assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  /**
+   * The first admins of a new Träger are invited while its id is only reserved. For such an
+   * invitation — and only for it — a missing tenant means "no Träger yet", not a stale id.
+   */
+  @Test
+  void legalEntityIsEmpty_When_aPossiblyReservedTenantDoesNotExistYet() {
+    when(tenantControllerApi.getTenantById(anyLong()))
+        .thenThrow(
+            HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null));
+
+    assertThat(client.legalEntity(TRAEGER_ID, true)).isEmpty();
+    assertThatThrownBy(() -> client.legalEntity(TRAEGER_ID, false))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void legalEntityNamesTheTraeger_When_aReservedTenantHasBeenCreatedSince() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(new TenantDTO().id(TRAEGER_ID).name("Nord").legalName("Caritas Nord e.V."));
+
+    assertThat(client.legalEntity(TRAEGER_ID, true))
+        .contains(new SenderOrganisation("Caritas Nord e.V.", null, null));
   }
 }
