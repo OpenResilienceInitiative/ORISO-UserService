@@ -86,6 +86,8 @@ public class CalendarColleagueAppointment {
   @jakarta.persistence.CollectionTable(
       name = "calendar_attendee",
       joinColumns = @jakarta.persistence.JoinColumn(name = "appointment_id"))
+  // Liquibase fk_calendar_attendee cascades too; this keeps the H2 test schema equal.
+  @org.hibernate.annotations.OnDelete(action = org.hibernate.annotations.OnDeleteAction.CASCADE)
   @jakarta.persistence.MapKeyColumn(name = "consultant_id", length = 36)
   @Enumerated(EnumType.STRING)
   @Column(name = "status", length = 16)

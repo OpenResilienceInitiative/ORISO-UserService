@@ -63,8 +63,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * instances never count one appointment twice.
  *
  * <p>Safe with counsellor deletion (#1881 review): before the row, its counsellor's row is read
- * with a shared lock, the lock the hard-delete claim waits for. A row counted before the claim is
- * cleaned up by {@code DeleteConsultantMessageStatsAction}; once the claim is made, the row is
+ * with a shared lock, the lock the deletion's own writes to that row wait for. The rows of a
+ * counsellor whose deletion is pending wait (see {@code isSettled}), so a cancelled deletion still
+ * counts them; a row counted before the deletion began is cleaned up by {@code
+ * DeleteConsultantMessageStatsAction}. A row of a counsellor already claimed for hard deletion is
  * marked for a deleted counsellor ({@link SessionAppointment#DELETED_COUNSELLOR}) and counted for
  * no one, so no counter and no id of the deleted counsellor stays behind.
  */
@@ -150,6 +152,18 @@ public class AppointmentStatisticsRecorder {
     var switches = switchesOf(candidates);
     var recordable =
         candidates.stream().filter(candidate -> !isHeldBack(candidate, switches)).toList();
+    // The retention purge's statistics grace runs from the first hold-back (ADR-042, #1883). Only
+    // rows not marked yet are sent: even a no-op UPDATE would lock a row by its key, and held-back
+    // rows are never locked.
+    var firstHeldBack =
+        candidates.stream()
+            .filter(candidate -> isHeldBack(candidate, switches))
+            .filter(candidate -> candidate.getStatHeldSince() == null)
+            .map(StatisticsCandidate::getId)
+            .toList();
+    if (!firstHeldBack.isEmpty()) {
+      appointments.markStatisticsHeldBack(firstHeldBack, now);
+    }
     var dealtWith = recordEachInItsOwnTransaction(recordable, switches, now);
     return new BatchResult(
         dealtWith,
@@ -244,7 +258,7 @@ public class AppointmentStatisticsRecorder {
     if (locked.isEmpty() || !isSettled(locked.get(), now)) {
       return 1;
     }
-    return record(locked.get(), row.getConsultantId(), counsellor, switches) ? 1 : 0;
+    return record(locked.get(), row.getConsultantId(), counsellor, switches, now) ? 1 : 0;
   }
 
   /**
@@ -270,10 +284,17 @@ public class AppointmentStatisticsRecorder {
                     counter.cancelled() ? 1 : 0));
     appointment.setStatRecorded(false);
     appointment.setStatConsultantId(null);
+    // Counted anew from scratch: an old hold-back must not shorten its statistics grace.
+    appointment.setStatHeldSince(null);
   }
 
   private static boolean isSettled(SessionAppointment appointment, Instant now) {
     if (appointment.isStatRecorded() || appointment.getSession() == null) {
+      return false;
+    }
+    // A counsellor being deleted loses their counters; counting now would create them again.
+    var counsellor = appointment.getSession().getConsultant();
+    if (counsellor != null && counsellor.getDeleteDate() != null) {
       return false;
     }
     return appointment.getStatus() == Status.CANCELLED
@@ -290,7 +311,8 @@ public class AppointmentStatisticsRecorder {
       SessionAppointment appointment,
       String lockedCounsellorId,
       Optional<Consultant> lockedCounsellor,
-      Map<Long, Optional<Boolean>> switches) {
+      Map<Long, Optional<Boolean>> switches,
+      Instant now) {
     var session = appointment.getSession();
     if (session.getConsultant() != null && session.getTenantId() != null) {
       // Not read (the tenant filter hides it outside the technical context): wait, never guess.
@@ -301,10 +323,14 @@ public class AppointmentStatisticsRecorder {
       if (isBeingDeleted(lockedCounsellor)) {
         appointment.setStatConsultantId(SessionAppointment.DELETED_COUNSELLOR);
         appointment.setStatRecorded(true);
+        appointment.setStatHeldSince(null);
         return true;
       }
       var statisticsSwitch = switches.getOrDefault(session.getTenantId(), Optional.empty());
       if (statisticsSwitch.isEmpty()) {
+        if (appointment.getStatHeldSince() == null) {
+          appointment.setStatHeldSince(now);
+        }
         return false;
       }
       if (statisticsSwitch.get()) {
@@ -322,6 +348,7 @@ public class AppointmentStatisticsRecorder {
                     counter.cancelled() ? 0 : 1,
                     counter.cancelled() ? 1 : 0));
     appointment.setStatRecorded(true);
+    appointment.setStatHeldSince(null);
     return true;
   }
 

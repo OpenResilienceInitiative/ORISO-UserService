@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -164,5 +165,74 @@ class AppointmentStatisticsSchedulerTest {
     scheduler.recordSettledAppointments();
 
     verifyNoInteractions(recorder);
+  }
+
+  /**
+   * The start-up purge deletes only counted appointments, so the start-up run walks the whole
+   * backlog, past the cap of a scheduled run, until the pages are exhausted (review on #1883).
+   */
+  @Test
+  void recordAllSettledAppointments_walksPastTheScheduledCap_untilExhausted() {
+    var pages = AppointmentStatisticsScheduler.MAX_PAGES_PER_RUN + 100;
+    var seen = new AtomicInteger();
+    when(recorder.recordBatch(any(), any()))
+        .thenAnswer(
+            call -> {
+              var page = seen.incrementAndGet();
+              return new BatchResult(200, 0, "p" + page, page == pages);
+            });
+
+    scheduler.recordAllSettledAppointments();
+
+    verify(recorder, times(pages)).recordBatch(any(), any());
+  }
+
+  /** A walk that never ends must not keep the application from starting. */
+  @Test
+  void recordAllSettledAppointments_stopsAtItsSafetyCap() {
+    when(recorder.recordBatch(any(), any())).thenReturn(new BatchResult(200, 0, "z", false));
+
+    scheduler.recordAllSettledAppointments();
+
+    verify(recorder, times(AppointmentStatisticsScheduler.MAX_PAGES_AT_START_UP))
+        .recordBatch(any(), any());
+  }
+
+  /**
+   * The start-up walk starts fresh from the first id whatever cursor a scheduled run left, and a
+   * complete walk leaves the scheduled runs to start fresh as well (review on #1883).
+   */
+  @Test
+  void recordAllSettledAppointments_walksFresh_andResetsTheScheduledCursorWhenComplete() {
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(0, 200, "m", false));
+    when(recorder.recordBatch(NOW, "m")).thenReturn(new BatchResult(0, 200, "m", false));
+    scheduler.recordSettledAppointments(); // leaves its cursor at "m"
+
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(1, 0, "z", true));
+    scheduler.recordAllSettledAppointments();
+    verify(recorder, times(2)).recordBatch(eq(NOW), isNull());
+
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(3)).recordBatch(eq(NOW), isNull());
+  }
+
+  /**
+   * A failing page ends the start-up walk without failing the start, and the scheduled runs start a
+   * fresh walk, whatever cursor a scheduled run had left (review on #1883).
+   */
+  @Test
+  void recordAllSettledAppointments_endsOnAFailingPage_andResetsTheScheduledCursor() {
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(0, 200, "m", false));
+    when(recorder.recordBatch(NOW, "m")).thenReturn(new BatchResult(0, 200, "m", false));
+    scheduler.recordSettledAppointments(); // leaves its cursor at "m"
+
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(1, 0, "a", false));
+    when(recorder.recordBatch(NOW, "a")).thenThrow(new IllegalStateException("page failed"));
+    scheduler.recordAllSettledAppointments();
+    verify(recorder, times(1)).recordBatch(NOW, "a");
+
+    when(recorder.recordBatch(eq(NOW), isNull())).thenReturn(new BatchResult(0, 0, null, true));
+    scheduler.recordSettledAppointments();
+    verify(recorder, times(3)).recordBatch(eq(NOW), isNull());
   }
 }

@@ -236,6 +236,9 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
 
     /** {@code null} for a conversation without a counsellor. */
     String getConsultantId();
+
+    /** When the recorder first held the appointment back; {@code null} if it never did. */
+    Instant getStatHeldSince();
   }
 
   /**
@@ -243,24 +246,57 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    * scheduled ones that have ended and cancelled ones, in id order. Only appointments of a
    * conversation count, as the statistics always did. Read without a lock, so the statistics switch
    * of each tenant can be looked up before any row is locked.
+   *
+   * <p>Those of a counsellor whose deletion has begun wait: the deletion removes the counsellor's
+   * counters, and counting now would create them again (review on #1883); once the deletion has
+   * cleared the conversation's counsellor they are only marked. A cancelled deletion lets the ones
+   * still stored be counted as before.
+   *
+   * <p>The retention purge does not wait for the statistics for ever (ADR-042, retention comes
+   * first): a row of a counsellor whose deletion has begun goes at its normal period, also when the
+   * deletion is cancelled later; a row held back (tenant switch unreadable, tenant deleted) goes
+   * once past its period and held back for {@code appointment.retention.statistics-grace} since
+   * {@code statHeldSince}; a row never held back nor counted goes at its period plus that grace
+   * plus {@code appointment.retention.uncounted-cap}; with the statistics switched off every
+   * uncounted row goes at its period. Their counts are lost.
    */
   @Query(
-      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId, "
+          + "a.statHeldSince AS statHeldSince "
           + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
-          + "WHERE a.statRecorded = false "
+          + "WHERE a.statRecorded = false AND (c.id IS NULL OR c.deleteDate IS NULL) "
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
           + "ORDER BY a.id")
   List<StatisticsCandidate> findToRecordInStatistics(@Param("now") Instant now, Pageable pageable);
 
-  /** Like {@link #findToRecordInStatistics}, the page after the given id (keyset cursor). */
+  /**
+   * Like {@link #findToRecordInStatistics}, the page after the given id (keyset cursor); skips a
+   * counsellor being deleted as well.
+   */
   @Query(
-      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId "
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId, "
+          + "a.statHeldSince AS statHeldSince "
           + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
-          + "WHERE a.statRecorded = false AND a.id > :after "
+          + "WHERE a.statRecorded = false AND (c.id IS NULL OR c.deleteDate IS NULL) "
+          + "AND a.id > :after "
           + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
           + "ORDER BY a.id")
   List<StatisticsCandidate> findToRecordInStatisticsAfter(
       @Param("now") Instant now, @Param("after") UUID after, Pageable pageable);
+
+  /**
+   * UserService#1880: notes when the recorder first held these appointments back (their tenant's
+   * statistics switch could not be read); a time already set stays. One bulk statement, no row read
+   * and locked first. The retention purge's statistics grace runs from this time. A row another
+   * replica has counted since the page was read is left alone, so it keeps no stale time that a
+   * later retraction would carry over (#1883 review).
+   */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statHeldSince = :now "
+          + "WHERE a.id IN :ids AND a.statHeldSince IS NULL AND a.statRecorded = false")
+  int markStatisticsHeldBack(@Param("ids") Collection<UUID> ids, @Param("now") Instant now);
 
   /**
    * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay
@@ -275,4 +311,23 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
           + SessionAppointment.DELETED_COUNSELLOR
           + "' WHERE a.statConsultantId = :consultantId")
   int clearStatisticsCounsellor(@Param("consultantId") String consultantId);
+
+  /**
+   * UserService#1880: the recorder skips a counsellor whose deletion is pending, so an appointment
+   * of theirs that settled meanwhile was never counted. The hard delete marks it as counted for the
+   * deleted counsellor before it clears the conversations' counsellor; otherwise the recorder would
+   * count it for no counsellor and it would show up live for the conversation's next counsellor. An
+   * appointment still to come is left for whoever holds the conversation when it settles.
+   */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statConsultantId = '"
+          + SessionAppointment.DELETED_COUNSELLOR
+          + "', a.statRecorded = true, a.statHeldSince = NULL "
+          + "WHERE a.statRecorded = false "
+          + "AND ((a.status = 'SCHEDULED' AND a.endTime <= :now) OR a.status = 'CANCELLED') "
+          + "AND a.session.id IN (SELECT s.id FROM Session s WHERE s.consultant.id = :consultantId)")
+  int markSettledUncountedOfDeletedCounsellor(
+      @Param("consultantId") String consultantId, @Param("now") Instant now);
 }

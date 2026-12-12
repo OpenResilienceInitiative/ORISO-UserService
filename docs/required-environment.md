@@ -142,13 +142,43 @@ change takes it out of its counter again. Pods from before #1880 do not know the
 mark: if one of them cancels an appointment a new pod has already counted as
 held, the counter keeps it as held and the cancellation is never counted.
 
-1. Deploy the first release with #1880 with `APPOINTMENT_STATISTICS_ENABLED=false`.
-   The statistics stay correct meanwhile: they count every appointment not in a
-   counter from its row.
-2. Once no pod of the old release is running, set it to `true` (or remove it).
-   The first run counts all stored appointments; at most one minute per run, so
-   it can take several runs.
-3. Rolling back after step 2: the old release ignores the counters and counts
+1. Deploy the first release with #1880 with `APPOINTMENT_STATISTICS_ENABLED=false`
+   and `APPOINTMENT_RETENTION_DRY_RUN=true` (the default). The statistics stay
+   correct meanwhile: they count every appointment not in a counter from its row.
+   Keep retention in dry run: with the statistics job off, a real retention run
+   deletes every uncounted appointment past its period at once, and its count is
+   lost with the row.
+2. Once no pod of the old release is running, set `APPOINTMENT_STATISTICS_ENABLED`
+   to `true` (or remove it). A scheduled run stops after one minute and the next
+   one carries on, so counting the stored appointments can take several runs. At
+   start-up with `APPOINTMENT_RETENTION_RUN_ON_STARTUP=true`, a real
+   (`APPOINTMENT_RETENTION_DRY_RUN=false`) retention run first walks the settled
+   appointments without that time limit (up to 100,000 pages), before the pod
+   reports ready: a large backlog delays readiness accordingly. If the start-up
+   run fails, the pod logs "Appointment retention (start-up): run failed" and
+   starts anyway; the daily run retries. After a database restore, check for
+   this line before the restored data is used.
+
+   This start-up count is best-effort, and the purge runs after it whatever it
+   reached. It counts nothing while `APPOINTMENT_STATISTICS_ENABLED=false`, and
+   the purge then deletes uncounted appointments at their normal period. A
+   failing page ends it ("Appointment statistics: page … of this run … failed"),
+   an unreadable statistics switch leaves that tenant's appointments uncounted
+   ("Appointment statistics: … settled appointments held back because their
+   tenant's statistics switch could not be read"), and the page cap can stop it
+   ("Appointment statistics: start-up recording stopped after … pages"). The
+   purge keeps an uncounted appointment for the statistics grace
+   (`APPOINTMENT_RETENTION_STATISTICS_GRACE`, default 7 days, from
+   when it was first held back), so these are recovered as long as a later run
+   reads them within that grace.
+3. Only once the statistics have caught up set `APPOINTMENT_RETENTION_DRY_RUN=false`.
+   Caught up means a full day in which none of these lines was logged:
+   "Appointment statistics: run stopped at its limit", "Appointment statistics:
+   page … of this run … failed" and "Appointment statistics: … settled
+   appointments held back". Each of them leaves appointments uncounted, and a
+   real purge deletes an uncounted appointment once its grace has run out, with
+   its count.
+4. Rolling back after step 2: the old release ignores the counters and counts
    the rows, so its statistics are right. Before rolling forward again, reset the
    counting, because the old release changed appointments without updating their
    marks:
@@ -156,7 +186,8 @@ held, the counter keeps it as held and the cancellation is never counted.
    ```sql
    START TRANSACTION;
    DELETE FROM consultant_appointment_stat;
-   UPDATE session_appointment SET stat_recorded = b'0', stat_consultant_id = NULL
+   UPDATE session_appointment
+     SET stat_recorded = b'0', stat_consultant_id = NULL, stat_held_since = NULL
      WHERE stat_consultant_id IS NULL OR stat_consultant_id <> 'deleted';
    COMMIT;
    ```
@@ -165,7 +196,7 @@ held, the counter keeps it as held and the cancellation is never counted.
    counters deleted without their marks reset would leave the marked
    appointments in neither the counters nor the row count. Rows marked `deleted`
    belong to deleted counsellors and must stay out of every counter. Then repeat
-   steps 1 and 2. The next run counts everything again from the rows.
+   steps 1 to 3, with retention back in dry run. The next run counts everything again from the rows.
 
    The reset changes history: an appointment is counted again under the
    counsellor its conversation has at that moment, not the one it was first

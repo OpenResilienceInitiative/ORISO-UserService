@@ -1753,7 +1753,7 @@
         "evidence": [
           {
             "contains": [
-              "recorder.recordBatch(now, cursor.get())"
+              "recorder.recordBatch(now, walk.get())"
             ]
           },
           {
@@ -1807,6 +1807,39 @@
       "status": "safe"
     },
     {
+      "id": "appointment-retention-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentretention/scheduler/AppointmentRetentionScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "purgeDaily"
+      ],
+      "decision": "The daily run purges on one replica through a ScheduledTaskClaimService lease, released afterwards (ADR-042, US#1880). The start-up run deliberately runs on every replica without the claim, so none takes traffic with restored old rows unless that run fails (logged; the start goes on and the daily run retries, #1883 review); each batch locks and re-checks its rows, so a repeated or parallel run only finds nothing left to delete. Before it, the start-up run counts settled appointments into the statistics on every replica; the recorder locks and re-checks each row, so none is counted twice.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "purgeDaily()"
+            ]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/service/appointmentretention/AppointmentRetentionService.java",
+            "contains": [
+              "taskClaimService.tryClaimLease(TASK_NAME, claimDuration)",
+              "taskClaimService.release(lease.get())"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "appointment-statistics-walk-cursor",
       "source": "src/main/java/de/caritas/cob/userservice/api/workflow/appointmentstatistics/scheduler/AppointmentStatisticsScheduler.java",
       "kind": "local-state",
@@ -1815,7 +1848,7 @@
       "components": [
         "cursor"
       ],
-      "decision": "Replica-local and delay-only: the last appointment id the statistics walk reached, handed from a run stopped at its page cap or one-minute time limit to the next run so rows behind a long stretch of held-back rows are still reached; reset once a walk is exhausted or a page fails, and lost on restart, when the next run starts a fresh walk from the first id. A lost or divergent cursor only delays counting: every walk ends in a fresh one that covers all ids, and every row is locked and checked again before it is counted, so no row is skipped or counted twice. One string per replica.",
+      "decision": "Replica-local and delay-only: the last appointment id the scheduled statistics walk reached, handed from a run stopped at its page cap or one-minute time limit to the next run so rows behind a long stretch of held-back rows are still reached; reset once a walk is exhausted or a page fails, and lost on restart, when the next run starts a fresh walk from the first id. The start-up walk (recordAllSettledAppointments) uses a cursor of its own, always from the first id, through the same walk routine; afterwards it sets the shared cursor: null after a complete walk or a failing page, its own position if it stopped at its page cap. A lost or divergent cursor only delays counting: every walk ends in a fresh one that covers all ids, and every row is locked and checked again before it is counted, so no row is skipped or counted twice. One string per replica.",
       "signals": [
         "userservice.replica.local_state"
       ],
