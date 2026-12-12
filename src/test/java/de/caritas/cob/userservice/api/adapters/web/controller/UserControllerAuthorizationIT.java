@@ -3159,6 +3159,35 @@ class UserControllerAuthorizationIT {
     verify(sessionService).getSession(sessionId);
   }
 
+  /**
+   * ORISO-Frontend#2974, ADR-049: an advice seeker may delete their own chat (it goes into the
+   * archive first). The service decides whose chat it is; the security layer lets them in.
+   */
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void deleteSession_Should_ReachTheService_When_AnAdviceSeekerDeletesTheirChat() throws Exception {
+    var sessionId = aPositiveLong();
+
+    mvc.perform(
+            delete("/users/sessions/" + sessionId)
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE))
+        .andExpect(status().isNotFound());
+
+    verify(sessionService).getSession(sessionId);
+  }
+
+  /** Only DELETE opens for the advice seeker: archiving stays the counsellor's. */
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void archiveSession_Should_StayForbidden_ForAnAdviceSeeker() throws Exception {
+    mvc.perform(
+            put("/users/sessions/" + aPositiveLong() + "/archive")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE))
+        .andExpect(status().isForbidden());
+  }
+
   @Test
   @WithMockUser(authorities = {AuthorityValue.USER_DEFAULT, AuthorityValue.CONSULTANT_DEFAULT})
   void

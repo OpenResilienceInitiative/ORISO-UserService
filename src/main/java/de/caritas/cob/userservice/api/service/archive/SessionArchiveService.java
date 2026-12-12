@@ -42,6 +42,7 @@ public class SessionArchiveService {
   private final @NonNull TopicDuplicateService topicDuplicateService;
   private final @NonNull FinishAnonymousConversationFacade finishAnonymousConversationFacade;
   private final @NonNull LiveChatAccountClaimService liveChatAccountClaims;
+  private final @NonNull PendingSessionDeletionService pendingSessionDeletionService;
 
   /**
    * Archive a session.
@@ -215,9 +216,20 @@ public class SessionArchiveService {
 
   /**
    * Reopens an appointment conversation the expiry archived, when its counsellor sends a new link
-   * (ORISO-Frontend#2252). Only an archived conversation changes.
+   * (ORISO-Frontend#2252). Only an archived conversation changes. Both callers (renewing the link,
+   * switching it on again) leave the conversation in the archive, silently, where a person's
+   * restore is refused: so the link still renews, but the chat does not come back.
    */
   public void reopenBySystem(Session session) {
+    // As in a person's restore: once the advice seeker's account is deleted, nothing brings any
+    // of their chats back (ACCOUNT_DELETED there).
+    if (session.getUser() != null && session.getUser().getDeleteDate() != null) {
+      return;
+    }
+    // ADR-049 D3: a chat the advice seeker deleted comes back only through the advice seeker.
+    if (session.isDeletionPending()) {
+      return;
+    }
     if (session.getStatus() != SessionStatus.IN_ARCHIVE) {
       return;
     }
@@ -235,6 +247,9 @@ public class SessionArchiveService {
         sessionId,
         () -> {
           Session session = retrieveSession(sessionId);
+          if (refusesOrUndoesTheAdviceSeekersDeletion(session)) {
+            return;
+          }
           if (LiveChatRetention.isEndedLiveChat(session)) {
             // Ended already, which is where a restored Live Chat goes: nothing to do.
             checkPermission(session);
@@ -257,11 +272,45 @@ public class SessionArchiveService {
         });
   }
 
+  /**
+   * ORISO-Frontend#2974, ADR-049 D3. A chat the advice seeker deleted comes back only through the
+   * advice seeker, during the read window: for them "restore" is the undo. The counsellor reads it
+   * but cannot restore it. Once the advice seeker's account is deleted, nobody can restore any of
+   * their chats: they stay read-only until they are gone.
+   *
+   * @return true when the request was handled here (undone)
+   */
+  private boolean refusesOrUndoesTheAdviceSeekersDeletion(Session session) {
+    var caller = authenticatedUser.getUserId();
+    // Account deletion first: it outranks a pending chat deletion, so everyone gets the same
+    // reason.
+    if (session.getUser() != null && session.getUser().getDeleteDate() != null) {
+      checkPermission(session);
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.ACCOUNT_DELETED, HttpStatus.CONFLICT);
+    }
+    if (session.isDeletionPending()) {
+      if (session.isAdvised(caller)) {
+        pendingSessionDeletionService.undoByAdviceSeeker(session, caller);
+        return true;
+      }
+      checkPermission(session);
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
+    return false;
+  }
+
   private void changeSessionStatus(
       Long sessionId, SessionStatus sessionStatusTo, Consumer<Session> sessionValidateMethod) {
 
     Session session = retrieveSession(sessionId);
     checkPermission(session);
+    // ADR-049 D3, read again here: the advice seeker may have deleted it since the first read.
+    if (session.isDeletionPending()) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
     // The technical session of a members-only chat lives and ends with the chat: archiving it, or
     // bringing it back, under a chat that stays open is refused. Whoever is no participant was
     // already refused with 403 above.

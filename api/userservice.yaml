@@ -2878,13 +2878,19 @@ paths:
     delete:
       tags:
         - user-controller
-      summary: 'Deletes an anonymous live-chat session. [Authorization: Role: consultant]'
-      description: 'Deletes the session for every participant. A consultant may only delete an
-       anonymous live-chat session they are assigned to; a registered advice seeker''s session is
-       archived instead and stays with the advice seeker, and a group chat''s session is never
-       deleted here (ORISO-Admin#1518).
-       If the user has no other sessions, the account will be deleted, too, unless the system''s
-       setting prevents it.'
+      summary: 'Deletes a session, through the archive for an advice seeker. [Authorization: Role: consultant, user]'
+      description: 'A consultant may only delete an anonymous live-chat session they are assigned
+       to; it is deleted at once. A registered advice seeker''s session is archived instead and
+       stays with the advice seeker, and a group chat''s session is never deleted here
+       (ORISO-Admin#1518).
+       An advice seeker deletes their own chat through the archive (ORISO-Frontend#2974, ADR-049):
+       it becomes read-only (IN_ARCHIVE) with a deletionDueAt at the end of the read window, the
+       counsellor can still read it, and the advice seeker can undo it with PUT .../dearchive
+       until then. Live-chat guests cannot call this endpoint; their chats keep the ADR-044
+       clean-up.
+       When a consultant deletes a guest''s live chat and it was the guest''s last session, the
+       guest account is deactivated, too. An advice seeker''s chat deletion never deactivates
+       their account.'
       operationId: deleteSessionAndInactiveUser
       parameters:
         - name: sessionId
@@ -4909,6 +4915,19 @@ components:
             Only on a Live Chat in the counsellor's archive (ended or archived): when the anonymous
             clean-up removes it at the latest (status change + user.anonymous.deleteworkflow
             period, rounded up to the hourly run). Null otherwise. Additive.
+        deletionDueAt:
+          type: string
+          example: 2026-12-25T10:00:00Z
+          description: >-
+            ORISO-Frontend#2974 / ADR-049: the advice seeker deleted this chat. It stays read-only
+            in the archive until this instant (UTC) and is deleted then; the advice seeker can undo
+            it until then (PUT .../dearchive). Null when no deletion is pending. Additive.
+        deletionRequestedBy:
+          type: string
+          example: ADVICE_SEEKER
+          description: >-
+            Who asked for the pending deletion (today only ADVICE_SEEKER). Null when none is
+            pending. Additive.
         attachment:
           $ref: '#/components/schemas/SessionAttachmentDTO'
         videoCallMessageDTO:

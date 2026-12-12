@@ -347,4 +347,5 @@
   <include file="db/changelog/changeset/20261202_personal_reminder_1844/changeSet.xml"/>
   <include file="db/changelog/changeset/20261209_live_chat_archive_kept_2856/changeSet.xml"/>
   <include file="db/changelog/changeset/20261210_personal_reminder_claims_1844/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261211_session_deletion_window_2974/changeSet.xml"/>
 </databaseChangeLog>

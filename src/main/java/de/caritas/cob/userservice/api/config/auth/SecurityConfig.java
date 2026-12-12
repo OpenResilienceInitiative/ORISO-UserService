@@ -999,6 +999,11 @@ public class SecurityConfig {
                     "/users/appointments/upcoming",
                     "/service/users/appointments/upcoming")
                 .hasAnyAuthority(USER_DEFAULT, ANONYMOUS_DEFAULT, CONSULTANT_DEFAULT)
+                // ORISO-Frontend#2974, ADR-049: an advice seeker deletes their own chat; it goes
+                // into the archive first. SessionDeleteService checks whose chat it is. Only
+                // DELETE opens: archiving stays the counsellor's.
+                .requestMatchers(HttpMethod.DELETE, "/users/sessions/{sessionId:[0-9]+}")
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers(
                     "/users/consultants/sessions/{sessionId:[0-9]+}",
                     "/users/consultants/sessions/{sessionId:[0-9]+}/enquiry/opened",
