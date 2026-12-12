@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.furthercounselling.TopicDuplicateService;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
@@ -42,6 +43,7 @@ public class SessionArchiveService {
   private final @NonNull TopicDuplicateService topicDuplicateService;
   private final @NonNull FinishAnonymousConversationFacade finishAnonymousConversationFacade;
   private final @NonNull LiveChatAccountClaimService liveChatAccountClaims;
+  private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
 
   /**
    * Archive a session.
@@ -221,6 +223,9 @@ public class SessionArchiveService {
     if (session.getStatus() != SessionStatus.IN_ARCHIVE) {
       return;
     }
+    // #1117: cleared before the save. A failed clear leaves the case archived; a failed save only
+    // makes the next nightly run stamp the end again. The period can start late, never early.
+    sessionSupervisorRepository.clearSessionEndSeenOf(session.getId());
     session.setStatus(SessionStatus.IN_PROGRESS);
     sessionRepository.save(session);
   }
@@ -306,6 +311,11 @@ public class SessionArchiveService {
 
   private void executeArchiving(SessionStatus sessionStatusTo, Session session) {
     try {
+      if (sessionStatusTo == SessionStatus.IN_PROGRESS) {
+        // #1117: the case runs again; the supervision retention period restarts at its next end.
+        // Cleared before the save, so a failure can delay the period but never shorten it.
+        sessionSupervisorRepository.clearSessionEndSeenOf(session.getId());
+      }
       session.setStatus(sessionStatusTo);
       sessionRepository.save(session);
     } catch (InternalServerErrorException ex) {

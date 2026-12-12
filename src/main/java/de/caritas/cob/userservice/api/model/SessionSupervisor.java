@@ -78,6 +78,14 @@ public class SessionSupervisor {
   @Column(name = "removed_by_consultant_id")
   private String removedByConsultantId;
 
+  /**
+   * #1117: when the supervision retention job first saw the session ended (done, archived or
+   * rejected). One of the two starts of the retention period, with {@link #removedDate}; cleared
+   * when the case is reopened. Null while the session runs.
+   */
+  @Column(name = "session_end_seen_date", columnDefinition = "datetime(6)")
+  private LocalDateTime sessionEndSeenDate;
+
   @Override
   public boolean equals(Object o) {
     if (this == o) {

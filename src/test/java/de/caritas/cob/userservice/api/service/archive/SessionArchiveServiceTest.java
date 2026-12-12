@@ -64,6 +64,9 @@ public class SessionArchiveServiceTest {
   @Mock
   de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService liveChatAccountClaims;
 
+  @Mock
+  de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository sessionSupervisorRepository;
+
   @Test
   public void archiveSession_Should_ThrowNotFoundException_WhenSessionIsNotFound() {
     assertThrows(
@@ -553,6 +556,36 @@ public class SessionArchiveServiceTest {
     sessionArchiveService.dearchiveSession(SESSION_ID);
 
     verify(session, times(1)).setStatus(SessionStatus.IN_PROGRESS);
+  }
+
+  /** #1117: a reopened case must not keep the supervision retention stamp of its earlier end. */
+  @Test
+  public void dearchiveSession_Should_RestartTheSupervisionRetentionPeriod() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getId()).thenReturn(SESSION_ID);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    sessionArchiveService.dearchiveSession(SESSION_ID);
+
+    // Cleared before the status save: a failed clear leaves the case archived, and a failed save
+    // only delays the next stamp. The period can then start late, never early.
+    var order = Mockito.inOrder(sessionSupervisorRepository, sessionRepository);
+    order.verify(sessionSupervisorRepository).clearSessionEndSeenOf(SESSION_ID);
+    order.verify(sessionRepository).save(session);
+  }
+
+  @Test
+  public void reopenBySystem_Should_RestartTheSupervisionRetentionPeriod() {
+    Session session = new Session();
+    session.setId(SESSION_ID);
+    session.setStatus(SessionStatus.IN_ARCHIVE);
+
+    sessionArchiveService.reopenBySystem(session);
+
+    var order = Mockito.inOrder(sessionSupervisorRepository, sessionRepository);
+    order.verify(sessionSupervisorRepository).clearSessionEndSeenOf(SESSION_ID);
+    order.verify(sessionRepository).save(session);
   }
 
   @Test
