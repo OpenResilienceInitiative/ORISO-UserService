@@ -593,7 +593,9 @@ class CounsellorFreeTimeTest {
           .filter(b -> b.type() == CalendarEntryType.BLOCKER)
           .filter(b -> b.start().isBefore(end) && b.end().isAfter(start))
           .map(
-              b -> new CalendarConsultationOnceBlocker(UUID.fromString(b.id()), b.start(), b.end()))
+              b ->
+                  new CalendarConsultationOnceBlocker(
+                      UUID.fromString(b.id()), b.start(), b.end(), null))
           .forEach(row.getReleasedOver()::add);
     }
     onces.add(row);

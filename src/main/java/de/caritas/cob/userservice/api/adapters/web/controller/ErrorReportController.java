@@ -4,6 +4,8 @@ import static org.apache.commons.lang3.StringUtils.isAllBlank;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.ErrorReportDTO;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
@@ -49,6 +51,18 @@ public class ErrorReportController {
   private static final String MDC_SOURCE_KEY = "client_error_source";
   private static final String MDC_SEVERITY_KEY = "client_error_severity";
 
+  /**
+   * The log agent replaces log bodies before they reach SigNoz, so this counter is how client
+   * reports show up there. Tags come only from the normalised source and severity sets.
+   */
+  static final String CLIENT_ERROR_REPORTS = "userservice.client.error.reports";
+
+  private final MeterRegistry meterRegistry;
+
+  public ErrorReportController(MeterRegistry meterRegistry) {
+    this.meterRegistry = meterRegistry;
+  }
+
   @PostMapping("/error-reports")
   @ResponseStatus(HttpStatus.ACCEPTED)
   public ResponseEntity<Void> reportClientError(
@@ -60,6 +74,13 @@ public class ErrorReportController {
 
     var source = normalize(report.getSource(), ALLOWED_SOURCES, "unknown");
     var severity = normalize(report.getSeverity(), ALLOWED_SEVERITIES, "error");
+
+    Counter.builder(CLIENT_ERROR_REPORTS)
+        .description("Client-side error reports received from the Frontend and Admin apps")
+        .tag("source", source)
+        .tag("severity", severity)
+        .register(meterRegistry)
+        .increment();
 
     MDC.put(MDC_SOURCE_KEY, source);
     MDC.put(MDC_SEVERITY_KEY, severity);

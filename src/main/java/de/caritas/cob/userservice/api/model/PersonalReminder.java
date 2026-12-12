@@ -31,6 +31,13 @@ public class PersonalReminder {
   private boolean push;
   private boolean email;
 
+  @Column(name = "push_claim", length = 64)
+  private String pushClaim;
+
+  @Column(name = "mail_claim", length = 64)
+  private String mailClaim;
+
+  // Kept in sync during the rolling upgrade, then scrubbed after all legacy schedulers stop.
   @Column(name = "push_start")
   private java.time.Instant pushStart;
 
