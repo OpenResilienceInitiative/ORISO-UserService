@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.identity.IdentityEmailVerification;
 import de.caritas.cob.userservice.api.identity.IdentityEmailVerificationStart;
 import de.caritas.cob.userservice.api.identity.IdentityOtpCredential;
+import de.caritas.cob.userservice.api.port.out.IdentityAuthentication.SecondFactorCheck;
 
 public interface IdentityManaging {
 
@@ -15,6 +16,8 @@ public interface IdentityManaging {
 
   @SuppressWarnings("BooleanMethodIsAlwaysInverted")
   boolean validatePasswordIgnoring2fa(String username, String password);
+
+  SecondFactorCheck validatePasswordAndSecondFactor(String username, String password, String otp);
 
   boolean changePassword(String userId, String password);
 

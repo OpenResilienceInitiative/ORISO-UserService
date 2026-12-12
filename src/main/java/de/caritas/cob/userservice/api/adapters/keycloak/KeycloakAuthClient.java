@@ -5,6 +5,7 @@ import static java.util.Objects.nonNull;
 import de.caritas.cob.userservice.api.adapters.keycloak.dto.KeycloakLoginResponseDTO;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
+import de.caritas.cob.userservice.api.port.out.IdentityAuthentication.SecondFactorCheck;
 import de.caritas.cob.userservice.api.port.out.IdentityClientConfig;
 import jakarta.ws.rs.BadRequestException;
 import java.util.Collections;
@@ -122,6 +123,20 @@ public class KeycloakAuthClient {
    * @return true only if Keycloak accepted password and OTP together
    */
   public boolean verifyWithOtp(String username, String password, String otp) {
+    try {
+      return verifyPasswordAndOtp(username, password, otp) == SecondFactorCheck.VERIFIED;
+    } catch (RestClientResponseException exception) {
+      return false;
+    }
+  }
+
+  /**
+   * Like {@link #verifyWithOtp}, but says why a check did not pass. Maps the answer of the realm's
+   * {@code direct-grant-2fa} flow: 2xx is VERIFIED; 400 "Missing totp" with otpType EMAIL means the
+   * SPI's e-mail authenticator has just sent a code; 429 is the SPI's code limit or lockout; any
+   * other 4xx (401 wrong password or code, 400 missing app code) is REJECTED. A 5xx propagates.
+   */
+  public SecondFactorCheck verifyPasswordAndOtp(String username, String password, String otp) {
     var entity = loginRequest(usernameTranscoder.decodeUsername(username), password);
     entity.getBody().add("otp", otp);
     var url = identityClientConfig.getOpenIdConnectUrl(ENDPOINT_OPENID_CONNECT_LOGIN);
@@ -129,8 +144,13 @@ public class KeycloakAuthClient {
     ResponseEntity<KeycloakLoginResponseDTO> loginResponse;
     try {
       loginResponse = restTemplate.postForEntity(url, entity, KeycloakLoginResponseDTO.class);
-    } catch (RestClientResponseException exception) {
-      return false;
+    } catch (HttpClientErrorException exception) {
+      if (exception.getStatusCode().value() == HttpStatus.TOO_MANY_REQUESTS.value()) {
+        return SecondFactorCheck.TOO_MANY_ATTEMPTS;
+      }
+      return isEmailCodeSentChallenge(exception)
+          ? SecondFactorCheck.CODE_SENT
+          : SecondFactorCheck.REJECTED;
     }
 
     var responsePayload = loginResponse.getBody();
@@ -138,7 +158,9 @@ public class KeycloakAuthClient {
       logoutUser(responsePayload.getRefreshToken());
     }
 
-    return loginResponse.getStatusCode().is2xxSuccessful();
+    return loginResponse.getStatusCode().is2xxSuccessful()
+        ? SecondFactorCheck.VERIFIED
+        : SecondFactorCheck.REJECTED;
   }
 
   public boolean verifyIgnoringOtp(String username, String password) {
@@ -207,6 +229,20 @@ public class KeycloakAuthClient {
       var node = ERROR_BODY_READER.readTree(responseBody);
       return node.hasNonNull("error_description")
           && "Missing totp".equals(node.get("error_description").asText());
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  /** The SPI's answer to a blank code when the active factor is e-mail: a code went out. */
+  private static boolean isEmailCodeSentChallenge(HttpClientErrorException exception) {
+    if (exception.getStatusCode().value() != HttpStatus.BAD_REQUEST.value()) {
+      return false;
+    }
+    try {
+      var node = ERROR_BODY_READER.readTree(exception.getResponseBodyAsString());
+      return "Missing totp".equals(node.path("error_description").asText())
+          && "EMAIL".equals(node.path("otpType").asText());
     } catch (Exception e) {
       return false;
     }

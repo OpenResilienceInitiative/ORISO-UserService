@@ -77,6 +77,7 @@ import de.caritas.cob.userservice.api.facade.userdata.ConsultantDataFacade;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.helper.ChatPermissionVerifier;
 import de.caritas.cob.userservice.api.helper.UserHelper;
+import de.caritas.cob.userservice.api.identity.IdentityOtpCredential;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
@@ -3193,12 +3194,16 @@ class UserControllerAuthorizationIT {
       deactivateTwoFactorAuthByApp_Should_ReturnOK_When_ProperlyAuthorizedWithConsultant_Or_UserAuthority()
           throws Exception {
     when(authenticatedUser.getUsername()).thenReturn("user");
+    // ORISO-Admin#940: removal needs the password and the current code.
+    when(identityManager.validatePasswordAndSecondFactor(any(), any(), any()))
+        .thenReturn(IdentityAuthentication.SecondFactorCheck.VERIFIED);
 
     mvc.perform(
             delete("/users/2fa")
                 .cookie(CSRF_COOKIE)
                 .header(CSRF_HEADER, CSRF_VALUE)
                 .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"password\":\"password\",\"otp\":\"123456\"}")
                 .accept(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk());
 
@@ -3300,6 +3305,7 @@ class UserControllerAuthorizationIT {
     when(authenticatedUser.getUsername()).thenReturn("user");
     when(authenticatedUser.getUserId()).thenReturn("user-id");
     when(authenticatedUser.getRoles()).thenReturn(Set.of(UserRole.USER.getValue()));
+    when(identityManager.getOtpCredential(any())).thenReturn(IdentityOtpCredential.empty());
     givenAValidOtpResponse();
 
     mvc.perform(

@@ -978,6 +978,8 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/users/sessions/{sessionId:[0-9]+}/appointments",
                     "/service/users/sessions/{sessionId:[0-9]+}/appointments",
+                    "/users/sessions/{sessionId:[0-9]+}/appointments/summary",
+                    "/service/users/sessions/{sessionId:[0-9]+}/appointments/summary",
                     "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}",
                     "/service/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}",
                     "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/reminder",
