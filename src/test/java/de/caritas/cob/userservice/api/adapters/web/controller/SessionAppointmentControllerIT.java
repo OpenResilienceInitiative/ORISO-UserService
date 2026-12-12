@@ -1255,4 +1255,45 @@ class SessionAppointmentControllerIT {
     dispatch.publish(due.plusSeconds(120));
     org.mockito.Mockito.verifyNoInteractions(smtp, platformSmtp);
   }
+
+  @Test
+  void aReminderWithNoReadableStartDoesNotBlockLaterDeliveries() throws Exception {
+    actAsCounsellor(counsellor);
+    var start = in(1);
+    var appointment = createdAppointment(start, in(2));
+    var url = "/users/sessions/" + session.getId() + "/appointments/" + appointment + "/reminder";
+    savePushReminder(url);
+    actAsAsker(asker);
+    savePushReminder(url);
+    var broken = UUID.randomUUID().toString();
+    var required =
+        "NO"
+            .equals(
+                reminderDatabase.queryForObject(
+                    "select is_nullable from information_schema.columns where table_name='SESSION_APPOINTMENT' and column_name='START_TIME'",
+                    String.class));
+    if (required)
+      reminderDatabase.execute(
+          "alter table session_appointment alter column start_time drop not null");
+    try {
+      reminderDatabase.update(
+          "insert into session_appointment(id,session_id,status,end_time,auto_declined,notice_pending,stat_recorded) values (?,?,'SCHEDULED',?,false,false,false)",
+          broken,
+          session.getId(),
+          java.sql.Timestamp.from(in(2)));
+      reminderDatabase.update(
+          "update personal_reminder set appointment_id=? where appointment_id=? and person_id=?",
+          broken,
+          appointment,
+          counsellor.getId());
+      dispatch.publish(start.minusSeconds(900));
+      assertThat(feedKeys(asker.getUserId())).hasSize(1);
+      assertThat(feedKeys(counsellor.getId())).isEmpty();
+    } finally {
+      reminderDatabase.update("delete from session_appointment where id=?", broken);
+      if (required)
+        reminderDatabase.execute(
+            "alter table session_appointment alter column start_time set not null");
+    }
+  }
 }

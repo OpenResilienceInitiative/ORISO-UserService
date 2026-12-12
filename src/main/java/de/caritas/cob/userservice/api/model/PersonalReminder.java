@@ -37,7 +37,7 @@ public class PersonalReminder {
   @Column(name = "mail_claim", length = 64)
   private String mailClaim;
 
-  // Read only for the upgrade from DATETIME(6) claims. New deliveries write the opaque columns.
+  // Kept in sync during the rolling upgrade, then scrubbed after all legacy schedulers stop.
   @Column(name = "push_start")
   private java.time.Instant pushStart;
 

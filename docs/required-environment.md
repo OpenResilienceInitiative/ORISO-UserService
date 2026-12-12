@@ -135,25 +135,49 @@ behind Liquibase's back, and `none` skips the comparison entirely.
 
 ### Upgrading personal reminder delivery (#1844)
 
-During the first upgrade to opaque delivery claims, an old scheduler can send a
-push or email again after a new scheduler converts or records its claim. Use a
-stop-then-start rollout even when appointment encryption is switched off.
+The default `PERSONAL_REMINDER_OPAQUE_CLAIMS_ENABLED=false` supports a rolling
+upgrade from legacy schedulers. With appointment encryption off, each new
+delivery records both the legacy start and the opaque claim. Both scheduler
+generations therefore recognise deliveries made by the other.
 
-1. Gracefully scale the old UserService release to zero. Allow enough shutdown
-   time for in-flight reminder scans and delivery calls to finish. Confirm all
-   old replicas have stopped.
-2. Start the new replicas with the normal reminder schedule. Keep the existing
-   `STATISTICS_MESSAGE_COUNT_HMAC_SECRET` identical across replicas and stable
-   while any claimed occurrence is outstanding. Changing it can make a delivered
-   reminder eligible again.
-3. After the first complete, successful scan, verify the following count is zero.
-   Once conversion starts, roll forward with a claims-aware release. Restarting
-   an old scheduler can repeat a delivery.
+1. Before rotating the statistics secret, pin its **current bytes** in an
+   independently managed per-environment secret and expose it as
+   `PERSONAL_REMINDER_HMAC_SECRET`. This preserves existing feed and delivery
+   identities. A compatible pod without this setting uses the statistics
+   secret during the initial upgrade.
+2. Deploy all claims-aware replicas with the switch off. Confirm the previous
+   image has stopped on every scheduler, including terminating pods, and that
+   in-flight deliveries have drained. Now enable
+   `PERSONAL_REMINDER_OPAQUE_CLAIMS_ENABLED=true` in a second rollout.
+   This mode requires the pinned secret and supports appointment encryption.
+3. After the second rollout and a complete successful scan, require this
+   count to be zero, including reminders for disabled channels:
 
    ```sql
    SELECT COUNT(*) FROM personal_reminder
    WHERE push_start IS NOT NULL OR mail_start IS NOT NULL;
    ```
+
+Roll forward with a claims-aware release once conversion begins. Rolling back
+to a legacy scheduler can resend push and email. Enable appointment field
+encryption in a third rollout only after the zero count. Configuration can
+validate the switch combination but cannot verify that an operator completed
+the earlier rollouts. Before the first encrypted write, gracefully drain and
+stop every UserService process that cannot read encrypted fields, including
+HTTP traffic, background jobs and terminating replicas. The normal rolling
+strategy alone permits those processes to overlap. The chart uses
+`Recreate` on first encryption activation. Once every serving replica can
+decrypt, set `userService.appointmentEncryption.readersReady=true` to restore
+normal rolling updates. Once encrypted fields exist, keep encryption enabled
+and use a release that can decrypt them.
+
+If appointment encryption is already active, drain all legacy schedulers before starting
+the new image directly in opaque mode. Existing backups retain plaintext
+markers until expiry.
+
+After all replicas use the pinned reminder key, the statistics secret can
+rotate independently. Retain the reminder key across deployments and
+restores. Changing that key itself requires migrating existing identities.
 
 ### Rolling out the appointment statistics (#1880)
 
