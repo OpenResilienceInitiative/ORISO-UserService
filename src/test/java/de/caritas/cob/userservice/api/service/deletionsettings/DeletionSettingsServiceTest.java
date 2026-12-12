@@ -103,6 +103,23 @@ class DeletionSettingsServiceTest {
     assertThat(byKey(current, "deletion.chatType.LIVE_CHAT.retention").inEffect()).isFalse();
   }
 
+  /**
+   * "In effect" means a deletion reads the value today: both read windows do, by the chat's type
+   * (readWindowForAdviceSeekerDeletion); everything else is only stored and logged so far.
+   */
+  @Test
+  void current_marksExactlyTheTwoReadWindowsAsInEffect() {
+    var inEffect =
+        service.current().stream()
+            .filter(DeletionSettingsService.SettingView::inEffect)
+            .map(DeletionSettingsService.SettingView::key)
+            .toList();
+
+    assertThat(inEffect)
+        .containsExactlyInAnyOrder(
+            "deletion.chatType.MAIL.readWindow", "deletion.chatType.GROUP_CHAT.readWindow");
+  }
+
   @Test
   void current_fallsBackToTheDefaultWhenARowIsMissing() {
     stored.removeIf(s -> s.getKey().equals("deletion.deletedAdviceSeekerNotice"));

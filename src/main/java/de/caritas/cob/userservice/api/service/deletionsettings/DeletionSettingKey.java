@@ -9,9 +9,10 @@ import lombok.RequiredArgsConstructor;
 /**
  * The deletion values of the "Löschen" card (ADR-049 D7). Each has a stable key (the log and the
  * "Gilt seit" link use it), its default (the DSGVO-Defaults column), its allowed range, whom a
- * change affects (D2), and whether a deletion job reads it yet. Only the read window after an
- * advice seeker's deletion is applied today; the others are stored and logged so the card and the
- * log are complete, and are wired to their jobs in follow-ups.
+ * change affects (D2), and whether a deletion job reads it yet. Only the two read windows after an
+ * advice seeker's deletion are applied today (mail for 1:1 counselling, group chat for self-help
+ * groups); the others are stored and logged so the card and the log are complete, and are wired to
+ * their jobs in follow-ups.
  */
 @Getter
 @RequiredArgsConstructor
@@ -43,7 +44,7 @@ public enum DeletionSettingKey {
       Duration.ofMinutes(1),
       Duration.ofDays(30),
       AppliesTo.NEW_ADVICE_SEEKERS,
-      false),
+      true),
   GROUP_CHAT_RETENTION(
       "deletion.chatType.GROUP_CHAT.retention",
       Duration.ofDays(30),
