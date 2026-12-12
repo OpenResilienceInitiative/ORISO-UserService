@@ -41,6 +41,7 @@ public class InactiveAskerDeletionService {
                 DeleteKeycloakAskerAction.class)
             : List.of(
                 DeleteMatrixAskerAction.class,
+                DeleteAskerCallIdentitiesAction.class,
                 DeleteAskerRoomsAndSessionsAction.class,
                 DeleteDatabaseAskerAgencyAction.class,
                 DeleteAnonymousRegistryIdAction.class,

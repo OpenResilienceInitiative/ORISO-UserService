@@ -261,6 +261,7 @@ public class MatrixCallGuestService {
                     .admittedAt(System.currentTimeMillis())
                     .build())
             : null;
+    Admission unavailable = null;
     try {
       matrix.inviteUserToRoom(binding.getMediaRoomId(), guest.matrixId(), token);
     } catch (MatrixInviteUserException failed) {
@@ -269,14 +270,57 @@ public class MatrixCallGuestService {
       var membership =
           matrix.getRoomMembership(binding.getMediaRoomId(), guest.matrixId(), token).orElse(null);
       if (!"join".equals(membership) && !"invite".equals(membership)) {
-        if (reserved != null && ("leave".equals(membership) || "ban".equals(membership)))
+        if (reserved != null && ("leave".equals(membership) || "ban".equals(membership))) {
           guests.delete(reserved);
-        return Admission.of(Outcome.MATRIX_UNAVAILABLE);
+          return Admission.of(Outcome.MATRIX_UNAVAILABLE);
+        }
+        unavailable = Admission.of(Outcome.MATRIX_UNAVAILABLE);
       }
     }
+    // #1627 (CodeRabbit 4891567423): the admitter was read as active before the Matrix calls; their
+    // account may have been marked for deletion since. Checked again under a shared lock on their
+    // row, after the last Matrix call of an admission that goes through, so on that path the lock
+    // is held only while the seat commits. The account deletion takes that row exclusively before
+    // it erases the Matrix id (hard-delete claim, CallIdentityErasure): whichever comes first wins,
+    // and no committed seat keeps a deleted admitter's id.
+    // Lock order of an admission: the call binding (counsellorCall), the session, the guest seat,
+    // then the admitter's counsellor row last. The deletion locks the counsellor row in
+    // transactions that lock no call row, so it and an admission never wait on each other in a
+    // circle. Writers that lock a counsellor row before a session, chat or binding (group chat
+    // deletion and stop, department joins) can meet an admission the other way round; MariaDB
+    // then rolls one of the two back and nothing is half written. Taking the lock earlier would
+    // hold it across the Matrix calls above.
+    if (consultants.lockActiveCallAdmitter(consultantId).isEmpty()) {
+      if (reserved != null) {
+        guests.delete(reserved);
+        withdrawInvite(binding.getMediaRoomId(), guest.matrixId(), token);
+      }
+      // As when counsellorCall finds the admitter deleted: no such call for them (404, not 5xx).
+      return Admission.of(Outcome.NOT_FOUND);
+    }
+    if (unavailable != null) return unavailable;
     var row = reserved != null ? reserved : existing.get();
     return new Admission(
         Outcome.ADMITTED, binding.getMediaRoomId(), guest.matrixId(), row.getAdmittedAt());
+  }
+
+  /**
+   * Takes back the invitation of an admission that was refused after it was sent (#1627). Best
+   * effort, and made under the admitter's row lock, on this rare path alone: without a seat the
+   * media gate refuses the guest anyway. The token is the one the invitation was sent with; the
+   * account was only marked during this admission, so its Matrix login still works unless the hard
+   * deletion followed within the same seconds.
+   */
+  private void withdrawInvite(String room, String guestMatrixId, String token) {
+    try {
+      // Kick also retracts a pending invite.
+      if (!matrix.kickUserFromRoom(room, guestMatrixId, token))
+        log.warn("Call guest invite of a refused admission not withdrawn in call room {}", room);
+    } catch (RuntimeException failure) {
+      log.warn(
+          "Call guest invite of a refused admission not withdrawn ({})",
+          failure.getClass().getSimpleName());
+    }
   }
 
   /**
@@ -590,6 +634,8 @@ public class MatrixCallGuestService {
     for (String moderator :
         java.util.stream.Stream.of(binding.getCallerMatrixId(), guest.getAdmittedByMatrixId())
             .filter(value -> !blank(value))
+            // #1627: a deleted account's id was erased; there is nobody to log in as.
+            .filter(value -> !MatrixCallBinding.ERASED_IDENTITY.equals(value))
             .distinct()
             .toList()) {
       String candidate = matrix.loginAsUserAccessToken(moderator);

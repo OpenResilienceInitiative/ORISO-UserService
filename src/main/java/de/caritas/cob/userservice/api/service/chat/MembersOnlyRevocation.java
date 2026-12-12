@@ -59,6 +59,8 @@ public class MembersOnlyRevocation {
   private final MatrixChatShutdownService shutdownService;
   private final de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService
       moderatorPower;
+  private final de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure
+      callIdentityErasure;
 
   /**
    * Call before the participation of {@code leaving} is deleted, in the same transaction. Does
@@ -275,6 +277,9 @@ public class MembersOnlyRevocation {
         () -> {
           retireCaseOf(chat);
           participantRepository.deleteBySeriesId(chat.getId());
+          // #1627: the chat's call observations have no foreign key; its call bindings go with
+          // the chat row (ON DELETE CASCADE).
+          callIdentityErasure.eraseChatCalls(chat.getId());
           chatRepository.delete(chat);
           return null;
         });

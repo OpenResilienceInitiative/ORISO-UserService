@@ -87,6 +87,7 @@ class ReplicaSafetyInventoryContractTest {
           "account-invite-retention-scheduler",
           "team-discussion-retention-scheduler",
           "call-observation-retention-scheduler",
+          "call-binding-retention-scheduler",
           "case-handover-retention-scheduler",
           "team-discussion-orphan-cleanup-scheduler",
           "agency-deletion-audit-pull-scheduler",

@@ -78,6 +78,10 @@ class MatrixCallGuestServiceTest {
     lenient()
         .when(consultants.findByMatrixUserIdAndDeleteDateIsNull(COUNSELLOR))
         .thenReturn(Optional.of(consultant("counsellor", COUNSELLOR, 7L)));
+    // #1627: the admitter is checked again under a shared row lock before the seat commits.
+    lenient()
+        .when(consultants.lockActiveCallAdmitter(anyString()))
+        .thenAnswer(call -> Optional.of(call.getArgument(0)));
     when(users.findByUserIdAndDeleteDateIsNull("guest"))
         .thenReturn(Optional.of(user("guest", GUEST, 7L)));
     when(matrix.getCallRoomMembers(SOURCE)).thenReturn(Optional.of(List.of(COUNSELLOR)));
@@ -853,6 +857,89 @@ class MatrixCallGuestServiceTest {
         .isEqualTo(Outcome.MATRIX_UNAVAILABLE);
     assertThat(saved).as("kept for the call-end cleanup").singleElement();
     verify(guests, never()).delete(any(MatrixCallGuest.class));
+  }
+
+  // --- #1627, CodeRabbit 4891567423: an admission in flight and the admitter's deletion ---
+
+  @Test
+  void anAdmissionThatGoesThroughLocksItsAdmitterOnlyAfterTheLastMatrixCall() throws Exception {
+    assertThat(service.admit(counsellor, SOURCE, "call", "guest").outcome())
+        .isEqualTo(Outcome.ADMITTED);
+
+    // The shared lock on the counsellor row is the admission's last lock; on this path no Matrix
+    // call follows it, so the account deletion waits for it only while the seat commits.
+    var order = org.mockito.Mockito.inOrder(matrix, guests, consultants);
+    order.verify(matrix).loginAsUserAccessToken(COUNSELLOR);
+    order.verify(guests).saveAndFlush(any(MatrixCallGuest.class));
+    order.verify(matrix).inviteUserToRoom(MEDIA, GUEST, "counsellor-token");
+    order.verify(consultants).lockActiveCallAdmitter("counsellor");
+    assertThat(saved).singleElement();
+    verify(matrix, never()).kickUserFromRoom(anyString(), anyString(), anyString());
+  }
+
+  @Test
+  void anAdmitterMarkedForDeletionDuringTheAdmissionSeatsNobody() throws Exception {
+    // The deletion's lock came first: the mark is seen, so no seat keeps the deleted Matrix id
+    // after the erasure ran.
+    when(consultants.lockActiveCallAdmitter("counsellor")).thenReturn(Optional.empty());
+    when(matrix.kickUserFromRoom(MEDIA, GUEST, "counsellor-token")).thenReturn(true);
+
+    var admission = service.admit(counsellor, SOURCE, "call", "guest");
+
+    assertThat(admission.outcome()).isEqualTo(Outcome.NOT_FOUND);
+    assertThat(admission.callRoomId()).isNull();
+    assertThat(saved).as("no seat names the admitter").isEmpty();
+    verify(guests).delete(any(MatrixCallGuest.class));
+    // The invitation that landed is withdrawn, best effort; without a seat the media gate refuses
+    // the guest anyway.
+    verify(matrix).kickUserFromRoom(MEDIA, GUEST, "counsellor-token");
+  }
+
+  @Test
+  void anAdmitterMarkedForDeletionAlsoDropsASeatKeptForAnUnreadableInvite() throws Exception {
+    failInvite();
+    when(matrix.getRoomMembership(MEDIA, GUEST, "counsellor-token")).thenReturn(Optional.empty());
+    when(consultants.lockActiveCallAdmitter("counsellor")).thenReturn(Optional.empty());
+
+    assertThat(service.admit(counsellor, SOURCE, "call", "guest").outcome())
+        .isEqualTo(Outcome.NOT_FOUND);
+    assertThat(saved).as("no seat names the admitter").isEmpty();
+    verify(matrix).kickUserFromRoom(MEDIA, GUEST, "counsellor-token");
+  }
+
+  @Test
+  void aFailedKickAfterARefusedAdmissionStillAnswersNotFound() throws Exception {
+    when(consultants.lockActiveCallAdmitter("counsellor")).thenReturn(Optional.empty());
+    // The client answers false on a refused kick; a transport failure throws.
+    when(matrix.kickUserFromRoom(MEDIA, GUEST, "counsellor-token"))
+        .thenReturn(false)
+        .thenThrow(new IllegalStateException("matrix"));
+
+    assertThat(service.admit(counsellor, SOURCE, "call", "guest").outcome())
+        .isEqualTo(Outcome.NOT_FOUND);
+    assertThat(service.admit(counsellor, SOURCE, "call", "guest").outcome())
+        .isEqualTo(Outcome.NOT_FOUND);
+    assertThat(saved).isEmpty();
+  }
+
+  @Test
+  void aSeatGrantedEarlierStaysWhenTheAdmitterIsMarkedForDeletionMeanwhile() throws Exception {
+    // A committed seat is the erasure's to handle; this admission only re-invited its guest.
+    var earlier =
+        MatrixCallGuest.builder()
+            .bindingId(binding.getId())
+            .matrixUserId(GUEST)
+            .admittedByMatrixId(COUNSELLOR)
+            .admittedAt(1L)
+            .build();
+    when(guests.findByBindingIdAndMatrixUserId(binding.getId(), GUEST))
+        .thenReturn(Optional.of(earlier));
+    when(consultants.lockActiveCallAdmitter("counsellor")).thenReturn(Optional.empty());
+
+    assertThat(service.admit(counsellor, SOURCE, "call", "guest").outcome())
+        .isEqualTo(Outcome.NOT_FOUND);
+    verify(guests, never()).delete(any(MatrixCallGuest.class));
+    verify(matrix, never()).kickUserFromRoom(anyString(), anyString(), anyString());
   }
 
   private void failInvite() throws Exception {

@@ -60,9 +60,12 @@ public class SessionCallRevival {
   /**
    * Any tenant, soft-deleted rows included (CodeRabbit 4564532702): the tenant-filtered lookup
    * would miss a counsellor moved to another tenant, who keeps their Matrix id, and the revival
-   * would fail open. An unknown (null) caller counts as a counsellor (fail closed).
+   * would fail open. An unknown (null) caller counts as a counsellor (fail closed), and so does a
+   * caller erased with its deleted account (#1627).
    */
   private boolean isCounsellor(String matrixId) {
-    return matrixId == null || consultants.countAnyTenantByMatrixUserId(matrixId) > 0;
+    return matrixId == null
+        || MatrixCallBinding.ERASED_IDENTITY.equals(matrixId)
+        || consultants.countAnyTenantByMatrixUserId(matrixId) > 0;
   }
 }

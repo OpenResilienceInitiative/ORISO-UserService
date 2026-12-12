@@ -54,7 +54,8 @@ import org.springframework.transaction.support.TransactionTemplate;
   de.caritas.cob.userservice.api.service.matrix.InquiryAcceptanceNoticeStore.class,
   de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver.class,
   DeletionLifecycleService.class,
-  DeleteDatabaseConsultantAction.class
+  DeleteDatabaseConsultantAction.class,
+  de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure.class
 })
 class ConsultantPictureDatabaseIT {
   @org.springframework.test.context.bean.override.mockito.MockitoBean

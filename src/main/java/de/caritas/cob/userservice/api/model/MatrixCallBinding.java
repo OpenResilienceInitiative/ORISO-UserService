@@ -199,6 +199,25 @@ public class MatrixCallBinding {
     this.nextObservationAttemptAt = null;
   }
 
+  /**
+   * #1627: stands in for the Matrix id of a deleted account. It is no Matrix id (no {@code @}, no
+   * server), so it never matches anybody: a call whose caller was erased can no longer be ended as
+   * that caller, and no rule that asks for an active counsellor caller holds for it (fail closed).
+   */
+  public static final String ERASED_IDENTITY = "erased";
+
+  /**
+   * #1627: removes a deleted account's Matrix id from this call: its invitation and its devices go,
+   * and a caller id becomes {@link #ERASED_IDENTITY}. Everybody else's entries stay. The account's
+   * Matrix user is deactivated by the deletion, so its devices prove no presence any more.
+   */
+  public void forget(String matrixId) {
+    if (matrixId == null) return;
+    invitedMatrixIds.remove(matrixId);
+    devices.values().removeIf(device -> matrixId.equals(device.getSenderMatrixId()));
+    if (matrixId.equals(callerMatrixId)) callerMatrixId = ERASED_IDENTITY;
+  }
+
   public static final String END_CAUSE_ENDPOINT = "ENDPOINT";
   public static final String END_CAUSE_LIFECYCLE = "LIFECYCLE";
 

@@ -1334,6 +1334,32 @@
       }
     },
     {
+      "id": "call-binding-retention-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/callbindingretention/scheduler/CallBindingRetentionScheduler.java",
+      "kind": "scheduler",
+      "owner": "sessions-matrix",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "purgeExpiredBindings"
+      ],
+      "decision": "Leases the run through ScheduledTaskClaimService; each ended call is deleted in its own transaction under its row lock after re-checking the retention rule, so a second replica or a retried run deletes nothing more.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "taskClaimService.tryClaim(TASK_NAME, claimDuration)"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "call-observation-retention-scheduler",
       "source": "src/main/java/de/caritas/cob/userservice/api/workflow/callobservationretention/scheduler/CallObservationRetentionScheduler.java",
       "kind": "scheduler",
