@@ -340,6 +340,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET, "/service/conversations/anonymous/{sessionId:[0-9]+}")
                 .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT)
+                // ADR-049 D1: the read windows the delete dialog names. Live chat guests keep the
+                // ADR-044 clean-up and never reach this deletion.
+                .requestMatchers(
+                    HttpMethod.GET, "/users/deletion-windows", "/service/users/deletion-windows")
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers("/users/data")
                 .hasAnyAuthority(
                     ANONYMOUS_DEFAULT,
@@ -900,6 +905,27 @@ public class SecurityConfig {
                     "/service/useradmin/tenants/{tenantId:[0-9]+}/contactperson",
                     "/service/useradmin/tenants/{tenantId:[0-9]+}/contactperson/candidates")
                 .hasAnyAuthority(USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
+                // ADR-049: the "Löschen" values and the configuration log. Every admin role reads
+                // them (D4); only the platform admin changes a value.
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/useradmin/deletion-settings",
+                    "/service/useradmin/deletion-settings",
+                    "/useradmin/configuration-changes",
+                    "/service/useradmin/configuration-changes")
+                .hasAnyAuthority(
+                    USER_ADMIN,
+                    TENANT_ADMIN,
+                    SINGLE_TENANT_ADMIN,
+                    RESTRICTED_AGENCY_ADMIN,
+                    CONSULTANT_CREATE,
+                    GLOBAL_SUPPORT_ADMIN)
+                .requestMatchers(
+                    "/useradmin/deletion-settings",
+                    "/service/useradmin/deletion-settings",
+                    "/useradmin/configuration-changes",
+                    "/service/useradmin/configuration-changes")
+                .access(this::isPlatformAdmin)
                 .requestMatchers(
                     "/useradmin", "/useradmin/**", "/service/useradmin", "/service/useradmin/**")
                 .hasAnyAuthority(USER_ADMIN, TECHNICAL_DEFAULT)
@@ -999,6 +1025,11 @@ public class SecurityConfig {
                     "/users/appointments/upcoming",
                     "/service/users/appointments/upcoming")
                 .hasAnyAuthority(USER_DEFAULT, ANONYMOUS_DEFAULT, CONSULTANT_DEFAULT)
+                // ORISO-Frontend#2974, ADR-049: an advice seeker deletes their own chat; it goes
+                // into the archive first. SessionDeleteService checks whose chat it is. Only
+                // DELETE opens: archiving stays the counsellor's.
+                .requestMatchers(HttpMethod.DELETE, "/users/sessions/{sessionId:[0-9]+}")
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers(
                     "/users/consultants/sessions/{sessionId:[0-9]+}",
                     "/users/consultants/sessions/{sessionId:[0-9]+}/enquiry/opened",

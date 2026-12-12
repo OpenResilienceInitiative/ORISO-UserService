@@ -92,6 +92,15 @@ class DeletionAuditServiceTest {
   }
 
   @Test
+  void recordsAnAdviceSeekerAsAdviceSeeker_notUnknown() {
+    when(authenticatedUser.getUserId()).thenReturn("svc");
+    when(authenticatedUser.getRoles()).thenReturn(Set.of("user"));
+    service.recordAsCurrentActor(
+        DeletionAuditTargetType.CONSULTANT, "c-1", null, DeletionAuditOutcome.SCHEDULED);
+    assertThat(savedEntry().getActorRole()).isEqualTo("ADVICE_SEEKER");
+  }
+
+  @Test
   void record_Should_WaitForTheCallersCommit_And_SkipARolledBackDeletion() {
     when(authenticatedUser.getUserId()).thenReturn("admin-1");
     TransactionSynchronizationManager.initSynchronization();

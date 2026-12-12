@@ -1,0 +1,289 @@
+package de.caritas.cob.userservice.api.service.archive;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.Session.SessionStatus;
+import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
+import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+/** ORISO-Frontend#2974, ADR-049 D1/D3: a chat the advice seeker deletes waits in the archive. */
+@ExtendWith(MockitoExtension.class)
+class PendingSessionDeletionServiceTest {
+
+  private static final Instant NOW = Instant.parse("2026-12-11T10:00:00Z");
+  private static final LocalDateTime NOW_UTC = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+
+  @Mock SessionRepository sessionRepository;
+  @Mock DeletionAuditService deletionAuditService;
+  @Mock DeletionSettingsService deletionSettingsService;
+
+  private PendingSessionDeletionService service;
+
+  @BeforeEach
+  void setUp() {
+    service =
+        new PendingSessionDeletionService(
+            sessionRepository,
+            deletionAuditService,
+            deletionSettingsService,
+            Clock.fixed(NOW, ZoneOffset.UTC));
+    org.mockito.Mockito.lenient()
+        .when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
+        .thenReturn(Duration.ofDays(14));
+  }
+
+  /** The undo reads the row again under a lock; here the stored row is the same object. */
+  private Session stored(Session session) {
+    org.mockito.Mockito.lenient()
+        .when(sessionRepository.findByIdForUpdate(session.getId()))
+        .thenReturn(java.util.Optional.of(session));
+    return session;
+  }
+
+  @Test
+  void schedule_putsTheChatReadOnlyIntoTheArchive_withTheWindowsEndAsDeletionDate() {
+    var session = session(SessionStatus.IN_PROGRESS);
+
+    var due = service.schedule(session);
+
+    assertThat(due).isEqualTo(NOW_UTC.plusDays(14));
+    assertThat(session.getStatus()).isEqualTo(SessionStatus.IN_ARCHIVE);
+    assertThat(session.getDeletionDueAt()).isEqualTo(NOW_UTC.plusDays(14));
+    assertThat(session.getDeletionRequestedBy()).isEqualTo(SessionDeletionRequester.ADVICE_SEEKER);
+    assertThat(session.getStatusBeforeDeletion()).isEqualTo(SessionStatus.IN_PROGRESS);
+    assertThat(session.isDeletionPending()).isTrue();
+    verify(sessionRepository).save(session);
+    verify(deletionAuditService)
+        .recordAsCurrentActor(
+            eq(DeletionAuditTargetType.SESSION),
+            eq("7"),
+            eq(3L),
+            eq(DeletionAuditOutcome.SCHEDULED));
+  }
+
+  @Test
+  void schedule_takesTheConfiguredWindow_evenOneMinute() {
+    org.mockito.Mockito.when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
+        .thenReturn(Duration.ofMinutes(1));
+    var session = session(SessionStatus.IN_PROGRESS);
+
+    assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusMinutes(1));
+  }
+
+  @Test
+  void schedule_asksForTheWindowOfTheChatsOwnConversationType() {
+    var session = session(SessionStatus.IN_PROGRESS);
+    session.setConversationType(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+    org.mockito.Mockito.when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP))
+        .thenReturn(Duration.ofHours(2));
+
+    assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusHours(2));
+  }
+
+  @Test
+  void schedule_ofAnAlreadyArchivedChat_restoresTheArchiveOnUndo() {
+    var session = session(SessionStatus.IN_ARCHIVE);
+
+    service.schedule(session);
+
+    assertThat(session.getStatusBeforeDeletion()).isEqualTo(SessionStatus.IN_ARCHIVE);
+  }
+
+  @Test
+  void schedule_twice_keepsTheFirstDeletionDate() {
+    var session = session(SessionStatus.IN_PROGRESS);
+    service.schedule(session);
+    // A later change of the setting never moves a date the advice seeker was already shown (D2).
+    org.mockito.Mockito.lenient()
+        .when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
+        .thenReturn(Duration.ofDays(30));
+
+    assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusDays(14));
+    assertThat(session.getStatusBeforeDeletion()).isEqualTo(SessionStatus.IN_PROGRESS);
+  }
+
+  @Test
+  void undo_byTheAdviceSeekerWithinTheWindow_bringsTheChatBackAsItWas() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+
+    service.undoByAdviceSeeker(session, "asker-1");
+
+    assertThat(session.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+    assertThat(session.getDeletionDueAt()).isNull();
+    assertThat(session.getDeletionRequestedBy()).isNull();
+    assertThat(session.getStatusBeforeDeletion()).isNull();
+    verify(deletionAuditService)
+        .recordAsCurrentActor(
+            eq(DeletionAuditTargetType.SESSION),
+            eq("7"),
+            eq(3L),
+            eq(DeletionAuditOutcome.CANCELLED));
+  }
+
+  /**
+   * Frank's decision of 11 Dec 2026 ("Beginnt neu", keeps #1879's behaviour): a chat that was
+   * restored and is deleted again later gets the full window again, counted from the new deletion,
+   * not from the end of the first one.
+   */
+  @Test
+  void deletingAgainAfterARestore_startsTheFullWindowAgainFromTheNewDeletion() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+    service.undoByAdviceSeeker(session, "asker-1");
+
+    var tenDaysLater = NOW.plus(Duration.ofDays(10));
+    var later =
+        new PendingSessionDeletionService(
+            sessionRepository,
+            deletionAuditService,
+            deletionSettingsService,
+            Clock.fixed(tenDaysLater, ZoneOffset.UTC));
+    var due = later.schedule(session);
+
+    assertThat(due).isEqualTo(LocalDateTime.ofInstant(tenDaysLater, ZoneOffset.UTC).plusDays(14));
+    assertThat(session.getDeletionDueAt()).isEqualTo(due);
+  }
+
+  @Test
+  void undo_bySomeoneElse_isRefused() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(session, "consultant-9"))
+        .isInstanceOf(ForbiddenException.class);
+    assertThat(session.isDeletionPending()).isTrue();
+  }
+
+  @Test
+  void undo_afterTheWindow_isRefused_theDeletionRunsAnyway() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+    session.setDeletionDueAt(NOW_UTC.minusSeconds(1));
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(session, "asker-1"))
+        .isInstanceOf(CustomValidationHttpStatusException.class);
+    assertThat(session.isDeletionPending()).isTrue();
+  }
+
+  /** The deadline itself belongs to the deletion: an undo at exactly deletionDueAt is late. */
+  @Test
+  void undo_exactlyAtTheDeadline_isRefused() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+    session.setDeletionDueAt(NOW_UTC);
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(session, "asker-1"))
+        .isInstanceOf(CustomValidationHttpStatusException.class);
+    assertThat(session.isDeletionPending()).isTrue();
+  }
+
+  @Test
+  void undo_whenTheAccountIsDeleted_isRefused() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+    session.getUser().setDeleteDate(NOW_UTC);
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(session, "asker-1"))
+        .isInstanceOf(CustomValidationHttpStatusException.class);
+    verify(deletionAuditService, never())
+        .recordAsCurrentActor(any(), any(), any(), eq(DeletionAuditOutcome.CANCELLED));
+  }
+
+  private static Session session(SessionStatus status) {
+    var user = new User();
+    user.setUserId("asker-1");
+    var session = new Session();
+    session.setId(7L);
+    session.setTenantId(3L);
+    session.setUser(user);
+    session.setStatus(status);
+    return session;
+  }
+
+  /** The undo works on the row it locked, so a purge running at the same instant cannot win too. */
+  @Test
+  void undo_decidesOnTheLockedRow() {
+    var requested = session(SessionStatus.IN_PROGRESS);
+    service.schedule(requested);
+    var locked = session(SessionStatus.IN_PROGRESS);
+    locked.setDeletionDueAt(null);
+    org.mockito.Mockito.when(sessionRepository.findByIdForUpdate(7L))
+        .thenReturn(java.util.Optional.of(locked));
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(requested, "asker-1"))
+        .isInstanceOf(ForbiddenException.class);
+  }
+
+  /**
+   * The undo restores what the locked row held before the deletion, never what a copy read earlier
+   * held: the two can differ, so a restore read from the copy would bring the chat back wrongly.
+   */
+  @Test
+  void undo_restoresTheLockedRow_notTheRequestedCopy() {
+    var requested = session(SessionStatus.IN_ARCHIVE);
+    requested.setStatusBeforeDeletion(SessionStatus.NEW);
+    requested.setDeletionDueAt(NOW_UTC.plusDays(14));
+    requested.setDeletionRequestedBy(SessionDeletionRequester.ADVICE_SEEKER);
+    var locked = session(SessionStatus.IN_PROGRESS);
+    locked.setStatus(SessionStatus.IN_ARCHIVE);
+    locked.setStatusBeforeDeletion(SessionStatus.IN_PROGRESS);
+    locked.setDeletionDueAt(NOW_UTC.plusDays(3));
+    locked.setDeletionRequestedBy(SessionDeletionRequester.ADVICE_SEEKER);
+    org.mockito.Mockito.when(sessionRepository.findByIdForUpdate(7L))
+        .thenReturn(java.util.Optional.of(locked));
+
+    service.undoByAdviceSeeker(requested, "asker-1");
+
+    assertThat(locked.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+    assertThat(locked.getDeletionDueAt()).isNull();
+    assertThat(locked.getDeletionRequestedBy()).isNull();
+    assertThat(locked.getStatusBeforeDeletion()).isNull();
+    assertThat(locked.isDeletionPending()).isFalse();
+    // Sessions compare by id, so the two are told apart by identity.
+    verify(sessionRepository).save(org.mockito.ArgumentMatchers.same(locked));
+    verify(sessionRepository, never()).save(org.mockito.ArgumentMatchers.same(requested));
+    // The copy is left as it was read: still pending, with its own earlier status.
+    assertThat(requested.getStatus()).isEqualTo(SessionStatus.IN_ARCHIVE);
+    assertThat(requested.getStatusBeforeDeletion()).isEqualTo(SessionStatus.NEW);
+    assertThat(requested.getDeletionDueAt()).isEqualTo(NOW_UTC.plusDays(14));
+    assertThat(requested.isDeletionPending()).isTrue();
+    verify(deletionAuditService)
+        .recordAsCurrentActor(
+            eq(DeletionAuditTargetType.SESSION),
+            eq("7"),
+            eq(3L),
+            eq(DeletionAuditOutcome.CANCELLED));
+  }
+}

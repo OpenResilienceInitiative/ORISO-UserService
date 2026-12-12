@@ -68,6 +68,31 @@ class SessionRepositoryIT {
     user = null;
   }
 
+  /** ADR-049: the purge reads only the ids of chats whose read window has passed. */
+  @Test
+  void findIdsByDeletionDueAtLessThanEqual_listsOnlyTheDueChats() {
+    var now = java.time.LocalDateTime.of(2026, 12, 11, 12, 0);
+    givenAUser();
+    givenValidSession();
+    session.setDeletionDueAt(now);
+    var dueNow = underTest.save(session);
+    givenValidSession();
+    session.setDeletionDueAt(now.minusSeconds(1));
+    var overdue = underTest.save(session);
+    givenValidSession();
+    session.setDeletionDueAt(now.plusSeconds(1));
+    var notYet = underTest.save(session);
+    givenValidSession();
+    var notPending = underTest.save(session);
+    session = null;
+
+    var ids = underTest.findIdsByDeletionDueAtLessThanEqual(now);
+
+    org.assertj.core.api.Assertions.assertThat(ids)
+        .contains(dueNow.getId(), overdue.getId())
+        .doesNotContain(notYet.getId(), notPending.getId());
+  }
+
   @Test
   @Transactional(propagation = Propagation.NOT_SUPPORTED)
   void staleSessionUpdatesPreserveTheIndependentPreferenceAndUnrelatedData() {

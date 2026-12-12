@@ -1542,6 +1542,30 @@
       }
     },
     {
+      "id": "pending-session-deletion-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/scheduler/PendingSessionDeletionScheduler.java",
+      "kind": "scheduler",
+      "owner": "deletion",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "purgeDue"
+      ],
+      "decision": "A shared lease serializes runs and each chat is purged only while the lease is held. The purge re-reads the session with a row lock and skips it unless it is still pending, archived and due, so an undo and a purge never both win; the Matrix room is purged first and a failed step keeps the session for the next run.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": ["claims.tryClaimLease(TASK_NAME, claimDuration)", "claims.runIfHeld("]
+          }
+        ]
+      }
+    },
+    {
       "id": "group-chat-admission-retry",
       "source": "src/main/java/de/caritas/cob/userservice/api/service/chat/GroupChatAdmissionScheduler.java",
       "kind": "scheduler",
