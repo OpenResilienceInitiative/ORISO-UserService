@@ -345,12 +345,14 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
 
     transactions.execute(ignored -> previousHandovers.reclaim(sessionId));
 
+    // FE#2934, product owner 11 Dec: a reclaim is a hand-back, not a new counsellor.
     verify(systemMessages, times(1))
-        .postCaseHandoverGrantedMessage(
+        .postCaseHandBackMessage(
             org.mockito.ArgumentMatchers.argThat(session -> sessionId.equals(session.getId())),
             any(),
             any(),
             any());
+    verify(systemMessages, never()).postCaseHandoverGrantedMessage(any(), any(), any(), any());
     assertThat(ownerChangeEventsForTheAdviceSeeker()).isEqualTo(eventsBefore + 1);
   }
 
@@ -378,6 +380,7 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
 
     assertThat(readSession(sessionId).getConsultant().getId()).isEqualTo(COLLEAGUE_ID);
     verify(systemMessages, never()).postCaseHandoverGrantedMessage(any(), any(), any(), any());
+    verify(systemMessages, never()).postCaseHandBackMessage(any(), any(), any(), any());
     assertThat(ownerChangeEventsForTheAdviceSeeker()).isEqualTo(eventsBefore);
   }
 

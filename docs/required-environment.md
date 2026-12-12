@@ -31,6 +31,7 @@ at a time.
 | `APPOINTMENT_ENCRYPTION_MASTER_KEY` (only with `APPOINTMENT_ENCRYPTION_ENABLED=true`) | `MasterKey` | `IllegalStateException` naming the variable; also when not base64 or not 256 bits |
 | `APPOINTMENT_ENCRYPTION_MASTER_KEY_ID`, `APPOINTMENT_ENCRYPTION_PREVIOUS_MASTER_KEY(_ID)` (same condition) | `AppointmentKeyring.checkMasterKeys` at start | `IllegalStateException` when a stored data key, any version, is wrapped by a master key that is neither current nor previous, or does not open with the configured key |
 | `APPOINTMENT_ENCRYPTION_ROTATE_BEFORE` (optional, same condition) | `AppointmentKeyRotationScheduler` | `IllegalStateException` when not an ISO-8601 instant or in the future |
+| `APPOINTMENT_ENCRYPTION_RETIRED_KEY_GRACE` (optional, default `P2D`) | `AppointmentEncryptionMaintenance` | `IllegalStateException` when shorter than `P1D`. An old key version is removed only after this grace, and it must outlast the longest write transaction: a write seals its row with the newest version before it commits, and the removal sees only committed rows. ORISO writes last seconds (a lock wait ends after `innodb_lock_wait_timeout`, 50 s by MariaDB default), so the minimum of one day leaves ample room. The service does not enforce this: no appointment write sets a transaction timeout, and a lock-wait timeout does not end a transaction that sits open idle. Bound it in the database with `idle_write_transaction_timeout` well below the grace (for example 3600 s), and check that `SELECT trx_started FROM information_schema.innodb_trx WHERE trx_started < NOW() - INTERVAL 1 HOUR` stays empty. A write that commits after its key version was removed leaves a row that can no longer be read |
 | `SPRING_LIQUIBASE_ENABLED` / `ORISO_MIGRATIONS_EXTERNALLY_MANAGED` | `SchemaMigrationGuard` | `IllegalStateException`: changesets in the image would never be applied |
 | `SPRING_JPA_HIBERNATE_DDL_AUTO` | `SchemaMigrationGuard` | `IllegalStateException` unless the value is `validate` |
 
@@ -69,6 +70,43 @@ each finish on every replica before the next:
 
 A replica that starts without a key it needs stops at start
 (`AppointmentKeyring.checkMasterKeys`) instead of failing reads later.
+
+**Effect on one-off Sprechstunden released over a blocker.** The keyed
+fingerprint that remembers which blocker gives way to a one-off
+(`BlockerFingerprint`) uses a key derived from the *current* master key, not
+from a data key. Step 2 changes that key and nothing re-fingerprints the stored
+blockers, so every stored fingerprint stops matching: from then on those
+blockers take their time again and the one-off's slots over them are no longer
+offered. While step 2 rolls out, replicas still on the old key and replicas on
+the new one disagree about the same one-off, so the offered slots can differ
+between requests. Nothing is lost: the one-off and its blockers stay stored.
+
+Recovery: once step 2 has finished on every replica, the counsellor deletes
+each affected one-off and creates it again with "release over blockers"
+switched on, which stores fresh fingerprints under the new key. There is no
+way to refresh the release of an existing one-off: creating the same window
+again while the old one-off exists is refused as an overlap
+(`CalendarConsultationOnceService.create`). Deleting the one-off keeps the
+appointments already booked in it (`CalendarConsultationOnceService.delete`).
+
+Before recreating, the counsellor reviews their current blockers in the
+one-off's window: "release over blockers" releases *every* ORISO blocker that
+overlaps the window at the moment of creation
+(`CalendarConsultationOnceService.create`), not only the ones the original
+one-off released. A blocker entered or moved into the window after the original
+release, which today blocks its time, would be released too, and its time
+offered for booking. Move or shorten such a blocker first, or recreate the
+one-off without that time. The one-offs still ahead that need it:
+
+```sql
+SELECT o.id, o.consultant_id, o.end_at
+FROM calendar_consultation_once o
+WHERE o.end_at > UTC_TIMESTAMP()
+  AND EXISTS (SELECT 1 FROM calendar_consultation_once_blocker b
+              WHERE b.once_id = o.id AND b.fingerprint IS NOT NULL);
+```
+
+Swap outside office hours and tell the affected counsellors beforehand.
 
 ### Public mail-link origins
 
@@ -133,6 +171,52 @@ the one that catches an entity change nobody wrote a changeset for, so the guard
 accepts no other value — `update` and `create` let Hibernate alter the schema
 behind Liquibase's back, and `none` skips the comparison entirely.
 
+### Upgrading personal reminder delivery (#1844)
+
+The default `PERSONAL_REMINDER_OPAQUE_CLAIMS_ENABLED=false` supports a rolling
+upgrade from legacy schedulers. With appointment encryption off, each new
+delivery records both the legacy start and the opaque claim. Both scheduler
+generations therefore recognise deliveries made by the other.
+
+1. Before rotating the statistics secret, pin its **current bytes** in an
+   independently managed per-environment secret and expose it as
+   `PERSONAL_REMINDER_HMAC_SECRET`. This preserves existing feed and delivery
+   identities. A compatible pod without this setting uses the statistics
+   secret during the initial upgrade.
+2. Deploy all claims-aware replicas with the switch off. Confirm the previous
+   image has stopped on every scheduler, including terminating pods, and that
+   in-flight deliveries have drained. Now enable
+   `PERSONAL_REMINDER_OPAQUE_CLAIMS_ENABLED=true` in a second rollout.
+   This mode requires the pinned secret and supports appointment encryption.
+3. After the second rollout and a complete successful scan, require this
+   count to be zero, including reminders for disabled channels:
+
+   ```sql
+   SELECT COUNT(*) FROM personal_reminder
+   WHERE push_start IS NOT NULL OR mail_start IS NOT NULL;
+   ```
+
+Roll forward with a claims-aware release once conversion begins. Rolling back
+to a legacy scheduler can resend push and email. Enable appointment field
+encryption in a third rollout only after the zero count. Configuration can
+validate the switch combination but cannot verify that an operator completed
+the earlier rollouts. Before the first encrypted write, gracefully drain and
+stop every UserService process that cannot read encrypted fields, including
+HTTP traffic, background jobs and terminating replicas. The normal rolling
+strategy alone permits those processes to overlap. The chart uses
+`Recreate` on first encryption activation. Once every serving replica can
+decrypt, set `userService.appointmentEncryption.readersReady=true` to restore
+normal rolling updates. Once encrypted fields exist, keep encryption enabled
+and use a release that can decrypt them.
+
+If appointment encryption is already active, drain all legacy schedulers before starting
+the new image directly in opaque mode. Existing backups retain plaintext
+markers until expiry.
+
+After all replicas use the pinned reminder key, the statistics secret can
+rotate independently. Retain the reminder key across deployments and
+restores. Changing that key itself requires migrating existing identities.
+
 ### Rolling out the appointment statistics (#1880)
 
 `APPOINTMENT_STATISTICS_ENABLED` (default `true`) switches the job that counts
@@ -142,24 +226,75 @@ change takes it out of its counter again. Pods from before #1880 do not know the
 mark: if one of them cancels an appointment a new pod has already counted as
 held, the counter keeps it as held and the cancellation is never counted.
 
-1. Deploy the first release with #1880 with `APPOINTMENT_STATISTICS_ENABLED=false`.
-   The statistics stay correct meanwhile: they count every appointment not in a
-   counter from its row.
-2. Once no pod of the old release is running, set it to `true` (or remove it).
-   The backfill then walks all settled appointments not counted yet (cancelled,
-   or scheduled and already ended; later ones are counted once they end), over
-   one or more runs. Appointments of tenants with statistics switched off, and
-   of sessions without a tenant, are only marked and never get a counter.
-   Appointments of a tenant whose switch cannot be read stay unmarked and are
-   retried by later runs: while the TenantService is unreachable, when a page
-   runs out of its tenant-lookup budget
-   (`appointment.statistics.switch-lookup-budget`, default 20 s), and for good
-   for a tenant the TenantService no longer knows. A run stops after
-   `appointment.statistics.max-run-duration` (default one minute) or 500 pages
-   of up to 200 appointments. The time limit is checked between pages, not
-   during a page, so a slow page can take a run past it.
-3. Rolling back after step 2: the old release ignores the counters and counts
-   the rows, so its statistics are right. Before rolling forward again, reset the
+1. Deploy the first release with #1880 with `APPOINTMENT_STATISTICS_ENABLED=false`
+   and `APPOINTMENT_RETENTION_DRY_RUN=true` (the default). The statistics stay
+   correct meanwhile: they count every appointment not in a counter from its row.
+   Keep retention in dry run: with the statistics job off, a real retention run
+   deletes every uncounted appointment past its period at once, and its count is
+   lost with the row.
+2. Once no pod of the old release is running, set `APPOINTMENT_STATISTICS_ENABLED`
+   to `true` (or remove it). The backfill then walks all settled appointments
+   not counted yet (cancelled, or scheduled and already ended; later ones are
+   counted once they end), over one or more runs. Appointments of tenants with
+   statistics switched off, and of sessions without a tenant, are only marked and
+   never get a counter. Appointments of a tenant whose switch cannot be read stay
+   uncounted, are marked as held back (`stat_held_since`) and are retried by
+   later runs: while the TenantService is unreachable, when a page runs out of
+   its tenant-lookup budget (`appointment.statistics.switch-lookup-budget`,
+   default 20 s), and for good for a tenant the TenantService no longer knows. A
+   scheduled run stops after `appointment.statistics.max-run-duration` (default
+   one minute) or 500 pages of up to 200 appointments, and the next one carries
+   on. The time limit is checked between pages, not during a page, so a slow
+   page can take a run past it. At start-up with
+   `APPOINTMENT_RETENTION_RUN_ON_STARTUP=true`, a real
+   (`APPOINTMENT_RETENTION_DRY_RUN=false`) retention run first walks the settled
+   appointments without that time limit (up to 100,000 pages), before the pod
+   reports ready: a large backlog delays readiness accordingly. If the start-up
+   run fails, the pod logs "Appointment retention (start-up): run failed" and
+   starts anyway; the daily run retries. After a database restore, check for
+   this line before the restored data is used.
+
+   This start-up count is best-effort, and the purge runs after it whatever it
+   reached. It counts nothing while `APPOINTMENT_STATISTICS_ENABLED=false`, and
+   the purge then deletes uncounted appointments at their normal period. A
+   failing page ends it ("Appointment statistics: page … of this run … failed"),
+   an unreadable statistics switch leaves that tenant's appointments uncounted
+   ("Appointment statistics: … settled appointments held back because their
+   tenant's statistics switch could not be read"), and the page cap can stop it
+   ("Appointment statistics: start-up recording stopped after … pages"). The
+   purge keeps an uncounted appointment for the statistics grace
+   (`APPOINTMENT_RETENTION_STATISTICS_GRACE`, default 7 days, from
+   when it was first held back), so these are recovered as long as a later run
+   reads them within that grace. The grace applies only to appointments marked
+   as held back (`stat_held_since` set, which only an unreadable statistics
+   switch does). An uncounted appointment that was never marked, for example one
+   a failing page or the page cap left unread, gets no grace of its own: it is
+   due once it is older than its period plus the statistics grace plus
+   `APPOINTMENT_RETENTION_UNCOUNTED_CAP` (default 30 days), with the defaults
+   127 days after a scheduled appointment and 67 days after a cancelled one. The
+   next real purge then deletes it, and its count may not be recoverable. This
+   bound is intended (product owner decision, ADR-042: retention comes first).
+3. Only once the statistics have caught up set `APPOINTMENT_RETENTION_DRY_RUN=false`.
+   Caught up means a full day in which none of these lines was logged:
+   "Appointment statistics: run stopped at its limit", "Appointment statistics:
+   page … of this run … failed" and "Appointment statistics: … settled
+   appointments held back". Each of them leaves appointments uncounted, and a
+   real purge deletes an uncounted appointment once its grace has run out, with
+   its count.
+4. Rolling back after step 2, and only while appointment encryption has never
+   been switched on. Once `APPOINTMENT_ENCRYPTION_ENABLED=true` has sealed a row
+   (any `key_version` set in `session_appointment`, `calendar_move_proposal`,
+   `calendar_colleague_appointment`, `calendar_blocker` or
+   `session_appointment_summary`), do not roll back to a release before #1880:
+   a sealed row's plaintext columns are empty, so it leaves sealed
+   appointments out of its lists and fails converting them. This release has no
+   way back to plaintext: switching encryption off leaves sealed rows sealed,
+   and reading them then fails (`AppointmentEncryptionListener`). After sealing,
+   recover by rolling forward to a fixed release with #1880, with encryption on
+   and the same master keys.
+
+   Without sealed rows, the old release ignores the counters and counts the
+   rows, so its statistics are right. Before rolling forward again, reset the
    counting, because the old release changed appointments without updating their
    marks. First make sure no recorder is running: no pod with
    `APPOINTMENT_STATISTICS_ENABLED=true` (or unset) may be up during the reset.
@@ -169,17 +304,35 @@ held, the counter keeps it as held and the cancellation is never counted.
 
    ```sql
    START TRANSACTION;
+   UPDATE session_appointment_summary s
+     JOIN (SELECT session_id, COUNT(*) AS counted
+             FROM session_appointment
+            WHERE stat_recorded = b'1' AND status = 'SCHEDULED'
+              AND (stat_consultant_id IS NULL OR stat_consultant_id <> 'deleted')
+            GROUP BY session_id) r ON r.session_id = s.session_id
+     SET s.appointment_count = GREATEST(0, s.appointment_count - r.counted);
    DELETE FROM consultant_appointment_stat;
-   UPDATE session_appointment SET stat_recorded = b'0', stat_consultant_id = NULL
+   UPDATE session_appointment
+     SET stat_recorded = b'0', stat_consultant_id = NULL, stat_held_since = NULL
      WHERE stat_consultant_id IS NULL OR stat_consultant_id <> 'deleted';
    COMMIT;
    ```
 
-   Run both statements in this one transaction and `ROLLBACK` if either fails:
-   counters deleted without their marks reset would leave the marked
+   Run all three statements in this one transaction and `ROLLBACK` if any
+   fails: counters deleted without their marks reset would leave the marked
    appointments in neither the counters nor the row count. Rows marked `deleted`
-   belong to deleted counsellors and must stay out of every counter. Then repeat
-   steps 1 and 2. The next run counts everything again from the rows.
+   belong to deleted counsellors and must stay out of every counter. The first
+   statement takes the appointments about to be unmarked out of their
+   conversation's summary (`SessionAppointmentSummaryWriter.add` counted each one
+   that took place); without it, the summary endpoint would add them again as
+   not yet counted, and the next recorder run would add them to the stored count
+   a second time. What stays in `appointment_count` is the contribution of
+   appointments the retention job already deleted, which no row can restore.
+   Two limits: an appointment the old release cancelled after it was counted as
+   taken place is no longer `SCHEDULED`, so it stays in its conversation's count;
+   and `last_date` is left as it is (the recorder only ever moves it later), so
+   it can name such an appointment's day until a later one is counted. Then repeat
+   steps 1 to 3, with retention back in dry run. The next run counts everything again from the rows.
 
    The reset changes history: an appointment is counted again under the
    counsellor its conversation has at that moment, not the one it was first
