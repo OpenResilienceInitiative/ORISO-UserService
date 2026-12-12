@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
+import de.caritas.cob.userservice.api.port.out.InviteEmailDeliveryRepository;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
@@ -30,6 +31,7 @@ public class DeleteAdminServiceTest {
   @Mock private AdminAgencyRepository adminAgencyRepository;
   @Mock private IdentityAccountRemover identityAccountRemover;
   @Mock private DeletionAuditService deletionAuditService;
+  @Mock private InviteEmailDeliveryRepository inviteEmailDeliveryRepository;
 
   @Mock
   private de.caritas.cob.userservice.api.service.contactperson.ContactPersonReferences
@@ -49,6 +51,57 @@ public class DeleteAdminServiceTest {
     deleteAdminService.deleteTenantAdmin(VALID_ADMIN_ID);
 
     verify(contactPersonReferences).forgetAdmin(VALID_ADMIN_ID);
+  }
+
+  /** UserService#1026: the stored invite mails of a deleted admin do not outlive the account. */
+  @Test
+  void deleteAgencyAdmin_Should_removeTheStoredInviteMails_BeforeTheIdentityAccount() {
+    deleteAdminService.deleteAgencyAdmin(VALID_ADMIN_ID);
+
+    var order = inOrder(inviteEmailDeliveryRepository, identityAccountRemover);
+    order.verify(inviteEmailDeliveryRepository).deleteByInviteAccountUserId(VALID_ADMIN_ID);
+    order.verify(identityAccountRemover).deleteUser(VALID_ADMIN_ID);
+  }
+
+  /** The identity-provider call cannot be rolled back, so the local cleanup runs before it. */
+  @Test
+  void deleteTenantAdmin_Should_removeTheStoredInviteMails_BeforeTheIdentityAccount() {
+    deleteAdminService.deleteTenantAdmin(VALID_ADMIN_ID);
+
+    var order = inOrder(inviteEmailDeliveryRepository, identityAccountRemover);
+    order.verify(inviteEmailDeliveryRepository).deleteByInviteAccountUserId(VALID_ADMIN_ID);
+    order.verify(identityAccountRemover).deleteUser(VALID_ADMIN_ID);
+  }
+
+  /** A failed invite-mail cleanup stops the deletion before anything irreversible happens. */
+  @Test
+  void deleteAgencyAdmin_Should_StopBeforeTheIdentityAccount_When_TheInviteMailCleanupFails() {
+    org.mockito.Mockito.doThrow(new IllegalStateException("db"))
+        .when(inviteEmailDeliveryRepository)
+        .deleteByInviteAccountUserId(VALID_ADMIN_ID);
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class, () -> deleteAdminService.deleteAgencyAdmin(VALID_ADMIN_ID));
+
+    verify(identityAccountRemover, never()).deleteUser(any());
+    verify(adminRepository, never()).deleteById(any());
+    verify(contactPersonReferences, never()).forgetAdmin(any());
+    verify(deletionAuditService, never()).recordAsCurrentActor(any(), any(), any(), any());
+  }
+
+  @Test
+  void deleteTenantAdmin_Should_StopBeforeTheIdentityAccount_When_TheInviteMailCleanupFails() {
+    org.mockito.Mockito.doThrow(new IllegalStateException("db"))
+        .when(inviteEmailDeliveryRepository)
+        .deleteByInviteAccountUserId(VALID_ADMIN_ID);
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class, () -> deleteAdminService.deleteTenantAdmin(VALID_ADMIN_ID));
+
+    verify(identityAccountRemover, never()).deleteUser(any());
+    verify(adminRepository, never()).deleteById(any());
+    verify(contactPersonReferences, never()).forgetAdmin(any());
+    verify(deletionAuditService, never()).recordAsCurrentActor(any(), any(), any(), any());
   }
 
   @Test

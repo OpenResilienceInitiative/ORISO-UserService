@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
+import de.caritas.cob.userservice.api.port.out.InviteEmailDeliveryRepository;
 import de.caritas.cob.userservice.api.service.contactperson.ContactPersonReferences;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
@@ -29,11 +30,13 @@ public class DeleteAdminService {
   private final @NonNull IdentityAccountRemover identityAccountRemover;
   private final @NonNull DeletionAuditService deletionAuditService;
   private final @NonNull ContactPersonReferences contactPersonReferences;
+  private final @NonNull InviteEmailDeliveryRepository inviteEmailDeliveryRepository;
 
   @Transactional
   public void deleteAgencyAdmin(String adminId) {
     var tenantId = tenantIdOf(adminId);
     this.adminAgencyRepository.deleteByAdminId(adminId);
+    forgetInviteMails(adminId);
     this.identityAccountRemover.deleteUser(adminId);
     this.adminRepository.deleteById(adminId);
     this.contactPersonReferences.forgetAdmin(adminId);
@@ -43,6 +46,7 @@ public class DeleteAdminService {
   @Transactional
   public void deleteTenantAdmin(String adminId) {
     var tenantId = tenantIdOf(adminId);
+    forgetInviteMails(adminId);
     this.identityAccountRemover.deleteUser(adminId);
     this.adminRepository.deleteById(adminId);
     this.contactPersonReferences.forgetAdmin(adminId);
@@ -65,6 +69,14 @@ public class DeleteAdminService {
     this.identityAccountRemover.deleteUser(adminId);
     this.adminRepository.deleteById(adminId);
     logExecuted(DeletionAuditTargetType.STATISTICS_READER, adminId, admin.getTenantId());
+  }
+
+  /**
+   * The stored invite mails of the admin do not outlive the account (UserService#1026). Runs before
+   * the identity-provider call, which cannot be rolled back.
+   */
+  private void forgetInviteMails(String adminId) {
+    this.inviteEmailDeliveryRepository.deleteByInviteAccountUserId(adminId);
   }
 
   /** Read before the row is gone; only the tenant id is kept, no personal data. */
