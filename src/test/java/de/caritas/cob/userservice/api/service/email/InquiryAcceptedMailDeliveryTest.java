@@ -107,7 +107,7 @@ class InquiryAcceptedMailDeliveryTest {
     when(branding.resolveNotification(7L, TENANT_URL))
         .thenReturn(
             new EmailBranding(
-                "Confidential Tenant Label",
+                "Träger Sieben",
                 null,
                 "#1c4f8f",
                 TENANT_URL + "/impressum",
@@ -141,13 +141,13 @@ class InquiryAcceptedMailDeliveryTest {
 
   @ParameterizedTest
   @CsvSource({
-    "de,true,Neue Nachricht auf Independent Platform,Bitte melden Sie sich an.",
-    "de,false,Neue Nachricht auf Independent Platform,Bitte melde dich an.",
-    "en,true,New message on Independent Platform,Please sign in.",
-    "fr,true,Nouveau message sur Independent Platform,Veuillez vous connecter.",
-    "ru,true,Новое сообщение на Independent Platform,'Пожалуйста, войдите в систему.'",
-    "ti,true,ሓድሽ መልእኽቲ ኣብ Independent Platform,በጃኹም እተዉ።",
-    "tr,true,Independent Platform üzerinde yeni mesaj,Lütfen giriş yapın."
+    "de,true,Neue Nachricht bei Träger Sieben,Bitte melden Sie sich an.",
+    "de,false,Neue Nachricht bei Träger Sieben,Bitte melde dich an.",
+    "en,true,New message at Träger Sieben,Please sign in.",
+    "fr,true,Nouveau message chez Träger Sieben,Veuillez vous connecter.",
+    "ru,true,Новое сообщение в Träger Sieben,'Пожалуйста, войдите в систему.'",
+    "ti,true,ሓድሽ መልእኽቲ ኣብ Träger Sieben,በጃኹም እተዉ።",
+    "tr,true,Träger Sieben bünyesinde yeni mesaj,Lütfen giriş yapın."
   })
   void automaticNoticeReachesActualMimeUsingAdminSettingsInAllSevenVariants(
       LanguageCode language, boolean formal, String subject, String prompt) throws Exception {
@@ -179,12 +179,13 @@ class InquiryAcceptedMailDeliveryTest {
     assertThat(parts.getBodyPart(1).isMimeType("text/html")).isTrue();
     for (int part = 0; part < parts.getCount(); part++) {
       assertThat(parts.getBodyPart(part).getContent().toString())
-          .contains(prompt, TENANT_URL, "Independent Platform")
+          // Frank, 11 Dec (ORISO-Frontend#2926, decision B): the Träger's name, as in its other
+          // mails; personal and case data stay out.
+          .contains(prompt, TENANT_URL, "Träger Sieben")
           .doesNotContain(
               "PrivateAskerName",
               "PrivateCounsellorName",
               "PrivateCounsellorSurname",
-              "Confidential Tenant Label",
               "https://platform.example.org",
               "{{");
     }
@@ -205,7 +206,7 @@ class InquiryAcceptedMailDeliveryTest {
     var email = ArgumentCaptor.forClass(OrisoEmailRenderer.RenderedEmail.class);
     verify(tenantClient)
         .deliver(eq(7L), eq("FREE_TEXT_NOTICE"), eq("asker@example.org"), email.capture());
-    assertThat(email.getValue().subject()).isEqualTo("New message on Independent Platform");
+    assertThat(email.getValue().subject()).isEqualTo("New message at Träger Sieben");
     assertThat(email.getValue().html()).contains(TENANT_URL, "Please sign in.");
     verifyNoInteractions(settings, upstream);
   }

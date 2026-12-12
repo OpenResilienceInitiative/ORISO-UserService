@@ -1,7 +1,6 @@
 package de.caritas.cob.userservice.api.service.email.sender;
 
-import static org.apache.commons.lang3.StringUtils.isBlank;
-
+import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
@@ -11,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.HtmlUtils;
 
 /**
  * The platform owner's organisation: the "Betreiber" block the super admin maintains under Admin →
@@ -63,14 +63,22 @@ public class PlatformOperatorOrganisationClient {
     if (!(operator instanceof Map<?, ?> fields)) {
       return Optional.empty();
     }
-    String legalName = text(fields, "legalName");
+    // TenantService stores the operator block HTML-encoded ("&amp;", "info&#64;…", "&#43;49").
+    String legalName = EmailBrandingResolver.mailSafeName(text(fields, "legalName"));
     SenderOrganisation organisation =
         new SenderOrganisation(
-            isBlank(legalName) ? text(fields, "shortName") : legalName,
-            text(fields, "address"),
+            legalName.isEmpty()
+                ? EmailBrandingResolver.mailSafeName(text(fields, "shortName"))
+                : legalName,
+            decoded(fields, "address"),
             SenderOrganisation.contactLine(
-                text(fields, "contactEmail"), text(fields, "contactPhone")));
+                decoded(fields, "contactEmail"), decoded(fields, "contactPhone")));
     return organisation.isEmpty() ? Optional.empty() : Optional.of(organisation);
+  }
+
+  private static String decoded(Map<?, ?> fields, String key) {
+    String value = text(fields, key);
+    return value == null ? null : HtmlUtils.htmlUnescape(value);
   }
 
   private static String text(Map<?, ?> fields, String key) {

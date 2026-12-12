@@ -209,8 +209,8 @@ class AdviceSeekerReplyEmailServiceTest {
             Optional.of(
                 new TenantSystemEmailRouteService.Route(
                     TenantSystemEmailRouteService.Mode.PLATFORM, null)));
-    when(emailBrand.valuesForResolvedBrand(
-            eq("https://tenant.example.net"), any(EmailBranding.class)))
+    when(emailBrand.valuesForTenantMail(
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
         .thenReturn(neutralBrand());
     when(writer.reserve(
             eq(RecipientKind.ASKER),
@@ -264,20 +264,14 @@ class AdviceSeekerReplyEmailServiceTest {
     when(branding.resolveNotification(7L, "https://tenant.example.net"))
         .thenReturn(
             new EmailBranding(
-                "PRIVATE_CENTRE_MARKER",
+                "Träger Sieben",
                 "https://tenant.example.net/tenant-logo.png",
                 "#112233",
                 null,
                 null));
-    when(emailBrand.valuesForResolvedBrand(
-            eq("https://tenant.example.net"), any(EmailBranding.class)))
-        .thenAnswer(
-            invocation -> {
-              var values = colouredBrand(invocation.getArgument(1));
-              values.put("platformName", "Community Hub");
-              values.put("offeringName", "Community Hub");
-              return values;
-            });
+    when(emailBrand.valuesForTenantMail(
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
+        .thenAnswer(invocation -> colouredBrand(invocation.getArgument(1)));
     var tested =
         new AdviceSeekerReplyEmailService(
             sessions,
@@ -332,17 +326,14 @@ class AdviceSeekerReplyEmailServiceTest {
         assertThat(mime.getSubject())
             .isEqualTo(new OrisoEmailRenderer(true).subjectOf("neue-nachricht", tone));
         assertThat(html).contains(new OrisoEmailRenderer(true).preheaderOf("neue-nachricht", tone));
-        assertThat(all).contains("Community Hub");
+        // Frank, 11 Dec (ORISO-Frontend#2926, decision B): the Träger's name, not the platform's.
+        assertThat(all).contains("Träger Sieben");
         assertThat(all).contains("https://tenant.example.net/tenant-logo.png");
         assertThat(all).contains("#112233");
         assertThat(all).contains("https://tenant.example.net/sessions/user/view/session/42");
         assertThat(all)
             .doesNotContain(
-                "PRIVATE_SEEKER_MARKER",
-                "PRIVATE_COUNSELLOR_MARKER",
-                "PRIVATE_CASE_MARKER",
-                "PRIVATE_CENTRE_MARKER",
-                "{{");
+                "PRIVATE_SEEKER_MARKER", "PRIVATE_COUNSELLOR_MARKER", "PRIVATE_CASE_MARKER", "{{");
         assertThat(mime.getSubject()).doesNotContain("PRIVATE_");
       }
     }
@@ -579,8 +570,8 @@ class AdviceSeekerReplyEmailServiceTest {
     var route =
         new TenantSystemEmailRouteService.Route(TenantSystemEmailRouteService.Mode.OWN, null);
     when(routes.resolve(7L)).thenReturn(Optional.of(route));
-    when(emailBrand.valuesForResolvedBrand(
-            eq("https://tenant.example.net"), any(EmailBranding.class)))
+    when(emailBrand.valuesForTenantMail(
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
         .thenAnswer(invocation -> colouredBrand(invocation.getArgument(1)));
     when(branding.resolveNotification(7L, "https://tenant.example.net"))
         .thenReturn(
@@ -622,7 +613,8 @@ class AdviceSeekerReplyEmailServiceTest {
     assertThat(values.getValue().get("messageUrl"))
         .isEqualTo(
             "https://tenant.example.net/sessions/consultant/sessionView/%21room%3Amatrix.example/42");
-    assertThat(values.getValue().get("platformName")).isEqualTo("ORISO");
+    // Frank, 11 Dec (ORISO-Frontend#2926, decision B): the Träger's name, not the platform's.
+    assertThat(values.getValue().get("platformName")).isEqualTo("Private Counselling Centre");
     assertThat(values.getValue().get("logoUrl")).isEqualTo("https://tenant.example.net/logo.png");
     assertThat(values.getValue().get("primaryColor")).isEqualTo("#112233");
     verify(delivery)
@@ -885,8 +877,8 @@ class AdviceSeekerReplyEmailServiceTest {
     var route =
         new TenantSystemEmailRouteService.Route(TenantSystemEmailRouteService.Mode.PLATFORM, null);
     when(routes.resolve(7L)).thenReturn(Optional.of(route));
-    when(emailBrand.valuesForResolvedBrand(
-            eq("https://tenant.example.net"), any(EmailBranding.class)))
+    when(emailBrand.valuesForTenantMail(
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
         .thenReturn(neutralBrand());
     return session;
   }
@@ -910,6 +902,7 @@ class AdviceSeekerReplyEmailServiceTest {
   /** What the real brand values do: the resolved brand colour reaches the template values. */
   private static Map<String, String> colouredBrand(EmailBranding resolved) {
     var values = neutralBrand();
+    values.put("platformName", resolved.brandName());
     values.put("primaryColor", resolved.accentColor());
     values.put("accentColor", resolved.accentColor());
     return values;

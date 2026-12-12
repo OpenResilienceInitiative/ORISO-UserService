@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
+import de.caritas.cob.userservice.api.service.email.layout.EmailBranding;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
 import de.caritas.cob.userservice.api.service.email.layout.EmailColors;
 import de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationFixture;
@@ -223,6 +224,53 @@ class OrisoEmailBrandTest {
         .isEqualTo("https://app.example.org/profile/einstellungen/sicherheit");
     assertThat(values.get("unsubscribeUrl"))
         .isEqualTo("https://app.example.org/profile/einstellungen/email");
+  }
+
+  // xhigh review of decision B: a Träger-named notification must not read "<Träger> ist ein Angebot
+  // von <platform operator>". Its footer names the Träger's own organisation, as in the other
+  // Träger mails (TenantEmailBrandValues).
+  @Test
+  void aTraegerMailFooterNamesTheTraegersOwnOrganisation() {
+    var traegerBrand =
+        new OrisoEmailBrand(
+            SenderOrganisationFixture.resolving(
+                new de.caritas.cob.userservice.api.service.email.sender.SenderOrganisation(
+                    "Platform operator", "Operator Street", "contact@operator.example.org"),
+                java.util.Map.of(
+                    7L,
+                    new de.caritas.cob.userservice.api.service.email.sender.SenderOrganisation(
+                        "Caritas Nord e.V.", "Nordweg 1", "nord@example.org"))),
+            brandingResolver);
+    var branding =
+        new EmailBranding(
+            "Caritas Nord",
+            null,
+            "#a5000a",
+            "https://app.example.org/impressum",
+            "https://app.example.org/datenschutz");
+
+    var values = traegerBrand.valuesForTenantMail("https://app.example.org", branding, 7L);
+
+    assertThat(values)
+        .containsEntry("platformName", "Caritas Nord")
+        .containsEntry("orgName", "Caritas Nord e.V.")
+        .containsEntry("orgAddress", "Nordweg 1");
+  }
+
+  @Test
+  void aMailWithoutTraegerKeepsThePlatformOwnersSenderBlock() {
+    var branding =
+        new EmailBranding(
+            "ORISO",
+            null,
+            "#a5000a",
+            "https://app.example.org/impressum",
+            "https://app.example.org/datenschutz");
+
+    assertThat(brand.valuesForTenantMail("https://app.example.org", branding, null))
+        .containsEntry("orgName", "ORISO");
+    assertThat(brand.valuesForTenantMail("https://app.example.org", branding, 0L))
+        .containsEntry("orgName", "ORISO");
   }
 
   @Test

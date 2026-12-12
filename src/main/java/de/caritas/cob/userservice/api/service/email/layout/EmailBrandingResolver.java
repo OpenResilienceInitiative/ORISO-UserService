@@ -177,7 +177,9 @@ public class EmailBrandingResolver {
     Theming theming = tenant == null ? null : tenant.getTheming();
 
     String brandName =
-        tenant != null && !isBlank(tenant.getName()) ? tenant.getName() : configuredPlatformName;
+        tenant == null
+            ? configuredPlatformName
+            : brandNameOr(tenant.getName(), configuredPlatformName);
 
     String logoUrl = resolveLogoUrl(tenant, theming);
     EmailLogoDimensions dimensions = resolveLogoDimensions(tenant, theming, logoUrl);
@@ -208,7 +210,7 @@ public class EmailBrandingResolver {
       throw new IllegalArgumentException("Notification URL does not match recipient tenant");
     }
     Theming theming = tenant.getTheming();
-    String brandName = !isBlank(tenant.getName()) ? tenant.getName() : configuredPlatformName;
+    String brandName = brandNameOr(tenant.getName(), configuredPlatformName);
     String logoUrl = resolveLogoUrl(tenant, theming);
     EmailLogoDimensions dimensions = resolveLogoDimensions(tenant, theming, logoUrl);
     return new EmailBranding(
@@ -219,6 +221,38 @@ public class EmailBrandingResolver {
         expected + "/datenschutz",
         dimensions == null ? null : dimensions.width(),
         dimensions == null ? null : dimensions.height());
+  }
+
+  /**
+   * TenantService stores names HTML-encoded (its input sanitizer turns "&" into "&amp;"). The name
+   * goes into subjects and is escaped by the renderer where needed, so decode it once and keep it
+   * on one line: no CR/LF or other control characters in a subject.
+   */
+  /** A stored (HTML-encoded) name, decoded and made safe for a subject line or footer. */
+  public static String mailSafeName(String storedName) {
+    return storedName == null
+        ? ""
+        : mailSafeText(org.springframework.web.util.HtmlUtils.htmlUnescape(storedName));
+  }
+
+  /**
+   * Plain text made safe for a subject line or footer: control and line-separator characters become
+   * a space; bidi marks and overrides, which could disguise a subject, are dropped.
+   */
+  public static String mailSafeText(String plainText) {
+    if (plainText == null) {
+      return "";
+    }
+    return plainText
+        .replaceAll("[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]", "")
+        .replaceAll("[\\p{Cc}\\p{Zl}\\p{Zp}]+", " ")
+        .replaceAll(" {2,}", " ")
+        .trim();
+  }
+
+  private static String brandNameOr(String storedName, String fallback) {
+    String safe = mailSafeName(storedName);
+    return safe.isEmpty() ? fallback : safe;
   }
 
   private static String requireBaseUrl(String value) {

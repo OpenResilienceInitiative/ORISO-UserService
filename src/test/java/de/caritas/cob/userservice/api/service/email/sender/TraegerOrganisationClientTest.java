@@ -93,6 +93,36 @@ class TraegerOrganisationClientTest {
             new SenderOrganisation("Caritasverband für die Erzdiözese Nord e.V.", null, null));
   }
 
+  // Tenant names and addresses are stored HTML-encoded; the mail escapes them itself.
+  @Test
+  void decodesTheStoredNameAndAddress() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(
+            new TenantDTO().id(TRAEGER_ID).name("Caritas &amp; Diakonie").address("Weg 1 &amp; 2"));
+
+    assertThat(client.fetch(TRAEGER_ID))
+        .contains(new SenderOrganisation("Caritas & Diakonie", "Weg 1 & 2", null));
+  }
+
+  // The legal name is plain text: a typed "&lt;" stays as typed.
+  @Test
+  void keepsThePlainTextLegalNameAsTyped() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(new TenantDTO().id(TRAEGER_ID).name("Nord").legalName("A &lt; B e.V."));
+
+    assertThat(client.fetch(TRAEGER_ID))
+        .contains(new SenderOrganisation("A &lt; B e.V.", null, null));
+  }
+
+  @Test
+  void fallsBackToTheTraegersDisplayName_When_theLegalNameIsOnlyControlCharacters() {
+    when(tenantControllerApi.getTenantById(TRAEGER_ID))
+        .thenReturn(new TenantDTO().id(TRAEGER_ID).name("Caritas Nord").legalName("\u202E\n"));
+
+    assertThat(client.fetch(TRAEGER_ID))
+        .contains(new SenderOrganisation("Caritas Nord", null, null));
+  }
+
   @Test
   void fallsBackToTheDisplayName_When_theLegalNameIsBlank() {
     when(tenantControllerApi.getTenantById(TRAEGER_ID))

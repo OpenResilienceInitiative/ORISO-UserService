@@ -164,6 +164,51 @@ class EmailBrandingResolverTest {
                     .isEqualTo("Beratung Mitten"));
   }
 
+  // xhigh review of decision B: TenantService stores names HTML-encoded (InputSanitizer). The name
+  // now reaches mail subjects, so it is decoded once and kept on one line.
+  @Test
+  void resolveNotification_Should_decodeTheStoredTenantNameForSubjects() {
+    var resolved = tenant("Caritas &amp; Diakonie\r\nBcc: x", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+    when(tenantTemplateSupplier.getTenantBaseUrl(resolved))
+        .thenReturn("https://nord.app.oriso.org");
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    assertThat(subject.resolveNotification(7L, "https://nord.app.oriso.org").brandName())
+        .isEqualTo("Caritas & Diakonie Bcc: x");
+  }
+
+  // Tenant names are stored HTML-encoded, so a line break arrives as "&#13;&#10;".
+  @Test
+  void resolveNotification_Should_dropEncodedLineBreaksAndBidiOverrides() {
+    var resolved = tenant("Cari\u202Etas&#13;&#10;Bcc: x\u0085\u2028abc", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+    when(tenantTemplateSupplier.getTenantBaseUrl(resolved))
+        .thenReturn("https://nord.app.oriso.org");
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    assertThat(subject.resolveNotification(7L, "https://nord.app.oriso.org").brandName())
+        .isEqualTo("Caritas Bcc: x abc");
+  }
+
+  @Test
+  void resolveNotification_Should_usePlatformName_When_theDecodedNameIsEmpty() {
+    var resolved = tenant("&#10;", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+    when(tenantTemplateSupplier.getTenantBaseUrl(resolved))
+        .thenReturn("https://nord.app.oriso.org");
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    assertThat(subject.resolveNotification(7L, "https://nord.app.oriso.org").brandName())
+        .isEqualTo("ORISO");
+  }
+
   @Test
   void notificationBrandingRequiresTheExactTenantUrl() {
     var resolved = tenant("Nord", null);
