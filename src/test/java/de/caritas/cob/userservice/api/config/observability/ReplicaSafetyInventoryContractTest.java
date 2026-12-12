@@ -42,6 +42,7 @@ class ReplicaSafetyInventoryContractTest {
           "account-invite-reservation-release-scheduler",
           "account-invite-expiry-number-release-scheduler",
           "account-invite-dpa-reconciliation-scheduler",
+          "matrix-displayname-reconciliation",
           "dpa-signed-notice-admin-recovery",
           "dpa-signed-notice-exact-outbox",
           "case-handover-policy-cache-refresh",
