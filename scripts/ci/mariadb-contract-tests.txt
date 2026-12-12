@@ -5,6 +5,7 @@ standard DatabaseChangelogDriftIT
 standard AgencyEnquiryRoomPublicationDatabaseIT
 shared AgencyEnquiryAcceptanceDepartureIT
 shared AgencyAdviceSeekerUnlinkerConcurrencyIT
+shared LiveChatArchiveKeptRepositoryIT
 standard DraftMessageLegacyMariaDbIT
 standard EnquiryRejectionMariaDbIT
 standard ConsultantTopicUniqueKeyMariaDbIT
