@@ -245,4 +245,45 @@ class PendingSessionDeletionServiceTest {
     assertThatThrownBy(() -> service.undoByAdviceSeeker(requested, "asker-1"))
         .isInstanceOf(ForbiddenException.class);
   }
+
+  /**
+   * The undo restores what the locked row held before the deletion, never what a copy read earlier
+   * held: the two can differ, so a restore read from the copy would bring the chat back wrongly.
+   */
+  @Test
+  void undo_restoresTheLockedRow_notTheRequestedCopy() {
+    var requested = session(SessionStatus.IN_ARCHIVE);
+    requested.setStatusBeforeDeletion(SessionStatus.NEW);
+    requested.setDeletionDueAt(NOW_UTC.plusDays(14));
+    requested.setDeletionRequestedBy(SessionDeletionRequester.ADVICE_SEEKER);
+    var locked = session(SessionStatus.IN_PROGRESS);
+    locked.setStatus(SessionStatus.IN_ARCHIVE);
+    locked.setStatusBeforeDeletion(SessionStatus.IN_PROGRESS);
+    locked.setDeletionDueAt(NOW_UTC.plusDays(3));
+    locked.setDeletionRequestedBy(SessionDeletionRequester.ADVICE_SEEKER);
+    org.mockito.Mockito.when(sessionRepository.findByIdForUpdate(7L))
+        .thenReturn(java.util.Optional.of(locked));
+
+    service.undoByAdviceSeeker(requested, "asker-1");
+
+    assertThat(locked.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+    assertThat(locked.getDeletionDueAt()).isNull();
+    assertThat(locked.getDeletionRequestedBy()).isNull();
+    assertThat(locked.getStatusBeforeDeletion()).isNull();
+    assertThat(locked.isDeletionPending()).isFalse();
+    // Sessions compare by id, so the two are told apart by identity.
+    verify(sessionRepository).save(org.mockito.ArgumentMatchers.same(locked));
+    verify(sessionRepository, never()).save(org.mockito.ArgumentMatchers.same(requested));
+    // The copy is left as it was read: still pending, with its own earlier status.
+    assertThat(requested.getStatus()).isEqualTo(SessionStatus.IN_ARCHIVE);
+    assertThat(requested.getStatusBeforeDeletion()).isEqualTo(SessionStatus.NEW);
+    assertThat(requested.getDeletionDueAt()).isEqualTo(NOW_UTC.plusDays(14));
+    assertThat(requested.isDeletionPending()).isTrue();
+    verify(deletionAuditService)
+        .recordAsCurrentActor(
+            eq(DeletionAuditTargetType.SESSION),
+            eq("7"),
+            eq(3L),
+            eq(DeletionAuditOutcome.CANCELLED));
+  }
 }

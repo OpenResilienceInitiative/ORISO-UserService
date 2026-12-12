@@ -2,6 +2,8 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
 /** ORISO-Frontend#2974, ADR-049: the archive is the only door to deletion. */
@@ -74,6 +77,34 @@ class PendingSessionDeletionPurgeServiceTest {
 
     verify(deletionAuditService)
         .recordAsSystem(DeletionAuditTargetType.SESSION, "1", 3L, DeletionAuditOutcome.EXECUTED);
+  }
+
+  /** EXECUTED is written only once the deletion has committed, never before. */
+  @Test
+  void purge_logsExecuted_onlyAfterTheDeletionCommitted() {
+    var session = givenLocked(due(1L));
+    when(sessionDeleteService.purgeArchivedChat(session)).thenReturn(List.of());
+
+    assertThat(service.purge(1L)).isTrue();
+
+    var order = inOrder(sessionDeleteService, transactionManager, deletionAuditService);
+    order.verify(sessionDeleteService).purgeArchivedChat(session);
+    order.verify(transactionManager).commit(any());
+    order
+        .verify(deletionAuditService)
+        .recordAsSystem(DeletionAuditTargetType.SESSION, "1", 3L, DeletionAuditOutcome.EXECUTED);
+  }
+
+  /** A commit that fails leaves the chat in place, so nothing may claim it was deleted. */
+  @Test
+  void purge_logsNothing_andKeepsTheChatForTheNextRun_whenTheCommitFails() {
+    var session = givenLocked(due(1L));
+    when(sessionDeleteService.purgeArchivedChat(session)).thenReturn(List.of());
+    doThrow(new TransactionSystemException("commit failed")).when(transactionManager).commit(any());
+
+    assertThat(service.purge(1L)).isFalse();
+
+    verifyNoInteractions(deletionAuditService);
   }
 
   @Test
