@@ -216,9 +216,16 @@ public class SessionArchiveService {
 
   /**
    * Reopens an appointment conversation the expiry archived, when its counsellor sends a new link
-   * (ORISO-Frontend#2252). Only an archived conversation changes.
+   * (ORISO-Frontend#2252). Only an archived conversation changes. Both callers (renewing the link,
+   * switching it on again) leave the conversation in the archive, silently, where a person's
+   * restore is refused: so the link still renews, but the chat does not come back.
    */
   public void reopenBySystem(Session session) {
+    // As in a person's restore: once the advice seeker's account is deleted, nothing brings any
+    // of their chats back (ACCOUNT_DELETED there).
+    if (session.getUser() != null && session.getUser().getDeleteDate() != null) {
+      return;
+    }
     // ADR-049 D3: a chat the advice seeker deleted comes back only through the advice seeker.
     if (session.isDeletionPending()) {
       return;

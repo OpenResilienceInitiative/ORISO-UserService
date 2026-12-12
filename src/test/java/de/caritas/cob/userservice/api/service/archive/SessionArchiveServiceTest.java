@@ -806,4 +806,28 @@ public class SessionArchiveServiceTest {
     assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
     verify(sessionRepository, never()).save(any());
   }
+
+  /**
+   * Renewing a direct link, or switching it on again, must not bring back a chat whose advice
+   * seeker deleted their account; a person's restore is refused there with ACCOUNT_DELETED.
+   */
+  @Test
+  public void reopenBySystem_Should_LeaveTheChatInTheArchive_When_TheAccountIsDeleted() {
+    var session = archivedSession(false, true);
+
+    sessionArchiveService.reopenBySystem(session);
+
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  @Test
+  public void reopenBySystem_Should_ReopenAnArchivedChat_When_NothingIsDeleted() {
+    var session = archivedSession(false, false);
+
+    sessionArchiveService.reopenBySystem(session);
+
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_PROGRESS);
+    verify(sessionRepository).save(session);
+  }
 }
