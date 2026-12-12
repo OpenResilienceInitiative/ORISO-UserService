@@ -353,6 +353,72 @@ class DeletionSettingsServiceTest {
         .isInstanceOf(StaleDeletionSettingsException.class);
   }
 
+  /**
+   * The card shows the default for a broken row, so a save that expects the default is not stale:
+   * it goes through and repairs the row.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"garbage", "P31D"})
+  void update_acceptsTheDefaultAsExpectedValueForABrokenRow_andRepairsIt(String broken) {
+    var row = setStored("deletion.chatType.MAIL.readWindow", broken);
+
+    var mail =
+        byKey(
+            service.update(
+                List.of(new Change("deletion.chatType.MAIL.readWindow", "P14D", "P14D")), null),
+            "deletion.chatType.MAIL.readWindow");
+
+    assertThat(row.getValue()).isEqualTo("P14D");
+    assertThat(mail.value()).isEqualTo("P14D");
+    verify(settingRepository).save(row);
+    verify(changeRepository, never()).save(any());
+  }
+
+  /** A broken row is read once per save, so its error is logged once, not once per step. */
+  @Test
+  void update_logsABrokenRowOnce() {
+    setStored("deletion.chatType.MAIL.readWindow", "garbage");
+    var logger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(DeletionSettingsService.class);
+    var events =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    events.start();
+    logger.addAppender(events);
+    try {
+      service.update(List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D", "P14D")), null);
+    } finally {
+      logger.detachAppender(events);
+    }
+
+    assertThat(events.list)
+        .filteredOn(e -> e.getFormattedMessage().startsWith("Stored deletion setting"))
+        .hasSize(1);
+  }
+
+  /** A preset is one save: one stale value among several stops all of them, and logs nothing. */
+  @Test
+  void update_withAPresetAndOneStaleExpectedValue_writesNothing() {
+    setStored("deletion.chatType.LIVE_CHAT.retention", "PT36H");
+
+    assertThatThrownBy(
+            () ->
+                service.update(
+                    List.of(
+                        new Change("deletion.chatType.MAIL.readWindow", "P7D", "P14D"),
+                        new Change("deletion.chatType.MAIL.retention", "P180D", "P365D"),
+                        new Change("deletion.chatType.LIVE_CHAT.retention", "PT24H", "PT48H")),
+                    Preset.KDG_DEFAULTS))
+        .isInstanceOf(StaleDeletionSettingsException.class);
+
+    verify(settingRepository, never()).save(any());
+    verify(changeRepository, never()).save(any());
+    assertThat(stored)
+        .filteredOn(s -> s.getKey().equals("deletion.chatType.MAIL.readWindow"))
+        .extracting(s -> Duration.parse(s.getValue()))
+        .containsExactly(Duration.ofDays(14));
+  }
+
   @Test
   void update_rejectsAnUnreadableExpectedValueAsInvalid() {
     assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D", "two weeks")));

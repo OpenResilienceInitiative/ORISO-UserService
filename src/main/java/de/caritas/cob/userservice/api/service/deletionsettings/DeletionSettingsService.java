@@ -13,6 +13,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -96,17 +97,20 @@ public class DeletionSettingsService {
   public List<SettingView> update(List<Change> changes, Preset preset) {
     var parsed = validate(changes);
     var locked = storedByKey(settingRepository.findAllForUpdate(parsed.keySet()));
+    // What applies now, read once per key: a broken row is reported once, and the stale check and
+    // the write below compare against the same value.
+    var current = new HashMap<String, Duration>();
+    for (var keyName : parsed.keySet()) {
+      var key = DeletionSettingKey.fromKey(keyName).orElseThrow();
+      var row = locked.get(keyName);
+      current.put(
+          keyName, row == null ? key.getDefaultValue() : parseOrDefault(key, row.getValue()));
+    }
     // Checked under the row lock and before anything is written, so a stale save changes nothing.
     for (var entry : parsed.entrySet()) {
       var expected = entry.getValue().expected();
-      if (expected == null) {
-        continue;
-      }
-      var key = DeletionSettingKey.fromKey(entry.getKey()).orElseThrow();
-      var row = locked.get(key.getKey());
-      var current = row == null ? key.getDefaultValue() : parseOrDefault(key, row.getValue());
-      if (!current.equals(expected)) {
-        throw new StaleDeletionSettingsException(key.getKey());
+      if (expected != null && !current.get(entry.getKey()).equals(expected)) {
+        throw new StaleDeletionSettingsException(entry.getKey());
       }
     }
     // The columns hold whole seconds; the response must show what a later read returns.
@@ -117,7 +121,7 @@ public class DeletionSettingsService {
       var key = DeletionSettingKey.fromKey(entry.getKey()).orElseThrow();
       var newValue = entry.getValue().value();
       var row = locked.get(key.getKey());
-      var oldValue = row == null ? key.getDefaultValue() : parseOrDefault(key, row.getValue());
+      var oldValue = current.get(key.getKey());
       var changed = !oldValue.equals(newValue);
       if (!changed && row != null && isUsable(key, row.getValue())) {
         continue;
