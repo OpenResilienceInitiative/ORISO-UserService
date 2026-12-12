@@ -361,10 +361,11 @@ public class ConsultantTopicAgencyCompatibilityValidator {
    * then add B's), and not through the single add. It would bypass the Träger change (#1419) and
    * leave their open cases behind.
    *
-   * <p>"Ever held" are all the counsellor's centre relations, the removed ones included: removing a
-   * centre only stamps a delete date on the relation. Swaps inside a past Träger stay allowed, as
-   * does the first Träger of a counsellor who held only centres without a tenant. A centre
-   * AgencyService no longer knows has no Träger here.
+   * <p>While the counsellor holds centres of a Träger (now or before this request), only those
+   * Träger count. Otherwise the Träger of all their past centre relations count, the removed ones
+   * included: removing a centre only stamps a delete date on the relation. Swaps inside a held or
+   * past Träger stay allowed, as does the first Träger of a counsellor who held only centres
+   * without a tenant. A centre AgencyService no longer knows has no Träger here.
    */
   private void assertNoTraegerOutsideThePastOnes(
       Set<Long> tenantIds, List<AgencyDTO> agencies, Change change) {
@@ -375,12 +376,18 @@ public class ConsultantTopicAgencyCompatibilityValidator {
     var heldTenantIds =
         tenantIdsOf(
             agencies.stream()
+                .filter(agency -> agency.getId() != null)
                 .filter(agency -> change.heldAgencyIds().contains(agency.getId()))
                 .toList());
     if (heldTenantIds.containsAll(tenantIds)) {
       return;
     }
-    var pastTenantIds = tenantIdsOfCentres(agencies, pastAgencyIdsOf(change));
+    var currentAgencyIds = new TreeSet<Long>(normalizedIds(change.heldAgencyIds()));
+    currentAgencyIds.addAll(normalizedIds(change.agencyIdsHeldBeforeRequest()));
+    var pastTenantIds = tenantIdsOfCentres(agencies, currentAgencyIds);
+    if (pastTenantIds.isEmpty()) {
+      pastTenantIds = tenantIdsOfCentres(agencies, pastAgencyIdsOf(change));
+    }
     if (pastTenantIds.isEmpty() || pastTenantIds.containsAll(tenantIds)) {
       return;
     }
@@ -394,8 +401,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
   }
 
   private Set<Long> pastAgencyIdsOf(Change change) {
-    var pastAgencyIds = new TreeSet<>(change.heldAgencyIds());
-    pastAgencyIds.addAll(change.agencyIdsHeldBeforeRequest());
+    var pastAgencyIds = new TreeSet<Long>();
     if (change.consultantId() != null) {
       consultantAgencyRepository.findByConsultantId(change.consultantId()).stream()
           .map(ConsultantAgency::getAgencyId)
@@ -415,11 +421,15 @@ public class ConsultantTopicAgencyCompatibilityValidator {
     if (agencyIds.isEmpty()) {
       return new TreeSet<>();
     }
-    var listed = agencies.stream().filter(agency -> agencyIds.contains(agency.getId())).toList();
+    var listed =
+        agencies.stream()
+            .filter(agency -> agency.getId() != null)
+            .filter(agency -> agencyIds.contains(agency.getId()))
+            .toList();
     var tenantIds = tenantIdsOf(listed);
     var listedIds = listed.stream().map(AgencyDTO::getId).collect(Collectors.toSet());
     var notListed =
-        agencyIds.stream().filter(id -> !listedIds.contains(id)).distinct().sorted().toList();
+        normalizedIds(agencyIds).stream().filter(id -> !listedIds.contains(id)).sorted().toList();
     if (notListed.isEmpty()) {
       return tenantIds;
     }
@@ -456,8 +466,9 @@ public class ConsultantTopicAgencyCompatibilityValidator {
     private static final Change TOPICS_ONLY = new Change(false, null, List.of(), List.of());
 
     /**
-     * @param consultantId the counsellor, whose past centres are read; {@code null} when the
-     *     counsellor is not known yet (the validation before an account is created)
+     * @param consultantId the counsellor, whose past centres are read; {@code null} for the checks
+     *     of {@link #validateGrantTopicsAgainstSelectedAgencies}, which run before the centres are
+     *     created: the creation itself validates again with the counsellor's id
      */
     private static Change assignment(
         String consultantId,

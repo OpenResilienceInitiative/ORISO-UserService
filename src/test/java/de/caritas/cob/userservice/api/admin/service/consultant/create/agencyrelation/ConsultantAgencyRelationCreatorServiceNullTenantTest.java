@@ -471,6 +471,37 @@ class ConsultantAgencyRelationCreatorServiceNullTenantTest {
                 CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_C), Set.of()));
   }
 
+  /**
+   * Holding A1 before the request, PUT {B2} stays refused even if an old, removed relation points
+   * at Träger B: while the counsellor holds a Träger, only that one counts.
+   */
+  @Test
+  void refusesAMoveFromTheHeldTraegerToAnOlderPastTraegerThroughTheCompleteCentreSet() {
+    givenCentres(List.of(), List.of(CENTRE_A1, CENTRE_B));
+
+    assertThrows(
+        AgencyOutsideTenantException.class,
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID,
+                new CreateConsultantAgencyDTO().agencyId(CENTRE_B2),
+                Set.of(CENTRE_A1)));
+
+    verify(consultantAgencyService, never()).saveConsultantAgency(any());
+  }
+
+  /** Same while A1 is still held: the single add of B2 is refused. */
+  @Test
+  void refusesTheSingleAddOfAnOlderPastTraegerWhileAnotherTraegerIsHeld() {
+    givenCentres(List.of(CENTRE_WITHOUT_TENANT_1, CENTRE_A1), List.of(CENTRE_B));
+
+    assertThrows(
+        AgencyOutsideTenantException.class,
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_B2)));
+  }
+
   /** The history guard is only for counsellors without Träger; the tenant rule covers the rest. */
   @Test
   void ignoresThePastCentresOfACounsellorWithATraeger() {
