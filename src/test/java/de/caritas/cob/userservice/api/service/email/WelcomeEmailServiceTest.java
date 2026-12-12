@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 
 import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.service.email.layout.EmailBranding;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingFixture;
 import de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationFixture;
 import org.junit.jupiter.api.BeforeEach;
@@ -77,6 +78,37 @@ class WelcomeEmailServiceTest {
     assertThat(email.getValue().subject()).isEqualTo("Willkommen bei Online-Beratung");
   }
 
+  // ORISO-Frontend#2926: the login link of a Träger's welcome mail goes to the Träger's domain.
+  @Test
+  void linksTheWelcomeMailToTheTenantDomain() {
+    var resolver = EmailBrandingFixture.platform("https://app.example.org");
+    when(resolver.resolve(1L))
+        .thenReturn(
+            new EmailBranding(
+                "Träger Nord",
+                null,
+                EmailBrandingFixture.TEST_COLOUR,
+                "https://nord.app.example.org/impressum",
+                "https://nord.app.example.org/datenschutz",
+                null,
+                null,
+                "https://nord.app.example.org"));
+    ReflectionTestUtils.setField(
+        service,
+        "emailBrand",
+        new OrisoEmailBrand(SenderOrganisationFixture.platformOwner(), resolver));
+
+    service.sendWelcomeEmail(user("jemand@example.org"), "ruhiges-yak-1428");
+
+    var email = ArgumentCaptor.forClass(OrisoEmailRenderer.RenderedEmail.class);
+    verify(dispatcher).send(eq(smtp), eq("jemand@example.org"), email.capture());
+    assertThat(email.getValue().html()).doesNotContain("href=\"https://app.example.org");
+    // The login link itself, in both parts, not just the footer.
+    assertThat(email.getValue().html()).contains("<a href=\"https://nord.app.example.org\" ");
+    assertThat(email.getValue().text()).contains("\nhttps://nord.app.example.org\n");
+    assertThat(email.getValue().text()).doesNotContain("https://app.example.org");
+  }
+
   @Test
   void usesGermanProductDefaultWhenWelcomeRecipientHasNoLanguage() {
     User recipient = user("jemand@example.org");
@@ -133,7 +165,7 @@ class WelcomeEmailServiceTest {
   void brandingFailureLeavesRegistrationMailUnsent() {
     doThrow(new IllegalStateException("invalid tenant URL"))
         .when(emailBrand)
-        .valuesForTenant("https://app.example.org", 1L);
+        .valuesForTenantOnItsDomain("https://app.example.org", 1L);
 
     service.sendWelcomeEmail(user("jemand@example.org"), "ruhiges-yak-1428");
 
