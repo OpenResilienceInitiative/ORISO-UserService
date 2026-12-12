@@ -501,9 +501,13 @@ class CalendarGroupAppointmentControllerIT {
         .extracting(Object::toString)
         .containsExactly(b.getId().toString());
     assertThat((List<?>) moved.get("invitees")).hasSize(1);
+    Tenants.actAs(caller, bob.getUserId(), TENANT, UserRole.USER);
+    mockMvc.perform(csrf(post(route + "/accept"))).andExpect(status().isOk());
+    assertThat(list(entries()).getFirst().get("colleagueStatus")).isEqualTo("CONFIRMED");
     actAs(counsellor);
     moveGroup(route, List.of(b.getId()), 28);
     Tenants.actAs(caller, bob.getUserId(), TENANT, UserRole.USER);
+    assertThat(list(entries()).getFirst().get("colleagueStatus")).isEqualTo("PENDING");
     mockMvc.perform(csrf(post(route + "/accept"))).andExpect(status().isOk());
     actAs(counsellor);
     var result = list(entries()).getFirst();
