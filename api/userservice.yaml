@@ -1432,9 +1432,14 @@ paths:
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
         409:
-          description: CONFLICT - invalid/unavailable email
+          description: CONFLICT - invalid/unavailable email, or the e-mail second factor is
+            active (header X-Reason EMAIL_SECOND_FACTOR_ACTIVE); its codes go to this address,
+            so remove it first with DELETE /users/2fa. Nothing is changed.
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
+        503:
+          description: SERVICE UNAVAILABLE - the second factor could not be looked up; nothing
+            is changed
       security:
         - Bearer: [ ]
     delete:
@@ -1452,8 +1457,15 @@ paths:
           description: UNAUTHORIZED - no/invalid Keycloak token
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
+        409:
+          description: CONFLICT - the e-mail second factor is active (header X-Reason
+            EMAIL_SECOND_FACTOR_ACTIVE); its codes go to this address, so remove it first with
+            DELETE /users/2fa. Nothing is changed.
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
+        503:
+          description: SERVICE UNAVAILABLE - the second factor could not be looked up; nothing
+            is changed
       security:
         - Bearer: [ ]
   /users/mobiletoken:
@@ -3425,11 +3437,49 @@ paths:
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
         409:
-          description: CONFLICT - role from the request has no two factor auth enabled
+          description: CONFLICT - role from the request has no two factor auth enabled, or a
+            second factor is already active (header X-Reason SECOND_FACTOR_ALREADY_ACTIVE);
+            remove it first with DELETE /users/2fa
         412:
           description: PRECONDITION FAILED - another user owns this email
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
+      security:
+        - Bearer: [ ]
+  /users/2fa/email/validate:
+    post:
+      tags:
+        - user-controller
+      summary: 'Finishes 2FA activation process by email [authorities: OTP-enabled user roles]'
+      description: Same as POST /users/2fa/email/validate/{tan}, with the code in the body so it
+        stays out of URLs and access logs.
+      operationId: finishTwoFactorAuthByEmailSetupWithBody
+      requestBody:
+        content:
+          'application/json':
+            schema:
+              $ref: '#/components/schemas/TanDTO'
+        required: true
+      responses:
+        204:
+          description: NO CONTENT - successful operation
+        400:
+          description: BAD REQUEST - invalid/incomplete request or the code is wrong
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - no/invalid role/authorization or CSRF token
+        409:
+          description: CONFLICT - role from the request has no two factor auth enabled, or the
+            app factor is active (header X-Reason SECOND_FACTOR_ALREADY_ACTIVE)
+        412:
+          description: PRECONDITION FAILED - already set up
+        429:
+          description: TOO MANY REQUESTS - maximum number of attempts has been reached
+        500:
+          description: INTERNAL SERVER ERROR - server encountered unexpected condition
+        503:
+          description: SERVICE UNAVAILABLE - identity provider rejected the service session after one refresh; retry later
       security:
         - Bearer: [ ]
   /users/2fa/email/validate/{tan}:
@@ -3437,6 +3487,8 @@ paths:
       tags:
         - user-controller
       summary: 'Finishes 2FA activation process by email [authorities: OTP-enabled user roles]'
+      description: Deprecated, the code ends up in access logs. Use POST /users/2fa/email/validate.
+      deprecated: true
       operationId: finishTwoFactorAuthByEmailSetup
       parameters:
         - name: tan
@@ -3455,7 +3507,8 @@ paths:
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
         409:
-          description: CONFLICT - role from the request has no two factor auth enabled
+          description: CONFLICT - role from the request has no two factor auth enabled, or the
+            app factor is active (header X-Reason SECOND_FACTOR_ALREADY_ACTIVE)
         412:
           description: PRECONDITION FAILED - already set up
         429:
@@ -3488,7 +3541,9 @@ paths:
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
         409:
-          description: CONFLICT - role from the request has no two factor auth enabled
+          description: CONFLICT - role from the request has no two factor auth enabled, or a
+            second factor is already active (header X-Reason SECOND_FACTOR_ALREADY_ACTIVE);
+            remove it first with DELETE /users/2fa
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
       security:
@@ -3497,17 +3552,34 @@ paths:
     delete:
       tags:
         - user-controller
-      summary: 'Deactivates 2FA by mobile app [authorities: OTP-enabled user roles]'
+      summary: 'Deactivates 2FA (app or e-mail) after the current factor is proven [authorities:
+        OTP-enabled user roles]'
+      description: Needs the password and a code of the active second factor. For an e-mail
+        factor, a call with an empty otp sends a code to that address and answers 202; repeat the
+        call with the code. Nothing is removed unless password and code are both accepted.
       operationId: deactivateTwoFactorAuthByApp
+      requestBody:
+        content:
+          'application/json':
+            schema:
+              $ref: '#/components/schemas/DeleteTwoFactorAuthDTO'
+        required: true
       responses:
         200:
-          description: OK - successful operation
+          description: OK - password and code accepted, the second factor is removed
+        202:
+          description: ACCEPTED - e-mail factor and no otp given; a code has been sent, repeat the
+            request with it. Nothing is removed.
         400:
-          description: BAD REQUEST - invalid/incomplete request resp. provided password is wrong
+          description: BAD REQUEST - invalid/incomplete request, wrong password, or a wrong,
+            expired or already used code (also an app factor without otp). Nothing is removed.
         401:
           description: UNAUTHORIZED - no/invalid Keycloak token
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
+        429:
+          description: TOO MANY REQUESTS - too many codes requested or too many wrong codes;
+            nothing is removed
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
       security:
@@ -6469,6 +6541,30 @@ components:
           format: password
           minLength: 6
           maxLength: 6
+
+    DeleteTwoFactorAuthDTO:
+      type: object
+      required:
+        - password
+      properties:
+        password:
+          type: string
+          format: password
+        otp:
+          type: string
+          format: password
+          description: Code of the active second factor. Empty or missing for an e-mail factor
+            sends a code to that address (202).
+
+    TanDTO:
+      type: object
+      required:
+        - tan
+      properties:
+        tan:
+          type: string
+          format: password
+          pattern: "[0-9]{6}"
 
     TwoFactorAuthDTO:
       type: object
