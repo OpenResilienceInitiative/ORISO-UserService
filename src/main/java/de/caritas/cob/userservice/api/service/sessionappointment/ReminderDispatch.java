@@ -109,7 +109,7 @@ public class ReminderDispatch {
     if (recipient == null) return null;
     if (channel == Channel.MAIL) {
       if (!start.equals(preflight.start())) return null;
-      r.setMailStart(null);
+      r.setMailStart(occurrenceKey.opaqueClaimsEnabled() ? null : start);
       r.setMailClaim(key);
       return preflight;
     }
@@ -122,7 +122,7 @@ public class ReminderDispatch {
         a.getSession().getId(),
         tenant);
     if (firebase.isAwaitingInitialization()) return null;
-    r.setPushStart(null);
+    r.setPushStart(occurrenceKey.opaqueClaimsEnabled() ? null : start);
     r.setPushClaim(key);
     return new Claim(start, key, null);
   }
@@ -189,8 +189,13 @@ public class ReminderDispatch {
     }
     // No provider has seen this attempt. A later scan can prepare the same occurrence
     // again using the new address, language and policy. The current scan has passed this ID.
-    r.setMailClaim(null);
+    releaseMailClaim(r, claim);
     return false;
+  }
+
+  private void releaseMailClaim(PersonalReminder r, Claim claim) {
+    r.setMailClaim(null);
+    if (claim.start().equals(r.getMailStart())) r.setMailStart(null);
   }
 
   private record Handoff(Runnable send, MailTarget mailTarget) {}
@@ -218,7 +223,7 @@ public class ReminderDispatch {
         tx.executeWithoutResult(
             status -> {
               var r = locked(id, appointment);
-              if (r != null && claim.key().equals(r.getMailClaim())) r.setMailClaim(null);
+              if (r != null && claim.key().equals(r.getMailClaim())) releaseMailClaim(r, claim);
             });
       throw failure;
     }

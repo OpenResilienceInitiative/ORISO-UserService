@@ -1,16 +1,13 @@
 package de.caritas.cob.userservice.api.service.sessionappointment;
 
 import de.caritas.cob.userservice.api.model.SessionAppointment;
-import de.caritas.cob.userservice.api.service.appointmentcrypto.AppointmentCryptoException;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceException;
 import java.time.Instant;
 import java.util.*;
 import java.util.function.BiConsumer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -106,7 +103,9 @@ class ReminderScan {
       boolean push,
       boolean email,
       String pushClaim,
-      String mailClaim) {}
+      String mailClaim,
+      Instant pushStart,
+      Instant mailStart) {}
 
   record Candidate(long id, UUID appointment) {}
 
@@ -118,14 +117,15 @@ class ReminderScan {
       BiConsumer<Candidate, Long> visit) {
     List<Candidate> candidates;
     try {
-      tx.executeWithoutResult(status -> scrubLegacyClaims(ids, tenant));
+      if (occurrenceKey.opaqueClaimsEnabled())
+        tx.executeWithoutResult(status -> scrubLegacyClaims(ids, tenant));
       candidates =
           tx.execute(
               status ->
                   db
                       .createQuery(
                           """
-              select r.id,a,r.leadMinutes,r.push,r.email,r.pushClaim,r.mailClaim
+              select r.id,a,r.leadMinutes,r.push,r.email,r.pushClaim,r.mailClaim,r.pushStart,r.mailStart
               from PersonalReminder r join r.appointment a join a.session s
               where r.id in :ids and coalesce(s.tenantId,1L)=:tenant
               """,
@@ -137,7 +137,7 @@ class ReminderScan {
                       .filter(r -> needsWork(r, now))
                       .map(r -> new Candidate(r.id(), r.appointment().getId()))
                       .toList());
-    } catch (AppointmentCryptoException | PersistenceException | DataAccessException failure) {
+    } catch (RuntimeException failure) {
       // Split a failed tenant batch in fresh transactions so a bad row cannot hold up its peers.
       if (ids.size() == 1) {
         log.error(
@@ -161,6 +161,7 @@ class ReminderScan {
     if (a.getStatus() != SessionAppointment.Status.SCHEDULED || !start.isAfter(now)) return true;
     if (start.minusSeconds(60L * r.leadMinutes()).isAfter(now)) return false;
     var key = occurrenceKey.forClaim(a.getId(), start);
-    return (r.push() && !key.equals(r.pushClaim())) || (r.email() && !key.equals(r.mailClaim()));
+    return (r.push() && !start.equals(r.pushStart()) && !key.equals(r.pushClaim()))
+        || (r.email() && !start.equals(r.mailStart()) && !key.equals(r.mailClaim()));
   }
 }
