@@ -178,6 +178,16 @@ public enum HttpStatusExceptionReason {
    */
   CALL_KNOCK_NOT_WAITING,
   /**
+   * ORISO-Admin#940: a second factor is already active. Replacing it goes through DELETE
+   * /users/2fa, which asks for its code.
+   */
+  SECOND_FACTOR_ALREADY_ACTIVE,
+  /**
+   * ORISO-Admin#940: the e-mail second factor is active and sends its codes to the account's e-mail
+   * address. Changing or removing the address needs DELETE /users/2fa first.
+   */
+  EMAIL_SECOND_FACTOR_ACTIVE,
+  /**
    * US#1029: an invitation's data-protection notice cannot name a controller because neither a
    * sender organisation nor the platform operator is entered in the Admin (Dokument-Stammdaten).
    */

@@ -1,12 +1,15 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
+import de.caritas.cob.userservice.api.adapters.web.dto.DeleteTwoFactorAuthDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.EmailDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.OneTimePasswordDTO;
 import de.caritas.cob.userservice.api.adapters.web.mapping.UserDtoMapper;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
+import de.caritas.cob.userservice.api.identity.IdentityOtpType;
 import de.caritas.cob.userservice.api.port.in.AccountManaging;
 import de.caritas.cob.userservice.api.port.in.IdentityManaging;
 import de.caritas.cob.userservice.api.port.in.IdentityPolicy;
@@ -34,6 +37,7 @@ class UserTwoFactorAuthControllerDelegate {
     assertTwoFactorAuthAllowed();
 
     var username = usernameTranscoder.encodeUsername(authenticatedUser.getUsername());
+    assertNoActiveSecondFactor(username);
     var email = emailDTO.getEmail().toLowerCase(Locale.ROOT);
 
     if (!identityManager.isEmailAvailableOrOwn(username, email)) {
@@ -52,6 +56,12 @@ class UserTwoFactorAuthControllerDelegate {
     assertTwoFactorAuthAllowed();
 
     var username = usernameTranscoder.encodeUsername(authenticatedUser.getUsername());
+    // The identity provider would swap an active app factor for the new e-mail one. An active
+    // e-mail factor it refuses itself (412).
+    var credential = identityManager.getOtpCredential(username);
+    if (Boolean.TRUE.equals(credential.setup()) && credential.type() == IdentityOtpType.APP) {
+      throw secondFactorAlreadyActive();
+    }
     var validationResult = identityManager.validateOneTimePassword(username, tan);
 
     if (validationResult.created()) {
@@ -73,11 +83,11 @@ class UserTwoFactorAuthControllerDelegate {
   ResponseEntity<Void> activateTwoFactorAuthByApp(OneTimePasswordDTO oneTimePasswordDTO) {
     assertTwoFactorAuthAllowed();
 
+    var username = usernameTranscoder.encodeUsername(authenticatedUser.getUsername());
+    assertNoActiveSecondFactor(username);
     var isValid =
         identityManager.setUpOneTimePassword(
-            usernameTranscoder.encodeUsername(authenticatedUser.getUsername()),
-            oneTimePasswordDTO.getOtp(),
-            oneTimePasswordDTO.getSecret());
+            username, oneTimePasswordDTO.getOtp(), oneTimePasswordDTO.getSecret());
 
     if (isValid) {
       accountInviteService.markTwoFactorActive(authenticatedUser.getUserId());
@@ -86,12 +96,39 @@ class UserTwoFactorAuthControllerDelegate {
     return ResponseEntity.badRequest().build();
   }
 
-  ResponseEntity<Void> deactivateTwoFactorAuthByApp() {
-    identityManager.deleteOneTimePassword(
-        usernameTranscoder.encodeUsername(authenticatedUser.getUsername()));
-    accountInviteService.markTwoFactorPendingSetup(authenticatedUser.getUserId());
+  /**
+   * Removes the second factor only after password and a code of that factor are proven, so a
+   * borrowed session alone cannot switch it off (ORISO-Admin#940).
+   */
+  ResponseEntity<Void> deactivateTwoFactorAuthByApp(DeleteTwoFactorAuthDTO request) {
+    var username = usernameTranscoder.encodeUsername(authenticatedUser.getUsername());
+    var check =
+        identityManager.validatePasswordAndSecondFactor(
+            username, request.getPassword(), request.getOtp());
 
-    return new ResponseEntity<>(HttpStatus.OK);
+    return switch (check) {
+      case VERIFIED -> {
+        identityManager.deleteOneTimePassword(username);
+        accountInviteService.markTwoFactorPendingSetup(authenticatedUser.getUserId());
+        yield ResponseEntity.ok().build();
+      }
+      case CODE_SENT -> ResponseEntity.accepted().build();
+      case TOO_MANY_ATTEMPTS -> ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).build();
+      case REJECTED -> ResponseEntity.badRequest().build();
+    };
+  }
+
+  /** Replacing an active factor goes through {@link #deactivateTwoFactorAuthByApp}. */
+  private void assertNoActiveSecondFactor(String username) {
+    if (Boolean.TRUE.equals(identityManager.getOtpCredential(username).setup())) {
+      throw secondFactorAlreadyActive();
+    }
+  }
+
+  private static ConflictException secondFactorAlreadyActive() {
+    return new ConflictException(
+        "A second factor is already active",
+        HttpStatusExceptionReason.SECOND_FACTOR_ALREADY_ACTIVE);
   }
 
   /**

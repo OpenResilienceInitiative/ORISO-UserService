@@ -154,7 +154,13 @@ public class AdminDashboardStatisticsService {
       List<WeeklyCount> weeklyNewSessions,
       List<MonthlyTopic> monthlyTopTopics,
       PeriodCounts sessionCountsByPeriod,
-      PeriodCounts groupChatCountsByPeriod) {}
+      PeriodCounts groupChatCountsByPeriod,
+      /*
+       * Agencies with at least one active counsellor, on PLATFORM and TENANT totals and on the
+       * tenant rows of the platform scope. Null on agency rows, on hidden rows and in a stand of
+       * an older release.
+       */
+      Long activeAgencyCount) {}
 
   /**
    * The four communication counts cover the current German calendar month (in a fixed stand: up to
@@ -331,7 +337,8 @@ public class AdminDashboardStatisticsService {
         weekly ? toWeeks(target.dailyNewSessions()) : List.of(),
         target.monthlyTopTopics(),
         withoutDays(target.sessionCountsByPeriod(), weekly),
-        withoutDays(target.groupChatCountsByPeriod(), weekly));
+        withoutDays(target.groupChatCountsByPeriod(), weekly),
+        target.activeAgencyCount());
   }
 
   private static PeriodCounts withoutDays(PeriodCounts counts, boolean weekly) {
@@ -561,13 +568,21 @@ public class AdminDashboardStatisticsService {
 
     var tenantGroups = groups.entrySet().stream().filter(entry -> entry.getKey() != null).toList();
 
+    var activeAgencies = toCountMap(adminStatisticsRepository.countActiveAgenciesByTenant());
     var targets = new ArrayList<TargetStatistics>();
-    targets.add(buildPlatformTotalTarget(tenantGroups, suppression));
+    targets.add(
+        withActiveAgencyCount(
+            buildPlatformTotalTarget(tenantGroups, suppression),
+            tenantGroups.stream()
+                .mapToLong(entry -> activeAgencies.getOrDefault(entry.getKey(), 0L))
+                .sum()));
     tenantGroups.forEach(
         entry ->
             targets.add(
-                toTargetStatistics(
-                    TargetType.TENANT, entry.getKey(), null, entry.getValue(), suppression)));
+                withActiveAgencyCount(
+                    toTargetStatistics(
+                        TargetType.TENANT, entry.getKey(), null, entry.getValue(), suppression),
+                    activeAgencies.getOrDefault(entry.getKey(), 0L))));
 
     return new DashboardStatistics(
         OffsetDateTime.now(clock).toString(),
@@ -886,7 +901,33 @@ public class AdminDashboardStatisticsService {
                 tenantId, ranges.lastYearStart(), ranges.yearStart()));
 
     var total = sumGroups(agencyGroups.values(), counselorCount, chatPeriods);
-    return toTargetStatistics(TargetType.TENANT, tenantId, null, total, suppression);
+    var activeAgencies =
+        agencyGroups.entrySet().stream()
+            .filter(entry -> entry.getKey() != null && entry.getValue().counselorCount() > 0)
+            .count();
+    return withActiveAgencyCount(
+        toTargetStatistics(TargetType.TENANT, tenantId, null, total, suppression), activeAgencies);
+  }
+
+  /** A hidden total says nothing about its agencies either. */
+  private static TargetStatistics withActiveAgencyCount(
+      TargetStatistics target, long activeAgencyCount) {
+    if (target.suppressed()) {
+      return target;
+    }
+    return new TargetStatistics(
+        target.targetType(),
+        target.tenantId(),
+        target.agencyId(),
+        target.counselorCount(),
+        false,
+        target.metrics(),
+        target.dailyNewSessions(),
+        target.weeklyNewSessions(),
+        target.monthlyTopTopics(),
+        target.sessionCountsByPeriod(),
+        target.groupChatCountsByPeriod(),
+        activeAgencyCount);
   }
 
   private GroupData sumGroups(
@@ -989,14 +1030,26 @@ public class AdminDashboardStatisticsService {
         List.of(),
         buildMonthlyTopTopics(data.topicCountsByMonth()),
         data.sessionCountsByPeriod(),
-        data.groupChatCountsByPeriod());
+        data.groupChatCountsByPeriod(),
+        null);
   }
 
   /** A hidden row says nothing about its people, so its counsellor count is 0, not the real one. */
   private static TargetStatistics suppressedTarget(
       TargetType targetType, Long tenantId, Long agencyId) {
     return new TargetStatistics(
-        targetType, tenantId, agencyId, 0, true, null, List.of(), List.of(), List.of(), null, null);
+        targetType,
+        tenantId,
+        agencyId,
+        0,
+        true,
+        null,
+        List.of(),
+        List.of(),
+        List.of(),
+        null,
+        null,
+        null);
   }
 
   private List<MonthlyTopic> buildMonthlyTopTopics(

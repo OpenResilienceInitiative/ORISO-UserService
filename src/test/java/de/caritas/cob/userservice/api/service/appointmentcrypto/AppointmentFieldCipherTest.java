@@ -89,6 +89,20 @@ class AppointmentFieldCipherTest {
   }
 
   @Test
+  void everyFieldOfOneRowShouldUseTheKeyResolvedForTheRowEvenAcrossARotation() {
+    // One row, one key version: the row's key_version names every field (Codex review on #1884).
+    var rowKey = cipher.currentKey(TENANT);
+    var start = cipher.encrypt(rowKey, TENANT, "row-1", "start_time", bytes("a"));
+
+    keyring.rotate(TENANT);
+    var end = cipher.encrypt(rowKey, TENANT, "row-1", "end_time", bytes("b"));
+
+    assertThat(AppointmentFieldCipher.keyVersionOf(start)).isEqualTo(1);
+    assertThat(AppointmentFieldCipher.keyVersionOf(end)).isEqualTo(1);
+    assertThat(text(cipher.decrypt(TENANT, "row-1", "end_time", end))).isEqualTo("b");
+  }
+
+  @Test
   void anotherMasterKeyShouldNotUnwrapTheStoredDataKeys() {
     var stored = cipher.encrypt(TENANT, "row-1", "kind", bytes("PHONE"));
     var otherMaster = new byte[32];

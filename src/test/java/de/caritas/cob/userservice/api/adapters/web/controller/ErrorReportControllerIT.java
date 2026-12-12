@@ -30,10 +30,12 @@ class ErrorReportControllerIT {
   private ObjectMapper objectMapper;
   private ListAppender<ILoggingEvent> logAppender;
   private Logger controllerLogger;
+  private io.micrometer.core.instrument.simple.SimpleMeterRegistry meterRegistry;
 
   @BeforeEach
   void setUp() {
-    var controller = new ErrorReportController();
+    meterRegistry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+    var controller = new ErrorReportController(meterRegistry);
     mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     objectMapper = new ObjectMapper();
 
@@ -46,6 +48,49 @@ class ErrorReportControllerIT {
   @AfterEach
   void tearDown() {
     controllerLogger.detachAppender(logAppender);
+  }
+
+  /**
+   * The log agent replaces every log body before it reaches SigNoz, so a client report is only
+   * visible there as a metric. Source and severity are the only tags: both are normalised to a
+   * fixed set, so a caller cannot create new series.
+   */
+  @Test
+  void reportClientError_Should_countReportsBySourceAndSeverity() throws Exception {
+    var report = new ErrorReportDTO();
+    report.setSource("admin");
+    report.setMessage("boom");
+    report.setSeverity("warn");
+    var junk = new ErrorReportDTO();
+    junk.setSource("max.mustermann@example.org");
+    junk.setMessage("boom");
+    junk.setSeverity("<script>");
+
+    for (var dto : java.util.List.of(report, report, junk)) {
+      mockMvc
+          .perform(
+              org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(PATH)
+                  .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                  .content(objectMapper.writeValueAsString(dto)))
+          .andExpect(
+              org.springframework.test.web.servlet.result.MockMvcResultMatchers.status()
+                  .isAccepted());
+    }
+
+    org.assertj.core.api.Assertions.assertThat(
+            meterRegistry
+                .get("userservice.client.error.reports")
+                .tags("source", "admin", "severity", "warn")
+                .counter()
+                .count())
+        .isEqualTo(2);
+    org.assertj.core.api.Assertions.assertThat(
+            meterRegistry
+                .get("userservice.client.error.reports")
+                .tags("source", "unknown", "severity", "error")
+                .counter()
+                .count())
+        .isEqualTo(1);
   }
 
   @Test
@@ -207,7 +252,9 @@ class ErrorReportControllerIT {
   void reportClientError_Should_return202_When_sizeGuardSeesARealisticReport() throws Exception {
     // With the size guard in front, as deployed: a 372-byte report was refused with 400 on dev.
     var guarded =
-        MockMvcBuilders.standaloneSetup(new ErrorReportController())
+        MockMvcBuilders.standaloneSetup(
+                new ErrorReportController(
+                    new io.micrometer.core.instrument.simple.SimpleMeterRegistry()))
             .addFilters(
                 new de.caritas.cob.userservice.api.adapters.web.controller.interceptor
                     .ErrorReportBodySizeLimitFilter())

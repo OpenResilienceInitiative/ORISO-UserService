@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.CalendarConsultationOnceBlocker;
 import de.caritas.cob.userservice.api.port.out.CalendarBlockerRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarConsultationOnceRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.BlockerFingerprint;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -52,6 +53,14 @@ public class CalendarConsultationOnceService {
   private final CalendarBlockerRepository blockers;
   private final ConsultantRepository consultants;
   private final Clock clock;
+
+  /** Set only with appointment encryption on (ADR-042 §4); null keeps plaintext blocker times. */
+  private BlockerFingerprint blockerFingerprint;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void setBlockerFingerprint(BlockerFingerprint blockerFingerprint) {
+    this.blockerFingerprint = blockerFingerprint;
+  }
 
   /** The caller's one-offs whose end lies ahead, by start. */
   @Transactional(readOnly = true)
@@ -142,7 +151,7 @@ public class CalendarConsultationOnceService {
     once.setOverBlocker(overBlocker);
     if (overBlocker) {
       ownBlockers.stream()
-          .map(CalendarConsultationOnceBlocker::of)
+          .map(blocker -> CalendarConsultationOnceBlocker.of(blocker, blockerFingerprint))
           .forEach(once.getReleasedOver()::add);
     }
     return toDto(onces.save(once));

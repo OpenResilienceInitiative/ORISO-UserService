@@ -302,7 +302,7 @@ public class EventNotificationService {
             session.getId(),
             safeValue(previousName, "the previous supervisor")),
         serializeParams(params),
-        buildSessionActionPath(session),
+        buildSessionActionPathForRecipient(session, recipientUserId, null),
         session.getId(),
         session.getTenantId());
   }
@@ -773,6 +773,19 @@ public class EventNotificationService {
     }
     putIfPresent(params, "clientConsent", clientConsent);
     putIfPresent(params, "accessType", accessType);
+    return serializeParams(params);
+  }
+
+  /**
+   * ORISO-Frontend#2934: the case went back to a counsellor who had it before. Marked {@code
+   * handBack} so the advice seeker's notification centre words it as "back", not as a new
+   * counsellor. {@code requesterName} is the public display name or null, never the login.
+   */
+  public String buildCaseHandBackParams(Session session, String requesterName) {
+    Map<String, Object> params = baseParams(session);
+    putIfPresent(params, "requesterName", requesterName);
+    params.put("accessType", "TAKEOVER");
+    params.put("handBack", true);
     return serializeParams(params);
   }
 
@@ -1561,6 +1574,29 @@ public class EventNotificationService {
         actionPath,
         sourceSessionId,
         tenantId);
+  }
+
+  /** The dispatcher holds the appointment lock until the reminder claim and feed row commit. */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void recordPersonalReminder(
+      String key, String recipient, String title, String path, Long sessionId, Long tenantId) {
+    if (eventNotificationRepository.existsByRecipientUserIdAndDeduplicationKey(recipient, key)) {
+      return;
+    }
+    eventNotificationRepository.save(
+        buildEvent(
+            recipient,
+            "appointment.reminder",
+            CATEGORY_SYSTEM,
+            title,
+            title,
+            "{}",
+            path,
+            sessionId,
+            tenantId,
+            key));
+    // The signal service schedules its nudge after this transaction commits.
+    signalFeedUpdatedSafely(recipient);
   }
 
   /** Called with the scheduler's lock transaction suspended. Only the writer uses a connection. */

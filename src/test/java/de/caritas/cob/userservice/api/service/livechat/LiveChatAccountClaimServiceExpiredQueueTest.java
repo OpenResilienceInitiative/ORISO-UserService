@@ -36,7 +36,8 @@ class LiveChatAccountClaimServiceExpiredQueueTest {
   private final LiveChatInactivityFence inactivity = mock(LiveChatInactivityFence.class);
   private final LiveChatAccountClaimRepository records = mock(LiveChatAccountClaimRepository.class);
   private final LiveChatAccountClaimService claims =
-      new LiveChatAccountClaimService(inactivity, users, sessions, records);
+      new LiveChatAccountClaimService(
+          inactivity, users, sessions, records, mock(ArchivedBeforeCleanupStart.class));
   private final LocalDateTime cutoff = nowInUtc().minusMinutes(15);
 
   @Test
