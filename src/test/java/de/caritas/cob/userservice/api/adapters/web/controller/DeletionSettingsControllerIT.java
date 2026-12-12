@@ -213,6 +213,16 @@ class DeletionSettingsControllerIT {
         .andExpect(jsonPath("$.data[0].preset").value("KDG_DEFAULTS"))
         .andExpect(jsonPath("$.data[0].changedById").doesNotExist());
 
+    // Decided 2026-12-12: the global settings have no Träger, so a Träger admin and an agency
+    // admin of any tenant see the whole history, read-only, as the platform admin does.
+    mvc.perform(get(LOG).with(roles(9, "agency-admin", "tenant-admin")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.total").value(1))
+        .andExpect(jsonPath("$.data[0].newValue").value("PT1M"));
+    mvc.perform(get(LOG).with(roles(9, "restricted-agency-admin")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.total").value(1));
+
     mvc.perform(
             get(LOG).param("settingKey", "deletion.chatType.MAIL.retention").with(platformAdmin()))
         .andExpect(jsonPath("$.total").value(0));

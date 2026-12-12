@@ -31,6 +31,12 @@ public enum DeletionSettingKey {
       Duration.ofDays(3650),
       AppliesTo.NEW_ADVICE_SEEKERS,
       false),
+  /**
+   * The promised upper limit for a finished live chat (decided 2026-12-12). ADR-044 deletes after
+   * 47 h (2,820 min, {@code user.anonymous.deleteworkflow.periodMinutes}) with an hourly job, so
+   * the chat is gone within these 48 h; whoever wires this value to that job keeps the job interval
+   * below it.
+   */
   LIVE_CHAT_RETENTION(
       "deletion.chatType.LIVE_CHAT.retention",
       Duration.ofHours(48),
