@@ -117,6 +117,40 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
           + " WHERE session.id = :sessionId AND session.directLinkName IS NULL")
   int recordDirectLinkName(@Param("sessionId") Long sessionId, @Param("name") String name);
 
+  /**
+   * #1850: direct rooms whose department fan-out has not been checked against roster departures by
+   * its due time, oldest first.
+   */
+  @Query(
+      """
+      SELECT s.id FROM Session s
+      WHERE s.departmentFanOutReconcileDueAt <= :now
+        AND s.matrixRoomId IS NOT NULL AND trim(s.matrixRoomId) <> ''
+      ORDER BY s.departmentFanOutReconcileDueAt, s.id
+      """)
+  List<Long> findDirectRoomFanOutsDue(@Param("now") LocalDateTime now, Pageable page);
+
+  /**
+   * #1850: the fan-out into {@code roomId} has been checked against roster departures. Leaves a
+   * newer room of the session, ownership and the optimistic version alone.
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "UPDATE Session s SET s.departmentFanOutReconcileDueAt = NULL"
+          + " WHERE s.id = :sessionId AND s.matrixRoomId = :roomId")
+  int markDirectRoomFanOutReconciled(
+      @Param("sessionId") Long sessionId, @Param("roomId") String roomId);
+
+  /** #1850: the check could not run now; it stays pending and is due again at {@code dueAt}. */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "UPDATE Session s SET s.departmentFanOutReconcileDueAt = :dueAt"
+          + " WHERE s.id = :sessionId AND s.departmentFanOutReconcileDueAt IS NOT NULL")
+  int deferDirectRoomFanOutReconcile(
+      @Param("sessionId") Long sessionId, @Param("dueAt") LocalDateTime dueAt);
+
   /** ORISO-Frontend#2252: this session is the shared conversation of a direct invitation. */
   @Transactional
   @Modifying(flushAutomatically = true)

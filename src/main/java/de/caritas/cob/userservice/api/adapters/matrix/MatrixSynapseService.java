@@ -2387,6 +2387,33 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
             });
   }
 
+  /**
+   * #1850: everyone joined to or invited into the room, from its current state. An invitee can
+   * still join and read, so they count. Empty when the state cannot be read or a membership cannot
+   * be interpreted; a room Matrix confirms missing has no members.
+   */
+  public java.util.Optional<java.util.Set<String>> findActiveRoomMembers(String matrixRoomId) {
+    return readRoomState(matrixRoomId, true)
+        .flatMap(
+            events -> {
+              var members = new java.util.HashSet<String>();
+              for (var event : events) {
+                if (!"m.room.member".equals(event.get("type"))) {
+                  continue;
+                }
+                if (!(event.get("state_key") instanceof String userId)
+                    || !(event.get("content") instanceof java.util.Map<?, ?> content)
+                    || !(content.get("membership") instanceof String membership)) {
+                  return java.util.Optional.empty();
+                }
+                if ("join".equals(membership) || "invite".equals(membership)) {
+                  members.add(userId);
+                }
+              }
+              return java.util.Optional.of(java.util.Set.copyOf(members));
+            });
+  }
+
   private java.util.Optional<java.util.List<java.util.Map<?, ?>>> readRoomState(
       String matrixRoomId) {
     return readRoomState(matrixRoomId, false);
