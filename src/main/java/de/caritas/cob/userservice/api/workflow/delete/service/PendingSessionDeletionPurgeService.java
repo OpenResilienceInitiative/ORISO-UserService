@@ -24,6 +24,13 @@ import org.springframework.transaction.support.TransactionTemplate;
  * whose advice seeker an admin has put on a deletion pause waits, as the account deletion does. A
  * failed cleanup step keeps the chat for the next run; the deletion log gets EXECUTED only for a
  * chat that is gone.
+ *
+ * <p>EXECUTED is written after the deletion has committed, outside its transaction, as every entry
+ * of the deletion log is ({@link DeletionAuditService}: best effort). This is deliberate: the log
+ * must never hold up a deletion the advice seeker asked for, and an entry written inside the purge
+ * transaction would roll the deletion back whenever the log insert failed. The price is a narrow
+ * gap: if the process stops between the commit and that one insert, the chat is gone without its
+ * EXECUTED entry (its SCHEDULED entry stays), and no later run adds it.
  */
 @Slf4j
 @Service
@@ -66,6 +73,7 @@ public class PendingSessionDeletionPurgeService {
       if (tenantId == null) {
         return false;
       }
+      // Only now, once committed: a rolled-back deletion must never be logged as done.
       deletionAuditService.recordAsSystem(
           DeletionAuditTargetType.SESSION,
           String.valueOf(sessionId),
