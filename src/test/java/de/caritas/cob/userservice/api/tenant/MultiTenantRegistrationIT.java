@@ -755,6 +755,9 @@ class MultiTenantRegistrationIT {
     body.put("termsAccepted", "true");
     body.put("consultingType", "1");
     body.put("preferredLanguage", "de");
+    // Topics are always on: registration requires a main topic.
+    body.put("mainTopicId", 1);
+    body.put("topicIds", List.of(1));
     body.putAll(extra);
     return post("/users/askers/new")
         .cookie(CSRF_COOKIE)

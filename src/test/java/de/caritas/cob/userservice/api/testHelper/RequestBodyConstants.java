@@ -29,7 +29,7 @@ import static de.caritas.cob.userservice.api.testHelper.TestConstants.USERNAME_T
 public class RequestBodyConstants {
 
   public static final String VALID_USER_REQUEST_BODY =
-      "{\"username\": \""
+      "{\"mainTopicId\": 1, \"username\": \""
           + USERNAME
           + "\","
           + "\"postcode\": \""
@@ -57,7 +57,7 @@ public class RequestBodyConstants {
           + CONSULTING_TYPE_ID_SUCHT
           + "\"}";
   public static final String INVALID_USER_REQUEST_BODY_WITOUT_POSTCODE =
-      "{\"username\": \""
+      "{\"mainTopicId\": 1, \"username\": \""
           + USERNAME
           + "\","
           + "\"agencyId\": "
@@ -83,7 +83,7 @@ public class RequestBodyConstants {
           + CONSULTING_TYPE_ID_SUCHT
           + "\"}";
   public static final String INVALID_USER_REQUEST_BODY_WITH_INVALID_POSTCODE =
-      "{\"username\": \""
+      "{\"mainTopicId\": 1, \"username\": \""
           + USERNAME
           + "\","
           + "\"postcode\": \""
@@ -111,7 +111,7 @@ public class RequestBodyConstants {
           + CONSULTING_TYPE_ID_SUCHT
           + "\"}";
   public static final String VALID_USER_REQUEST_BODY_WITH_ENCODED_PASSWORD =
-      "{\"username\": \""
+      "{\"mainTopicId\": 1, \"username\": \""
           + USERNAME
           + "\","
           + "\"postcode\": \""
@@ -140,7 +140,7 @@ public class RequestBodyConstants {
           + "\"}";
   public static final String INVALID_USER_REQUEST_BODY = "{\"in\": \"valid\"}";
   public static final String INVALID_U25_USER_REQUEST_BODY_AGE =
-      "{\"username\": \""
+      "{\"mainTopicId\": 1, \"username\": \""
           + USERNAME
           + "\",\" + \"\"postcode\": \"\" + POSTCODE + \"\","
           + "\"agencyId\": "
@@ -158,7 +158,7 @@ public class RequestBodyConstants {
           + CONSULTING_TYPE_ID_U25
           + "\"}";
   public static final String INVALID_U25_USER_REQUEST_BODY_STATE =
-      "{\"username\": \""
+      "{\"mainTopicId\": 1, \"username\": \""
           + USERNAME
           + "\","
           + "\"agencyId\": "
@@ -178,7 +178,7 @@ public class RequestBodyConstants {
           + CONSULTING_TYPE_ID_U25
           + "\"}";
   public static final String VALID_U25_USER_REQUEST_BODY =
-      "{\"username\": \""
+      "{\"mainTopicId\": 1, \"username\": \""
           + USERNAME
           + "\", \"postcode\": \""
           + POSTCODE
@@ -199,7 +199,7 @@ public class RequestBodyConstants {
           + CONSULTING_TYPE_ID_U25
           + "\"}";
   public static final String USER_REQUEST_BODY_WITH_USERNAME_TOO_SHORT =
-      "{\"username\": \""
+      "{\"mainTopicId\": 1, \"username\": \""
           + USERNAME_TOO_SHORT
           + "\","
           + "\"postcode\": \""
@@ -227,7 +227,7 @@ public class RequestBodyConstants {
           + CONSULTING_TYPE_ID_SUCHT
           + "\"}";
   public static final String USER_REQUEST_BODY_WITH_USERNAME_TOO_LONG =
-      "{\"username\": \""
+      "{\"mainTopicId\": 1, \"username\": \""
           + USERNAME_TOO_LONG
           + "\","
           + "\"postcode\": \""

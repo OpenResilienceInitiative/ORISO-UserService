@@ -26,14 +26,12 @@ import de.caritas.cob.userservice.api.service.session.SessionFilter;
 import de.caritas.cob.userservice.api.service.session.SessionTopicEnrichmentService;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionListService;
 import de.caritas.cob.userservice.api.service.sessionlist.UserSessionListService;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 public class SessionListFacadeTest {
@@ -42,13 +40,6 @@ public class SessionListFacadeTest {
   @Mock private ConsultantSessionListService consultantSessionListService;
   @Mock private UserSessionListService userSessionListService;
   @Mock private SessionTopicEnrichmentService sessionTopicEnrichmentService;
-
-  /** Method: retrieveSessionsForAuthenticatedUser */
-  @BeforeEach
-  public void setUp() {
-    ReflectionTestUtils.setField(
-        sessionListFacade, "sessionTopicEnrichmentService", sessionTopicEnrichmentService);
-  }
 
   @Test
   public void retrieveSessionsForAuthenticatedUser_Should_ReturnCorrectlySortedSessionList() {
@@ -103,9 +94,7 @@ public class SessionListFacadeTest {
 
   @Test
   public void
-      retrieveSessionsForAuthenticatedConsultant_Should_EnrichWithTopicDataIfTopicsFeatureEnabled() {
-
-    ReflectionTestUtils.setField(sessionListFacade, "topicsFeatureEnabled", true);
+      retrieveSessionsForAuthenticatedConsultant_Should_ReturnAllSessionsWithoutAnyFeatureProperty() {
 
     SessionListQueryParameter sessionListQueryParameter =
         createStandardSessionListQueryParameterObject(OFFSET_0, COUNT_10, SessionFilter.ALL);
@@ -119,15 +108,10 @@ public class SessionListFacadeTest {
             CONSULTANT, sessionListQueryParameter);
 
     assertEquals(CONSULTANT_SESSION_RESPONSE_DTO_LIST.size(), result.getSessions().size());
-
-    ReflectionTestUtils.setField(sessionListFacade, "topicsFeatureEnabled", false);
   }
 
   @Test
-  public void
-      retrieveTeamSessionsDtoForAuthenticatedConsultant_Should_EnrichWithTopicDataIfTopicsFeatureEnabled() {
-
-    ReflectionTestUtils.setField(sessionListFacade, "topicsFeatureEnabled", true);
+  public void retrieveTeamSessionsDtoForAuthenticatedConsultant_Should_AlwaysEnrichWithTopicData() {
 
     SessionListQueryParameter sessionListQueryParameter =
         createStandardSessionListQueryParameterObject(OFFSET_0, COUNT_10, SessionFilter.ALL);
@@ -151,8 +135,26 @@ public class SessionListFacadeTest {
             sessionTopicEnrichmentService,
             Mockito.times(CONSULTANT_SESSION_RESPONSE_DTO_LIST.size()))
         .enrichSessionWithTopicData(Mockito.any(SessionDTO.class));
+  }
 
-    ReflectionTestUtils.setField(sessionListFacade, "topicsFeatureEnabled", false);
+  @Test
+  public void
+      retrieveTeamSessionsDtoForAuthenticatedConsultant_Should_ReturnChatOnlyEntryWithoutTopicEnrichment() {
+    SessionListQueryParameter sessionListQueryParameter =
+        createStandardSessionListQueryParameterObject(OFFSET_0, COUNT_10, SessionFilter.ALL);
+    var chatOnly =
+        new ConsultantSessionResponseDTO()
+            .chat(new de.caritas.cob.userservice.api.adapters.web.dto.UserChatDTO());
+    when(consultantSessionListService.retrieveTeamSessionsForAuthenticatedConsultant(
+            CONSULTANT, sessionListQueryParameter))
+        .thenReturn(new java.util.ArrayList<>(java.util.List.of(chatOnly)));
+
+    ConsultantSessionListResponseDTO result =
+        sessionListFacade.retrieveTeamSessionsDtoForAuthenticatedConsultant(
+            CONSULTANT, sessionListQueryParameter);
+
+    assertEquals(java.util.List.of(chatOnly), result.getSessions());
+    Mockito.verifyNoInteractions(sessionTopicEnrichmentService);
   }
 
   @Test

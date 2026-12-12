@@ -131,12 +131,15 @@ class CaseHandoverCoAccessHttpSynapseIT {
   private static final String OWNER_A_ID = "status-http-owner-a";
   private static final String OWNER_B_ID = "status-http-owner-b";
   private static final String OWNER_C_ID = "status-http-unrelated";
+  // Topics are always on: the cases and every counsellor share one department (agency x topic).
+  private static final Long TOPIC_ID = 1L;
   @Autowired MockMvc mvc;
   @Autowired SessionRepository sessionRepository;
   @Autowired ConsultantRepository consultantRepository;
   @Autowired UserRepository userRepository;
   @Autowired CaseHandoverRequestRepository caseHandoverRequestRepository;
   @Autowired ConsultantAgencyRepository consultantAgencyRepository;
+  @Autowired de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository consultantTopics;
   @Autowired AccountInactivityService inactivity;
   @Autowired PlatformTransactionManager transactionManager;
   @Autowired JdbcTemplate jdbc;
@@ -316,6 +319,16 @@ class CaseHandoverCoAccessHttpSynapseIT {
                       .createDate(now)
                       .updateDate(now)
                       .build());
+              for (Consultant counsellor : List.of(ownerA, ownerB, ownerC)) {
+                consultantTopics.save(
+                    de.caritas.cob.userservice.api.model.ConsultantTopic.builder()
+                        .consultant(counsellor)
+                        .topicId(TOPIC_ID)
+                        .agencyId(700L)
+                        .createDate(now)
+                        .updateDate(now)
+                        .build());
+              }
               Session fixture = proofSession(user, ownerB, now);
               fixture.setMatrixRoomId(roomId);
               Session first = sessionRepository.save(fixture);
@@ -356,6 +369,8 @@ class CaseHandoverCoAccessHttpSynapseIT {
                   consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(OWNER_A_ID));
               consultantAgencyRepository.deleteAll(
                   consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(OWNER_C_ID));
+              for (String id : List.of(OWNER_A_ID, OWNER_B_ID, OWNER_C_ID))
+                consultantTopics.deleteByConsultantIdAndAgencyId(id, 700L);
               jdbc.update(
                   "DELETE FROM event_notification WHERE recipient_user_id IN (?, ?, ?, ?)",
                   USER_ID,
@@ -935,6 +950,7 @@ class CaseHandoverCoAccessHttpSynapseIT {
         .consultant(owner)
         .tenantId(7L)
         .agencyId(700L)
+        .mainTopicId(TOPIC_ID)
         .consultingTypeId(0)
         .registrationType(REGISTERED)
         .conversationType(ConversationType.AGENCY_COUNSELLING)

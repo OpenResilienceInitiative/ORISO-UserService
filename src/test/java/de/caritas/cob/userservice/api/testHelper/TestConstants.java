@@ -871,18 +871,6 @@ public class TestConstants {
           add(CONSULTANT_SESSION_RESPONSE_DTO_3);
         }
       };
-  public static final List<ConsultantSessionResponseDTO> CONSULTANT_SESSION_CHAT_RESPONSE_DTO_LIST =
-      new ArrayList<>() {
-        private static final long serialVersionUID = 1L;
-
-        {
-          add(CONSULTANT_SESSION_RESPONSE_DTO);
-          add(CONSULTANT_SESSION_RESPONSE_DTO_2);
-          add(CONSULTANT_SESSION_RESPONSE_DTO_3);
-          add(CONSULTANT_SESSION_RESPONSE_DTO_WITH_ENCRYPTED_CHAT_MESSAGE);
-        }
-      };
-
   /*
    * Passwords
    */
@@ -1192,6 +1180,19 @@ public class TestConstants {
           new ConsultantSessionResponseDTO()
               .chat(USER_CHAT_DTO_WITH_ENCRYPTED_MESSAGE)
               .latestMessage(new Date(NOW.getTime() + 8640000));
+
+  // Declared after its chat-only entry: a forward reference would add null instead.
+  public static final List<ConsultantSessionResponseDTO> CONSULTANT_SESSION_CHAT_RESPONSE_DTO_LIST =
+      new ArrayList<>() {
+        private static final long serialVersionUID = 1L;
+
+        {
+          add(CONSULTANT_SESSION_RESPONSE_DTO);
+          add(CONSULTANT_SESSION_RESPONSE_DTO_2);
+          add(CONSULTANT_SESSION_RESPONSE_DTO_3);
+          add(CONSULTANT_SESSION_RESPONSE_DTO_WITH_ENCRYPTED_CHAT_MESSAGE);
+        }
+      };
   public static final List<ConsultantSessionResponseDTO>
       CONSULTANT_SESSION_RESPONSE_DTO_LIST_WITH_ENCRYPTED_CHAT_MESSAGE =
           new ArrayList<>() {

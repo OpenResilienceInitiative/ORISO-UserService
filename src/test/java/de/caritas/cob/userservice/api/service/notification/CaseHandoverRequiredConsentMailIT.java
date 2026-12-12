@@ -67,7 +67,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest
 @ActiveProfiles("testing")
-@TestPropertySource(properties = {"multitenancy.enabled=true", "feature.topics.enabled=false"})
+@TestPropertySource(properties = "multitenancy.enabled=true")
 @AutoConfigureTestDatabase(replace = Replace.NONE)
 class CaseHandoverRequiredConsentMailIT {
   @Autowired private CaseHandoverService handovers;
@@ -76,6 +76,10 @@ class CaseHandoverRequiredConsentMailIT {
   @Autowired private UserRepository users;
   @Autowired private ConsultantRepository consultants;
   @Autowired private ConsultantAgencyRepository agencies;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository consultantTopics;
+
   @Autowired private PlatformTransactionManager transactions;
   @Autowired private EventNotificationService feed;
   @Autowired private CaseHandoverGrantedMailEligibility grantEligibility;
@@ -94,8 +98,10 @@ class CaseHandoverRequiredConsentMailIT {
   @MockitoBean private de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService identities;
 
   private User seeker;
+  private static final Long CASE_TOPIC_ID = 1L;
   private Consultant previous;
   private Consultant incoming;
+  private de.caritas.cob.userservice.api.model.ConsultantTopic incomingTopic;
   private Session session;
   private ConsultantAgency membership;
   private User replacementSeeker;
@@ -122,6 +128,15 @@ class CaseHandoverRequiredConsentMailIT {
                 .build());
     previous = consultant("previous");
     incoming = consultant("incoming");
+    // Topics are always on: the incoming counsellor's department (agency x topic) holds the case.
+    incomingTopic =
+        consultantTopics.save(
+            de.caritas.cob.userservice.api.model.ConsultantTopic.builder()
+                .consultant(incoming)
+                .topicId(CASE_TOPIC_ID)
+                .agencyId(10L)
+                .build());
+    incoming.setConsultantTopics(new java.util.HashSet<>(java.util.Set.of(incomingTopic)));
     membership =
         agencies.save(
             ConsultantAgency.builder().consultant(incoming).agencyId(10L).tenantId(7L).build());
@@ -131,6 +146,7 @@ class CaseHandoverRequiredConsentMailIT {
                 .user(seeker)
                 .consultant(previous)
                 .agencyId(10L)
+                .mainTopicId(CASE_TOPIC_ID)
                 .tenantId(7L)
                 .consultingTypeId(1)
                 .languageCode(LanguageCode.en)
