@@ -106,11 +106,12 @@ public class AdminDtoMapper implements DtoMapperUtils {
 
   public AdminLinks consultantLinksOf(Map<String, Object> adminMap) {
     var id = (String) adminMap.get("id");
+    var type = (Admin.AdminType) adminMap.get("type");
 
     return new AdminLinks()
-        .self(adminLinkOf(id, MethodEnum.GET))
-        .update(adminLinkOf(id, MethodEnum.PUT))
-        .delete(adminLinkOf(id, MethodEnum.DELETE))
+        .self(adminLinkOf(id, MethodEnum.GET, type))
+        .update(adminLinkOf(id, MethodEnum.PUT, type))
+        .delete(adminLinkOf(id, MethodEnum.DELETE, type))
         .agencies(adminAgencyLinkOf(id, MethodEnum.GET))
         .addAgency(adminAgencyLinkOf(id, MethodEnum.POST));
   }
@@ -153,17 +154,38 @@ public class AdminDtoMapper implements DtoMapperUtils {
   }
 
   public HalLink adminLinkOf(String id, MethodEnum method) {
+    return adminLinkOf(id, method, Admin.AdminType.AGENCY);
+  }
+
+  /**
+   * Links to the endpoints of the admin's own kind (#1481): the agency-admin endpoints only serve
+   * agency admins, so a Träger admin's or statistics reader's delete link must not point there.
+   */
+  public HalLink adminLinkOf(String id, MethodEnum method, Admin.AdminType type) {
     var userAdminApi = methodOn(UseradminApi.class);
     HttpEntity<?> httpEntity;
-    switch (method) {
-      case PUT:
-        httpEntity = userAdminApi.updateAgencyAdmin(id, null);
-        break;
-      case DELETE:
-        httpEntity = userAdminApi.deleteAgencyAdmin(id);
-        break;
-      default:
-        httpEntity = userAdminApi.getAgencyAdmin(id);
+    if (type == Admin.AdminType.TENANT) {
+      httpEntity =
+          switch (method) {
+            case PUT -> userAdminApi.updateTenantAdmin(id, null);
+            case DELETE -> userAdminApi.deleteTenantAdmin(id);
+            default -> userAdminApi.getTenantAdmin(id);
+          };
+    } else if (type == Admin.AdminType.STATISTICS) {
+      var statisticsReaders = methodOn(StatisticsReaderController.class);
+      httpEntity =
+          switch (method) {
+            case PUT -> statisticsReaders.update(id, null);
+            case DELETE -> statisticsReaders.delete(id);
+            default -> statisticsReaders.find(id);
+          };
+    } else {
+      httpEntity =
+          switch (method) {
+            case PUT -> userAdminApi.updateAgencyAdmin(id, null);
+            case DELETE -> userAdminApi.deleteAgencyAdmin(id);
+            default -> userAdminApi.getAgencyAdmin(id);
+          };
     }
 
     return halLinkOf(httpEntity, method);

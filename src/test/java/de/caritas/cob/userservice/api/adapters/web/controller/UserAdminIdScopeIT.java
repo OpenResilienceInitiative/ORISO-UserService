@@ -5,6 +5,8 @@ import static org.hamcrest.Matchers.contains;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -249,6 +251,55 @@ class UserAdminIdScopeIT {
 
     assertThat(Tenants.acrossAll(() -> adminRepository.findById(ownAgencyAdmin.getId())))
         .isPresent();
+  }
+
+  /**
+   * #1481: the agency-admin delete removes the login behind the id. A counsellor's id is no agency
+   * admin's: 404, and the counsellor keeps the login.
+   */
+  @Test
+  @WithMockUser(authorities = {AuthorityValue.USER_ADMIN})
+  void deleteAgencyAdmin_Should_ReturnNotFoundAndKeepTheLogin_When_IdIsACounsellor()
+      throws Exception {
+    actAsTenantAdmin();
+    var counsellor = fixtures.consultant(OWN_TENANT, OWN_AGENCY);
+
+    mockMvc
+        .perform(withCsrf(delete("/useradmin/agencyadmins/" + counsellor.getId())))
+        .andExpect(status().isNotFound());
+
+    verify((IdentityAccountRemover) identityClient, never()).deleteUser(counsellor.getId());
+  }
+
+  /** #1481: the Träger-admin delete does not remove an agency admin. */
+  @Test
+  @WithMockUser(authorities = {AuthorityValue.TENANT_ADMIN, AuthorityValue.USER_ADMIN})
+  void deleteTenantAdmin_Should_ReturnNotFoundAndKeepTheAdmin_When_IdIsAnAgencyAdmin()
+      throws Exception {
+    actAsTenantAdmin();
+
+    mockMvc
+        .perform(withCsrf(delete("/useradmin/tenantadmins/" + ownAgencyAdmin.getId())))
+        .andExpect(status().isNotFound());
+
+    verify((IdentityAccountRemover) identityClient, never()).deleteUser(ownAgencyAdmin.getId());
+    assertThat(Tenants.acrossAll(() -> adminRepository.findById(ownAgencyAdmin.getId())))
+        .isPresent();
+  }
+
+  /** The own Träger's agency admin is still deleted, login included. */
+  @Test
+  @WithMockUser(authorities = {AuthorityValue.USER_ADMIN})
+  void deleteAgencyAdmin_Should_Delete_When_TenantAdminDeletesAgencyAdminOfOwnTenant()
+      throws Exception {
+    actAsTenantAdmin();
+
+    mockMvc
+        .perform(withCsrf(delete("/useradmin/agencyadmins/" + ownAgencyAdmin.getId())))
+        .andExpect(status().isOk());
+
+    verify((IdentityAccountRemover) identityClient).deleteUser(ownAgencyAdmin.getId());
+    assertThat(Tenants.acrossAll(() -> adminRepository.findById(ownAgencyAdmin.getId()))).isEmpty();
   }
 
   @Test
