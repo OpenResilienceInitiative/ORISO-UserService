@@ -612,6 +612,14 @@ class CalendarControllerIT {
         "update consultant set matrix_user_id=? where consultant_id=?",
         "@owner:test",
         counsellor.getId());
+    var roomMembers = new java.util.HashSet<>(Set.of("@owner:test"));
+    for (int i = 0; i < 4; i++) {
+      var seeker = fixtures.adviceSeeker(TENANT);
+      seeker.setMatrixUserId("@seeker-" + i + ":test");
+      seeker.setAvatarId("synthetic-avatar-" + i);
+      users.save(seeker);
+      roomMembers.add(seeker.getMatrixUserId());
+    }
     java.util.function.IntConsumer addRoom =
         i -> {
           var chat = groupChatOf(counsellor, in(12));
@@ -627,8 +635,7 @@ class CalendarControllerIT {
             call -> {
               Set<String> requested = call.getArgument(1);
               return requested.stream()
-                  .collect(
-                      java.util.stream.Collectors.toMap(id -> id, id -> Set.of("@owner:test")));
+                  .collect(java.util.stream.Collectors.toMap(id -> id, id -> roomMembers));
             });
     var stats = entityManagerFactory.unwrap(org.hibernate.SessionFactory.class).getStatistics();
     var wasEnabled = stats.isStatisticsEnabled();
@@ -641,7 +648,12 @@ class CalendarControllerIT {
       long beforeFifty = stats.getPrepareStatementCount();
       assertThat(list(entries(from, to)))
           .hasSize(50)
-          .allSatisfy(entry -> assertThat(entry.get("participantCount")).isEqualTo(1));
+          .allSatisfy(
+              entry -> {
+                assertThat(entry.get("participantCount")).isEqualTo(5);
+                assertThat((List<?>) entry.get("participants")).hasSize(3);
+                assertThat(entry.get("participants").toString()).contains("synthetic-avatar-");
+              });
       org.mockito.Mockito.verify(calendarMembers).joinedMembers("@owner:test", roomIds);
       assertThat(stats.getPrepareStatementCount() - beforeFifty).isLessThanOrEqualTo(queriesForOne);
     } finally {

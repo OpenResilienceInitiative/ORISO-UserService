@@ -15,6 +15,45 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 class CalendarMatrixMembershipTest {
   @Test
+  void fiftyDistinctRoomsUseBoundedSyncRequestsWithinTheProxyRequestLineLimit() {
+    var rest = mock(RestTemplate.class);
+    var synapse = mock(MatrixSynapseService.class);
+    var config = new MatrixConfig();
+    config.setApiUrl("https://matrix.test");
+    var json = new ObjectMapper();
+    var rooms =
+        java.util.stream.IntStream.range(0, 50)
+            .mapToObj(i -> "!room-abcdefghijklmnopqrstuvwxyz-" + i + ":matrix.example.org")
+            .collect(java.util.stream.Collectors.toSet());
+    var covered = new java.util.HashSet<String>();
+    var calls = new java.util.concurrent.atomic.AtomicInteger();
+    when(synapse.loginAsUserAccessToken("@me:test")).thenReturn("operations");
+    when(rest.exchange(
+            any(java.net.URI.class),
+            eq(org.springframework.http.HttpMethod.GET),
+            any(org.springframework.http.HttpEntity.class),
+            eq(String.class)))
+        .thenAnswer(
+            call -> {
+              calls.incrementAndGet();
+              java.net.URI url = call.getArgument(0);
+              assertThat(url.toASCIIString()).hasSizeLessThan(7001);
+              var params = UriComponentsBuilder.fromUri(url).build().getQueryParams();
+              var requested =
+                  json.readTree(
+                          org.springframework.web.util.UriUtils.decode(
+                              params.getFirst("filter"), java.nio.charset.StandardCharsets.UTF_8))
+                      .at("/room/rooms");
+              requested.forEach(r -> assertThat(covered.add(r.asText())).isTrue());
+              return org.springframework.http.ResponseEntity.ok(
+                  "{\"next_batch\":\"s1\",\"rooms\":{\"join\":{}}}");
+            });
+    new CalendarMatrixMembership(config, rest, synapse, json).joinedMembers("@me:test", rooms);
+    assertThat(calls.get()).isBetween(2, 8);
+    assertThat(covered).isEqualTo(rooms);
+  }
+
+  @Test
   void freshMarkerAndFilteredStateOnlyExposeRequestedJoinedMembers() {
     var rest = new RestTemplate();
     var server = MockRestServiceServer.bindTo(rest).build();
