@@ -59,13 +59,13 @@ class NotificationMailComposerTest {
 
   @ParameterizedTest
   @CsvSource({
-    "DE,FORMAL,Neue Nachricht auf Träger Sieben,Bitte melden Sie sich an.",
-    "DE,INFORMAL,Neue Nachricht auf Träger Sieben,Bitte melde dich an.",
-    "EN,FORMAL,New message on Träger Sieben,Please sign in.",
-    "FR,FORMAL,Nouveau message sur Träger Sieben,Veuillez vous connecter.",
-    "RU,FORMAL,Новое сообщение на Träger Sieben,'Пожалуйста, войдите в систему.'",
+    "DE,FORMAL,Neue Nachricht bei Träger Sieben,Bitte melden Sie sich an.",
+    "DE,INFORMAL,Neue Nachricht bei Träger Sieben,Bitte melde dich an.",
+    "EN,FORMAL,New message at Träger Sieben,Please sign in.",
+    "FR,FORMAL,Nouveau message chez Träger Sieben,Veuillez vous connecter.",
+    "RU,FORMAL,Новое сообщение в Träger Sieben,'Пожалуйста, войдите в систему.'",
     "TI,FORMAL,ሓድሽ መልእኽቲ ኣብ Träger Sieben,በጃኹም እተዉ።",
-    "TR,FORMAL,Träger Sieben üzerinde yeni mesaj,Lütfen giriş yapın."
+    "TR,FORMAL,Träger Sieben bünyesinde yeni mesaj,Lütfen giriş yapın."
   })
   // Frank, 11 Dec (ORISO-Frontend#2926, decision B): these mails carry the Träger's name and logo
   // like every other Träger mail. He accepted that a lock screen then shows which Träger wrote.
@@ -99,7 +99,7 @@ class NotificationMailComposerTest {
 
     var result = composer.compose(mail, 7L);
 
-    assertThat(result.subject()).isEqualTo("Neue Nachricht auf Träger Sieben");
+    assertThat(result.subject()).isEqualTo("Neue Nachricht bei Träger Sieben");
     assertThat(result.html())
         .contains("Bitte melden Sie sich an.", "https://tenant.example.org")
         .doesNotContain("AddonTitle", "AddonText", "{{");
@@ -115,7 +115,7 @@ class NotificationMailComposerTest {
 
     var result = composer.compose(mail("inquiry-accepted-notification"), 7L);
 
-    assertThat(result.subject()).isEqualTo("Neue Nachricht auf Träger Sieben");
+    assertThat(result.subject()).isEqualTo("Neue Nachricht bei Träger Sieben");
     assertThat(result.html())
         .contains("https://tenant.example.org/service/tenant/public/branding/7/logo")
         .doesNotContain("Independent Platform");

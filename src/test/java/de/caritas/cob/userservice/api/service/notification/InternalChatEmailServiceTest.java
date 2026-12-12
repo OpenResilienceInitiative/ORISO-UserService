@@ -312,7 +312,7 @@ class InternalChatEmailServiceTest {
     assertThat(received).hasSize(1);
     assertThat(received.getFirst().recipient()).isEqualTo("recipient@example.org");
     // Frank, 11 Dec (ORISO-Frontend#2926, decision B): the Träger's name, not the platform's.
-    assertThat(received.getFirst().email().subject()).isEqualTo("Neue Nachricht auf Träger Sieben");
+    assertThat(received.getFirst().email().subject()).isEqualTo("Neue Nachricht bei Träger Sieben");
     assertThat(received.getFirst().email().html())
         .contains("mail=interne-nachricht")
         .doesNotContain("PRIVATE_");
