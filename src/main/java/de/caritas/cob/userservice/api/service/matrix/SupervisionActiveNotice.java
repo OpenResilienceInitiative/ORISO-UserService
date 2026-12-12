@@ -42,9 +42,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *
  * <p>Wording: a stored {@link SupervisionNoticeTemplate} for the session language wins over the
  * built-in draft below and is marked {@code "wording":"STORED"}, so the web app shows it as sent;
- * for the draft the app uses its own catalogue (reader's language and register). <b>The built-in
- * wording is a draft until the data protection officer signs it off</b> (ADR-008 leaves the
- * disclosure wording to the DPO); fr/ru/ti/tr are machine-drafted and need native review.
+ * for the draft the app uses its own catalogue (reader's language and register). A stored text is
+ * never sent to a session in another language; a language without its own draft gets the German
+ * draft. <b>The built-in wording is a draft until the data protection officer signs it off</b>
+ * (ADR-008 leaves the disclosure wording to the DPO); fr/ru/ti/tr are machine-drafted and need
+ * native review.
  */
 @Service
 @RequiredArgsConstructor
@@ -224,12 +226,19 @@ public class SupervisionActiveNotice {
     }
   }
 
+  /**
+   * A stored text is used only for its own language (ORISO-Frontend#2926, decision 6b): the
+   * approved German wording never reaches a session in another language. Without a stored text the
+   * session gets the built-in draft for its language, else the German draft.
+   */
   private Wording wordingFor(String language) {
     return stored(language)
         .map(text -> new Wording(text, true))
-        .or(() -> Optional.ofNullable(DEFAULT_TEMPLATES.get(language)).map(Wording::draft))
-        .or(() -> stored(FALLBACK_LANGUAGE).map(text -> new Wording(text, true)))
-        .orElseGet(() -> Wording.draft(DEFAULT_TEMPLATES.get(FALLBACK_LANGUAGE)));
+        .orElseGet(
+            () ->
+                Wording.draft(
+                    DEFAULT_TEMPLATES.getOrDefault(
+                        language, DEFAULT_TEMPLATES.get(FALLBACK_LANGUAGE))));
   }
 
   private Optional<String> stored(String language) {

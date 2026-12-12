@@ -12,7 +12,9 @@ import lombok.Setter;
 /**
  * FE#1315: the wording of the "a supervisor reads along" notice for one chat language. Overrides
  * the built-in draft in {@code SupervisionActiveNotice}, so the wording the data protection officer
- * approves can be put in place without a release. The only placeholder is {@code {{agencyName}}}.
+ * approves can be put in place without a release. The only placeholder is {@code {{agencyName}}}. A
+ * row applies only to sessions in its own language (ORISO-Frontend#2926, decision 6b): store the
+ * approved wording once per language; other languages keep the built-in draft.
  */
 @Entity
 @Table(name = "supervision_notice_template")

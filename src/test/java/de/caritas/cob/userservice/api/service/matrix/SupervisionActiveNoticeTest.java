@@ -292,6 +292,60 @@ class SupervisionActiveNoticeTest {
         .startsWith("In dieser Beratung liest bei " + AGENCY_NAME);
   }
 
+  // ORISO-Frontend#2926, decision 6b: the approved wording is stored per language and is never
+  // sent to a session in another language. A German session getting the stored German text is
+  // announce_Should_preferTheStoredTemplate_forTheSessionLanguage above.
+
+  @Test
+  void announce_Should_sendTheGermanBuiltInDraft_notTheStoredGermanText_toALanguageWithoutDraft()
+      throws Exception {
+    storeTemplate("de", "Freigegeben: {{agencyName}} liest.");
+    session.setLanguageCode(LanguageCode.pl);
+
+    Map<String, Object> payload = announcedPayload();
+
+    assertThat((String) payload.get("description"))
+        .startsWith("In dieser Beratung liest bei " + AGENCY_NAME)
+        .doesNotContain("Freigegeben");
+    assertThat(payload).doesNotContainKey("wording");
+  }
+
+  @Test
+  void announce_Should_sendTheEnglishBuiltInDraft_whenOnlyGermanIsStored() throws Exception {
+    storeTemplate("de", "Freigegeben: {{agencyName}} liest.");
+    session.setLanguageCode(LanguageCode.en);
+
+    Map<String, Object> payload = announcedPayload();
+
+    assertThat((String) payload.get("description"))
+        .startsWith("In this counselling session, an experienced supervisor at " + AGENCY_NAME);
+    assertThat(payload).doesNotContainKey("wording");
+  }
+
+  @Test
+  void announce_Should_sendTheStoredEnglishText_whenEnglishIsStored() throws Exception {
+    storeTemplate("de", "Freigegeben: {{agencyName}} liest.");
+    storeTemplate("en", "Approved: {{agencyName}} reads along.");
+    session.setLanguageCode(LanguageCode.en);
+
+    Map<String, Object> payload = announcedPayload();
+
+    assertThat(payload.get("description")).isEqualTo("Approved: " + AGENCY_NAME + " reads along.");
+    assertThat(payload.get("wording")).isEqualTo("STORED");
+  }
+
+  private void storeTemplate(String language, String text) {
+    when(templateRepository.findById(language))
+        .thenReturn(Optional.of(new SupervisionNoticeTemplate(language, text)));
+  }
+
+  private Map<String, Object> announcedPayload() throws Exception {
+    notice.announce(SESSION_ID);
+    var body = ArgumentCaptor.forClass(String.class);
+    verify(systemMessages).postSystemMessage(any(), body.capture(), anyBoolean());
+    return payloadOf(body.getValue());
+  }
+
   private static Map<String, Object> payloadOf(String body) throws Exception {
     return JSON.readValue(
         body.substring("[SYSTEM_NOTIFICATION]".length()),
