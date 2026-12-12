@@ -10,7 +10,15 @@ package de.caritas.cob.userservice.api.service.matrixrtc;
  *     gone: there is nothing to read, and such a room was never closed by it.
  */
 record MatrixRtcPolicyContext(
-    Long tenantId, ChatType chatType, Integer consultingTypeId, boolean followsConsultingType) {
+    Long tenantId,
+    ChatType chatType,
+    Integer consultingTypeId,
+    boolean followsConsultingType,
+    java.util.Set<String> calendarMembers) {
+  MatrixRtcPolicyContext(
+      Long tenantId, ChatType chatType, Integer consultingTypeId, boolean followsConsultingType) {
+    this(tenantId, chatType, consultingTypeId, followsConsultingType, null);
+  }
 
   enum ChatType {
     ANONYMOUS,

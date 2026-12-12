@@ -56,6 +56,9 @@ public class JoinAndLeaveChatFacade {
    */
   public void joinChat(Long chatId, AuthenticatedUser authenticatedUser) {
     Chat chat = getChat(chatId);
+    if (chat.isAppointmentRoom())
+      throw new de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException(
+          "Use the calendar invitation.");
     this.chatPermissionVerifier.verifyPermissionForChat(chat);
     if (chat.isRepetitive()
         && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
@@ -155,6 +158,11 @@ public class JoinAndLeaveChatFacade {
    */
   public void leaveChat(Long chatId, AuthenticatedUser authenticatedUser) {
     Chat chat = getChat(chatId);
+    // Only the private room of advice seekers is left through the calendar; colleagues leave the
+    // team room of an appointment like any internal chat.
+    if (de.caritas.cob.userservice.api.service.calendar.CalendarRoomAccess.concerns(chat))
+      throw new de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException(
+          "Use the calendar invitation.");
     this.chatPermissionVerifier.verifyPermissionForChat(chat);
     requireMatrixRoom(chat);
     if (chat.isRepetitive()

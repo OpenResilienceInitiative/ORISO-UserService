@@ -787,6 +787,161 @@ paths:
           description: CONFLICT - the appointment no longer waits for an answer
       security:
         - Bearer: [ ]
+  /users/calendar/group-appointments:
+    post:
+      tags: [calendar-controller]
+      summary: 'Create a private group appointment'
+      operationId: createCalendarGroupAppointment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupAppointmentCreateDTO'
+      responses:
+        201:
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarEntryDTO'
+        403:
+          description: Forbidden or private rooms disabled
+        404:
+          description: No such appointment or invitation
+        409:
+          description: Schedule conflict or appointment state changed
+      security:
+        - Bearer: [ ]
+  /users/calendar/group-appointments/availability:
+    get:
+      tags: [calendar-controller]
+      summary: 'Whether this tenant permits sharing Matrix identities at group appointments'
+      description: 'For counsellors only (authority CONSULTANT_DEFAULT); an advice seeker gets
+        403. Advice seekers do not need it to accept, decline or join a group appointment.'
+      operationId: calendarRoomAvailability
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarRoomAvailabilityDTO'
+      security:
+        - Bearer: [ ]
+  /users/calendar/group-appointments/{appointmentId}:
+    put:
+      tags: [calendar-controller]
+      summary: 'Update a private group appointment'
+      operationId: updateCalendarGroupAppointment
+      parameters:
+        - $ref: '#/components/parameters/ColleagueAppointmentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupAppointmentCreateDTO'
+      responses:
+        200:
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarEntryDTO'
+        403:
+          description: Forbidden or private rooms disabled
+        404:
+          description: No such appointment or invitation
+        409:
+          description: Schedule conflict or appointment state changed
+      security:
+        - Bearer: [ ]
+    delete:
+      tags: [calendar-controller]
+      summary: 'Cancel a private group appointment'
+      operationId: cancelCalendarGroupAppointment
+      parameters:
+        - $ref: '#/components/parameters/ColleagueAppointmentId'
+      responses:
+        204:
+          description: Success
+        403:
+          description: Forbidden or private rooms disabled
+        404:
+          description: No such appointment or invitation
+        409:
+          description: Schedule conflict or appointment state changed
+      security:
+        - Bearer: [ ]
+  /users/calendar/group-appointments/{appointmentId}/accept:
+    post:
+      tags: [calendar-controller]
+      summary: 'Accept a private group appointment'
+      operationId: acceptCalendarGroupAppointment
+      parameters:
+        - $ref: '#/components/parameters/ColleagueAppointmentId'
+      responses:
+        200:
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarEntryDTO'
+        403:
+          description: Forbidden or private rooms disabled
+        404:
+          description: No such appointment or invitation
+        409:
+          description: Schedule conflict or appointment state changed
+      security:
+        - Bearer: [ ]
+  /users/calendar/group-appointments/{appointmentId}/decline:
+    post:
+      tags: [calendar-controller]
+      summary: 'Decline a private group appointment'
+      operationId: declineCalendarGroupAppointment
+      parameters:
+        - $ref: '#/components/parameters/ColleagueAppointmentId'
+      responses:
+        204:
+          description: Success
+        403:
+          description: Forbidden or private rooms disabled
+        404:
+          description: No such appointment or invitation
+        409:
+          description: Schedule conflict or appointment state changed
+      security:
+        - Bearer: [ ]
+  /users/calendar/group-appointments/{appointmentId}/join:
+    post:
+      tags: [calendar-controller]
+      summary: 'Join a private group appointment'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CalendarRoomConsentDTO'
+      operationId: joinCalendarGroupAppointment
+      parameters:
+        - $ref: '#/components/parameters/ColleagueAppointmentId'
+      responses:
+        200:
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarRoomDTO'
+        403:
+          description: Forbidden or private rooms disabled
+        404:
+          description: No such appointment or invitation
+        409:
+          description: Schedule conflict or appointment state changed
+      security:
+        - Bearer: [ ]
   /users/calendar/auto-accept:
     get:
       tags:
@@ -994,6 +1149,14 @@ components:
           description: Own view, appointments with a colleague only (ORISO-Frontend#2305) - the
             other counsellor
           type: string
+        groupAppointment:
+          type: boolean
+        sessionIds:
+          description: Visible only to the organizer of a private group appointment.
+          type: array
+          items:
+            type: integer
+            format: int64
         invitees:
           type: array
           items:
@@ -1362,6 +1525,46 @@ components:
           maxItems: 4
           items:
             $ref: '#/components/schemas/CalendarWorkingTimeWindowDTO'
+    GroupAppointmentCreateDTO:
+      type: object
+      required: [sessionIds, start, end, kind]
+      properties:
+        sessionIds:
+          type: array
+          minItems: 2
+          maxItems: 100
+          items:
+            type: integer
+            format: int64
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        kind:
+          $ref: '#/components/schemas/AppointmentKind'
+        title:
+          type: string
+          maxLength: 255
+    CalendarRoomAvailabilityDTO:
+      type: object
+      properties:
+        digital:
+          type: boolean
+    CalendarRoomConsentDTO:
+      type: object
+      properties:
+        shareMatrixIdentity:
+          type: boolean
+    CalendarRoomDTO:
+      type: object
+      properties:
+        matrixRoomId:
+          type: string
+        chatId:
+          type: integer
+          format: int64
     ColleagueAppointmentCreateDTO:
       type: object
       required:

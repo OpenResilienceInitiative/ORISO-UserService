@@ -74,7 +74,8 @@ class CalendarEntryReaderTest {
             participants,
             occurrenceExceptions,
             blockers,
-            consultants);
+            consultants,
+            org.mockito.Mockito.mock(CalendarGroupReader.class));
     lenient().when(occurrenceExceptions.findBySeries_IdIn(any())).thenReturn(List.of());
   }
 

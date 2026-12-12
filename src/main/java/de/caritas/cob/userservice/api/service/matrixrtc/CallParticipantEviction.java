@@ -65,12 +65,18 @@ public class CallParticipantEviction {
     evict(matrixUserId, mediaRoomIds);
   }
 
-  private void evict(String matrixUserId, List<String> mediaRoomIds) {
+  public boolean confirmEviction(String mediaRoomId, String matrixUserId) {
+    return mediaRoomId != null
+        && !mediaRoomId.isBlank()
+        && evict(matrixUserId, List.of(mediaRoomId));
+  }
+
+  private boolean evict(String matrixUserId, List<String> mediaRoomIds) {
     try {
       if (baseUrl.isBlank() || token.length() < 32) {
         log.warn(
             "Call eviction is not configured; a removed participant may stay in a running call");
-        return;
+        return false;
       }
       var headers = new HttpHeaders();
       headers.setBearerAuth(token);
@@ -82,12 +88,12 @@ public class CallParticipantEviction {
               new HttpEntity<>(
                   Map.of("matrixUserId", matrixUserId, "mediaRoomIds", mediaRoomIds), headers),
               Void.class);
-      if (response.getStatusCode().value() != 204) {
-        log.warn("Call eviction was not confirmed (status {})", response.getStatusCode().value());
-      }
+      if (response.getStatusCode().value() == 204) return true;
+      log.warn("Call eviction was not confirmed (status {})", response.getStatusCode().value());
     } catch (RuntimeException failure) {
       // No identifiers, URLs or bodies in the log.
       log.warn("Call eviction failed ({})", failure.getClass().getSimpleName());
     }
+    return false;
   }
 }

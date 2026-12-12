@@ -24,7 +24,11 @@ class SessionCallAuthorityTest {
   private final ConsultantRepository consultants = mock(ConsultantRepository.class);
   private final AccountInactivityService accounts = mock(AccountInactivityService.class);
   private final SessionCallAuthority authority =
-      new SessionCallAuthority(sessions, consultants, accounts);
+      new SessionCallAuthority(
+          org.mockito.Mockito.mock(de.caritas.cob.userservice.api.port.out.ChatRepository.class),
+          sessions,
+          consultants,
+          accounts);
 
   private final Consultant assigned = consultant("counsellor", 7L);
 
