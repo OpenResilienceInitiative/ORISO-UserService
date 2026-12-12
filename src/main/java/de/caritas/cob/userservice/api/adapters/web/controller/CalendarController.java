@@ -14,11 +14,15 @@ import de.caritas.cob.userservice.api.adapters.web.dto.CalendarImportDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarMoveProposalCreateDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarMoveProposalDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarMoveProposalsDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.CalendarRoomAvailabilityDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.CalendarRoomConsentDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.CalendarRoomDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarSyncDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarWorkingDayExceptionDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarWorkingDayExceptionWindowsDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarWorkingHoursDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ColleagueAppointmentCreateDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.GroupAppointmentCreateDTO;
 import de.caritas.cob.userservice.api.service.calendar.CalendarBlockerService;
 import de.caritas.cob.userservice.api.service.calendar.CalendarColleagueAppointmentService;
 import de.caritas.cob.userservice.api.service.calendar.CalendarConsultationHoursService;
@@ -61,6 +65,56 @@ public class CalendarController implements UsersApi {
   private final CalendarConsultationHoursService consultationHours;
   private final CalendarConsultationOnceService consultationOnce;
   private final CalendarMoveProposalService proposals;
+  private final de.caritas.cob.userservice.api.service.calendar.CalendarGroupService groups;
+
+  @Override
+  public ResponseEntity<CalendarEntryDTO> createCalendarGroupAppointment(
+      GroupAppointmentCreateDTO request) {
+    return ResponseEntity.status(201)
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(groups.create(request));
+  }
+
+  @Override
+  public ResponseEntity<CalendarEntryDTO> updateCalendarGroupAppointment(
+      UUID appointmentId, GroupAppointmentCreateDTO request) {
+    return ResponseEntity.status(200)
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(groups.update(appointmentId, request));
+  }
+
+  @Override
+  public ResponseEntity<Void> cancelCalendarGroupAppointment(UUID appointmentId) {
+    groups.cancel(appointmentId);
+    return ResponseEntity.noContent().build();
+  }
+
+  @Override
+  public ResponseEntity<CalendarEntryDTO> acceptCalendarGroupAppointment(UUID appointmentId) {
+    return ResponseEntity.status(200)
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(groups.accept(appointmentId));
+  }
+
+  @Override
+  public ResponseEntity<Void> declineCalendarGroupAppointment(UUID appointmentId) {
+    groups.decline(appointmentId);
+    return ResponseEntity.noContent().build();
+  }
+
+  @Override
+  public ResponseEntity<CalendarRoomAvailabilityDTO> calendarRoomAvailability() {
+    return ResponseEntity.ok(new CalendarRoomAvailabilityDTO().digital(groups.digital()));
+  }
+
+  @Override
+  public ResponseEntity<CalendarRoomDTO> joinCalendarGroupAppointment(
+      UUID appointmentId, CalendarRoomConsentDTO consent) {
+    return ResponseEntity.status(200)
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(groups.join(appointmentId, Boolean.TRUE.equals(consent.getShareMatrixIdentity())));
+  }
+
   private final CalendarColleagueAppointmentService meetings;
 
   @Override

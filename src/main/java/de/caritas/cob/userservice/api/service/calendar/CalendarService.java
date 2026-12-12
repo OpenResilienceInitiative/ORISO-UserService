@@ -187,6 +187,7 @@ public class CalendarService {
     var dto = ownWithoutMeeting(entry, ownerId, movable);
     var meeting = entry.meeting();
     if (meeting != null) {
+      if (meeting.group()) dto.groupAppointment(true).sessionIds(meeting.sessionIds());
       dto.colleagueId(meeting.colleagueId())
           .colleagueName(meeting.colleagueName())
           .colleagueStatus(
@@ -205,6 +206,7 @@ public class CalendarService {
       CalendarEntry entry, String ownerId, boolean movable) {
     return new CalendarEntryDTO()
         .invitees(null)
+        .sessionIds(null)
         .id(entry.id())
         .type(entry.type())
         .start(entry.start().atOffset(ZoneOffset.UTC))
@@ -225,6 +227,7 @@ public class CalendarService {
     var appointment = entry.type() == CalendarEntryType.APPOINTMENT;
     return new CalendarEntryDTO()
         .invitees(null)
+        .sessionIds(null)
         .id(entry.id())
         .type(entry.type() == CalendarEntryType.BUSY ? CalendarEntryType.BLOCKER : entry.type())
         .start(entry.start().atOffset(ZoneOffset.UTC))
