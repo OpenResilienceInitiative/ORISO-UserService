@@ -301,16 +301,22 @@ class CalendarConsultationOnceServiceTest {
     verify(onces).save(stored.capture());
     assertThat(stored.getValue().getReleasedOver())
         .containsExactly(
-            new CalendarConsultationOnceBlocker(own.getId(), at("09:30"), at("10:30")));
-    assertThat(stored.getValue().isReleasedOver(own.getId().toString(), at("09:30"), at("10:30")))
+            new CalendarConsultationOnceBlocker(own.getId(), at("09:30"), at("10:30"), null));
+    assertThat(
+            stored
+                .getValue()
+                .isReleasedOver(own.getId().toString(), at("09:30"), at("10:30"), null))
         .isTrue();
-    assertThat(stored.getValue().isReleasedOver(own.getId().toString(), at("09:30"), at("11:00")))
+    assertThat(
+            stored
+                .getValue()
+                .isReleasedOver(own.getId().toString(), at("09:30"), at("11:00"), null))
         .as("moved since")
         .isFalse();
     assertThat(
             stored
                 .getValue()
-                .isReleasedOver(UUID.randomUUID().toString(), at("09:30"), at("10:30")))
+                .isReleasedOver(UUID.randomUUID().toString(), at("09:30"), at("10:30"), null))
         .as("entered since")
         .isFalse();
   }

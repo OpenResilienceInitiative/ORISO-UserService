@@ -35,9 +35,20 @@ public class JpaDataKeyStore implements DataKeyStore {
     this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
+  /**
+   * A version missing from the caller's snapshot is read again with a locking read on the caller's
+   * own connection: under REPEATABLE READ a locking read can hand the caller a row that another
+   * replica resealed with a version committed after the caller's snapshot began, and a plain read
+   * cannot see that version (CodeRabbit on #1884). No second connection, so callers cannot starve
+   * the pool waiting for one. A version is stored committed in its own transaction before any row
+   * names it, and deleted only once no row names it any more.
+   */
   @Override
   public Optional<StoredDataKey> find(long tenantId, int version) {
-    return repository.find(tenantId, version).map(JpaDataKeyStore::toStored);
+    return repository
+        .find(tenantId, version)
+        .or(() -> repository.findCommitted(tenantId, version))
+        .map(JpaDataKeyStore::toStored);
   }
 
   @Override
@@ -103,6 +114,16 @@ public class JpaDataKeyStore implements DataKeyStore {
     return repository.newestPerTenant().stream()
         .map(row -> new NewestDataKey(row.getTenantId(), row.getVersion(), row.getCreatedAt()))
         .toList();
+  }
+
+  @Override
+  public List<Integer> versions(long tenantId) {
+    return repository.versions(tenantId);
+  }
+
+  @Override
+  public void delete(long tenantId, int version) {
+    repository.delete(tenantId, version);
   }
 
   @Override

@@ -62,6 +62,32 @@ paths:
           description: NOT FOUND - no such session, or the caller is no participant of it
       security:
         - Bearer: [ ]
+  /users/sessions/{sessionId}/appointments/summary:
+    get:
+      tags:
+        - session-appointment-controller
+      summary: 'How many appointments of the conversation took place and the date of the last one,
+        also after the appointments themselves are deleted after their retention period (ADR-042
+        §5, UserService#1880). Date only, no time, no kind.
+        [Authorization: the assigned counsellor or the asker of the session]'
+      operationId: getSessionAppointmentSummary
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionAppointmentSummaryDTO'
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - no/invalid role/authorization
+        404:
+          description: NOT FOUND - no such session, or the caller is no participant of it
+      security:
+        - Bearer: [ ]
   /users/sessions/{sessionId}/appointments/{appointmentId}:
     put:
       tags:
@@ -499,6 +525,20 @@ components:
         - VIDEO
         - PHONE
         - CHAT
+    SessionAppointmentSummaryDTO:
+      type: object
+      required:
+        - appointmentCount
+      properties:
+        appointmentCount:
+          type: integer
+          format: int32
+          description: Appointments of the conversation that took place, deleted ones included.
+        lastAppointmentDate:
+          type: string
+          format: date
+          nullable: true
+          description: Berlin date of the last appointment that took place; null when none.
     SessionAppointmentDTO:
       type: object
       required:
