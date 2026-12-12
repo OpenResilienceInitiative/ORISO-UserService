@@ -62,6 +62,8 @@ class CalendarServiceTest {
   @Mock de.caritas.cob.userservice.api.port.out.CalendarRosterRepository rosters;
   @Mock de.caritas.cob.userservice.api.port.out.ConsultantRepository people;
   @Mock CalendarChatReach chatReach;
+  @Mock de.caritas.cob.userservice.api.port.out.CalendarRoomMembership membership;
+  @Mock de.caritas.cob.userservice.api.port.out.UserRepository users;
 
   private final AuthenticatedUser caller = new AuthenticatedUser();
   private CalendarService service;
@@ -79,7 +81,12 @@ class CalendarServiceTest {
             colleagues,
             chatReach,
             agencyService,
-            new CalendarParticipantPreviews(rosters, people),
+            new CalendarParticipantPreviews(
+                rosters,
+                people,
+                membership,
+                users,
+                new de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver()),
             Clock.fixed(NOW, ZoneOffset.UTC));
   }
 
@@ -473,22 +480,28 @@ class CalendarServiceTest {
   void fiftyOccurrencesShareOneRosterReadAndUseOnlyPseudonyms() {
     when(reader.groupOccurrencesOfConsultant(eq(ME), any(), any()))
         .thenReturn(java.util.Collections.nCopies(50, group()));
-    var member =
+    var room =
         org.mockito.Mockito.mock(
-            de.caritas.cob.userservice.api.port.out.CalendarRosterRepository.Member.class);
-    when(member.getId()).thenReturn("opaque");
-    when(member.getSeries()).thenReturn(7L);
-    when(member.getUsername()).thenReturn("bluebird");
-    when(member.getAvatarId()).thenReturn("bird");
-    when(rosters.members(Set.of(7L))).thenReturn(List.of(member));
+            de.caritas.cob.userservice.api.port.out.CalendarRosterRepository.JoinedSeries.class);
+    when(room.getRoom()).thenReturn("!group:test");
+    when(room.getSeries()).thenReturn(7L);
+    var staff = new de.caritas.cob.userservice.api.model.Consultant();
+    staff.setId(ME);
+    staff.setMatrixUserId("@me:test");
+    staff.setInternalDisplayName("bluebird");
+    staff.setAvatarId("bird");
+    when(people.findByIdAndDeleteDateIsNull(ME)).thenReturn(Optional.of(staff));
+    when(rosters.forConsultant(Set.of(7L), ME)).thenReturn(List.of(room));
+    when(membership.joinedMembers("@me:test", Set.of("!group:test")))
+        .thenReturn(Map.of("!group:test", Set.of("@me:test")));
+    when(people.findAllByMatrixUserIdInAndDeleteDateIsNull(Set.of("@me:test")))
+        .thenReturn(List.of(staff));
     var result = service.ownEntries(FROM, TO);
     assertThat(result).hasSize(50);
     assertThat(result.getFirst().getParticipants().getFirst().getDisplayName())
         .isEqualTo("bluebird");
     assertThat(result.getFirst().getParticipants().getFirst().getAvatarId()).isEqualTo("bird");
-    org.mockito.Mockito.verify(rosters).members(Set.of(7L));
-    org.mockito.Mockito.verify(rosters).owners(Set.of(7L));
-    org.mockito.Mockito.verify(rosters).staff(Set.of(7L));
+    org.mockito.Mockito.verify(membership).joinedMembers("@me:test", Set.of("!group:test"));
   }
 
   @Test

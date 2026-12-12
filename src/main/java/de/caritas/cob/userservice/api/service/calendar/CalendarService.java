@@ -72,7 +72,7 @@ public class CalendarService {
       entries.addAll(reader.appointmentsOfAsker(me, window.from(), window.to()));
       entries.addAll(reader.groupOccurrencesOfAsker(me, window.from(), window.to()));
       var result = entries.stream().sorted(BY_START).map(entry -> own(entry, me, false)).toList();
-      previews.enrich(result, false);
+      previews.enrich(result, me, false);
       return result;
     }
     var now = Instant.now(clock);
@@ -85,7 +85,7 @@ public class CalendarService {
         .forEach(entries::add);
     entries.sort(BY_START);
     var result = entries.stream().map(entry -> own(entry, me, isMovable(entry, now))).toList();
-    previews.enrich(result, true);
+    previews.enrich(result, me, true);
     return result;
   }
 
