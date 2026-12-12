@@ -41,7 +41,18 @@ public class DeletionSettingsService {
     DSGVO_DEFAULTS
   }
 
-  public record Change(String key, String value) {}
+  /**
+   * One value to save. {@code expectedValue} is the value the admin's card was showing. When it is
+   * given and the stored value is no longer the same, the whole save is refused, so a second admin
+   * cannot silently overwrite a change they never saw.
+   */
+  public record Change(String key, String value, String expectedValue) {
+    public Change(String key, String value) {
+      this(key, value, null);
+    }
+  }
+
+  private record Parsed(Duration value, Duration expected) {}
 
   public record SettingView(
       String key,
@@ -85,13 +96,26 @@ public class DeletionSettingsService {
   public List<SettingView> update(List<Change> changes, Preset preset) {
     var parsed = validate(changes);
     var locked = storedByKey(settingRepository.findAllForUpdate(parsed.keySet()));
+    // Checked under the row lock and before anything is written, so a stale save changes nothing.
+    for (var entry : parsed.entrySet()) {
+      var expected = entry.getValue().expected();
+      if (expected == null) {
+        continue;
+      }
+      var key = DeletionSettingKey.fromKey(entry.getKey()).orElseThrow();
+      var row = locked.get(key.getKey());
+      var current = row == null ? key.getDefaultValue() : parseOrDefault(key, row.getValue());
+      if (!current.equals(expected)) {
+        throw new StaleDeletionSettingsException(key.getKey());
+      }
+    }
     // The columns hold whole seconds; the response must show what a later read returns.
     var now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
     var actorId = authenticatedUser.getUserId();
     String actorName = null;
     for (var entry : parsed.entrySet()) {
       var key = DeletionSettingKey.fromKey(entry.getKey()).orElseThrow();
-      var newValue = entry.getValue();
+      var newValue = entry.getValue().value();
       var row = locked.get(key.getKey());
       var oldValue = row == null ? key.getDefaultValue() : parseOrDefault(key, row.getValue());
       var changed = !oldValue.equals(newValue);
@@ -163,12 +187,12 @@ public class DeletionSettingsService {
     return "PT" + duration.toMinutes() + "M";
   }
 
-  private Map<String, Duration> validate(List<Change> changes) {
+  private Map<String, Parsed> validate(List<Change> changes) {
     if (changes == null || changes.isEmpty()) {
       throw new InvalidDeletionSettingsException("At least one change is required");
     }
     var seen = new HashSet<String>();
-    var result = new java.util.LinkedHashMap<String, Duration>();
+    var result = new java.util.LinkedHashMap<String, Parsed>();
     for (var change : changes) {
       if (change == null || change.key() == null) {
         throw new InvalidDeletionSettingsException("Every change needs a key");
@@ -190,7 +214,15 @@ public class DeletionSettingsService {
                 "%s must be whole minutes between %s and %s",
                 key.getKey(), format(key.getMin()), format(key.getMax())));
       }
-      result.put(key.getKey(), value);
+      Duration expected = null;
+      if (change.expectedValue() != null) {
+        expected = parse(change.expectedValue());
+        if (expected == null) {
+          throw new InvalidDeletionSettingsException(
+              "expectedValue of " + key.getKey() + " is not a duration");
+        }
+      }
+      result.put(key.getKey(), new Parsed(value, expected));
     }
     return result;
   }
@@ -268,6 +300,13 @@ public class DeletionSettingsService {
       return Duration.parse(value);
     } catch (DateTimeParseException e) {
       return null;
+    }
+  }
+
+  /** The stored value is no longer the one the admin's card was showing. */
+  public static class StaleDeletionSettingsException extends RuntimeException {
+    public StaleDeletionSettingsException(String settingKey) {
+      super(settingKey + " was changed since it was read");
     }
   }
 

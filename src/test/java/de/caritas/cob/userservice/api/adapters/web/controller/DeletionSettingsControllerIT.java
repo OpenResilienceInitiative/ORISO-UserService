@@ -221,6 +221,37 @@ class DeletionSettingsControllerIT {
   }
 
   @Test
+  void aSaveBasedOnAnOlderValueIsRejectedWithConflict_andChangesNothing() throws Exception {
+    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
+    mvc.perform(putJson(change(MAIL_WINDOW, "P10D", null)).with(platformAdmin()))
+        .andExpect(status().isOk());
+
+    // A second admin still holds the old 14 days and saves 7 days.
+    mvc.perform(
+            putJson(
+                    """
+                    {"changes":[{"key":"%s","value":"P7D","expectedValue":"P14D"}],"preset":null}
+                    """
+                        .formatted(MAIL_WINDOW))
+                .with(platformAdmin()))
+        .andExpect(status().isConflict());
+
+    mvc.perform(get(SETTINGS).with(platformAdmin()))
+        .andExpect(jsonPath("$.settings[0].value").value("P10D"));
+    org.assertj.core.api.Assertions.assertThat(changeRepository.count()).isEqualTo(1);
+
+    mvc.perform(
+            putJson(
+                    """
+                    {"changes":[{"key":"%s","value":"P7D","expectedValue":"P10D"}],"preset":null}
+                    """
+                        .formatted(MAIL_WINDOW))
+                .with(platformAdmin()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.settings[0].value").value("P7D"));
+  }
+
+  @Test
   void advisingPeopleReadTheEffectiveWindows_nobodyElse() throws Exception {
     mvc.perform(get(WINDOWS)).andExpect(status().isUnauthorized());
     mvc.perform(get(WINDOWS).with(roles(7, "user")))

@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsS
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.InvalidDeletionSettingsException;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.Preset;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.SettingView;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.StaleDeletionSettingsException;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.time.Instant;
@@ -78,6 +79,9 @@ public class DeletionSettingsController {
     }
     try {
       return ok(deletionSettingsService.update(update.changes(), update.preset()));
+    } catch (StaleDeletionSettingsException stale) {
+      throw new ResponseStatusException(
+          HttpStatus.CONFLICT, "Reload the current settings before saving");
     } catch (InvalidDeletionSettingsException invalid) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid.getMessage());
     } catch (DataIntegrityViolationException e) {

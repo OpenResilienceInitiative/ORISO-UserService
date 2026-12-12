@@ -19,6 +19,7 @@ import de.caritas.cob.userservice.api.port.out.DeletionSettingRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.Change;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.InvalidDeletionSettingsException;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.Preset;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.StaleDeletionSettingsException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -277,6 +278,67 @@ class DeletionSettingsServiceTest {
     assertThat(DeletionSettingsService.format(Duration.ofHours(48))).isEqualTo("P2D");
     assertThat(DeletionSettingsService.format(Duration.ofHours(36))).isEqualTo("PT36H");
     assertThat(DeletionSettingsService.format(Duration.ofMinutes(90))).isEqualTo("PT90M");
+  }
+
+  @Test
+  void update_rejectsAChangeWhoseExpectedValueIsNoLongerStored() {
+    setStored("deletion.chatType.MAIL.readWindow", "P10D");
+
+    assertThatThrownBy(
+            () ->
+                service.update(
+                    List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D", "P14D")), null))
+        .isInstanceOf(StaleDeletionSettingsException.class);
+
+    assertThat(stored.get(0).getValue()).isEqualTo("P10D");
+    verify(settingRepository, never()).save(any());
+    verify(changeRepository, never()).save(any());
+  }
+
+  @Test
+  void update_rejectsTheWholeSaveWhenOnlyALaterChangeIsStale() {
+    setStored("deletion.chatType.GROUP_CHAT.readWindow", "P3D");
+
+    assertThatThrownBy(
+            () ->
+                service.update(
+                    List.of(
+                        new Change("deletion.chatType.MAIL.readWindow", "P7D", "P14D"),
+                        new Change("deletion.chatType.GROUP_CHAT.readWindow", "P5D", "P14D")),
+                    null))
+        .isInstanceOf(StaleDeletionSettingsException.class);
+
+    verify(settingRepository, never()).save(any());
+    verify(changeRepository, never()).save(any());
+  }
+
+  @Test
+  void update_savesWhenTheExpectedValueMatchesInAnotherNotation() {
+    var result =
+        service.update(
+            List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D", "PT336H")), null);
+
+    assertThat(Duration.parse(byKey(result, "deletion.chatType.MAIL.readWindow").value()))
+        .isEqualTo(Duration.ofDays(7));
+  }
+
+  @Test
+  void update_comparesTheExpectedValueWithTheDefaultWhenNoRowExists() {
+    stored.removeIf(s -> s.getKey().equals("deletion.chatType.MAIL.readWindow"));
+
+    service.update(List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D", "P14D")), null);
+
+    verify(changeRepository).save(any());
+    assertThatThrownBy(
+            () ->
+                service.update(
+                    List.of(new Change("deletion.chatType.MAIL.retention", "P20D", "P1D")), null))
+        .isInstanceOf(StaleDeletionSettingsException.class);
+  }
+
+  @Test
+  void update_rejectsAnUnreadableExpectedValueAsInvalid() {
+    assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "P7D", "two weeks")));
   }
 
   private void assertInvalid(List<Change> changes) {
