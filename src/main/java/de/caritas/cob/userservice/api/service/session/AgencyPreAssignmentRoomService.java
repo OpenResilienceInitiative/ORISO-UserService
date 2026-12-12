@@ -71,7 +71,6 @@ public class AgencyPreAssignmentRoomService {
   private final @NonNull SessionService sessionService;
   private final @NonNull AgencyEnquiryRoomPublication publication;
   private final @NonNull AgencySilentMembershipService agencySilentMembershipService;
-  private final @NonNull AgencyDepartmentMembershipBackfill departmentMembershipBackfill;
   private final @NonNull MatrixRateLimitPause rateLimitPause;
   private final @NonNull AgencyEnquiryRoomAttempts roomAttempts;
 
@@ -214,9 +213,8 @@ public class AgencyPreAssignmentRoomService {
       // message for an audience that does not yet contain the department. Consultants-first makes
       // every membership view the asker's client can ever observe already include the department.
       //
-      // Only the counsellors Synapse admits without waiting join here; the rest are joined in the
-      // background right after the asker (see AgencyDepartmentMembershipBackfill). Holding the
-      // request open for the whole department ran into the 60 s ingress timeout on Dev.
+      // Short throttles can clear within the request budget. Longer waits are recovered in
+      // the background so provisioning stays within the 60 s ingress window.
       var departmentFanOut = joinAgencyConsultants(session, roomId, agencyToken);
       if (departmentFanOut.retryAfterMs() > 0) {
         rateLimitPause.pause(
@@ -296,8 +294,12 @@ public class AgencyPreAssignmentRoomService {
       Session session, String roomId, String agencyToken) {
     try {
       var fanOut =
-          agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
-              session.getAgencyId(), roomId, agencyToken, DEPARTMENT_IN_REQUEST_BUDGET);
+          agencySilentMembershipService.joinAgencyConsultantsBeforeRequester(
+              session.getAgencyId(),
+              roomId,
+              agencyToken,
+              DEPARTMENT_IN_REQUEST_BUDGET,
+              rateLimitPause);
       return fanOut == null ? DepartmentFanOut.NONE : fanOut;
     } catch (RuntimeException ex) {
       log.error(
@@ -384,12 +386,6 @@ public class AgencyPreAssignmentRoomService {
         "Configured agency holding room for session {} (agency {}).",
         session.getId(),
         session.getAgencyId());
-    departmentMembershipBackfill.scheduleConsultantIds(
-        session.getAgencyId(),
-        session.getId(),
-        claim.roomId(),
-        plan.agencyMatrixUserId(),
-        plan.deferredConsultantIds());
   }
 
   private String buildRoomAlias(Long sessionId) {

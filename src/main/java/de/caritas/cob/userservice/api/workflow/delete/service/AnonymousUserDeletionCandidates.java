@@ -2,9 +2,10 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
-import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
@@ -17,12 +18,18 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Selects the anonymous users whose sessions are done and overdue for deletion. */
+/**
+ * Selects the anonymous users whose sessions are over and overdue for deletion: ended (DONE) or
+ * archived by the counsellor (IN_ARCHIVE). An archived Live Chat stays readable in the archive for
+ * the same period as an ended one, then it is removed (product decision, Dec 2026). Chats archived
+ * before that rule was deployed stay ({@link ArchivedBeforeCleanupStart}).
+ */
 @Service
 @RequiredArgsConstructor
 public class AnonymousUserDeletionCandidates {
 
   private final @NonNull SessionRepository sessionRepository;
+  private final @NonNull ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
   @Value("${user.anonymous.deleteworkflow.periodMinutes}")
   private int deletionPeriodMinutes;
@@ -42,30 +49,47 @@ public class AnonymousUserDeletionCandidates {
    */
   @Transactional(readOnly = true)
   public List<String> findOverdueAnonymousUserIds() {
-    LocalDateTime deletionTime = LocalDateTime.now().minusMinutes(deletionPeriodMinutes);
+    return findOverdueAnonymousUserIds(deletionCutoff());
+  }
+
+  /** Sessions whose last status change is older than this are due. */
+  public LocalDateTime deletionCutoff() {
+    return LocalDateTime.now().minusMinutes(deletionPeriodMinutes);
+  }
+
+  /** The users due at {@code deletionTime}; the claim re-checks them under locks. */
+  @Transactional(readOnly = true)
+  public List<String> findOverdueAnonymousUserIds(LocalDateTime deletionTime) {
 
     return sessionRepository
-        .findByStatusInAndRegistrationType(Set.of(SessionStatus.DONE), RegistrationType.ANONYMOUS)
+        .findByStatusInAndRegistrationType(
+            LiveChatRetention.RETAINED_STATES, RegistrationType.ANONYMOUS)
         .stream()
-        .filter(sessionUsersHavingAllSessionsDoneAndOverdue(deletionTime))
+        .filter(
+            sessionUsersHavingAllSessionsOverAndOverdue(
+                deletionTime, archivedBeforeCleanupStart.snapshot()))
         .map(Session::getUser)
         .map(User::getUserId)
         .distinct()
         .collect(Collectors.toList());
   }
 
-  private Predicate<Session> sessionUsersHavingAllSessionsDoneAndOverdue(
-      LocalDateTime deletionTime) {
+  private Predicate<Session> sessionUsersHavingAllSessionsOverAndOverdue(
+      LocalDateTime deletionTime, Predicate<Session> keptSinceBeforeTheCleanupStarted) {
     return session -> {
       Set<Session> userSessions = session.getUser().getSessions();
       return CollectionUtils.isEmpty(userSessions)
-          || (allSessionsAreDone(userSessions)
-              && allSessionsAreBeforeDeletionTime(deletionTime, userSessions));
+          || (allSessionsAreOver(userSessions)
+              && allSessionsAreBeforeDeletionTime(deletionTime, userSessions)
+              // Chats archived before the clean-up of archived chats started stay (#2856).
+              && userSessions.stream().noneMatch(keptSinceBeforeTheCleanupStarted));
     };
   }
 
-  private boolean allSessionsAreDone(Set<Session> sessions) {
-    return sessions.stream().map(Session::getStatus).allMatch(SessionStatus.DONE::equals);
+  private boolean allSessionsAreOver(Set<Session> sessions) {
+    return sessions.stream()
+        .map(Session::getStatus)
+        .allMatch(LiveChatRetention.RETAINED_STATES::contains);
   }
 
   private boolean allSessionsAreBeforeDeletionTime(

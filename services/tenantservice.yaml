@@ -1627,6 +1627,9 @@ components:
         featureTeamDiscussionEnabled:
           type: boolean
           example: 'false'
+        featureMultipleSupervisorsEnabled:
+          type: boolean
+          description: Multiple supervisors require explicit tenant and agency consent.
         featureTeamDiscussionAfterAcceptEnabled:
           type: boolean
           example: 'false'

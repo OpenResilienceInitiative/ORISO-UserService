@@ -26,14 +26,14 @@ public class ScheduledLogger {
     val schedulerName = joinPoint.getSignature().toShortString();
     val sample = Timer.start(meterRegistry);
     try {
-      log.info("{} Scheduler started", schedulerName);
+      log.debug("{} Scheduler started", schedulerName);
       joinPoint.proceed();
       recordExecution(sample, schedulerName, "success");
     } catch (Throwable throwable) {
       recordExecution(sample, schedulerName, "failure");
       throw throwable;
     } finally {
-      log.info("{} Scheduler completed", schedulerName);
+      log.debug("{} Scheduler completed", schedulerName);
     }
   }
 

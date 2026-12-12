@@ -109,6 +109,11 @@ public enum HttpStatusExceptionReason {
    */
   GROUP_ADMISSION_REQUIRED,
   /**
+   * 409 - the group chat (self-help circle) has not been started by its moderation, or was stopped:
+   * nobody joins its room yet. The client keeps the person waiting and joins once it runs.
+   */
+  GROUP_CHAT_NOT_STARTED,
+  /**
    * A self-help group invite link was refused: unknown or foreign group, not a self-help group, or
    * a wrong token. Says only that the link does not work, never whether the group exists (#1483).
    */
@@ -171,5 +176,15 @@ public enum HttpStatusExceptionReason {
    * ORISO-Frontend#2357: the knock's waiting page stopped asking (tab closed, connection lost), so
    * the person is not let in. The knock stays pending and is listed again once the page is back.
    */
-  CALL_KNOCK_NOT_WAITING
+  CALL_KNOCK_NOT_WAITING,
+  /**
+   * ORISO-Admin#940: a second factor is already active. Replacing it goes through DELETE
+   * /users/2fa, which asks for its code.
+   */
+  SECOND_FACTOR_ALREADY_ACTIVE,
+  /**
+   * ORISO-Admin#940: the e-mail second factor is active and sends its codes to the account's e-mail
+   * address. Changing or removing the address needs DELETE /users/2fa first.
+   */
+  EMAIL_SECOND_FACTOR_ACTIVE
 }

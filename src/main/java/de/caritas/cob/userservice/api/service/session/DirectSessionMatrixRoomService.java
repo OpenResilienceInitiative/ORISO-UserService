@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import de.caritas.cob.userservice.api.service.consultant.ConsultantChatIdentityService;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService.DepartmentFanOut;
+import java.time.Duration;
 import java.util.Set;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +42,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @RequiredArgsConstructor
 @Slf4j
 public class DirectSessionMatrixRoomService {
+
+  /**
+   * How long the background worker leaves a new room to the request that created it: long enough
+   * for the advice seeker's invite and the joins that follow it.
+   */
+  static final Duration REQUEST_HEAD_START = Duration.ofSeconds(10);
 
   private final @NonNull SessionRoomGateway sessionRoomGateway;
   private final @NonNull ConsultantRepository consultantRepository;
@@ -118,6 +125,10 @@ public class DirectSessionMatrixRoomService {
       // never see a membership list without the department before its first message.
       var departmentFanOut = joinDepartment(session, roomId, consultant, consultantToken);
       reconcileRosterDepartures(session, departmentFanOut);
+      // Store the deferred joins now, before the advice seeker's invite, so a restart during the
+      // remaining Matrix calls does not lose them. Inside a surrounding transaction (an
+      // appointment conversation) they follow its commit instead; see enqueueDeferredDepartment.
+      enqueueDeferredDepartment(session, consultant, departmentFanOut);
 
       try {
         sessionRoomGateway.inviteUser(roomId, user.getMatrixUserId(), consultantToken);
@@ -164,15 +175,6 @@ public class DirectSessionMatrixRoomService {
         log.warn("Could not add Matrix admin to room {}: {}", roomId, adminJoinError.getMessage());
       }
 
-      if (!departmentFanOut.deferred().isEmpty()) {
-        departmentMembershipBackfill.schedule(
-            session.getAgencyId(),
-            session.getId(),
-            roomId,
-            consultant.getMatrixUserId(),
-            departmentFanOut.deferred());
-      }
-
       log.info(
           "Provisioned direct-session Matrix room {} for session {} (consultant {}, user {})",
           roomId,
@@ -186,6 +188,53 @@ public class DirectSessionMatrixRoomService {
           ex.getMessage(),
           ex);
     }
+  }
+
+  /**
+   * Best effort: a failure here never costs the advice seeker their room. The tasks are stored in a
+   * transaction of their own, so a failed insert cannot roll back a surrounding one (an appointment
+   * conversation, whose room and invite exist in Matrix already). Inside such a transaction the new
+   * session is not committed yet, so the tasks follow its commit; without one they are stored now,
+   * before the advice seeker's invite.
+   */
+  private void enqueueDeferredDepartment(
+      Session session, Consultant owner, DepartmentFanOut fanOut) {
+    if (fanOut.deferred().isEmpty()) {
+      return;
+    }
+    var inviterId = owner.getMatrixUserId();
+    var consultantIds = fanOut.deferred().stream().map(Consultant::getId).toList();
+    // Stored before the advice seeker's invite, the tasks would be due at once and the worker
+    // would compete with this request for the room's invite allowance. After a commit the request
+    // has made its Matrix calls already.
+    var headStart =
+        TransactionSynchronizationManager.isSynchronizationActive()
+            ? Duration.ZERO
+            : REQUEST_HEAD_START;
+    Runnable store =
+        () -> {
+          try {
+            departmentMembershipBackfill.enqueueInOwnTransaction(
+                session, inviterId, consultantIds, headStart);
+          } catch (RuntimeException ex) {
+            log.error(
+                "Could not store deferred department joins for direct-session room {} of session {}: {}",
+                session.getMatrixRoomId(),
+                session.getId(),
+                ex.getClass().getSimpleName());
+          }
+        };
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      store.run();
+      return;
+    }
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            store.run();
+          }
+        });
   }
 
   /**

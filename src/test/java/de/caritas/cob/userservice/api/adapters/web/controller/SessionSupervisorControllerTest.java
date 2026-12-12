@@ -173,13 +173,59 @@ class SessionSupervisorControllerTest {
   }
 
   @Test
+  void validationAcceptsAllThreeReturnDecisionsAndRejectsOtherValues() {
+    try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+      var validator = factory.getValidator();
+      for (String value : java.util.List.of("take_back", "later", "keep_permanent")) {
+        org.assertj.core.api.Assertions.assertThat(
+                validator.validate(new SessionSupervisorController.ReturnAnswer(value)))
+            .isEmpty();
+      }
+      for (String value : new String[] {null, "", "typo"}) {
+        org.assertj.core.api.Assertions.assertThat(
+                validator.validate(new SessionSupervisorController.ReturnAnswer(value)))
+            .isNotEmpty();
+      }
+    }
+  }
+
+  @Test
+  void takeBackNotifiesCounsellorAndStandInWithoutTellingTheClient() {
+    var result = replacement();
+    var caller = result.added().getSupervisorConsultant();
+    result.added().getSession().setConsultant(consultant("owner", "Owner"));
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(caller);
+    when(authenticatedUser.getAccessToken()).thenReturn("token");
+    when(sessionSupervisorFacade.answerReturn(77L, 30L, caller, "take_back"))
+        .thenReturn(java.util.Optional.of(result));
+
+    var response =
+        controller.answerReturn(
+            77L, 30L, new SessionSupervisorController.ReturnAnswer("take_back"));
+
+    assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
+    verify(eventNotificationService)
+        .createSupervisorReplacedNotification(any(), eq("owner"), eq("Mona S."), eq("Blinky F."));
+    verify(eventNotificationService, never())
+        .createSupervisorReplacedNotification(any(), eq("u-9"), any(), any());
+    verify(supervisorAddedEmailNotificationService)
+        .notifySupervisorRemoved(
+            any(),
+            eq(result.replaced().getSupervisorConsultant()),
+            eq(77L),
+            eq(null),
+            eq("token"),
+            eq(false));
+  }
+
+  @Test
   void replaceSupervisor_Should_returnTheNewSupervisor_andNotifyTheAdviceSeekerOnce() {
     var current = consultant("current-1", "Current");
     var replacement = replacement();
     when(userAccountService.retrieveValidatedConsultant()).thenReturn(current);
     when(authenticatedUser.getAccessToken()).thenReturn("token");
     when(sessionSupervisorFacade.replaceSupervisor(
-            77L, 30L, "sup-new", current, null, "Elternzeit"))
+            77L, 30L, "sup-new", current, null, "Elternzeit", false))
         .thenReturn(replacement);
 
     var response = controller.replaceSupervisor(77L, 30L, replaceRequest(null));
@@ -208,7 +254,7 @@ class SessionSupervisorControllerTest {
     when(userAccountService.retrieveValidatedConsultant()).thenReturn(current);
     when(authenticatedUser.getAccessToken()).thenReturn("token");
     when(sessionSupervisorFacade.replaceSupervisor(
-            77L, 30L, "sup-new", current, null, "Elternzeit"))
+            77L, 30L, "sup-new", current, null, "Elternzeit", false))
         .thenReturn(replacement());
 
     controller.replaceSupervisor(77L, 30L, replaceRequest(false));
@@ -231,7 +277,8 @@ class SessionSupervisorControllerTest {
 
     assertEquals(HttpStatus.FORBIDDEN, response.getStatusCode());
     verify(sessionSupervisorFacade, never())
-        .replaceSupervisor(any(), any(), any(), any(), any(), any());
+        .replaceSupervisor(
+            any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
   }
 
   // ---------------------------------------------------------------------------

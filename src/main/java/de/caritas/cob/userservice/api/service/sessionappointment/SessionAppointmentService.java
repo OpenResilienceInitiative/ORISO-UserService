@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AppointmentKind;
 import de.caritas.cob.userservice.api.adapters.web.dto.AppointmentSlotDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentCounterpartDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentSummaryDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentTimeDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SlotBookingMode;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
@@ -17,16 +18,21 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
+import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.port.out.SessionAppointmentSummaryRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.EncryptedColumn;
 import de.caritas.cob.userservice.api.service.appointmentdelegation.AppointmentDelegationService;
 import de.caritas.cob.userservice.api.service.calendar.CounsellorFreeTime;
 import de.caritas.cob.userservice.api.service.calendar.FreeSlot.BookingMode;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -36,6 +42,7 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -84,6 +91,9 @@ public class SessionAppointmentService {
   private final ConsultantRepository consultants;
   private final DirectInvitationMemberRepository invitationMembers;
   private final AppointmentDelegationService delegation;
+  private final AppointmentStatisticsRecorder statistics;
+  private final SessionAppointmentSummaryRepository summaries;
+  private final PlatformTransactionManager transactionManager;
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
 
   @Transactional(readOnly = true)
@@ -94,6 +104,33 @@ public class SessionAppointmentService {
         .stream()
         .map(this::toDto)
         .toList();
+  }
+
+  /**
+   * What the conversation keeps of its appointments (ADR-042 §5, UserService#1880): the stored
+   * summary of those counted so far, plus those that ended in the last minutes and are not yet
+   * counted, so the number never lags behind the list.
+   */
+  @Transactional(readOnly = true)
+  public SessionAppointmentSummaryDTO summary(Long sessionId) {
+    var session = sessionOfReader(sessionId);
+    var stored = summaries.findById(session.getId());
+    var count = stored.map(SessionAppointmentSummary::getAppointmentCount).orElse(0);
+    var last =
+        stored.map(SessionAppointmentSummary::getLastDate).map(LocalDate::parse).orElse(null);
+    var now = Instant.now();
+    for (var appointment : appointments.findAllOfSession(session.getId())) {
+      if (appointment.getStatus() == Status.SCHEDULED
+          && !appointment.isStatRecorded()
+          && !appointment.getEndTime().isAfter(now)) {
+        count++;
+        var day = SessionAppointmentSummaryWriter.dayOf(appointment);
+        if (last == null || day.isAfter(last)) {
+          last = day;
+        }
+      }
+    }
+    return new SessionAppointmentSummaryDTO().appointmentCount(count).lastAppointmentDate(last);
   }
 
   /**
@@ -116,7 +153,7 @@ public class SessionAppointmentService {
     sessions.findByIdForUpdate(session.getId());
     var existing =
         appointments.findScheduledOfSessionAt(
-            session.getId(), time.getStartTime().toInstant(), time.getEndTime().toInstant());
+            session.getId(), storedInstant(time.getStartTime()), storedInstant(time.getEndTime()));
     if (!existing.isEmpty()) {
       var scheduled = existing.get(0);
       applyKind(scheduled, time);
@@ -130,7 +167,12 @@ public class SessionAppointmentService {
     return toDto(appointments.save(appointment));
   }
 
-  @Transactional
+  /**
+   * READ COMMITTED, as every path that retracts a counted appointment: the summary's last date is
+   * read again under the summary's lock and must see what the recorder committed meanwhile
+   * (CodeRabbit on #1884).
+   */
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SessionAppointmentDTO reschedule(
       Long sessionId, UUID appointmentId, SessionAppointmentTimeDTO time) {
     var session = sessionOfParticipant(sessionId);
@@ -141,16 +183,21 @@ public class SessionAppointmentService {
       throw new ConflictException(
           "Only a scheduled appointment is moved; a request is confirmed or declined first.");
     }
+    statistics.retract(appointment);
     applyTime(appointment, time);
     applyKind(appointment, time);
     return toDto(appointment);
   }
 
-  @Transactional
+  /** READ COMMITTED, as {@link #reschedule}. */
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SessionAppointmentDTO cancel(Long sessionId, UUID appointmentId) {
     var session = sessionOfCanceller(sessionId);
     var appointment = appointmentOf(session, appointmentId);
-    if (appointment.getStatus() != Status.DECLINED) {
+    // A repeated cancel changes nothing: retracting again would move the counted cancellation to
+    // the conversation's current counsellor.
+    if (appointment.getStatus() != Status.DECLINED && appointment.getStatus() != Status.CANCELLED) {
+      statistics.retract(appointment);
       appointment.setStatus(Status.CANCELLED);
     }
     return toDto(appointment);
@@ -185,10 +232,14 @@ public class SessionAppointmentService {
    * a locking read, against the appointments another booking committed meanwhile. READ_COMMITTED:
    * the conversation is read before the lock, and at REPEATABLE READ that read would pin a snapshot
    * older than Sprechstunden or booking settings the counsellor changed under the same row lock
-   * meanwhile; every read after the lock must see them.
+   * meanwhile; every read after the lock must see them. Run again when a lock conflict aborts it
+   * ({@link LockConflictRetry}).
    */
-  @Transactional(isolation = Isolation.READ_COMMITTED)
   public SessionAppointmentDTO book(Long sessionId, SessionAppointmentTimeDTO time) {
+    return LockConflictRetry.inReadCommitted(transactionManager, () -> bookOnce(sessionId, time));
+  }
+
+  private SessionAppointmentDTO bookOnce(Long sessionId, SessionAppointmentTimeDTO time) {
     var session = selfBookableSession(sessionId);
     if (time.getKind() == null || !SELF_BOOKABLE.contains(time.getKind())) {
       throw new BadRequestException("A booked appointment takes place by video or phone.");
@@ -206,19 +257,33 @@ public class SessionAppointmentService {
           "The start lies inside the lead time or beyond the booking horizon.",
           HttpStatusExceptionReason.SLOT_OUTSIDE_BOOKING_WINDOW);
     }
-    consultants.lockConsultant(consultantId);
+    lockCounsellorAndConversation(consultantId, session);
+    // The appointment rows last, in one statement (see the repository); the conversation's own
+    // rows are among them by its id.
+    var locked =
+        appointments.lockTakingOfConsultantAndSession(
+            consultantId,
+            caseHandovers.sessionIdsWithActiveCoAccess(consultantId),
+            session.getId());
     // One upcoming appointment per conversation: an asker cannot flood the counsellor's calendar.
-    if (!appointments.lockUpcomingOfSession(session.getId(), Instant.now()).isEmpty()) {
+    var now = Instant.now();
+    if (locked.stream()
+        .anyMatch(
+            a ->
+                session.getId().equals(a.getSession().getId())
+                    && SessionAppointmentRepository.isUpcoming(a, now))) {
       throw new ConflictException(
           "This conversation already has an upcoming appointment.",
           HttpStatusExceptionReason.SELF_BOOKING_LIMIT_REACHED);
     }
+    // The locking read comes before the free-time read: the times are checked in memory (ADR-042
+    // §4), and a query hands back an entity already in the persistence context with the times it
+    // was first read with. Read first under the lock, every later read sees the committed times
+    // (Codex review on #1884).
+    var taken =
+        locked.stream().filter(SessionAppointmentRepository.overlapping(start, end)).toList();
     var offered = freeTime.offeredSlot(consultantId, start, end);
-    if (offered.isEmpty()
-        || !appointments
-            .lockScheduledOfConsultantBetween(
-                consultantId, caseHandovers.sessionIdsWithActiveCoAccess(consultantId), start, end)
-            .isEmpty()) {
+    if (offered.isEmpty() || !taken.isEmpty()) {
       throw new ConflictException("This time is not free any more.");
     }
     var appointment = new SessionAppointment();
@@ -235,9 +300,16 @@ public class SessionAppointmentService {
    * The counsellor of the conversation confirms an advice seeker's request. The counsellor's row is
    * locked first, as for a booking, and the time is checked again: it must still lie ahead and
    * nothing but the request itself may take it, also not a booking committed meanwhile.
+   * READ_COMMITTED, as for {@link #book}: the locked rows are found by a plain read that must see
+   * what other transactions committed after the conversation was read. Run again when a lock
+   * conflict aborts it ({@link LockConflictRetry}).
    */
-  @Transactional
   public SessionAppointmentDTO confirm(Long sessionId, UUID appointmentId) {
+    return LockConflictRetry.inReadCommitted(
+        transactionManager, () -> confirmOnce(sessionId, appointmentId));
+  }
+
+  private SessionAppointmentDTO confirmOnce(Long sessionId, UUID appointmentId) {
     var session = sessionOfParticipant(sessionId);
     requireConversationsCounsellor(session);
     if (session.getConsultant() == null) {
@@ -246,15 +318,20 @@ public class SessionAppointmentService {
           HttpStatusExceptionReason.REQUESTED_TIME_TAKEN);
     }
     var consultantId = session.getConsultant().getId();
-    consultants.lockConsultant(consultantId);
+    // Counsellor, conversation, then the taking rows with the request among them, as a booking
+    // takes them (CodeRabbit on #1884).
+    lockCounsellorAndConversation(consultantId, session);
+    var locked =
+        appointments.lockTakingOfConsultantAndSession(
+            consultantId,
+            caseHandovers.sessionIdsWithActiveCoAccess(consultantId),
+            session.getId());
     var appointment = requestOf(session, appointmentId);
     var start = appointment.getStartTime();
     var end = appointment.getEndTime();
     var others =
-        appointments
-            .lockScheduledOfConsultantBetween(
-                consultantId, caseHandovers.sessionIdsWithActiveCoAccess(consultantId), start, end)
-            .stream()
+        locked.stream()
+            .filter(SessionAppointmentRepository.overlapping(start, end))
             .filter(other -> !other.getId().equals(appointment.getId()))
             .toList();
     if (!start.isAfter(Instant.now())
@@ -266,6 +343,24 @@ public class SessionAppointmentService {
     }
     appointment.setStatus(Status.SCHEDULED);
     return toDto(appointment);
+  }
+
+  /**
+   * The counsellor's row, then the conversation's (review on #1884): two bookings of one
+   * conversation run one after another, also when it has no appointment row to lock yet. Counsellor
+   * before conversation, as the enquiry revocations take them; a handover and create() take only
+   * the conversation's row, and no path locks a conversation before its counsellor. The
+   * conversation was read before the locks: one handed over meanwhile is refused, since the
+   * counsellor locked is no longer its counsellor.
+   */
+  private void lockCounsellorAndConversation(String consultantId, Session session) {
+    consultants.lockConsultant(consultantId);
+    if (!sessions
+        .lockAndFindConsultantIdOf(session.getId())
+        .filter(consultantId::equals)
+        .isPresent()) {
+      throw new ConflictException("The conversation was handed over meanwhile.");
+    }
   }
 
   /** The counsellor of the conversation declines an advice seeker's request; the time is free. */
@@ -446,13 +541,21 @@ public class SessionAppointmentService {
 
   private void applyTime(SessionAppointment appointment, SessionAppointmentTimeDTO time) {
     requireValidTime(time);
-    appointment.setStartTime(time.getStartTime().toInstant());
-    appointment.setEndTime(time.getEndTime().toInstant());
+    appointment.setStartTime(storedInstant(time.getStartTime()));
+    appointment.setEndTime(storedInstant(time.getEndTime()));
+  }
+
+  /**
+   * In the precision the entity stores ({@link EncryptedColumn#atStoredPrecision}): a repeated
+   * create looks for the stored appointment with the time as it was stored (CodeRabbit on #1884).
+   */
+  static Instant storedInstant(OffsetDateTime time) {
+    return EncryptedColumn.atStoredPrecision(time.toInstant());
   }
 
   private void requireValidTime(SessionAppointmentTimeDTO time) {
-    var start = time.getStartTime().toInstant();
-    var end = time.getEndTime().toInstant();
+    var start = storedInstant(time.getStartTime());
+    var end = storedInstant(time.getEndTime());
     if (!end.isAfter(start)) {
       throw new BadRequestException("The end of an appointment must be after its start.");
     }

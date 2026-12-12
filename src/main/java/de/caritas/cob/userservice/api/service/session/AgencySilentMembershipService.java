@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.session;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteRateLimitedException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinRateLimitedException;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
@@ -13,6 +14,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.LongPredicate;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -129,6 +131,27 @@ public class AgencySilentMembershipService {
       String agencyToken,
       Duration budget,
       Set<String> alreadyMemberIds) {
+    return joinAgencyConsultants(
+        agencyId, roomId, agencyToken, budget, alreadyMemberIds, delay -> false);
+  }
+
+  /** Gives a short Synapse throttle time to clear before inviting the advice seeker. */
+  public DepartmentFanOut joinAgencyConsultantsBeforeRequester(
+      Long agencyId,
+      String roomId,
+      String agencyToken,
+      Duration budget,
+      MatrixRateLimitPause pause) {
+    return joinAgencyConsultants(agencyId, roomId, agencyToken, budget, Set.of(), pause::pause);
+  }
+
+  private DepartmentFanOut joinAgencyConsultants(
+      Long agencyId,
+      String roomId,
+      String agencyToken,
+      Duration budget,
+      Set<String> alreadyMemberIds,
+      LongPredicate waitForInvite) {
     if (agencyId == null || isBlank(roomId) || isBlank(agencyToken)) {
       return DepartmentFanOut.NONE;
     }
@@ -153,9 +176,17 @@ public class AgencySilentMembershipService {
         continue;
       }
       var attempt = joinIntoRoom(consultant, roomId, agencyToken, false);
+      boolean contacted = !attempt.inviteRateLimited();
+      if (attempt.rateLimited()
+          && attempt.retryAfterMs() < Duration.ofNanos(deadline - System.nanoTime()).toMillis()
+          && waitForInvite.test(attempt.retryAfterMs())) {
+        // A throttled join left the invitation in place. Only a refused invite is sent again,
+        // so the retry does not spend the invite allowance twice.
+        attempt = joinIntoRoom(consultant, roomId, agencyToken, false, attempt.inviteRateLimited());
+      }
       // An invite or join failure can be ambiguous. Keep the exact actor for the binding check,
       // except when Synapse explicitly refused the invite with a rate limit.
-      if (!attempt.rateLimited() && !isBlank(consultant.getMatrixUserId())) {
+      if ((contacted || !attempt.inviteRateLimited()) && !isBlank(consultant.getMatrixUserId())) {
         contacts.add(new InitialRoomContact(consultant.getId(), consultant.getMatrixUserId()));
       }
       if (attempt.joined()) {
@@ -166,13 +197,15 @@ public class AgencySilentMembershipService {
       }
     }
 
-    log.info(
-        "Joined {} of {} consultants of agency {} as silent members of room {} in-request; {} deferred to background",
-        joined,
-        consultants.size(),
-        agencyId,
-        roomId,
-        deferred.size());
+    if (!deferred.isEmpty()) {
+      log.warn(
+          "Department membership shortfall for agency {}, room {}: {} of {} eligible counsellors joined; {} pending",
+          agencyId,
+          roomId,
+          joined,
+          consultants.size(),
+          deferred.size());
+    }
     return new DepartmentFanOut(joined, List.copyOf(deferred), retryAfterMs, List.copyOf(contacts));
   }
 
@@ -183,7 +216,16 @@ public class AgencySilentMembershipService {
    */
   public JoinAttempt tryJoinConsultantIntoRoom(
       Consultant consultant, String roomId, String agencyToken) {
-    return joinIntoRoom(consultant, roomId, agencyToken, false);
+    var attempt = joinIntoRoom(consultant, roomId, agencyToken, false);
+    // A refused invite changed nothing, so the membership is what it was: do not ask Synapse
+    // again while it throttles and the caller holds its row locks.
+    if (!attempt.joined()
+        && !attempt.inviteRateLimited()
+        && !isBlank(consultant.getMatrixUserId())
+        && sessionRoomGateway.isJoinedMember(roomId, consultant.getMatrixUserId())) {
+      return JoinAttempt.JOINED;
+    }
+    return attempt;
   }
 
   /**
@@ -206,6 +248,15 @@ public class AgencySilentMembershipService {
 
   private JoinAttempt joinIntoRoom(
       Consultant consultant, String roomId, String agencyToken, boolean waitOnRateLimit) {
+    return joinIntoRoom(consultant, roomId, agencyToken, waitOnRateLimit, true);
+  }
+
+  private JoinAttempt joinIntoRoom(
+      Consultant consultant,
+      String roomId,
+      String agencyToken,
+      boolean waitOnRateLimit,
+      boolean invite) {
     try {
       var matrixUserId = ensureMatrixAccount(consultant);
       if (isBlank(matrixUserId)) {
@@ -215,14 +266,16 @@ public class AgencySilentMembershipService {
       }
 
       try {
-        if (waitOnRateLimit) {
+        if (!invite) {
+          log.debug("Consultant {} is invited to room {} already", matrixUserId, roomId);
+        } else if (waitOnRateLimit) {
           sessionRoomGateway.inviteUser(roomId, matrixUserId, agencyToken);
         } else {
           sessionRoomGateway.inviteUserOnce(roomId, matrixUserId, agencyToken);
         }
       } catch (MatrixInviteRateLimitedException rateLimited) {
         // Not invited, so the join below would only answer 403. Report the delay instead.
-        return JoinAttempt.rateLimited(rateLimited.getRetryAfterMs());
+        return JoinAttempt.throttled(rateLimited.getRetryAfterMs(), true);
       } catch (Exception inviteError) {
         // An already-invited or already-joined member answers with an error here. The join below
         // is the actual assertion, so let it decide rather than bailing out on a benign 403.
@@ -239,9 +292,13 @@ public class AgencySilentMembershipService {
         return JoinAttempt.FAILED;
       }
 
-      return sessionRoomGateway.joinRoom(roomId, consultantToken)
-          ? JoinAttempt.JOINED
-          : JoinAttempt.FAILED;
+      boolean joined =
+          waitOnRateLimit
+              ? sessionRoomGateway.joinRoom(roomId, consultantToken)
+              : sessionRoomGateway.joinRoomOnce(roomId, consultantToken);
+      return joined ? JoinAttempt.JOINED : JoinAttempt.FAILED;
+    } catch (MatrixJoinRateLimitedException rateLimited) {
+      return JoinAttempt.throttled(rateLimited.getRetryAfterMs(), false);
     } catch (Exception ex) {
       log.warn(
           "Could not join consultant {} into room {}: {}",
@@ -303,13 +360,13 @@ public class AgencySilentMembershipService {
     return matrixUserId;
   }
 
-  /** One counsellor's outcome; {@code retryAfterMs > 0} means Synapse throttled the invite. */
-  public record JoinAttempt(boolean joined, long retryAfterMs) {
-    static final JoinAttempt JOINED = new JoinAttempt(true, 0);
-    static final JoinAttempt FAILED = new JoinAttempt(false, 0);
+  /** One counsellor's outcome, with separate evidence that the invitation was refused. */
+  public record JoinAttempt(boolean joined, long retryAfterMs, boolean inviteRateLimited) {
+    static final JoinAttempt JOINED = new JoinAttempt(true, 0, false);
+    static final JoinAttempt FAILED = new JoinAttempt(false, 0, false);
 
-    static JoinAttempt rateLimited(long retryAfterMs) {
-      return new JoinAttempt(false, Math.max(1, retryAfterMs));
+    static JoinAttempt throttled(long retryAfterMs, boolean inviteRateLimited) {
+      return new JoinAttempt(false, Math.max(1, retryAfterMs), inviteRateLimited);
     }
 
     public boolean rateLimited() {

@@ -559,6 +559,71 @@ class MessengerTest {
         .countPendingEnquiriesAheadOf(any(), any(), any(), any(), any(), any(), any(), any());
   }
 
+  /**
+   * "Always take the first guest" (Admin: free choice off): the first AWAKE guest is taken. A guest
+   * who is away keeps their place but is skipped, so a counsellor cannot take them while someone
+   * awake is waiting behind them (Frank, 9 Dec 2026).
+   */
+  @Test
+  void requireFirstLiveChatEnquiry_Should_Refuse_When_TheGuestIsAsleepAndAnAwakeGuestWaits() {
+    when(liveChatQueuePolicy.freeChoiceEnabled()).thenReturn(false);
+    var asleep = waitingLiveChatGuest();
+    asleep.setUpdateDate(LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(5));
+    // Nobody awake ahead of the sleeping guest, one awake guest behind them.
+    when(sessionRepository.countPendingEnquiriesAheadOf(
+            any(), eq(asleep.getCreateDate()), any(), any(), any(), any(), any(), any()))
+        .thenReturn(0L);
+    when(sessionRepository.countPendingEnquiriesAheadOf(
+            any(),
+            org.mockito.ArgumentMatchers.argThat(
+                (LocalDateTime before) -> before != null && before.isAfter(asleep.getCreateDate())),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any()))
+        .thenReturn(1L);
+
+    var refusal =
+        org.assertj.core.api.Assertions.catchThrowableOfType(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> messenger.requireFirstLiveChatEnquiry(asleep));
+
+    assertThat(refusal).isNotNull();
+    assertThat(refusal.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo("LIVE_CHAT_QUEUE_NOT_FIRST");
+  }
+
+  @Test
+  void requireFirstLiveChatEnquiry_Should_AllowTheSleepingGuest_When_NobodyAwakeWaits() {
+    when(liveChatQueuePolicy.freeChoiceEnabled()).thenReturn(false);
+    var asleep = waitingLiveChatGuest();
+    asleep.setUpdateDate(LocalDateTime.now(java.time.ZoneOffset.UTC).minusMinutes(5));
+    when(sessionRepository.countPendingEnquiriesAheadOf(
+            any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(0L);
+
+    messenger.requireFirstLiveChatEnquiry(asleep);
+  }
+
+  @Test
+  void requireFirstLiveChatEnquiry_Should_TakeTheAwakeGuest_When_OnlySleepingGuestsAreAhead() {
+    when(liveChatQueuePolicy.freeChoiceEnabled()).thenReturn(false);
+    var awake = waitingLiveChatGuest();
+    awake.setUpdateDate(LocalDateTime.now(java.time.ZoneOffset.UTC));
+    // The repository counts awake guests only; sleeping ones ahead do not count.
+    when(sessionRepository.countPendingEnquiriesAheadOf(
+            any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(0L);
+
+    messenger.requireFirstLiveChatEnquiry(awake);
+
+    verify(sessionRepository, org.mockito.Mockito.times(1))
+        .countPendingEnquiriesAheadOf(any(), any(), any(), any(), any(), any(), any(), any());
+  }
+
   /** ORISO-UserService#1697: an animal guest from before the stored modality is still queued. */
   @Test
   void requireFirstLiveChatEnquiry_Should_Refuse_When_LegacyAnimalGuestHasAnEarlierGuest() {

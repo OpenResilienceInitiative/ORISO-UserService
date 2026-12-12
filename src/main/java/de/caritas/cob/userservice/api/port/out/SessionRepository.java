@@ -50,6 +50,16 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   @Query("SELECT session FROM Session session WHERE session.id = :sessionId")
   Optional<Session> findByIdForUpdate(@Param("sessionId") Long sessionId);
 
+  /**
+   * Locks the conversation's row and reads its counsellor as committed: a caller that read the
+   * conversation before the lock learns of a handover committed meanwhile (review on #1884). Empty
+   * also when the conversation has no counsellor.
+   */
+  @Query(
+      value = "SELECT consultant_id FROM session WHERE id = :sessionId FOR UPDATE",
+      nativeQuery = true)
+  Optional<String> lockAndFindConsultantIdOf(@Param("sessionId") Long sessionId);
+
   @Query("SELECT session.user.userId FROM Session session WHERE session.id = :sessionId")
   Optional<String> findUserIdBySessionId(@Param("sessionId") Long sessionId);
 
@@ -59,6 +69,16 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    */
   @Query(value = "SELECT id FROM session WHERE id = :id FOR UPDATE", nativeQuery = true)
   Optional<Long> lockById(@Param("id") Long id);
+
+  /**
+   * The committed owner's Matrix ID, read as a scalar so a managed Session cached earlier in the
+   * same persistence context cannot hide a reassignment (US#1855).
+   */
+  @Query(
+      value =
+          "SELECT c.matrix_user_id FROM session s JOIN consultant c ON c.consultant_id = s.consultant_id WHERE s.id = :id",
+      nativeQuery = true)
+  Optional<String> findOwnerMatrixUserIdById(@Param("id") Long id);
 
   /** Scalar lock avoids returning an earlier managed Session snapshot after remote call lookup. */
   @Query(

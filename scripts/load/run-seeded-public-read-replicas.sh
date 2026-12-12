@@ -134,6 +134,7 @@ start_replica() {
   MATRIX_REGISTRATION_SHARED_SECRET=load-test-registration-shared-secret \
   KEYCLOAK_BACKEND_ADMIN_CLIENT_SECRET=load-test-admin-client-secret \
   STATISTICS_MESSAGE_COUNT_HMAC_SECRET=load-test-statistics-hmac-secret \
+  PERSONAL_REMINDER_HMAC_SECRET=load-test-personal-reminder-hmac-secret \
   MATRIXRTC_CALL_POLICY_HMAC_SECRET=load-test-call-policy-hmac-secret \
   MATRIX_EVENT_LISTENER_ENABLED=false \
   MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,loggers,metrics \
