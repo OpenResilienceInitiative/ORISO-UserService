@@ -13,6 +13,8 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.BlockerFingerprint;
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import java.time.Duration;
 import java.time.Instant;
@@ -36,7 +38,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 @DataJpaTest
 @TestPropertySource(properties = "spring.profiles.active=testing")
 @AutoConfigureTestDatabase(replace = Replace.NONE)
-@Import(AppointmentRetentionPurger.class)
+@Import({AppointmentRetentionPurger.class, SessionAppointmentSummaryWriter.class})
 class AppointmentRetentionIT {
 
   private static final Instant NOW = Instant.parse("2026-12-07T03:40:00Z");
@@ -82,6 +84,40 @@ class AppointmentRetentionIT {
   }
 
   /**
+   * The candidates of a rule on encrypted times are loaded a page at a time (review on #1884): a
+   * full page of rows not yet due, all before the due one in id order, must not hide it.
+   */
+  @Test
+  void aRuleOnEncryptedTimesShouldReachTheDueRowBehindAFullPageOfCandidates() {
+    for (int i = 0; i < AppointmentRetentionPurger.CANDIDATE_PAGE; i++) {
+      blocker(NOW.plus(days(1)));
+    }
+    blocker(NOW.minus(days(3650)));
+    entityManager.flush();
+    entityManager.clear();
+    var due =
+        entityManager
+            .createQuery("SELECT b FROM CalendarBlocker b", CalendarBlocker.class)
+            .getResultList()
+            .stream()
+            .filter(b -> b.getEndTime().isBefore(NOW))
+            .findFirst()
+            .orElseThrow();
+    entityManager
+        .createNativeQuery(
+            "UPDATE calendar_blocker SET id = 'ffffffff-ffff-4fff-bfff-ffffffffffff' WHERE id = :id")
+        .setParameter("id", due.getId().toString())
+        .executeUpdate();
+    entityManager.clear();
+
+    var dry = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), true, 500);
+    var real = purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+
+    assertThat(dry.counts()).containsEntry("calendar_blocker", 1L);
+    assertThat(real.counts()).containsEntry("calendar_blocker", 1L);
+  }
+
+  /**
    * A reminder is queued when its occurrence is recorded, due a day before it starts: one queued
    * months ahead stays PENDING that long and must not count as stuck (review on #1883). A row whose
    * due time is twice the period past did get stuck and goes.
@@ -117,8 +153,10 @@ class AppointmentRetentionIT {
     once.setStartAt(NOW.minus(days(32)));
     once.setEndAt(NOW.minus(days(28)));
     once.setOverBlocker(true);
-    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(expired));
-    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(kept));
+    once.getReleasedOver()
+        .add(CalendarConsultationOnceBlocker.of(expired, BlockerFingerprint.withKey(new byte[32])));
+    once.getReleasedOver()
+        .add(CalendarConsultationOnceBlocker.of(kept, BlockerFingerprint.withKey(new byte[32])));
     entityManager.persist(once);
     entityManager.flush();
     entityManager.clear();
@@ -149,14 +187,21 @@ class AppointmentRetentionIT {
     once.setStartAt(NOW.minus(days(32)));
     once.setEndAt(NOW.minus(days(28)));
     once.setOverBlocker(true);
-    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(oldGone));
-    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(recentGone));
-    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(stays));
+    var fingerprintedGone = blocker(NOW.minus(days(1)));
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(oldGone, null));
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(recentGone, null));
+    once.getReleasedOver().add(CalendarConsultationOnceBlocker.of(stays, null));
+    // with encryption on the snapshot keeps no times: without its blocker it goes at once
+    once.getReleasedOver()
+        .add(
+            CalendarConsultationOnceBlocker.of(
+                fingerprintedGone, BlockerFingerprint.withKey(new byte[32])));
     entityManager.persist(once);
     entityManager.flush();
     entityManager
         .createQuery("DELETE FROM CalendarBlocker e WHERE e.id IN (:ids)")
-        .setParameter("ids", List.of(oldGone.getId(), recentGone.getId()))
+        .setParameter(
+            "ids", List.of(oldGone.getId(), recentGone.getId(), fingerprintedGone.getId()))
         .executeUpdate();
     entityManager.clear();
 
@@ -165,7 +210,7 @@ class AppointmentRetentionIT {
     entityManager.clear();
 
     assertThat(dry.counts()).isEqualTo(result.counts());
-    assertThat(result.counts()).containsEntry(AppointmentRetentionPurger.ORPHANED_RELEASES, 1L);
+    assertThat(result.counts()).containsEntry(AppointmentRetentionPurger.ORPHANED_RELEASES, 2L);
     assertThat(
             entityManager
                 .createNativeQuery("SELECT blocker_id FROM calendar_consultation_once_blocker")

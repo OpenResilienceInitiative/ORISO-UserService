@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
+import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository.KindTotals;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository;
@@ -17,6 +18,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository.Ap
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.service.appointmentretention.AppointmentRetentionPeriods;
 import de.caritas.cob.userservice.api.service.appointmentretention.AppointmentRetentionPurger;
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import jakarta.persistence.EntityManager;
 import java.time.Duration;
@@ -48,8 +50,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 @AutoConfigureTestDatabase(replace = Replace.NONE)
 @Import({
   AppointmentStatisticsRecorder.class,
+  AppointmentRetentionPurger.class,
   ConsultantIdentityHasher.class,
-  AppointmentRetentionPurger.class
+  SessionAppointmentSummaryWriter.class
 })
 class AppointmentStatisticsRecorderIT {
 
@@ -67,6 +70,7 @@ class AppointmentStatisticsRecorderIT {
   @Autowired private ConsultantIdentityHasher hasher;
   @Autowired private EntityManager entityManager;
   @Autowired private AppointmentRetentionPurger purger;
+  @Autowired private SessionAppointmentSummaryWriter summaryWriter;
   @Autowired private SessionAppointmentRepository appointments;
   @MockitoBean private StatisticsFeatureGate statisticsFeatureGate;
 
@@ -104,6 +108,34 @@ class AppointmentStatisticsRecorderIT {
   }
 
   /**
+   * More rows still ahead than one page holds, all before the settled one in id order (the end is
+   * encrypted and checked in memory, ADR-042 §4): the first page records nothing but moves the
+   * cursor on, and the run reaches the settled row behind (review on #1884).
+   */
+  @Test
+  void recordShouldPagePastMoreRowsStillAheadThanABatchHolds() {
+    for (int i = 0; i <= AppointmentStatisticsRecorder.BATCH_SIZE; i++) {
+      appointment("2026-08-01T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    }
+    var past = appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    flushAndClear();
+    var last = UUID.fromString("ffffffff-ffff-4fff-bfff-ffffffffffff");
+    entityManager
+        .createNativeQuery("UPDATE session_appointment SET id = :last WHERE id = :id")
+        .setParameter("last", last.toString())
+        .setParameter("id", past.getId().toString())
+        .executeUpdate();
+    flushAndClear();
+
+    var first = recorder.recordBatch(NOW, null);
+    assertThat(first.dealtWith()).isZero();
+    assertThat(first.exhausted()).isFalse();
+    recordAll();
+
+    assertThat(entityManager.find(SessionAppointment.class, last).isStatRecorded()).isTrue();
+  }
+
+  /**
    * The tenant's statistics switch cannot be read (TenantService down): the rows stay unmarked, so
    * the next run counts them once the switch is known again, and the batch reports no progress, so
    * the run ends instead of looping on them (#1881 review).
@@ -115,10 +147,10 @@ class AppointmentStatisticsRecorderIT {
     var cancelled = appointment("2026-07-20T10:00:00Z", Status.CANCELLED, Kind.PHONE);
     flushAndClear();
 
-    var result = recorder.recordBatch(NOW, null);
-    assertThat(result.dealtWith()).isZero();
-    assertThat(result.heldBack()).isEqualTo(2);
-    assertThat(result.exhausted()).isTrue();
+    var batch = recorder.recordBatch(NOW, null);
+    assertThat(batch.dealtWith()).isZero();
+    assertThat(batch.heldBack()).isEqualTo(2);
+    assertThat(batch.exhausted()).isTrue();
     flushAndClear();
 
     assertThat(counters.findAll()).isEmpty();
@@ -376,13 +408,11 @@ class AppointmentStatisticsRecorderIT {
     flushAndClear();
 
     assertThat(recorder.recordBatch(NOW, null))
-        .as("not picked up, so a walk ends")
-        .extracting(r -> r.dealtWith(), r -> r.exhausted())
-        .containsExactly(0, true);
-    assertThat(appointments.findToRecordInStatistics(NOW, PageRequest.of(0, 10))).isEmpty();
-    assertThat(
-            appointments.findToRecordInStatisticsAfter(NOW, new UUID(0, 0), PageRequest.of(0, 10)))
-        .as("nor by the cursor page")
+        .as("not picked up, so a drain ends")
+        .isEqualTo(new AppointmentStatisticsRecorder.BatchResult(0, 0, null, true));
+    assertThat(appointments.findUnrecordedInStatistics(PageRequest.of(0, 10))).isEmpty();
+    assertThat(appointments.findUnrecordedInStatisticsAfter(new UUID(0, 0), PageRequest.of(0, 10)))
+        .as("nor by the paging after an id")
         .isEmpty();
     flushAndClear();
     assertThat(counters.findAll()).isEmpty();
@@ -514,6 +544,80 @@ class AppointmentStatisticsRecorderIT {
         .containsExactly(0, 1);
   }
 
+  /**
+   * ADR-042 §5: the conversation keeps how many appointments took place and the date of the last
+   * one; a retracted appointment leaves it again.
+   */
+  @Test
+  void theConversationSummaryShouldFollowTheCountedAppointments() {
+    appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    var last = appointment("2026-07-10T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    appointment("2026-07-12T10:00:00Z", Status.CANCELLED, Kind.PHONE);
+    appointment("2026-07-20T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    flushAndClear();
+    recordAll();
+
+    var summary = entityManager.find(SessionAppointmentSummary.class, own.getId());
+    assertThat(summary.getAppointmentCount()).isEqualTo(2);
+    assertThat(summary.getLastDate()).isEqualTo("2026-07-10");
+
+    var loaded = entityManager.find(SessionAppointment.class, last.getId());
+    recorder.retract(loaded);
+    loaded.setStatus(Status.CANCELLED);
+    flushAndClear();
+
+    summary = entityManager.find(SessionAppointmentSummary.class, own.getId());
+    assertThat(summary.getAppointmentCount()).isEqualTo(1);
+    assertThat(summary.getLastDate()).isEqualTo("2026-07-02");
+  }
+
+  /**
+   * Retention deleted the older appointment; when the latest is then retracted, the summary falls
+   * back to the deleted one's date instead of losing it (Codex review on #1884).
+   */
+  @Test
+  void theSummaryShouldKeepTheDateOfADeletedAppointmentWhenTheLatestIsRetracted() {
+    appointment("2026-03-10T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    var latest = appointment("2026-07-10T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    flushAndClear();
+    recordAll();
+    purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+    flushAndClear();
+
+    var loaded = entityManager.find(SessionAppointment.class, latest.getId());
+    recorder.retract(loaded);
+    loaded.setStatus(Status.CANCELLED);
+    flushAndClear();
+
+    var summary = entityManager.find(SessionAppointmentSummary.class, own.getId());
+    assertThat(summary.getAppointmentCount()).isEqualTo(1);
+    assertThat(summary.getLastDate()).isEqualTo("2026-03-10");
+  }
+
+  /**
+   * Appointments counted before the summary existed (before this release) are added to it once by
+   * the statistics run; a summary already in step is left alone (review on #1884).
+   */
+  @Test
+  void aConversationCountedBeforeItsSummaryExistedShouldGetItsSummary() {
+    appointment("2026-07-02T10:00:00Z", Status.SCHEDULED, Kind.VIDEO);
+    appointment("2026-07-10T10:00:00Z", Status.SCHEDULED, Kind.PHONE);
+    flushAndClear();
+    recordAll();
+    entityManager
+        .createNativeQuery("DELETE FROM session_appointment_summary WHERE session_id = :id")
+        .setParameter("id", own.getId())
+        .executeUpdate();
+    flushAndClear();
+
+    assertThat(summaryWriter.repairBehindStatistics(200)).isEqualTo(1);
+    flushAndClear();
+    var summary = entityManager.find(SessionAppointmentSummary.class, own.getId());
+    assertThat(summary.getAppointmentCount()).isEqualTo(2);
+    assertThat(summary.getLastDate()).isEqualTo("2026-07-10");
+    assertThat(summaryWriter.repairBehindStatistics(200)).as("in step now").isZero();
+  }
+
   /** The statistics as {@code ConsultantStatisticsService} reads them for July, by kind. */
   private Map<String, Long> statistics() {
     var result = new HashMap<String, Long>();
@@ -538,12 +642,12 @@ class AppointmentStatisticsRecorderIT {
 
   /** One run as the scheduler does it: from the start, cursor carried, until exhausted. */
   private void recordAll() {
-    String cursor = null;
-    AppointmentStatisticsRecorder.BatchResult result;
+    String after = null;
+    AppointmentStatisticsRecorder.BatchResult batch;
     do {
-      result = recorder.recordBatch(NOW, cursor);
-      cursor = result.lastIdReached();
-    } while (!result.exhausted());
+      batch = recorder.recordBatch(NOW, after);
+      after = batch.lastIdReached();
+    } while (!batch.exhausted());
     flushAndClear();
   }
 

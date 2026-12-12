@@ -1,5 +1,9 @@
 package de.caritas.cob.userservice.api.service.appointmentretention;
 
+import de.caritas.cob.userservice.api.model.CalendarBlocker;
+import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
+import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.Query;
@@ -10,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -42,6 +47,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * is still pending is kept until the notice is claimed, at most {@code noticePendingExtra} longer;
  * a group occurrence's state is kept while mail for it is still to be sent and not itself due for
  * deletion.
+ *
+ * <p>Appointment times are encrypted (ADR-042 §4): those rules select their candidates by status,
+ * flags and {@code statHeldSince} (plaintext) in SQL and check the times in memory; no query
+ * compares an encrypted column.
  */
 @Component
 @RequiredArgsConstructor
@@ -49,6 +58,7 @@ public class AppointmentRetentionPurger {
 
   private final EntityManager entityManager;
   private final PlatformTransactionManager transactionManager;
+  private final SessionAppointmentSummaryWriter summaries;
 
   /** Off: no recorder ever counts an appointment, so the uncounted ones go at their period. */
   @Value("${appointment.statistics.enabled:true}")
@@ -66,17 +76,33 @@ public class AppointmentRetentionPurger {
   private static final String HELD_PAST_GRACE =
       "e.statHeldSince IS NOT NULL AND e.statHeldSince < :heldCutoff";
 
+  /** Candidates of a rule on encrypted times loaded and decrypted at a time. */
+  static final int CANDIDATE_PAGE = 500;
+
   /**
    * When an uncounted appointment past its period ({@code :cutoff}) is given up on: held back past
    * the grace, or never held back and still not counted by {@code :capCutoff} (period + grace +
    * cap); with the statistics off at once. A row held back keeps its grace from {@code
    * statHeldSince}, so an old row first held back at start-up (restore, TenantService outage) is
    * not deleted at once.
+   *
+   * <p>The plaintext part, in SQL: held back past the grace or never held back ({@code
+   * statHeldSince}); the end time is encrypted (ADR-042 §4) and checked by {@link
+   * #givenUpInMemory}.
    */
   private String givenUp() {
-    return statisticsEnabled
-        ? "(" + HELD_PAST_GRACE + " OR (e.statHeldSince IS NULL AND e.endTime < :capCutoff))"
-        : "e.endTime < :cutoff";
+    return statisticsEnabled ? "(" + HELD_PAST_GRACE + " OR e.statHeldSince IS NULL)" : "1 = 1";
+  }
+
+  /**
+   * The end-time part of {@link #givenUp}: past its period, and a row never held back also past
+   * {@code capCutoff}; with the statistics off, past its period.
+   */
+  private boolean givenUpInMemory(SessionAppointment a, Instant cutoff, Instant capCutoff) {
+    return a.getEndTime().isBefore(cutoff)
+        && (!statisticsEnabled
+            || a.getStatHeldSince() != null
+            || a.getEndTime().isBefore(capCutoff));
   }
 
   /**
@@ -89,13 +115,39 @@ public class AppointmentRetentionPurger {
           + "OR (o.status = 'SENDING' AND COALESCE(o.claimedAt, o.dueAtUtc) >= :staleCutoff))";
 
   /**
-   * One retention rule: the entity, a due condition over alias {@code e}, its parameters, and
-   * optionally a query for the ids among the locked {@code :ids} to keep after all, run as a
-   * locking read.
+   * One retention rule: the entity, a due condition over alias {@code e} with its parameters, for
+   * encrypted times (ADR-042 §4) a check in memory on the loaded rows, and optionally a query for
+   * the ids among the locked {@code :ids} to keep after all, run as a locking read.
    */
-  record Rule(String name, String entity, String due, Map<String, Object> parameters, String keep) {
+  record Rule(
+      String name,
+      String entity,
+      String due,
+      Map<String, Object> parameters,
+      Predicate<Object> dueInMemory,
+      String keep) {
+
     Rule(String name, String entity, String due, Map<String, Object> parameters) {
-      this(name, entity, due, parameters, null);
+      this(name, entity, due, parameters, null, null);
+    }
+
+    Rule(String name, String entity, String due, Map<String, Object> parameters, String keep) {
+      this(name, entity, due, parameters, null, keep);
+    }
+
+    static <T> Rule encrypted(
+        String name, String entity, String due, Class<T> type, Predicate<T> dueInMemory) {
+      return encrypted(name, entity, due, Map.of(), type, dueInMemory);
+    }
+
+    static <T> Rule encrypted(
+        String name,
+        String entity,
+        String due,
+        Map<String, Object> parameters,
+        Class<T> type,
+        Predicate<T> dueInMemory) {
+      return new Rule(name, entity, due, parameters, row -> dueInMemory.test(type.cast(row)), null);
     }
   }
 
@@ -125,29 +177,23 @@ public class AppointmentRetentionPurger {
     var tookPlace = now.minus(periods.tookPlace());
     var cancelled = now.minus(periods.cancelledOrDeclined());
     return count(
-        new Rule(
+        Rule.encrypted(
             "held",
             "SessionAppointment",
-            "e.statRecorded = false AND e.session IS NOT NULL AND ("
-                + "(e.status = 'SCHEDULED' AND e.endTime < :tookPlace "
-                + "AND NOT (e.statHeldSince IS NULL AND e.endTime < :tookPlaceCap)) OR "
-                + "(e.status = 'CANCELLED' AND e.endTime < :cancelled "
-                + "AND NOT (e.statHeldSince IS NULL AND e.endTime < :cancelledCap))) "
-                + "AND NOT ("
+            "e.statRecorded = false AND e.session IS NOT NULL "
+                + "AND e.status IN ('SCHEDULED', 'CANCELLED') AND NOT ("
                 + HELD_PAST_GRACE
                 + ") AND NOT "
                 + COUNSELLOR_BEING_DELETED,
-            Map.of(
-                "tookPlace",
-                tookPlace,
-                "tookPlaceCap",
-                capCutoff(tookPlace, periods),
-                "cancelled",
-                cancelled,
-                "cancelledCap",
-                capCutoff(cancelled, periods),
-                "heldCutoff",
-                now.minus(periods.statisticsGrace()))));
+            Map.of("heldCutoff", now.minus(periods.statisticsGrace())),
+            SessionAppointment.class,
+            a -> {
+              var cutoff =
+                  a.getStatus() == SessionAppointment.Status.SCHEDULED ? tookPlace : cancelled;
+              return a.getEndTime().isBefore(cutoff)
+                  && !(a.getStatHeldSince() == null
+                      && a.getEndTime().isBefore(capCutoff(cutoff, periods)));
+            }));
   }
 
   private static Instant capCutoff(Instant cutoff, AppointmentRetentionPeriods periods) {
@@ -158,74 +204,70 @@ public class AppointmentRetentionPurger {
     var tookPlaceCutoff = now.minus(periods.tookPlace());
     var cancelledCutoff = now.minus(periods.cancelledOrDeclined());
     var pendingCutoff = cancelledCutoff.minus(periods.noticePendingExtra());
-    var heldCutoff = now.minus(periods.statisticsGrace());
+    var heldPastGrace = Map.<String, Object>of("heldCutoff", now.minus(periods.statisticsGrace()));
+    var colleagueCutoff = now.minus(periods.colleagueAppointment());
+    var blockerCutoff = now.minus(periods.blocker());
     var staleCutoff = utc(now.minus(periods.mailOutbox()).minus(periods.mailOutbox()));
     return List.of(
-        new Rule(
+        Rule.encrypted(
             "session_appointment.took_place",
             "SessionAppointment",
-            "e.status = 'SCHEDULED' AND e.endTime < :cutoff "
-                + "AND (e.statRecorded = true OR e.session IS NULL OR "
+            "e.status = 'SCHEDULED' AND (e.statRecorded = true OR e.session IS NULL OR "
                 + COUNSELLOR_BEING_DELETED
                 + ")",
-            Map.of("cutoff", tookPlaceCutoff)),
+            SessionAppointment.class,
+            a -> a.getEndTime().isBefore(tookPlaceCutoff)),
         // given up on by the statistics: deleted all the same, its counts are lost
-        new Rule(
+        Rule.encrypted(
             "session_appointment.took_place" + AppointmentRetentionResult.UNCOUNTED,
             "SessionAppointment",
-            "e.status = 'SCHEDULED' AND e.endTime < :cutoff "
-                + "AND e.statRecorded = false AND e.session IS NOT NULL AND "
+            "e.status = 'SCHEDULED' AND e.statRecorded = false AND e.session IS NOT NULL AND "
                 + givenUp()
                 + " AND NOT "
                 + COUNSELLOR_BEING_DELETED,
-            Map.of(
-                "cutoff",
-                tookPlaceCutoff,
-                "heldCutoff",
-                heldCutoff,
-                "capCutoff",
-                capCutoff(tookPlaceCutoff, periods))),
-        new Rule(
+            heldPastGrace,
+            SessionAppointment.class,
+            a -> givenUpInMemory(a, tookPlaceCutoff, capCutoff(tookPlaceCutoff, periods))),
+        Rule.encrypted(
             "session_appointment.cancelled_or_declined",
             "SessionAppointment",
-            "e.status IN ('CANCELLED', 'DECLINED') AND e.endTime < :cutoff "
+            "e.status IN ('CANCELLED', 'DECLINED') "
                 + "AND (e.status = 'DECLINED' OR e.statRecorded = true OR e.session IS NULL OR "
                 + COUNSELLOR_BEING_DELETED
-                + ") AND (e.noticePending = false OR e.endTime < :pendingCutoff)",
-            Map.of("cutoff", cancelledCutoff, "pendingCutoff", pendingCutoff)),
-        new Rule(
+                + ")",
+            SessionAppointment.class,
+            a ->
+                a.getEndTime().isBefore(cancelledCutoff)
+                    && (!a.isNoticePending() || a.getEndTime().isBefore(pendingCutoff))),
+        Rule.encrypted(
             "session_appointment.cancelled" + AppointmentRetentionResult.UNCOUNTED,
             "SessionAppointment",
-            "e.status = 'CANCELLED' AND e.endTime < :cutoff "
-                + "AND e.statRecorded = false AND e.session IS NOT NULL AND "
+            "e.status = 'CANCELLED' AND e.statRecorded = false AND e.session IS NOT NULL AND "
                 + givenUp()
                 + " AND NOT "
-                + COUNSELLOR_BEING_DELETED
-                + " AND (e.noticePending = false OR e.endTime < :pendingCutoff)",
-            Map.of(
-                "cutoff",
-                cancelledCutoff,
-                "pendingCutoff",
-                pendingCutoff,
-                "heldCutoff",
-                heldCutoff,
-                "capCutoff",
-                capCutoff(cancelledCutoff, periods))),
+                + COUNSELLOR_BEING_DELETED,
+            heldPastGrace,
+            SessionAppointment.class,
+            a ->
+                givenUpInMemory(a, cancelledCutoff, capCutoff(cancelledCutoff, periods))
+                    && (!a.isNoticePending() || a.getEndTime().isBefore(pendingCutoff))),
         new Rule(
             "calendar_move_proposal.decided",
             "CalendarMoveProposal",
             "e.decidedAt IS NOT NULL AND e.decidedAt < :cutoff",
             Map.of("cutoff", now.minus(periods.moveProposalDecided()))),
-        new Rule(
+        Rule.encrypted(
             "calendar_colleague_appointment",
             "CalendarColleagueAppointment",
-            "e.endTime < :cutoff",
-            Map.of("cutoff", now.minus(periods.colleagueAppointment()))),
-        new Rule(
+            "1 = 1",
+            CalendarColleagueAppointment.class,
+            a -> a.getEndTime().isBefore(colleagueCutoff)),
+        Rule.encrypted(
             "calendar_blocker",
             "CalendarBlocker",
-            "e.endTime < :cutoff",
-            Map.of("cutoff", now.minus(periods.blocker()))),
+            "1 = 1",
+            CalendarBlocker.class,
+            b -> b.getEndTime().isBefore(blockerCutoff)),
         new Rule(
             "group_appointment_mail_outbox",
             "GroupAppointmentMailOutbox",
@@ -260,6 +302,9 @@ public class AppointmentRetentionPurger {
   }
 
   private long count(Rule rule) {
+    if (rule.dueInMemory() != null) {
+      return dueIdsInMemory(rule).size();
+    }
     var query =
         entityManager.createQuery(
             "SELECT COUNT(e) FROM " + rule.entity() + " e WHERE (" + rule.due() + ")", Long.class);
@@ -275,6 +320,16 @@ public class AppointmentRetentionPurger {
 
   long delete(Rule rule, int batchSize) {
     var transaction = new TransactionTemplate(transactionManager);
+    if (rule.dueInMemory() != null) {
+      var due = dueIdsInMemory(rule);
+      long deleted = 0;
+      for (int from = 0; from < due.size(); from += batchSize) {
+        var ids = due.subList(from, Math.min(due.size(), from + batchSize));
+        Integer batch = transaction.execute(status -> deleteChecked(rule, ids));
+        deleted += batch == null ? 0 : batch;
+      }
+      return deleted;
+    }
     long deleted = 0;
     Object after = null;
     while (true) {
@@ -288,6 +343,100 @@ public class AppointmentRetentionPurger {
       // neither ends the run early nor repeats for ever.
       after = batch.lastId();
     }
+  }
+
+  /**
+   * The ids due by a rule on encrypted times: the candidates are loaded and checked in memory, a
+   * page of {@link #CANDIDATE_PAGE} in id order at a time, each page in a read transaction of its
+   * own that leaves nothing behind in the persistence context (review on #1884): the candidates of
+   * a rule can be every upcoming appointment, so they are never all decrypted at once. Only the due
+   * ids are kept.
+   */
+  private List<Object> dueIdsInMemory(Rule rule) {
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.setReadOnly(true);
+    var due = new ArrayList<Object>();
+    Object after = null;
+    do {
+      var from = after;
+      after = transaction.execute(status -> duePage(rule, from, due, status.isNewTransaction()));
+    } while (after != null);
+    return due;
+  }
+
+  /** Adds the due ids of one page to {@code due}; returns the cursor, {@code null} at the end. */
+  private Object duePage(Rule rule, Object after, List<Object> due, boolean ownTransaction) {
+    var select =
+        entityManager.createQuery(
+            "SELECT e FROM "
+                + rule.entity()
+                + " e WHERE ("
+                + rule.due()
+                + ")"
+                + (after == null ? "" : " AND e.id > :after")
+                + " ORDER BY e.id",
+            Object.class);
+    bind(select, rule.parameters());
+    if (after != null) {
+      select.setParameter("after", after);
+    }
+    var rows = select.setMaxResults(CANDIDATE_PAGE).getResultList();
+    rows.stream().filter(rule.dueInMemory()).map(this::idOf).forEach(due::add);
+    var last = rows.isEmpty() ? null : idOf(rows.getLast());
+    if (ownTransaction) {
+      entityManager.clear();
+    }
+    return rows.size() < CANDIDATE_PAGE ? null : last;
+  }
+
+  /**
+   * Locks the rows, checks them again and deletes those still due, so a change made since the
+   * candidates were read (a reschedule, a retraction from the statistics) is respected.
+   */
+  private int deleteChecked(Rule rule, List<Object> candidates) {
+    var select =
+        entityManager
+            .createQuery(
+                "SELECT e FROM "
+                    + rule.entity()
+                    + " e WHERE e.id IN (:ids) AND ("
+                    + rule.due()
+                    + ")",
+                Object.class)
+            .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+            .setParameter("ids", candidates);
+    bind(select, rule.parameters());
+    var due = select.getResultList().stream().filter(rule.dueInMemory()).toList();
+    if (due.isEmpty()) {
+      return 0;
+    }
+    // ADR-042 §5: the conversation summary keeps the date of a deleted appointment.
+    var appointments =
+        due.stream()
+            .filter(SessionAppointment.class::isInstance)
+            .map(SessionAppointment.class::cast)
+            .toList();
+    if (!appointments.isEmpty()) {
+      summaries.beforePurge(appointments);
+    }
+    return deleteIds(rule, due.stream().map(this::idOf).toList());
+  }
+
+  private Object idOf(Object entity) {
+    return entityManager.getEntityManagerFactory().getPersistenceUnitUtil().getIdentifier(entity);
+  }
+
+  private int deleteIds(Rule rule, List<Object> ids) {
+    // Attendees of a colleague appointment go by the foreign key's ON DELETE CASCADE.
+    var deleted =
+        entityManager
+            .createQuery("DELETE FROM " + rule.entity() + " e WHERE e.id IN (:ids)")
+            .setParameter("ids", ids)
+            .executeUpdate();
+    if ("CalendarBlocker".equals(rule.entity())) {
+      forgetReleasesOver(ids);
+    }
+    return deleted;
   }
 
   Batch deleteBatch(Rule rule, int batchSize, Object after) {
@@ -353,8 +502,10 @@ public class AppointmentRetentionPurger {
 
   static final String ORPHANED_RELEASES = "calendar_consultation_once_blocker.orphaned";
 
+  // With appointment encryption on, a snapshot keeps a fingerprint instead of the times: without
+  // its blocker it has nothing left to release over and no time to wait for, so it goes at once.
   private static final String ORPHANED_RELEASE =
-      "end_time < :cutoff AND NOT EXISTS (SELECT 1 FROM calendar_blocker b "
+      "(end_time < :cutoff OR end_time IS NULL) AND NOT EXISTS (SELECT 1 FROM calendar_blocker b "
           + "WHERE b.id = calendar_consultation_once_blocker.blocker_id)";
 
   /**

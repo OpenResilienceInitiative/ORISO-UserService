@@ -6,10 +6,13 @@ import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
 import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -19,6 +22,10 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The appointment retention (UserService#1880) against a real MariaDB with the Liquibase schema:
@@ -33,7 +40,7 @@ import org.springframework.test.context.DynamicPropertySource;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
-@Import(AppointmentRetentionPurger.class)
+@Import({AppointmentRetentionPurger.class, SessionAppointmentSummaryWriter.class})
 class AppointmentRetentionMariaDbIT {
 
   private static final Instant NOW = Instant.parse("2026-12-07T03:40:00Z");
@@ -57,6 +64,8 @@ class AppointmentRetentionMariaDbIT {
   @Autowired private AppointmentRetentionPurger purger;
   @Autowired private EntityManager entityManager;
   @Autowired private SessionAppointmentRepository appointments;
+  @Autowired private SessionAppointmentSummaryWriter summaries;
+  @Autowired private PlatformTransactionManager transactionManager;
 
   @Test
   void deletingAnAppointmentShouldTakeItsProposalsAndAttendeesAlong() {
@@ -168,6 +177,79 @@ class AppointmentRetentionMariaDbIT {
     assertThat(entityManager.find(SessionAppointment.class, neverMarkedPastCap.getId())).isNull();
     assertThat(entityManager.find(SessionAppointment.class, neverMarkedBeforeCap.getId()))
         .isNotNull();
+  }
+
+  /**
+   * CodeRabbit on #1884: a conversation whose summary is still behind the statistics (counted
+   * before it existed, not yet reached by the bounded repair) keeps its count and last date when
+   * the purge deletes its counted appointments. Before the fix the purge left a summary of 0, and
+   * the repair afterwards found only the appointment still stored. The rows are committed, as the
+   * purge reads the conversation's counted appointments in a transaction of its own.
+   */
+  @Test
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  void purgeShouldBringABehindSummaryUpBeforeDeletingCountedAppointments() {
+    var transaction = new TransactionTemplate(transactionManager);
+    try {
+      var ids =
+          transaction.execute(
+              status -> {
+                sql(
+                    "INSERT INTO user (user_id, username, email) VALUES ('summary-it-user',"
+                        + " 'summary-it-user', 'summary-it-user@example.invalid')");
+                sql(
+                    "INSERT INTO consultant (consultant_id, username, first_name, last_name, email)"
+                        + " VALUES ('summary-it-consultant', 'summary-it-consultant', 'Summary',"
+                        + " 'Behind', 'summary-it-consultant@example.invalid')");
+                sql(
+                    "INSERT INTO session (id, user_id, consultant_id, consulting_type, postcode,"
+                        + " status, tenant_id) VALUES (987655, 'summary-it-user',"
+                        + " 'summary-it-consultant', 1, '12345', 2, 1)");
+                var session = entityManager.find(Session.class, 987655L);
+                var counted =
+                    List.of(
+                        sessionAppointment(
+                            session, Duration.ofDays(120), SessionAppointment.Status.SCHEDULED),
+                        sessionAppointment(
+                            session, Duration.ofDays(100), SessionAppointment.Status.SCHEDULED),
+                        sessionAppointment(
+                            session, Duration.ofDays(10), SessionAppointment.Status.SCHEDULED));
+                counted.forEach(appointment -> appointment.setStatRecorded(true));
+                return counted.stream().map(SessionAppointment::getId).toList();
+              });
+      var keptDay =
+          NOW.minus(Duration.ofDays(10))
+              .minus(Duration.ofHours(1))
+              .atZone(ZoneId.of("Europe/Berlin"))
+              .toLocalDate()
+              .toString();
+      SessionAppointmentSummary before =
+          transaction.execute(
+              status -> entityManager.find(SessionAppointmentSummary.class, 987655L));
+      assertThat(before).as("no summary yet: behind the statistics").isNull();
+
+      purger.purge(NOW, AppointmentRetentionPeriods.defaults(), false, 500);
+      summaries.repairBehindStatistics(200);
+
+      transaction.executeWithoutResult(
+          status -> {
+            assertThat(entityManager.find(SessionAppointment.class, ids.get(0))).isNull();
+            assertThat(entityManager.find(SessionAppointment.class, ids.get(1))).isNull();
+            assertThat(entityManager.find(SessionAppointment.class, ids.get(2))).isNotNull();
+            var summary = entityManager.find(SessionAppointmentSummary.class, 987655L);
+            assertThat(summary.getAppointmentCount()).isEqualTo(3);
+            assertThat(summary.getLastDate()).isEqualTo(keptDay);
+          });
+    } finally {
+      transaction.executeWithoutResult(
+          status -> {
+            sql("DELETE FROM session_appointment WHERE session_id = 987655");
+            sql("DELETE FROM session_appointment_summary WHERE session_id = 987655");
+            sql("DELETE FROM session WHERE id = 987655");
+            sql("DELETE FROM consultant WHERE consultant_id = 'summary-it-consultant'");
+            sql("DELETE FROM user WHERE user_id = 'summary-it-user'");
+          });
+    }
   }
 
   private SessionAppointment sessionAppointment(

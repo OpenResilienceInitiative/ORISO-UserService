@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatReposito
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository.StatisticsCandidate;
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import java.time.Duration;
 import java.time.Instant;
@@ -19,11 +20,13 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -37,13 +40,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>A scheduled appointment is counted as realised once it has ended, a cancelled one as cancelled
  * at once, each on the Berlin day of its start, under the counsellor its conversation has at that
- * moment; that counsellor's id is kept on the row, so a later retraction takes it from the same
- * counter. The row keeps the id, never the pseudonym: the session already names its counsellor, so
- * the id reveals nothing new, while the pseudonym beside the session would let a database reader
- * map it to the counsellor and their message statistics. The row is marked as counted in the same
- * transaction, so a counter and its mark commit together. Until then the statistics count the row
- * itself, so the numbers never jump. The first run counts every appointment stored before the
- * counters existed: that is the one-off backfill.
+ * moment; that counsellor is kept on the row, so a later retraction takes it from the same counter.
+ * The row is marked as counted in the same transaction, so a counter and its mark commit together.
+ * Until then the statistics count the row itself, so the numbers never jump. The first run counts
+ * every appointment stored before the counters existed: that is the one-off backfill.
  *
  * <p>A tenant that has not opted in to statistics ({@link StatisticsFeatureGate}) keeps no
  * counters: its appointments are only marked, like the message statistics that are never counted
@@ -80,6 +80,7 @@ public class AppointmentStatisticsRecorder {
   private final ConsultantAppointmentStatRepository counters;
   private final ConsultantRepository consultants;
   private final ConsultantIdentityHasher hasher;
+  private final SessionAppointmentSummaryWriter summaries;
   private final StatisticsFeatureGate statisticsFeatureGate;
   private final TransactionTemplate transaction;
 
@@ -107,77 +108,104 @@ public class AppointmentStatisticsRecorder {
       ConsultantAppointmentStatRepository counters,
       ConsultantRepository consultants,
       ConsultantIdentityHasher hasher,
+      SessionAppointmentSummaryWriter summaries,
       StatisticsFeatureGate statisticsFeatureGate,
       PlatformTransactionManager transactionManager) {
     this.appointments = appointments;
     this.counters = counters;
     this.consultants = consultants;
     this.hasher = hasher;
+    this.summaries = summaries;
     this.statisticsFeatureGate = statisticsFeatureGate;
     this.transaction = new TransactionTemplate(transactionManager);
   }
 
   /**
-   * The outcome of one page.
+   * The outcome of one batch.
    *
-   * @param dealtWith rows counted, only marked, or found no longer settled once locked
-   * @param heldBack rows left unmarked because their tenant's statistics switch could not be read;
-   *     the next run retries them
-   * @param lastIdReached the last id of the page, the cursor for the next call; the given cursor if
-   *     the page was empty
-   * @param exhausted the page was the last one: no rows after {@code lastIdReached} are left
+   * @param dealtWith the rows the batch counted, only marked, or found no longer settled once
+   *     locked; each of them has left the set of rows to record
+   * @param heldBack settled rows left unlocked and unmarked because their tenant's statistics
+   *     switch could not be read; the next run tries them again
+   * @param lastIdReached the last candidate id the batch read, to pass to the next batch; {@code
+   *     null} when the page was empty
+   * @param exhausted no candidate is left after {@code lastIdReached}
    */
   public record BatchResult(int dealtWith, int heldBack, String lastIdReached, boolean exhausted) {}
 
   /**
-   * Records one page of settled appointments: the next {@link #BATCH_SIZE} unrecorded rows in id
-   * order after {@code afterId} ({@code null}: from the start). A run starts with {@code null},
-   * passes each result's {@link BatchResult#lastIdReached} to the next call and stops once a result
-   * is {@link BatchResult#exhausted}, so every row is visited at most once per run, however many
-   * rows are held back.
+   * Counts the settled appointments among one page of candidates after {@code afterId} ({@code
+   * null}: from the first). One call reads one page of at most {@link #BATCH_SIZE} candidates in id
+   * order; those not settled yet (ahead; the end is encrypted, ADR-042 §4, so this is checked in
+   * memory) and those whose tenant's statistics switch could not be read are left for a later run.
+   * A caller pages on with {@link BatchResult#lastIdReached()} until {@link
+   * BatchResult#exhausted()}, so every candidate is read once per run, however many are held back
+   * (review on #1884).
    *
-   * <p>Not transactional itself: the page and its tenants are read without a lock and the switches
-   * looked up first; only the rows that can be recorded are then locked and recorded, each in a
-   * transaction of its own (joining the caller's, if there is one).
+   * <p>Not transactional itself: the tenants and their switches are read first, without a lock;
+   * then only the rows whose switch is known are locked and recorded, each in a transaction of its
+   * own (joining the caller's, if there is one), in conversation order (review on #1884).
    */
   public BatchResult recordBatch(Instant now, String afterId) {
     var page = PageRequest.of(0, BATCH_SIZE);
     var candidates =
         afterId == null
-            ? appointments.findToRecordInStatistics(now, page)
-            : appointments.findToRecordInStatisticsAfter(now, UUID.fromString(afterId), page);
+            ? appointments.findUnrecordedInStatistics(page)
+            : appointments.findUnrecordedInStatisticsAfter(UUID.fromString(afterId), page);
     if (candidates.isEmpty()) {
       return new BatchResult(0, 0, afterId, true);
     }
-    var switches = switchesOf(candidates);
-    var recordable =
-        candidates.stream().filter(candidate -> !isHeldBack(candidate, switches)).toList();
+    var lastIdReached = candidates.getLast().getId().toString();
+    var exhausted = candidates.size() < BATCH_SIZE;
+    var settled =
+        candidates.stream()
+            .filter(a -> a.getStatus() == Status.CANCELLED || !a.getEndTime().isAfter(now))
+            .sorted(
+                Comparator.comparing((SessionAppointment a) -> a.getSession().getId())
+                    .thenComparing(SessionAppointment::getId))
+            .map(SessionAppointment::getId)
+            .toList();
+    if (settled.isEmpty()) {
+      return new BatchResult(0, 0, lastIdReached, exhausted);
+    }
+    var owners = appointments.findStatisticsCandidatesOf(settled);
+    var switches = switchesOf(owners);
+    var heldBackIds =
+        owners.stream()
+            .filter(candidate -> isHeldBack(candidate, switches))
+            .map(StatisticsCandidate::getId)
+            .collect(Collectors.toSet());
     // The retention purge's statistics grace runs from the first hold-back (ADR-042, #1883). Only
     // rows not marked yet are sent: even a no-op UPDATE would lock a row by its key, and held-back
     // rows are never locked.
     var firstHeldBack =
-        candidates.stream()
-            .filter(candidate -> isHeldBack(candidate, switches))
+        owners.stream()
+            .filter(candidate -> heldBackIds.contains(candidate.getId()))
             .filter(candidate -> candidate.getStatHeldSince() == null)
             .map(StatisticsCandidate::getId)
             .toList();
     if (!firstHeldBack.isEmpty()) {
       appointments.markStatisticsHeldBack(firstHeldBack, now);
     }
-    var dealtWith = recordEachInItsOwnTransaction(recordable, switches, now);
+    var ownerOf = owners.stream().collect(Collectors.toMap(StatisticsCandidate::getId, c -> c));
+    var toRecord =
+        settled.stream()
+            .filter(id -> !heldBackIds.contains(id))
+            .map(ownerOf::get)
+            .filter(Objects::nonNull)
+            .toList();
+    var dealtWith = recordEachInItsOwnTransaction(toRecord, switches, now);
+    // Held back: those whose switch is unknown, and those that changed since the page was read.
     return new BatchResult(
-        dealtWith,
-        candidates.size() - dealtWith,
-        candidates.getLast().getId().toString(),
-        candidates.size() < BATCH_SIZE);
+        dealtWith, heldBackIds.size() + toRecord.size() - dealtWith, lastIdReached, exhausted);
   }
 
   /**
-   * One transaction per row: it locks the row's counsellor (shared), the row, then its counter, and
-   * commits before the next row is locked. Two replicas on different pages could otherwise each
-   * hold a row and wait for the counter the other holds while it waits for their next row
-   * (CodeRabbit on #1884). A row recorded before a later one fails stays recorded, with its
-   * counter; the failed one is retried by the next run.
+   * One transaction per row: it locks the row's counsellor (shared), the row, then its counter and
+   * its conversation summary, and commits before the next row is locked. Two replicas on different
+   * pages could otherwise each hold a row and wait for the counter or summary the other holds while
+   * it waits for their next row (CodeRabbit on #1884). A row recorded before a later one fails
+   * stays recorded, with its counter; the failed one is retried by the next run.
    */
   private int recordEachInItsOwnTransaction(
       List<StatisticsCandidate> rows, Map<Long, Optional<Boolean>> switches, Instant now) {
@@ -262,6 +290,23 @@ public class AppointmentStatisticsRecorder {
   }
 
   /**
+   * Counts these appointments, as a batch does: the switches first, then each row locked and
+   * checked again in one transaction, in the given order. Returns how many it dealt with.
+   */
+  public int record(List<UUID> ids, Instant now) {
+    var owners = appointments.findStatisticsCandidatesOf(ids);
+    var switches = switchesOf(owners);
+    var ownerOf = owners.stream().collect(Collectors.toMap(StatisticsCandidate::getId, c -> c));
+    return transaction.execute(
+        status ->
+            ids.stream()
+                .mapToInt(
+                    id ->
+                        ownerOf.containsKey(id) ? recordLocked(ownerOf.get(id), switches, now) : 1)
+                .sum());
+  }
+
+  /**
    * Takes a counted appointment out of the counters again before its outcome, time or kind changes,
    * for example when a counsellor cancels an appointment that took place. It is counted anew once
    * it is settled again. Runs in the caller's transaction.
@@ -282,6 +327,7 @@ public class AppointmentStatisticsRecorder {
                     counter.kind(),
                     counter.cancelled() ? 0 : 1,
                     counter.cancelled() ? 1 : 0));
+    summaries.add(appointment, -1);
     appointment.setStatRecorded(false);
     appointment.setStatConsultantId(null);
     // Counted anew from scratch: an old hold-back must not shorten its statistics grace.
@@ -321,7 +367,10 @@ public class AppointmentStatisticsRecorder {
         return false;
       }
       if (isBeingDeleted(lockedCounsellor)) {
+        // In no counter, but the conversation's summary counts it, as for any recorded row: a
+        // later retraction takes it out of the summary again.
         appointment.setStatConsultantId(SessionAppointment.DELETED_COUNSELLOR);
+        summaries.add(appointment, 1);
         appointment.setStatRecorded(true);
         appointment.setStatHeldSince(null);
         return true;
@@ -347,6 +396,7 @@ public class AppointmentStatisticsRecorder {
                     counter.kind(),
                     counter.cancelled() ? 0 : 1,
                     counter.cancelled() ? 1 : 0));
+    summaries.add(appointment, 1);
     appointment.setStatRecorded(true);
     appointment.setStatHeldSince(null);
     return true;

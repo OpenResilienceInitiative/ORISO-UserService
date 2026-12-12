@@ -1,5 +1,8 @@
 package de.caritas.cob.userservice.api.model;
 
+import de.caritas.cob.userservice.api.service.appointmentcrypto.EncryptedColumn;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.FieldEncrypted;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -10,9 +13,13 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
+import jakarta.persistence.PostLoad;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -24,14 +31,16 @@ import org.hibernate.type.SqlTypes;
 
 /**
  * A 1:1 appointment of one conversation (ADR-020). Owned by UserService alone. Holds times and
- * references only.
+ * references only. Start, end and kind are stored encrypted while appointment encryption is on
+ * (ADR-042 §4, UserService#1880): the database neither compares nor sorts them, every query selects
+ * by the other columns and filters the times in memory.
  */
 @Entity
 @Table(name = "session_appointment")
 @Getter
 @Setter
 @NoArgsConstructor
-public class SessionAppointment {
+public class SessionAppointment implements FieldEncrypted {
 
   /**
    * {@link #statConsultantId} of an appointment counted for a counsellor who has since been deleted
@@ -79,19 +88,78 @@ public class SessionAppointment {
   @OnDelete(action = OnDeleteAction.CASCADE)
   private Session session;
 
-  @Column(name = "start_time", nullable = false)
-  private Instant startTime;
+  private static final List<EncryptedColumn<?>> ENCRYPTED =
+      List.of(
+          EncryptedColumn.<SessionAppointment>instant(
+              "start_time",
+              "storedStartTime",
+              "startTimeEncrypted",
+              SessionAppointment::getStartTime,
+              (a, v) -> a.startTime = v),
+          EncryptedColumn.<SessionAppointment>instant(
+              "end_time",
+              "storedEndTime",
+              "endTimeEncrypted",
+              SessionAppointment::getEndTime,
+              (a, v) -> a.endTime = v),
+          EncryptedColumn.<SessionAppointment, Kind>enumerated(
+              "kind",
+              "storedKind",
+              "kindEncrypted",
+              Kind.class,
+              SessionAppointment::getKind,
+              (a, v) -> a.kind = v));
 
-  @Column(name = "end_time", nullable = false)
-  private Instant endTime;
+  @Transient private Instant startTime;
+
+  @Transient private Instant endTime;
+
+  @Transient private Kind kind;
+
+  /** Plaintext; written only while encryption is off. Dropped in a later release. */
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "start_time")
+  private Instant storedStartTime;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "end_time")
+  private Instant storedEndTime;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Enumerated(EnumType.STRING)
+  @Column(name = "kind", length = 16)
+  private Kind storedKind;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "start_time_enc", length = 96)
+  private byte[] startTimeEncrypted;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "end_time_enc", length = 96)
+  private byte[] endTimeEncrypted;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "kind_enc", length = 96)
+  private byte[] kindEncrypted;
+
+  /** The data key the values are sealed with; empty while they are stored in plaintext. */
+  @Setter(AccessLevel.NONE)
+  @Column(name = "key_tenant_id")
+  private Long keyTenantId;
+
+  @Setter(AccessLevel.NONE)
+  @Column(name = "key_version")
+  private Integer keyVersion;
 
   @Enumerated(EnumType.STRING)
   @Column(length = 16, nullable = false)
   private Status status;
-
-  @Enumerated(EnumType.STRING)
-  @Column(length = 16)
-  private Kind kind;
 
   /** A request declined automatically because nobody answered it by its start (#2287). */
   @Column(name = "auto_declined", nullable = false)
@@ -130,4 +198,44 @@ public class SessionAppointment {
    */
   @Column(name = "stat_held_since")
   private Instant statHeldSince;
+
+  /** Also marks the row changed, so the next flush seals the new value. */
+  public void setStartTime(Instant startTime) {
+    startTime = EncryptedColumn.atStoredPrecision(startTime);
+    this.startTime = startTime;
+    this.storedStartTime = startTime;
+  }
+
+  public void setEndTime(Instant endTime) {
+    endTime = EncryptedColumn.atStoredPrecision(endTime);
+    this.endTime = endTime;
+    this.storedEndTime = endTime;
+  }
+
+  public void setKind(Kind kind) {
+    this.kind = kind;
+    this.storedKind = kind;
+  }
+
+  @PostLoad
+  void loadStoredValues() {
+    startTime = storedStartTime;
+    endTime = storedEndTime;
+    kind = storedKind;
+  }
+
+  @Override
+  public String cryptoRowId() {
+    return String.valueOf(id);
+  }
+
+  @Override
+  public Long cryptoTenantId() {
+    return session != null ? session.getTenantId() : TenantContext.getCurrentTenant();
+  }
+
+  @Override
+  public List<EncryptedColumn<?>> encryptedColumns() {
+    return ENCRYPTED;
+  }
 }

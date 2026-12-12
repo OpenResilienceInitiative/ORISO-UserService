@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.workflow.appointmentstatistics.scheduler;
 
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -10,6 +11,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.util.ReflectionTestUtils.setField;
 
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder.BatchResult;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
@@ -32,6 +34,7 @@ class AppointmentStatisticsSchedulerTest {
 
   @Mock private AppointmentStatisticsRecorder recorder;
   @Mock private TenantContextProvider tenantContextProvider;
+  @Mock private SessionAppointmentSummaryWriter summaries;
 
   private AppointmentStatisticsScheduler scheduler;
 
@@ -39,7 +42,7 @@ class AppointmentStatisticsSchedulerTest {
   void setUp() {
     scheduler =
         new AppointmentStatisticsScheduler(
-            recorder, tenantContextProvider, Clock.fixed(NOW, ZoneOffset.UTC));
+            recorder, summaries, tenantContextProvider, Clock.fixed(NOW, ZoneOffset.UTC));
     setField(scheduler, "enabled", true);
   }
 
@@ -77,7 +80,8 @@ class AppointmentStatisticsSchedulerTest {
   @Test
   void recordSettledAppointments_endsAtItsTimeLimit_andTheNextRunCarriesOn() {
     var clock = new SteppingClock(NOW, Duration.ofSeconds(25));
-    scheduler = new AppointmentStatisticsScheduler(recorder, tenantContextProvider, clock);
+    scheduler =
+        new AppointmentStatisticsScheduler(recorder, summaries, tenantContextProvider, clock);
     setField(scheduler, "enabled", true);
     when(recorder.recordBatch(any(), any())).thenReturn(new BatchResult(0, 200, "z", false));
 
@@ -214,6 +218,24 @@ class AppointmentStatisticsSchedulerTest {
 
     scheduler.recordSettledAppointments();
     verify(recorder, times(3)).recordBatch(eq(NOW), isNull());
+  }
+
+  /** A failing start-up pass is logged; start-up goes on (review on #1884). */
+  @Test
+  void recordAllSettledAppointments_doesNotThrow_whenTheRecordingFails() {
+    when(recorder.recordBatch(any(), any())).thenThrow(new IllegalStateException("database"));
+
+    assertThatCode(() -> scheduler.recordAllSettledAppointments()).doesNotThrowAnyException();
+  }
+
+  /** ADR-042 §5: every run brings conversation summaries up to the statistics. */
+  @Test
+  void recordSettledAppointments_repairsTheSummaries() {
+    when(recorder.recordBatch(any(), any())).thenReturn(new BatchResult(0, 0, null, true));
+
+    scheduler.recordSettledAppointments();
+
+    verify(summaries).repairBehindStatistics(200);
   }
 
   /**

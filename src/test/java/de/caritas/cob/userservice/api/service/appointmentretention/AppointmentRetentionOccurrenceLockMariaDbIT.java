@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.service.appointmentretention;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import jakarta.persistence.EntityManager;
 import java.time.Duration;
 import java.time.Instant;
@@ -35,7 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
-@Import(AppointmentRetentionPurger.class)
+@Import({AppointmentRetentionPurger.class, SessionAppointmentSummaryWriter.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class AppointmentRetentionOccurrenceLockMariaDbIT {
 

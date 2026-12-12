@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.appointmentstatistics.scheduler;
 
 import static org.apache.commons.lang3.BooleanUtils.isTrue;
 
+import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentSummaryWriter;
 import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
@@ -54,7 +55,11 @@ public class AppointmentStatisticsScheduler {
   /** Where the current walk stands; {@code null}: the next run starts a fresh walk. */
   private final AtomicReference<String> cursor = new AtomicReference<>();
 
+  /** Conversation summaries brought up to the statistics per run (ADR-042 §5). */
+  private static final int SUMMARY_REPAIR_BATCH = 200;
+
   private final AppointmentStatisticsRecorder recorder;
+  private final SessionAppointmentSummaryWriter summaries;
   private final TenantContextProvider tenantContextProvider;
   private final Clock clock;
 
@@ -84,16 +89,26 @@ public class AppointmentStatisticsScheduler {
    * <p>It walks fresh from the first id with a cursor of its own. A complete walk covered every id,
    * so the scheduled runs start a fresh walk after it, as after a failing page (logged); one
    * stopped at the cap hands its position on to them.
+   *
+   * <p>Any other failure is logged, not thrown: start-up goes on, and the scheduled runs carry on
+   * (review on #1884).
    */
   public void recordAllSettledAppointments() {
     var walk = new AtomicReference<String>();
-    var outcome = record(MAX_PAGES_AT_START_UP, null, walk);
-    cursor.set(walk.get());
-    if (outcome == Walk.CAPPED) {
-      log.warn(
-          "Appointment statistics: start-up recording stopped after {} pages with rows left;"
-              + " the scheduled runs carry on, the purge holds back what is not counted yet",
-          MAX_PAGES_AT_START_UP);
+    try {
+      var outcome = record(MAX_PAGES_AT_START_UP, null, walk);
+      cursor.set(walk.get());
+      if (outcome == Walk.CAPPED) {
+        log.warn(
+            "Appointment statistics: start-up recording stopped after {} pages with rows left;"
+                + " the scheduled runs carry on, the purge holds back what is not counted yet",
+            MAX_PAGES_AT_START_UP);
+      }
+    } catch (RuntimeException failure) {
+      log.error(
+          "Appointment statistics: start-up recording failed; the scheduled runs carry on ({})",
+          failure.getClass().getSimpleName(),
+          failure);
     }
   }
 
@@ -154,6 +169,11 @@ public class AppointmentStatisticsScheduler {
             "Appointment statistics: {} settled appointments held back because their tenant's"
                 + " statistics switch could not be read; the next run retries them",
             heldBack);
+      }
+      // ADR-042 §5: conversations counted before their summary existed get it now.
+      var repaired = summaries.repairBehindStatistics(SUMMARY_REPAIR_BATCH);
+      if (repaired > 0) {
+        log.info("Appointment statistics: {} conversation summaries brought up to date", repaired);
       }
       return exhausted ? Walk.EXHAUSTED : failed ? Walk.FAILED : Walk.CAPPED;
     } finally {
