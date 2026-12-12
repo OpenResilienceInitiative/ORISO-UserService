@@ -77,7 +77,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 @AutoConfigureMockMvc
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@TestPropertySource(properties = {"multitenancy.enabled=true"})
+// Q6 (ORISO-Frontend#2337): encryption is now on by default; this setup keeps internal chats
+// unavailable on purpose (colleagues_Should_ListThoseInScope expects internalChat=false).
+@TestPropertySource(properties = {"multitenancy.enabled=true", "matrix.encryptionEnabled=false"})
 @Import(TenantFixtures.class)
 @WithTenant(CalendarControllerIT.TENANT)
 @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT, AuthorityValue.USER_DEFAULT})
