@@ -17,6 +17,7 @@ import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -84,8 +85,10 @@ public class DeletionSettingsController {
           HttpStatus.CONFLICT, "Reload the current settings before saving");
     } catch (InvalidDeletionSettingsException invalid) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, invalid.getMessage());
-    } catch (DataIntegrityViolationException e) {
-      // Two first saves of a missing row at once; the display name is cut to its column width.
+    } catch (DataIntegrityViolationException | PessimisticLockingFailureException e) {
+      // Two first saves of a missing row at once: one fails on the key, or the database picks one
+      // as deadlock victim (CannotAcquireLockException). Either way the caller lost against a
+      // concurrent save, as with a stale value. The display name is cut to its column width.
       throw new ResponseStatusException(
           HttpStatus.CONFLICT, "Reload the current settings before saving");
     }
