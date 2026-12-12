@@ -21,6 +21,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 public interface SessionRepository extends CrudRepository<Session, Long>, SessionRowLock {
@@ -116,6 +117,33 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       "UPDATE Session session SET session.directLinkName = :name"
           + " WHERE session.id = :sessionId AND session.directLinkName IS NULL")
   int recordDirectLinkName(@Param("sessionId") Long sessionId, @Param("name") String name);
+
+  /**
+   * ORISO-Frontend#1315: claim the one "a supervisor reads along" notice of a session. First claim
+   * wins; a re-assignment or handover that attaches another standing supervisor gets zero. Runs in
+   * a transaction of its own, so the claim holds whatever the caller's transaction does, and leaves
+   * ownership and the optimistic version alone.
+   *
+   * @return one if claimed, zero if the session is missing or was already announced
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "UPDATE Session session SET session.supervisionActiveNoticeAt = :now"
+          + " WHERE session.id = :sessionId AND session.supervisionActiveNoticeAt IS NULL")
+  int claimSupervisionActiveNotice(
+      @Param("sessionId") Long sessionId, @Param("now") LocalDateTime now);
+
+  /**
+   * ORISO-Frontend#1315: give the claim back when the notice certainly did not reach the room, so
+   * the next successful attach may still tell the advice seeker.
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "UPDATE Session session SET session.supervisionActiveNoticeAt = NULL"
+          + " WHERE session.id = :sessionId")
+  int releaseSupervisionActiveNotice(@Param("sessionId") Long sessionId);
 
   /** ORISO-Frontend#2252: this session is the shared conversation of a direct invitation. */
   @Transactional
