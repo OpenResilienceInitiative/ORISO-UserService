@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -166,12 +167,20 @@ class CalendarGroupAppointmentControllerIT {
             in(24).toString(),
             "end",
             in(25).toString());
-    mockMvc
-        .perform(
-            csrf(post(path))
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(JSON.writeValueAsString(body)))
-        .andExpect(status().isCreated());
+    var created =
+        mockMvc
+            .perform(
+                csrf(post(path))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(JSON.writeValueAsString(body)))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse();
+    var createdEntry =
+        JSON.readValue(created.getContentAsString(), new TypeReference<Map<String, Object>>() {});
+    assertThat((List<?>) createdEntry.get("noticeSessionIds"))
+        .extracting(Object::toString)
+        .containsExactlyInAnyOrder(a.getId().toString(), b.getId().toString());
     mockMvc
         .perform(
             csrf(post(path))
@@ -199,7 +208,7 @@ class CalendarGroupAppointmentControllerIT {
     Tenants.actAs(caller, alice.getUserId(), TENANT, UserRole.USER);
     var invitation = list(entries()).getFirst();
     assertThat(invitation.get("id")).isEqualTo(id);
-    assertThat(invitation).doesNotContainKeys("sessionIds", "invitees");
+    assertThat(invitation).doesNotContainKeys("sessionIds", "noticeSessionIds", "invitees");
     assertThat(invitation.toString()).doesNotContain(bob.getUserId(), bob.getUsername());
     mockMvc.perform(csrf(post(path + "/" + id + "/decline"))).andExpect(status().isNoContent());
     assertThat(list(entries())).isEmpty();
@@ -445,50 +454,129 @@ class CalendarGroupAppointmentControllerIT {
         .andExpect(status().isCreated());
   }
 
-  /** #1845 review: one closed conversation does not stop the others' appointment from moving. */
-  @Test
-  void aClosedSessionDoesNotBlockMovingTheGroup() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "true,true",
+    "false,true",
+    "true,false",
+    "false,false"
+  })
+  void movingTheGroupCannotReinviteAnIneligibleParticipant(boolean transferred, boolean declined)
+      throws Exception {
     var alice = fixtures.adviceSeeker(TENANT);
     var bob = fixtures.adviceSeeker(TENANT);
     var a = fixtures.session(alice, AGENCY, counsellor);
     var b = fixtures.session(bob, AGENCY, counsellor);
     var ids = List.of(a.getId(), b.getId());
+    var path = "/users/calendar/group-appointments";
     actAs(counsellor);
     mockMvc
         .perform(
-            csrf(post("/users/calendar/group-appointments"))
+            csrf(post(path))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(JSON.writeValueAsString(groupBody(ids, 24))))
         .andExpect(status().isCreated());
-    var id = list(entries()).getFirst().get("id");
-    var closed = Tenants.in(TENANT, () -> sessions.findById(a.getId()).orElseThrow());
-    closed.setStatus(de.caritas.cob.userservice.api.model.Session.SessionStatus.DONE);
-    Tenants.in(TENANT, () -> sessions.save(closed));
-
-    var moved =
-        JSON.readValue(
-            mockMvc
-                .perform(
-                    csrf(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(
-                            "/users/calendar/group-appointments/" + id))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(JSON.writeValueAsString(groupBody(ids, 26))))
-                .andExpect(status().isOk())
-                .andReturn()
-                .getResponse()
-                .getContentAsString(),
-            new TypeReference<Map<String, Object>>() {});
-
-    assertThat(java.time.OffsetDateTime.parse(moved.get("start").toString()).toInstant())
-        .isEqualTo(in(26));
-    // The closed conversation's seat is skipped, not dropped: the same members can be sent again.
-    assertThat((List<Object>) moved.get("sessionIds"))
+    var route = path + "/" + list(entries()).getFirst().get("id");
+    Tenants.actAs(caller, alice.getUserId(), TENANT, UserRole.USER);
+    if (declined) mockMvc.perform(csrf(post(route + "/decline"))).andExpect(status().isNoContent());
+    Tenants.in(
+        TENANT,
+        () -> {
+          var stale = sessions.findById(a.getId()).orElseThrow();
+          if (transferred) stale.setConsultant(colleague);
+          else stale.setStatus(de.caritas.cob.userservice.api.model.Session.SessionStatus.DONE);
+          return sessions.save(stale);
+        });
+    assertThat(list(entries()))
+        .as("the former participant immediately loses calendar access")
+        .isEmpty();
+    actAs(counsellor);
+    var moved = moveGroup(route, ids, 26);
+    Tenants.actAs(caller, alice.getUserId(), TENANT, UserRole.USER);
+    assertThat(list(entries())).isEmpty();
+    assertThat((List<?>) moved.get("sessionIds"))
         .extracting(Object::toString)
-        .containsExactlyInAnyOrder(a.getId().toString(), b.getId().toString());
+        .containsExactly(b.getId().toString());
+    assertThat((List<?>) moved.get("noticeSessionIds"))
+        .extracting(Object::toString)
+        .containsExactly(b.getId().toString());
+    assertThat((List<?>) moved.get("invitees")).hasSize(1);
+    actAs(counsellor);
+    moveGroup(route, List.of(b.getId()), 28);
     Tenants.actAs(caller, bob.getUserId(), TENANT, UserRole.USER);
+    mockMvc.perform(csrf(post(route + "/accept"))).andExpect(status().isOk());
+    actAs(counsellor);
+    var result = list(entries()).getFirst();
+    assertThat(result.get("colleagueStatus")).isEqualTo("CONFIRMED");
+    assertThat((List<?>) result.get("invitees")).hasSize(1);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"true", "false", "absent"})
+  void cancellationReturnsOnlyCurrentRecipientsWhenRequested(String includeRecipients)
+      throws Exception {
+    var a = fixtures.session(fixtures.adviceSeeker(TENANT), AGENCY, counsellor);
+    var b = fixtures.session(fixtures.adviceSeeker(TENANT), AGENCY, counsellor);
+    var c = fixtures.session(fixtures.adviceSeeker(TENANT), AGENCY, counsellor);
+    var path = "/users/calendar/group-appointments";
+    actAs(counsellor);
     mockMvc
-        .perform(csrf(post("/users/calendar/group-appointments/" + id + "/accept")))
-        .andExpect(status().isOk());
+        .perform(
+            csrf(post(path))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    JSON.writeValueAsString(
+                        groupBody(List.of(a.getId(), b.getId(), c.getId()), 24))))
+        .andExpect(status().isCreated());
+    var route = path + "/" + list(entries()).getFirst().get("id");
+    Tenants.in(
+        TENANT,
+        () -> {
+          var stale = sessions.findById(a.getId()).orElseThrow();
+          stale.setConsultant(colleague);
+          return sessions.save(stale);
+        });
+    Tenants.actAs(caller, c.getUser().getUserId(), TENANT, UserRole.USER);
+    mockMvc.perform(csrf(post(route + "/decline"))).andExpect(status().isNoContent());
+    actAs(colleague);
+    mockMvc
+        .perform(csrf(delete(route)).param("includeNoticeRecipients", "true"))
+        .andExpect(status().isNotFound());
+    actAs(counsellor);
+    var request = csrf(delete(route));
+    if (!"absent".equals(includeRecipients))
+      request.param("includeNoticeRecipients", includeRecipients);
+    var result = mockMvc.perform(request);
+    if ("true".equals(includeRecipients)) {
+      var response = result.andExpect(status().isOk()).andReturn().getResponse();
+      assertThat(JSON.readTree(response.getContentAsString()))
+          .isEqualTo(
+              JSON.readTree(
+                  JSON.writeValueAsString(Map.of("noticeSessionIds", List.of(b.getId())))));
+    } else {
+      assertThat(
+              result
+                  .andExpect(status().isNoContent())
+                  .andReturn()
+                  .getResponse()
+                  .getContentAsString())
+          .isEmpty();
+    }
+    assertThat(list(entries())).isEmpty();
+  }
+
+  private Map<String, Object> moveGroup(String route, List<Long> ids, int start) throws Exception {
+    return JSON.readValue(
+        mockMvc
+            .perform(
+                csrf(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(route))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(JSON.writeValueAsString(groupBody(ids, start))))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(),
+        new TypeReference<>() {});
   }
 
   private static Map<String, Object> groupBody(List<Long> sessionIds, int startsIn) {

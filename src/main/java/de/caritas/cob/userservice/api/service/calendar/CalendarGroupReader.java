@@ -5,8 +5,10 @@ import de.caritas.cob.userservice.api.adapters.web.dto.CalendarInviteeDTO;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.CalendarGroupAppointment;
 import de.caritas.cob.userservice.api.model.CalendarGroupAppointment.Answer;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.CalendarGroupRepository;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -42,63 +44,78 @@ class CalendarGroupReader {
   }
 
   List<CalendarEntry> project(List<CalendarGroupAppointment> rows, String viewer, boolean owner) {
-    var labels = new HashMap<Long, CalendarGroupRepository.Label>();
-    if (owner && !rows.isEmpty()) {
-      var ids = new HashSet<Long>();
-      rows.forEach(g -> ids.addAll(g.getSeats().keySet()));
-      if (!ids.isEmpty()) groups.labels(ids, viewer).forEach(l -> labels.put(l.getId(), l));
+    if (rows.isEmpty()) return List.of();
+    var allIds = new HashSet<Long>();
+    rows.forEach(g -> allIds.addAll(g.getSeats().keySet()));
+    var sessions = new HashMap<Long, Session>();
+    if (!allIds.isEmpty())
+      groups
+          .rosterSessions(allIds, rows.getFirst().getTenantId())
+          .forEach(s -> sessions.put(s.getId(), s));
+
+    var entries = new ArrayList<CalendarEntry>();
+    for (var g : rows) {
+      var ids =
+          g.getSeats().keySet().stream()
+              .filter(
+                  id ->
+                      sessions.containsKey(id) && CalendarRoomAccess.eligible(g, sessions.get(id)))
+              .sorted()
+              .toList();
+      var viewerSeat =
+          ids.stream()
+              .map(g.getSeats()::get)
+              .filter(s -> s.getAskerId().equals(viewer) && s.getAnswer() != Answer.DECLINED)
+              .findFirst();
+      if (!owner && viewerSeat.isEmpty()) continue;
+      var invitees =
+          owner
+              ? ids.stream()
+                  .map(
+                      id -> {
+                        var user = sessions.get(id).getUser();
+                        return new CalendarInviteeDTO()
+                            .id(id.toString())
+                            .status(g.getSeats().get(id).getAnswer().name())
+                            .displayName(
+                                new UsernameTranscoder().decodeUsername(user.getUsername()))
+                            .avatarId(user.getAvatarId());
+                      })
+                  .toList()
+              : null;
+      var confirmed =
+          owner
+              ? ids.stream().noneMatch(id -> g.getSeats().get(id).getAnswer() == Answer.PENDING)
+              : viewerSeat.orElseThrow().getAnswer() == Answer.CONFIRMED;
+      var count =
+          1
+              + (int)
+                  ids.stream()
+                      .filter(id -> g.getSeats().get(id).getAnswer() != Answer.DECLINED)
+                      .count();
+      entries.add(
+          new CalendarEntry(
+              g.getId().toString(),
+              CalendarEntryType.APPOINTMENT,
+              g.getStart(),
+              g.getEnd(),
+              g.getKind(),
+              owner ? g.getTitle() : null,
+              null,
+              null,
+              false,
+              new CalendarEntry.Meeting(
+                  null,
+                  null,
+                  confirmed,
+                  !owner,
+                  null,
+                  null,
+                  invitees,
+                  true,
+                  owner ? ids : null,
+                  count)));
     }
-    return rows.stream()
-        .map(
-            g -> {
-              var ids = owner ? g.getSeats().keySet().stream().sorted().toList() : null;
-              var invitees =
-                  owner
-                      ? ids.stream()
-                          .map(
-                              id -> {
-                                var dto =
-                                    new CalendarInviteeDTO()
-                                        .id(id.toString())
-                                        .status(g.getSeats().get(id).getAnswer().name());
-                                var label = labels.get(id);
-                                return label == null
-                                        || !g.getSeats()
-                                            .get(id)
-                                            .getAskerId()
-                                            .equals(label.getAsker())
-                                    ? dto
-                                    : dto.displayName(
-                                            new UsernameTranscoder()
-                                                .decodeUsername(label.getUsername()))
-                                        .avatarId(label.getAvatarId());
-                              })
-                          .toList()
-                      : null;
-              var confirmed =
-                  owner
-                      ? g.getSeats().values().stream()
-                          .noneMatch(s -> s.getAnswer() == Answer.PENDING)
-                      : g.invitation(viewer).orElseThrow().getAnswer() == Answer.CONFIRMED;
-              int count =
-                  1
-                      + (int)
-                          g.getSeats().values().stream()
-                              .filter(s -> s.getAnswer() != Answer.DECLINED)
-                              .count();
-              return new CalendarEntry(
-                  g.getId().toString(),
-                  CalendarEntryType.APPOINTMENT,
-                  g.getStart(),
-                  g.getEnd(),
-                  g.getKind(),
-                  owner ? g.getTitle() : null,
-                  null,
-                  null,
-                  false,
-                  new CalendarEntry.Meeting(
-                      null, null, confirmed, !owner, null, null, invitees, true, ids, count));
-            })
-        .toList();
+    return entries;
   }
 }
