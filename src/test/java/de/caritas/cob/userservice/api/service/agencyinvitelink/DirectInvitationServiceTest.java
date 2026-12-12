@@ -251,6 +251,8 @@ class DirectInvitationServiceTest {
   @Test
   void change_Should_RetractTheAppointmentFromTheStatistics_When_ItMoves() {
     when(links.findByAppointmentIdForUpdate(appointment.getId())).thenReturn(List.of(link));
+    // Already counted: the case where the retraction takes it from the old day's counter.
+    appointment.setStatRecorded(true);
     var start = LocalDateTime.now(ZoneOffset.UTC).plusDays(3).withNano(0);
     var oldStart = appointment.getStartTime();
     var oldEnd = appointment.getEndTime();

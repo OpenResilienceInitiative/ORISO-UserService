@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.model;
 
+import de.caritas.cob.userservice.api.service.appointmentcrypto.BlockerFingerprint;
 import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
@@ -76,7 +77,9 @@ public class CalendarConsultationOnce {
   private Set<CalendarConsultationOnceBlocker> releasedOver = new HashSet<>();
 
   /** Whether this one-off was released over the blocker [start, end) of this id as it is now. */
-  public boolean isReleasedOver(String blockerId, Instant start, Instant end) {
-    return overBlocker && releasedOver.stream().anyMatch(b -> b.isUnchanged(blockerId, start, end));
+  public boolean isReleasedOver(
+      String blockerId, Instant start, Instant end, BlockerFingerprint fingerprint) {
+    return overBlocker
+        && releasedOver.stream().anyMatch(b -> b.isUnchanged(blockerId, start, end, fingerprint));
   }
 }

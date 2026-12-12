@@ -340,9 +340,12 @@
   <include file="db/changelog/changeset/20261203_agency_department_membership_1855/changeSet.xml"/>
   <include file="db/changelog/changeset/20261207_consultant_appointment_stat_1880/changeSet.xml"/>
   <include file="db/changelog/changeset/20261207_appointment_data_key_1880/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261207_appointment_field_encryption_1880/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261209_session_appointment_stat_held_since_1880/changeSet.xml"/>
   <include file="db/changelog/changeset/20261209_session_appointment_stat_consultant_index_1880/changeSet.xml"/>
   <include file="db/changelog/changeset/20261204_language_via_sidebar/changeSet.xml"/>
   <include file="db/changelog/changeset/20261202_personal_reminder_1844/changeSet.xml"/>
   <include file="db/changelog/changeset/20261209_live_chat_archive_kept_2856/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261210_personal_reminder_claims_1844/changeSet.xml"/>
   <include file="db/changelog/changeset/20261210_call_identity_erasure_indexes_1627/changeSet.xml"/>
 </databaseChangeLog>
