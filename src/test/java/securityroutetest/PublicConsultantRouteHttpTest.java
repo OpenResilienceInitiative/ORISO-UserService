@@ -107,7 +107,17 @@ class PublicConsultantRouteHttpTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"search", "absences", "import", "sessions", "qa--2810", "-qa", "qa-"})
+  @ValueSource(
+      strings = {
+        "search",
+        "absences",
+        "import",
+        "sessions",
+        "appointment-delegation",
+        "qa--2810",
+        "-qa",
+        "qa-"
+      })
   void siblingRoutesAndMalformedNamesStayProtected(String consultantId) throws Exception {
     mvc.perform(get("/users/consultants/" + consultantId)).andExpect(status().isUnauthorized());
   }

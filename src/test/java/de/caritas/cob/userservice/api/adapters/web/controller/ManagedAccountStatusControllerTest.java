@@ -509,7 +509,7 @@ class ManagedAccountStatusControllerTest {
     var topic = mock(de.caritas.cob.userservice.api.service.consultingtype.TopicService.class);
     var provisioning =
         mock(de.caritas.cob.userservice.api.conversation.facade.CreateAnonymousEnquiryFacade.class);
-    when(provisioning.createAnonymousEnquiry(any(), eq(true)))
+    when(provisioning.createAnonymousEnquiry(any(), eq(true), any()))
         .thenReturn(
             new de.caritas.cob.userservice.api.adapters.web.dto.CreateAnonymousEnquiryResponseDTO()
                 .sessionId(99L));

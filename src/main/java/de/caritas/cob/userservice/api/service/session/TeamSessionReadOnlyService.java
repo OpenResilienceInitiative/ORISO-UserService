@@ -28,11 +28,16 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * and active supervisors keep their level. A takeover (absence cover) makes its counsellor the
  * owner, so it keeps writing; a co-access grant is a reader by design.
  *
- * <p>Applies only to 1:1 cases created as Teamberatung ({@link Session#isTeamCounsellingCase()}),
- * never to group chats. The case keeps the model it was created under: a later switch of the centre
- * changes nothing here, and there is no sweep converting existing cases (Frank, 2026-11-25,
- * replacing decision "1 a" of 2026-11-23). Runs after accepting an enquiry and after a
- * reassignment.
+ * <p>FE#2710 (ADR-002, ADR-019): the same holds for every 1:1 counselling case ({@link
+ * Session#isOneToOneCase()}), not only Teamberatung. Every request room carries the centre's
+ * counsellors as silent members so that their devices keep the Megolm keys; once one counsellor
+ * owns the case, the others are hidden in the UI (unless it is Teamberatung) <em>and</em> read-only
+ * here, because the {@code private_chat} preset lets level 0 post. A handover only swaps the
+ * levels: the new owner is restored above the former one, which then lowers itself. Group chats and
+ * live chats are never touched. There is no sweep converting cases accepted before the marker
+ * existed (Frank, 2026-11-25). Runs after accepting an enquiry, after creating a direct case, after
+ * a reassignment and after every owner change of a marked case ({@code SessionOwnershipService}),
+ * and the repair job heals failures.
  *
  * <p>Lowers colleagues; the only raise restores an owner that a run racing a reassignment left
  * below a colleague. Every change re-reads the committed owner first, so a repeated run is safe and
@@ -122,11 +127,36 @@ public class TeamSessionReadOnlyService {
   }
 
   /**
+   * Whether {@code member} belongs at the reader level in this case's room: a counsellor other than
+   * the owner and the active supervisors of a 1:1 case that is marked read-only. FE#2710: a
+   * co-access that ends hands such a silent member this level back instead of member level, which
+   * would let them write to the advice seeker until the repair job comes by.
+   */
+  public boolean keepsReaderLevel(Session session, Consultant member) {
+    if (session == null
+        || member == null
+        || isBlank(member.getMatrixUserId())
+        || !session.isOneToOneCase()
+        || session.getTeamReadOnlySince() == null
+        || session.getConsultant() == null) {
+      return false;
+    }
+    if (member.getMatrixUserId().equals(session.getConsultant().getMatrixUserId())) {
+      return false;
+    }
+    return supervisors.findBySessionIdAndIsActiveTrue(session.getId()).stream()
+        .map(SessionSupervisor::getSupervisorConsultant)
+        .filter(Objects::nonNull)
+        .map(Consultant::getMatrixUserId)
+        .noneMatch(member.getMatrixUserId()::equals);
+  }
+
+  /**
    * @return true when every colleague in the room is read-only or there is nothing to do; false
    *     when Matrix could not be read or a colleague could not be lowered
    */
   public boolean enforce(Session session) {
-    if (session == null || !session.isTeamCounsellingCase()) {
+    if (session == null || !session.isOneToOneCase()) {
       return true;
     }
     Consultant owner = session.getConsultant();
@@ -253,12 +283,13 @@ public class TeamSessionReadOnlyService {
   }
 
   private boolean ownerStillIs(Long sessionId, String ownerMatrixId, String colleagueId) {
-    var current = sessions.findById(sessionId).map(Session::getConsultant).orElse(null);
-    if (current == null || isBlank(current.getMatrixUserId())) {
+    // Read the committed row, not a Session this persistence context may already hold: the
+    // backfill re-enforces after its own commit with that context still bound.
+    var current = sessions.findOwnerMatrixUserIdById(sessionId).orElse(null);
+    if (isBlank(current)) {
       return false;
     }
-    return current.getMatrixUserId().equals(ownerMatrixId)
-        && !current.getMatrixUserId().equals(colleagueId);
+    return current.equals(ownerMatrixId) && !current.equals(colleagueId);
   }
 
   private static int power(Map<String, Object> powerLevels, String userId) {

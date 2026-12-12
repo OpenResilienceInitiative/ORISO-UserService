@@ -83,9 +83,24 @@ paths:
           in: query
           required: true
           schema: {type: integer, format: int64}
+        - name: X-Invite-Token
+          in: header
+          description: >-
+            Secret part of the invite link. Preferred transport: a header does not end
+            up in proxy and ingress access logs the way a query string does
+            (ORISO-Frontend#1684). Wins over the deprecated inviteToken query parameter
+            when both are sent; a blank header counts as absent.
+          required: false
+          schema: {type: string}
         - name: inviteToken
           in: query
-          required: true
+          deprecated: true
+          description: >-
+            Deprecated (ORISO-Frontend#1684): the secret in the URL lands in access logs. Send it in
+            the X-Invite-Token header instead. Still accepted during a transition period for older
+            frontends and links in flight; ignored when a non-blank X-Invite-Token is sent.
+            One of X-Invite-Token or inviteToken is required; without both the request is a 400.
+          required: false
           schema: {type: string}
       responses:
         '200':
@@ -100,9 +115,11 @@ paths:
                     type: string
                     enum: [TEMPORARY, GUEST_CHOOSES, PERMANENT]
         '400':
-          description: Unknown group, another Beratungsstelle's, or not a Gesprächskreis
+          description: >-
+            Unknown group, another Beratungsstelle's, or not a Gesprächskreis; or no invite
+            secret in X-Invite-Token or inviteToken
         '403':
-          description: Wrong or missing invite secret
+          description: Wrong invite secret
   /users/invitelinks/{token}/renewal-requests:
     post:
       tags: [direct-link-controller]
@@ -316,7 +333,7 @@ paths:
               schema: {$ref: '#/components/schemas/CallKnockDTO'}
         '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
         '404': {description: No knock on one of the caller's conversations with this id}
-        '409': {description: The knock was already declined or cancelled}
+        '409': {description: 'The knock was already declined or cancelled, or (X-Reason CALL_KNOCK_NOT_WAITING, ORISO-Frontend#2357) its waiting page has not asked for it for 90 s, so the person is not let in'}
   /users/call-knocks/{knockId}/decline:
     post:
       tags: [direct-link-controller]
@@ -368,6 +385,7 @@ paths:
       tags: [direct-link-controller]
       operationId: getOwnCallKnock
       summary: 'The state of the caller''s own knock, for the waiting room [Authorization: Role: user]'
+      description: 'ORISO-Frontend#2357. Asking for a pending knock marks the person as still waiting: poll it every few seconds while waiting. A pending knock not asked for in 90 s (direct-links.knock.seen-seconds) drops off GET /users/call-knocks and cannot be admitted; it stays pending and is listed again on the next poll.'
       security:
         - Bearer: [ ]
       parameters:
@@ -1414,9 +1432,14 @@ paths:
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
         409:
-          description: CONFLICT - invalid/unavailable email
+          description: CONFLICT - invalid/unavailable email, or the e-mail second factor is
+            active (header X-Reason EMAIL_SECOND_FACTOR_ACTIVE); its codes go to this address,
+            so remove it first with DELETE /users/2fa. Nothing is changed.
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
+        503:
+          description: SERVICE UNAVAILABLE - the second factor could not be looked up; nothing
+            is changed
       security:
         - Bearer: [ ]
     delete:
@@ -1434,8 +1457,15 @@ paths:
           description: UNAUTHORIZED - no/invalid Keycloak token
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
+        409:
+          description: CONFLICT - the e-mail second factor is active (header X-Reason
+            EMAIL_SECOND_FACTOR_ACTIVE); its codes go to this address, so remove it first with
+            DELETE /users/2fa. Nothing is changed.
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
+        503:
+          description: SERVICE UNAVAILABLE - the second factor could not be looked up; nothing
+            is changed
       security:
         - Bearer: [ ]
   /users/mobiletoken:
@@ -2571,10 +2601,24 @@ paths:
           required: true
           schema:
             type: string
+        - name: X-Invite-Token
+          in: header
+          description: >-
+            Secret part of the invite link, required (here or in the deprecated query
+            parameter) when the chat is addressed by its numeric series ID; only self-help
+            groups can be joined that way. Preferred transport: a header does not end up in
+            proxy and ingress access logs the way a query string does (ORISO-Frontend#1684).
+            Wins over the deprecated inviteToken query parameter when both are sent; a blank
+            header counts as absent.
+          required: false
+          schema: {type: string}
         - name: inviteToken
           in: query
-          description: 'Secret part of the invite link. Required when the chat is addressed by
-            its numeric series ID; only self-help groups can be joined that way.'
+          deprecated: true
+          description: >-
+            Deprecated (ORISO-Frontend#1684): the secret in the URL lands in access logs. Send it in
+            the X-Invite-Token header instead. Still accepted during a transition period for older
+            frontends and links in flight; ignored when a non-blank X-Invite-Token is sent.
           required: false
           schema:
             type: string
@@ -3220,6 +3264,80 @@ paths:
             transient conflict and the request may still be open.
       security:
         - Bearer: []
+  /users/sessions/supervision/returns:
+    get:
+      tags: [session-supervisor-controller]
+      summary: Lists temporary supervisor swaps awaiting the authenticated consultant's decision
+      operationId: pendingSupervisorReturns
+      x-internal: true
+      security: [{Bearer: []}]
+      responses:
+        200:
+          description: Active stand-ins for the caller
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, sessionId, standInName]
+                  properties:
+                    id: {type: integer, format: int64}
+                    sessionId: {type: integer, format: int64}
+                    standInName: {type: string}
+  /users/sessions/{sessionId}/supervisors/{supervisorId}/return:
+    put:
+      tags: [session-supervisor-controller]
+      summary: Answers a pending return as the previous supervisor
+      operationId: answerSupervisorReturn
+      x-internal: true
+      security: [{Bearer: []}]
+      parameters:
+        - {name: sessionId, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: supervisorId, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: {type: string, enum: [take_back, later, keep_permanent]}
+      responses:
+        204: {description: Decision accepted}
+        400: {description: Invalid decision or ineligible supervisor}
+        404: {description: No pending return for the caller}
+  /users/sessions/{sessionId}/supervisors/{supervisorId}:
+    put:
+      tags: [session-supervisor-controller]
+      summary: Replaces one active supervisor
+      operationId: replaceSessionSupervisor
+      x-internal: true
+      security: [{Bearer: []}]
+      parameters:
+        - {name: sessionId, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: supervisorId, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [supervisorConsultantId]
+              properties:
+                supervisorConsultantId: {type: string}
+                temporary: {type: boolean, default: false}
+                notifyClient: {type: boolean, default: true}
+                reasonCode: {type: string}
+                notes: {type: string}
+      responses:
+        200:
+          description: New supervisor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSupervisorResponseDTO'
   /users/sessions/{sessionId}/supervisors:
     get:
       tags:
@@ -3319,11 +3437,49 @@ paths:
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
         409:
-          description: CONFLICT - role from the request has no two factor auth enabled
+          description: CONFLICT - role from the request has no two factor auth enabled, or a
+            second factor is already active (header X-Reason SECOND_FACTOR_ALREADY_ACTIVE);
+            remove it first with DELETE /users/2fa
         412:
           description: PRECONDITION FAILED - another user owns this email
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
+      security:
+        - Bearer: [ ]
+  /users/2fa/email/validate:
+    post:
+      tags:
+        - user-controller
+      summary: 'Finishes 2FA activation process by email [authorities: OTP-enabled user roles]'
+      description: Same as POST /users/2fa/email/validate/{tan}, with the code in the body so it
+        stays out of URLs and access logs.
+      operationId: finishTwoFactorAuthByEmailSetupWithBody
+      requestBody:
+        content:
+          'application/json':
+            schema:
+              $ref: '#/components/schemas/TanDTO'
+        required: true
+      responses:
+        204:
+          description: NO CONTENT - successful operation
+        400:
+          description: BAD REQUEST - invalid/incomplete request or the code is wrong
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - no/invalid role/authorization or CSRF token
+        409:
+          description: CONFLICT - role from the request has no two factor auth enabled, or the
+            app factor is active (header X-Reason SECOND_FACTOR_ALREADY_ACTIVE)
+        412:
+          description: PRECONDITION FAILED - already set up
+        429:
+          description: TOO MANY REQUESTS - maximum number of attempts has been reached
+        500:
+          description: INTERNAL SERVER ERROR - server encountered unexpected condition
+        503:
+          description: SERVICE UNAVAILABLE - identity provider rejected the service session after one refresh; retry later
       security:
         - Bearer: [ ]
   /users/2fa/email/validate/{tan}:
@@ -3331,6 +3487,8 @@ paths:
       tags:
         - user-controller
       summary: 'Finishes 2FA activation process by email [authorities: OTP-enabled user roles]'
+      description: Deprecated, the code ends up in access logs. Use POST /users/2fa/email/validate.
+      deprecated: true
       operationId: finishTwoFactorAuthByEmailSetup
       parameters:
         - name: tan
@@ -3349,7 +3507,8 @@ paths:
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
         409:
-          description: CONFLICT - role from the request has no two factor auth enabled
+          description: CONFLICT - role from the request has no two factor auth enabled, or the
+            app factor is active (header X-Reason SECOND_FACTOR_ALREADY_ACTIVE)
         412:
           description: PRECONDITION FAILED - already set up
         429:
@@ -3382,7 +3541,9 @@ paths:
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
         409:
-          description: CONFLICT - role from the request has no two factor auth enabled
+          description: CONFLICT - role from the request has no two factor auth enabled, or a
+            second factor is already active (header X-Reason SECOND_FACTOR_ALREADY_ACTIVE);
+            remove it first with DELETE /users/2fa
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
       security:
@@ -3391,17 +3552,34 @@ paths:
     delete:
       tags:
         - user-controller
-      summary: 'Deactivates 2FA by mobile app [authorities: OTP-enabled user roles]'
+      summary: 'Deactivates 2FA (app or e-mail) after the current factor is proven [authorities:
+        OTP-enabled user roles]'
+      description: Needs the password and a code of the active second factor. For an e-mail
+        factor, a call with an empty otp sends a code to that address and answers 202; repeat the
+        call with the code. Nothing is removed unless password and code are both accepted.
       operationId: deactivateTwoFactorAuthByApp
+      requestBody:
+        content:
+          'application/json':
+            schema:
+              $ref: '#/components/schemas/DeleteTwoFactorAuthDTO'
+        required: true
       responses:
         200:
-          description: OK - successful operation
+          description: OK - password and code accepted, the second factor is removed
+        202:
+          description: ACCEPTED - e-mail factor and no otp given; a code has been sent, repeat the
+            request with it. Nothing is removed.
         400:
-          description: BAD REQUEST - invalid/incomplete request resp. provided password is wrong
+          description: BAD REQUEST - invalid/incomplete request, wrong password, or a wrong,
+            expired or already used code (also an app factor without otp). Nothing is removed.
         401:
           description: UNAUTHORIZED - no/invalid Keycloak token
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
+        429:
+          description: TOO MANY REQUESTS - too many codes requested or too many wrong codes;
+            nothing is removed
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
       security:
@@ -3512,6 +3690,26 @@ paths:
         '204': { description: Role changed }
         '401': { description: UNAUTHORIZED - no/invalid Keycloak token }
         '403': { description: Caller is not an Owner }
+  /users/chat-series/{seriesId}/moderator-power:
+    post:
+      tags: [chat-series-controller]
+      operationId: repairChatSeriesModeratorPower
+      summary: >
+        Gives every owner and co-moderator of the group the Matrix moderator level in its room, so
+        each of them may lift any blur (ORISO-Frontend#2322). Idempotent; never lowers a level.
+      security:
+        - Bearer: [ ]
+      parameters:
+        - name: seriesId
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+      responses:
+        '204': { description: Every moderator holds the Matrix moderator level }
+        '401': { description: UNAUTHORIZED - no/invalid Keycloak token }
+        '403': { description: Caller is not an Owner or Co-Moderator }
+        '404': { description: Chat Series not found }
+        '502': { description: Matrix could not confirm the levels }
   /users/chat-series/consultants:
     get:
       tags: [chat-series-controller]
@@ -3733,9 +3931,22 @@ paths:
           in: path
           required: true
           schema: { type: integer, format: int64 }
+        - name: X-Invite-Token
+          in: header
+          description: >-
+            Secret part of the invite link (same value as for /users/chat/{id}/assign).
+            Preferred transport: a header does not end up in proxy and ingress access logs
+            the way a query string does (ORISO-Frontend#1684). Wins over the deprecated
+            inviteToken query parameter when both are sent; a blank header counts as absent.
+          required: false
+          schema: {type: string}
         - name: inviteToken
           in: query
-          description: Secret part of the invite link (same value as for /users/chat/{id}/assign).
+          deprecated: true
+          description: >-
+            Deprecated (ORISO-Frontend#1684): the secret in the URL lands in access logs. Send it in
+            the X-Invite-Token header instead. Still accepted during a transition period for older
+            frontends and links in flight; ignored when a non-blank X-Invite-Token is sent.
           required: false
           schema: { type: string }
       responses:
@@ -4498,6 +4709,24 @@ components:
           allOf:
             - $ref: '#/components/schemas/CaseHandoverListStatusDTO'
           x-field-extra-annotation: "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)"
+        queuePresence:
+          allOf:
+            - $ref: '#/components/schemas/LiveChatQueuePresenceDTO'
+          x-field-extra-annotation: "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)"
+
+    LiveChatQueuePresenceDTO:
+      description: >-
+        Live-chat queue entries only: whether the waiting guest is still on the waiting page.
+        An asleep guest keeps their place but is skipped when a counsellor accepts; after
+        secondsUntilRemoved without a sign of life the entry leaves the queue. Computed on the
+        server, so the client's clock does not matter.
+      type: object
+      required: [asleep, secondsUntilRemoved]
+      properties:
+        asleep:
+          type: boolean
+        secondsUntilRemoved:
+          type: integer
 
     CaseHandoverListStatusDTO:
       description: >-
@@ -4673,6 +4902,13 @@ components:
         createDate:
           type: string
           example: 2021-05-11T15:29:37
+        liveChatDeletionDate:
+          type: string
+          example: 2021-05-13T15:00:00Z
+          description: >-
+            Only on a Live Chat in the counsellor's archive (ended or archived): when the anonymous
+            clean-up removes it at the latest (status change + user.anonymous.deleteworkflow
+            period, rounded up to the hourly run). Null otherwise. Additive.
         attachment:
           $ref: '#/components/schemas/SessionAttachmentDTO'
         videoCallMessageDTO:
@@ -5583,6 +5819,10 @@ components:
           type: boolean
           example: true
           description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
+        languageViaSidebar:
+          type: boolean
+          example: true
+          description: "Whether the language (Sprache) item is pinned in the navigation rail. Defaults to true."
         emailToggles:
           type: array
           uniqueItems: true
@@ -5651,6 +5891,10 @@ components:
           $ref: "#/components/schemas/UiPreferencesDTO"
         displayViaSidebar:
           description: "Whether the display (Anzeige) item is pinned in the navigation rail. Defaults to true. FE#1134."
+          type: boolean
+          example: false
+        languageViaSidebar:
+          description: "Whether the language (Sprache) item is pinned in the navigation rail. Defaults to true."
           type: boolean
           example: false
         emailNotifications:
@@ -6297,6 +6541,30 @@ components:
           format: password
           minLength: 6
           maxLength: 6
+
+    DeleteTwoFactorAuthDTO:
+      type: object
+      required:
+        - password
+      properties:
+        password:
+          type: string
+          format: password
+        otp:
+          type: string
+          format: password
+          description: Code of the active second factor. Empty or missing for an e-mail factor
+            sends a code to that address (202).
+
+    TanDTO:
+      type: object
+      required:
+        - tan
+      properties:
+        tan:
+          type: string
+          format: password
+          pattern: "[0-9]{6}"
 
     TwoFactorAuthDTO:
       type: object

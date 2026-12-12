@@ -38,6 +38,8 @@ class SessionOwnershipServiceTest {
   private de.caritas.cob.userservice.api.service.matrix.InquiryAcceptanceNoticeStore
       acceptanceNotices;
 
+  @Mock private TeamSessionReadOnlyService teamSessionReadOnly;
+
   @InjectMocks private SessionOwnershipService ownershipService;
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -145,8 +147,9 @@ class SessionOwnershipServiceTest {
     verify(sessionRepository).save(current);
   }
 
+  /** FE#2710 (ADR-019): accepting any 1:1 enquiry makes its silent members readers. */
   @Test
-  void neitherAReassignmentNorANonTeamAcceptanceIsMarked() {
+  void aReassignmentIsNotMarkedButANonTeamAcceptanceIs() {
     var reassigned = session(36L, consultant("a"), 1L);
     reassigned.setConversationType(
         de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING);
@@ -166,7 +169,48 @@ class SessionOwnershipServiceTest {
     expected.setStatus(Session.SessionStatus.NEW);
     when(sessionRepository.findByIdForUpdate(37L)).thenReturn(Optional.of(handover));
     ownershipService.updateOwnerAndStatus(expected, consultant("a"), IN_PROGRESS);
-    assertThat(handover.getTeamReadOnlySince()).isNull();
+    assertThat(handover.getTeamReadOnlySince()).isNotNull();
+  }
+
+  /**
+   * FE#2710 (ADR-019): a handover swaps writer and reader. Every owner change of a marked case
+   * (takeover, offer, consent, reclaim) re-enforces the reader level once it is committed.
+   */
+  @Test
+  void anOwnerChangeOfAMarkedCaseReenforcesTheReaders() {
+    var handover = session(38L, consultant("a"), 1L);
+    handover.setStatus(IN_PROGRESS);
+    handover.setTeamReadOnlySince(java.time.LocalDateTime.now());
+    when(sessionRepository.findByIdForUpdate(38L)).thenReturn(Optional.of(handover));
+    var expected = session(38L, consultant("a"), 1L);
+    expected.setStatus(IN_PROGRESS);
+
+    ownershipService.updateOwner(expected, consultant("b"), IN_PROGRESS, UPDATED_AT);
+
+    verify(teamSessionReadOnly).reenforceAfterCommitIfMarked(38L);
+  }
+
+  @Test
+  void anOwnerChangeOfAnUnmarkedCaseOrAnAcceptanceIsNotReenforcedHere() {
+    var legacy = session(39L, consultant("a"), 1L);
+    legacy.setStatus(IN_PROGRESS);
+    when(sessionRepository.findByIdForUpdate(39L)).thenReturn(Optional.of(legacy));
+    var expected = session(39L, consultant("a"), 1L);
+    expected.setStatus(IN_PROGRESS);
+    ownershipService.updateOwner(expected, consultant("b"), IN_PROGRESS, UPDATED_AT);
+
+    var enquiry = session(40L, null, 0L);
+    enquiry.setStatus(Session.SessionStatus.NEW);
+    enquiry.setConversationType(
+        de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING);
+    when(sessionRepository.findByIdForUpdate(40L)).thenReturn(Optional.of(enquiry));
+    var open = session(40L, null, 0L);
+    open.setStatus(Session.SessionStatus.NEW);
+    // The accepting facade enforces after the commit; the ownership write does not repeat it.
+    ownershipService.updateOwnerAndStatus(open, consultant("a"), IN_PROGRESS);
+
+    verify(teamSessionReadOnly, never())
+        .reenforceAfterCommitIfMarked(org.mockito.ArgumentMatchers.any());
   }
 
   @Test

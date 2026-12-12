@@ -222,6 +222,14 @@ class SessionServiceTest {
   private de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository
       directInvitationMembers;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
+      liveChatAccountClaims;
+
+  @Mock
+  private de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
+      archivedBeforeCleanupStart;
+
   @Mock private AgencyService agencyService;
   @Mock private ConsultantService consultantService;
   @Mock private ConsultingTypeManager consultingTypeManager;
@@ -282,6 +290,191 @@ class SessionServiceTest {
     verify(sessionRepository, never())
         .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
             agencyIds, SessionStatus.DONE, REGISTERED);
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_holdFinishedLiveChatsToo_newestFirst() {
+    // Staging demo, Dec 2026: a finished live chat goes to the counsellor's archive by itself,
+    // next to the conversations they archived; a finished counselling case does not.
+    Consultant consultant = mock(Consultant.class);
+    var archived = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, null, 3);
+    var finishedLiveChat = archiveCandidate(2L, SessionStatus.DONE, ConversationType.LIVE_CHAT, 2);
+    var finishedCase =
+        archiveCandidate(3L, SessionStatus.DONE, ConversationType.AGENCY_COUNSELLING, 1);
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenReturn(List.of(finishedCase, finishedLiveChat, archived));
+
+    var ids =
+        sessionService.getArchivedSessionsForConsultant(consultant).stream()
+            .map(dto -> dto.getSession().getId())
+            .toList();
+
+    assertThat(ids).containsExactly(2L, 1L);
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_ClassifyLegacyLiveChatsByRegistration() {
+    Consultant consultant = mock(Consultant.class);
+    var anonymous = archiveCandidate(1L, SessionStatus.DONE, null, 1);
+    anonymous.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    var legacyGuest = archiveCandidate(2L, SessionStatus.DONE, null, 2);
+    legacyGuest.setPostcode("00000");
+    var registered = archiveCandidate(3L, SessionStatus.DONE, null, 3);
+    var explicitlyCounselling =
+        archiveCandidate(4L, SessionStatus.DONE, ConversationType.AGENCY_COUNSELLING, 4);
+    explicitlyCounselling.setPostcode("00000");
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenReturn(List.of(anonymous, legacyGuest, registered, explicitlyCounselling));
+
+    var ids =
+        sessionService.getArchivedSessionsForConsultant(consultant).stream()
+            .map(dto -> dto.getSession().getId())
+            .toList();
+
+    assertThat(ids).containsExactly(1L, 2L);
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_tellByWhenALiveChatIsRemoved() {
+    // Product decision Dec 2026: an archived or ended Live Chat stays readable in the archive
+    // until the anonymous clean-up (2820 minutes after its status change, hourly run).
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        sessionService, "liveChatDeletionPeriodMinutes", 2820);
+    Consultant consultant = mock(Consultant.class);
+    var archivedLiveChat =
+        archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
+    archivedLiveChat.setUpdateDate(java.time.LocalDateTime.of(2026, 12, 4, 14, 20, 5));
+    var endedLiveChat = archiveCandidate(2L, SessionStatus.DONE, ConversationType.LIVE_CHAT, 2);
+    endedLiveChat.setUpdateDate(java.time.LocalDateTime.of(2026, 12, 4, 13, 0, 0));
+    var archivedCase =
+        archiveCandidate(3L, SessionStatus.IN_ARCHIVE, ConversationType.AGENCY_COUNSELLING, 3);
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenReturn(List.of(archivedLiveChat, endedLiveChat, archivedCase));
+
+    var dates =
+        sessionService.getArchivedSessionsForConsultant(consultant).stream()
+            .collect(
+                java.util.stream.Collectors.toMap(
+                    dto -> dto.getSession().getId(),
+                    dto -> String.valueOf(dto.getSession().getLiveChatDeletionDate())));
+
+    assertThat(dates)
+        .containsEntry(1L, "2026-12-06T14:00:00Z")
+        .containsEntry(2L, "2026-12-06T13:00:00Z")
+        .containsEntry(3L, "null");
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_promiseNoDeletionForAChatArchivedBeforeTheCleanup() {
+    // #2856: a Live Chat archived before the deploy stays, so it shows no deletion date.
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        sessionService, "liveChatDeletionPeriodMinutes", 2820);
+    Consultant consultant = mock(Consultant.class);
+    var oldArchived = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
+    oldArchived.setUpdateDate(java.time.LocalDateTime.of(2026, 12, 1, 10, 0));
+    var guest = new de.caritas.cob.userservice.api.model.User();
+    guest.setUserId("old-guest");
+    guest.setUsername("enc.guest");
+    oldArchived.setUser(guest);
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenReturn(List.of(oldArchived));
+    when(archivedBeforeCleanupStart.guestsKept(java.util.Set.of("old-guest")))
+        .thenReturn(java.util.Set.of("old-guest"));
+
+    var archive = sessionService.getArchivedSessionsForConsultant(consultant);
+
+    assertThat(archive).hasSize(1);
+    assertThat(archive.get(0).getSession().getLiveChatDeletionDate()).isNull();
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_holdTheLiveChatsOfAnotherTenantTheyAccepted() {
+    // #774: an accepted Live Chat keeps the guest's tenant; the archive reads it across tenants,
+    // as the active list does. Registered sessions of another tenant stay out.
+    Consultant consultant = mock(Consultant.class);
+    when(consultant.getId()).thenReturn("counsellor-id");
+    var own = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, null, 3);
+    var otherTenantLiveChat =
+        archiveCandidate(2L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
+    otherTenantLiveChat.setConsultant(consultant);
+    var otherTenantRegistered = archiveCandidate(3L, SessionStatus.IN_ARCHIVE, null, 2);
+    otherTenantRegistered.setConsultant(consultant);
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenAnswer(
+            invocation ->
+                TenantContext.isTechnicalOrSuperAdminContext()
+                    ? List.of(own, otherTenantLiveChat, otherTenantRegistered)
+                    : List.of(own));
+    TenantContext.setCurrentTenant(1L);
+    try {
+      var ids =
+          sessionService.getArchivedSessionsForConsultant(consultant).stream()
+              .map(dto -> dto.getSession().getId())
+              .toList();
+
+      assertThat(ids).containsExactly(2L, 1L);
+      assertThat(TenantContext.getCurrentTenant()).isEqualTo(1L);
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_promiseNoDeletionToAGuestWhoKeptTheirAccount() {
+    // A converted guest (claim PROMOTED) is skipped by the clean-up: no date may be shown.
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        sessionService, "liveChatDeletionPeriodMinutes", 2820);
+    Consultant consultant = mock(Consultant.class);
+    var kept = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
+    kept.setUser(guestNamed("kept-guest"));
+    var guest = archiveCandidate(2L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 2);
+    guest.setUser(guestNamed("guest"));
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenReturn(List.of(kept, guest));
+    when(liveChatAccountClaims.accountsTheCleanUpKeeps(java.util.Set.of("kept-guest", "guest")))
+        .thenReturn(java.util.Set.of("kept-guest"));
+
+    var dates =
+        sessionService.getArchivedSessionsForConsultant(consultant).stream()
+            .collect(
+                java.util.stream.Collectors.toMap(
+                    dto -> dto.getSession().getId(),
+                    dto -> String.valueOf(dto.getSession().getLiveChatDeletionDate())));
+
+    assertThat(dates).containsEntry(1L, "null");
+    assertThat(dates.get(2L)).isNotEqualTo("null");
+  }
+
+  private static User guestNamed(String userId) {
+    var user = new User();
+    user.setUserId(userId);
+    user.setUsername("enc.guest");
+    return user;
+  }
+
+  private static Session archiveCandidate(
+      long id, SessionStatus status, ConversationType type, int minutesAgo) {
+    var session =
+        Session.builder()
+            .id(id)
+            .registrationType(
+                type == ConversationType.LIVE_CHAT
+                    ? Session.RegistrationType.ANONYMOUS
+                    : Session.RegistrationType.REGISTERED)
+            .postcode("12345")
+            .languageCode(LanguageCode.de)
+            .status(status)
+            .teamSession(false)
+            .build();
+    session.setConversationType(type);
+    session.setUpdateDate(java.time.LocalDateTime.now().minusMinutes(minutesAgo));
+    return session;
   }
 
   @Test
@@ -397,6 +590,43 @@ class SessionServiceTest {
 
     assertThat(firstSaveModels.getFirst()).isEqualTo(CaseSharingModel.TEAM_COUNSELLING);
     assertThat(session.getCaseSharingModel()).isEqualTo(CaseSharingModel.TEAM_COUNSELLING);
+  }
+
+  /**
+   * FE#2710 (Codex P1 on #1843): a counsellor-link or booking session is directly assigned. Its
+   * department room, the background backfill and the leaver revocations recognise it by this flag,
+   * so the flag must be persisted before the room is provisioned.
+   */
+  @Test
+  void initializeDirectSession_Should_PersistTheSessionAsDirectlyAssigned() {
+    var savedFlags = new java.util.ArrayList<Boolean>();
+    when(sessionRepository.save(any(Session.class)))
+        .thenAnswer(
+            invocation -> {
+              Session persisted = invocation.getArgument(0);
+              savedFlags.add(persisted.getIsConsultantDirectlySet());
+              return persisted;
+            });
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
+
+    var session =
+        sessionService.initializeDirectSession(
+            mock(Consultant.class), USER, USER_DTO, false, CaseSharingModel.NONE);
+
+    assertThat(session.getIsConsultantDirectlySet()).isTrue();
+    assertThat(savedFlags.getLast()).isTrue();
+  }
+
+  @Test
+  void initializeSession_Should_NotMarkAnEnquiryAsDirectlyAssigned() {
+    when(sessionRepository.save(any(Session.class))).thenAnswer(i -> i.getArgument(0));
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
+
+    var session = sessionService.initializeSession(USER, USER_DTO, false);
+
+    assertThat(session.getIsConsultantDirectlySet()).isFalse();
   }
 
   @Test
@@ -1643,6 +1873,93 @@ class SessionServiceTest {
         sessionService.getRegisteredEnquiriesForConsultant(consultant);
 
     assertThat(result).isEmpty();
+  }
+
+  // ---------------------------------------------------------------------------
+  // getActiveAndDoneSessionsForConsultant — accepted Live Chat of another tenant (#774)
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void
+      getActiveAndDoneSessionsForConsultant_Should_IncludeAcceptedLiveChatOfAnotherTenant_When_ConsultantAdvisesIt() {
+    Consultant consultant = new Consultant();
+    consultant.setId(CONSULTANT_ID);
+    Session acceptedLiveChat = easyRandom.nextObject(Session.class);
+    acceptedLiveChat.setId(630L);
+    acceptedLiveChat.setTenantId(2L);
+    acceptedLiveChat.setStatus(SessionStatus.IN_PROGRESS);
+    acceptedLiveChat.setRegistrationType(ANONYMOUS);
+    acceptedLiveChat.setConsultant(consultant);
+    // The counsellor's own tenant filters the guest's session out of the ordinary list query.
+    when(sessionRepository.findByConsultantAndStatus(any(), any())).thenReturn(List.of());
+    // Like the real tenant filter: the guest's row is only visible in the technical tenant.
+    when(sessionRepository.findByConsultantAndStatusAndRegistrationType(
+            consultant, SessionStatus.IN_PROGRESS, ANONYMOUS))
+        .thenAnswer(
+            invocation ->
+                TenantContext.isTechnicalOrSuperAdminContext()
+                    ? List.of(acceptedLiveChat)
+                    : List.of());
+    TenantContext.setCurrentTenant(1L);
+
+    try {
+      var sessions = sessionService.getActiveAndDoneSessionsForConsultant(consultant);
+
+      assertThat(sessions, hasSize(1));
+      assertEquals(630L, sessions.get(0).getSession().getId());
+      // The caller's tenant is restored: nothing after the lookup runs across tenants.
+      assertEquals(1L, TenantContext.getCurrentTenant());
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void getActiveAndDoneSessionsForConsultant_Should_ListSessionOnce_When_LiveChatIsInOwnTenant() {
+    Consultant consultant = new Consultant();
+    consultant.setId(CONSULTANT_ID);
+    Session ownLiveChat = easyRandom.nextObject(Session.class);
+    ownLiveChat.setStatus(SessionStatus.IN_PROGRESS);
+    ownLiveChat.setRegistrationType(ANONYMOUS);
+    ownLiveChat.setConsultant(consultant);
+    when(sessionRepository.findByConsultantAndStatus(any(), eq(SessionStatus.IN_PROGRESS)))
+        .thenReturn(List.of(ownLiveChat));
+    when(sessionRepository.findByConsultantAndStatus(any(), eq(SessionStatus.DONE)))
+        .thenReturn(List.of());
+    when(sessionRepository.findByConsultantAndStatusAndRegistrationType(
+            consultant, SessionStatus.IN_PROGRESS, ANONYMOUS))
+        .thenReturn(List.of(ownLiveChat));
+    TenantContext.setCurrentTenant(1L);
+
+    try {
+      assertThat(sessionService.getActiveAndDoneSessionsForConsultant(consultant), hasSize(1));
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void
+      getActiveAndDoneSessionsForConsultant_Should_NotListForeignLiveChat_When_AnotherConsultantAdvisesIt() {
+    Consultant consultant = new Consultant();
+    consultant.setId(CONSULTANT_ID);
+    Consultant colleague = new Consultant();
+    colleague.setId("another-consultant");
+    Session foreignLiveChat = easyRandom.nextObject(Session.class);
+    foreignLiveChat.setStatus(SessionStatus.IN_PROGRESS);
+    foreignLiveChat.setRegistrationType(ANONYMOUS);
+    foreignLiveChat.setConsultant(colleague);
+    when(sessionRepository.findByConsultantAndStatus(any(), any())).thenReturn(List.of());
+    when(sessionRepository.findByConsultantAndStatusAndRegistrationType(
+            consultant, SessionStatus.IN_PROGRESS, ANONYMOUS))
+        .thenReturn(List.of(foreignLiveChat));
+    TenantContext.setCurrentTenant(1L);
+
+    try {
+      assertThat(sessionService.getActiveAndDoneSessionsForConsultant(consultant), hasSize(0));
+    } finally {
+      TenantContext.clear();
+    }
   }
 
   // ---------------------------------------------------------------------------

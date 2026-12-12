@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.session;
 
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.toIsoTime;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.emptySet;
 import static java.util.Objects.isNull;
@@ -90,9 +91,16 @@ public class SessionService {
   private final @NonNull SessionOwnershipService sessionOwnershipService;
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
   private final @NonNull DirectInvitationMemberRepository directInvitationMembers;
+  private final @NonNull de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
+      liveChatAccountClaims;
+  private final @NonNull de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
+      archivedBeforeCleanupStart;
 
   @Value("${feature.topics.enabled}")
   private boolean topicsFeatureEnabled;
+
+  @Value("${user.anonymous.deleteworkflow.periodMinutes:2820}")
+  private int liveChatDeletionPeriodMinutes;
 
   /**
    * Returns the sessions for a user
@@ -288,6 +296,10 @@ public class SessionService {
             SessionStatus.NEW,
             caseSharingModel);
     session.setConsultant(consultant);
+    // FE#2710: a counsellor-link or booking session is directly assigned. The department room
+    // backfill and the leaver revocations recognise its room by this flag, so it is persisted here,
+    // before the room is provisioned.
+    session.setIsConsultantDirectlySet(true);
     return saveSession(session);
   }
 
@@ -635,7 +647,10 @@ public class SessionService {
       Consultant consultant, SessionStatus sessionStatus) {
     // Get sessions where consultant is assigned
     List<Session> assignedSessions =
-        sessionRepository.findByConsultantAndStatus(consultant, sessionStatus);
+        withAcceptedLiveChatsOfOtherTenants(
+            sessionRepository.findByConsultantAndStatus(consultant, sessionStatus),
+            consultant,
+            sessionStatus);
 
     // Get sessions where consultant is a supervisor
     List<SessionSupervisor> supervisions =
@@ -655,6 +670,38 @@ public class SessionService {
     }
 
     return withoutExcluded(allSessions, consultant);
+  }
+
+  /**
+   * Adds the anonymous Live Chats the consultant accepted from another Träger's queue.
+   *
+   * <p>#774 follow-up: the Live Chat queue is cross-tenant by topic, and an accepted chat keeps the
+   * guest's tenant. The tenant-filtered list query above therefore never returned it: the chat was
+   * gone from the queue (no longer NEW) and missing from the counsellor's own conversations, so it
+   * disappeared from the list while it was still running. Only sessions this consultant is the
+   * directly assigned advisor of are added, and only anonymous ones — the same narrow scope as
+   * {@link #getDirectlyAssignedSessionsByIdsCrossTenant}, which already opens them by id.
+   */
+  private List<Session> withAcceptedLiveChatsOfOtherTenants(
+      List<Session> ownTenantSessions, Consultant consultant, SessionStatus sessionStatus) {
+    if (TenantContext.isTechnicalOrSuperAdminContext()) {
+      return ownTenantSessions;
+    }
+    List<Session> acceptedLiveChats =
+        TenantContext.supplyAcrossTenants(
+            () ->
+                sessionRepository.findByConsultantAndStatusAndRegistrationType(
+                    consultant, sessionStatus, RegistrationType.ANONYMOUS));
+    if (acceptedLiveChats == null || acceptedLiveChats.isEmpty()) {
+      return ownTenantSessions;
+    }
+    var knownIds = ownTenantSessions.stream().map(Session::getId).collect(Collectors.toSet());
+    List<Session> all = new ArrayList<>(ownTenantSessions);
+    acceptedLiveChats.stream()
+        .filter(session -> session.isAdvisedBy(consultant.getId()))
+        .filter(session -> knownIds.add(session.getId()))
+        .forEach(all::add);
+    return all;
   }
 
   /**
@@ -1239,14 +1286,75 @@ public class SessionService {
   @Transactional(readOnly = true)
   public List<ConsultantSessionResponseDTO> getArchivedSessionsForConsultant(
       Consultant consultant) {
-    final List<Session> sessions = retrieveArchivedSessions(consultant);
+    final List<Session> sessions =
+        withoutExcluded(retrieveArchivedSessions(consultant), consultant);
 
-    return mapSessionsToConsultantSessionDto(withoutExcluded(sessions, consultant));
+    var guests =
+        sessions.stream()
+            .filter(LiveChatRetention::isLiveChat)
+            .map(Session::getUser)
+            .filter(java.util.Objects::nonNull)
+            .map(de.caritas.cob.userservice.api.model.User::getUserId)
+            .collect(Collectors.toSet());
+    var keptAccounts =
+        new java.util.HashSet<>(liveChatAccountClaims.accountsTheCleanUpKeeps(guests));
+    // #2856: a guest with a chat archived before the clean-up of archived chats is kept whole.
+    keptAccounts.addAll(archivedBeforeCleanupStart.guestsKept(guests));
+    return sessions.stream()
+        .map(session -> toArchivedSessionDto(session, keptAccounts))
+        .collect(Collectors.toList());
   }
 
+  /**
+   * A Live Chat in the archive tells by when its clean-up removes it. A guest who kept their
+   * account (conversion), or who has a chat archived before the clean-up of archived chats was
+   * deployed (#2856), is not removed, so their chats get no date.
+   */
+  private ConsultantSessionResponseDTO toArchivedSessionDto(
+      Session session, java.util.Set<String> keptAccounts) {
+    var dto = new SessionMapper().toConsultantSessionDto(session);
+    var kept = session.getUser() != null && keptAccounts.contains(session.getUser().getUserId());
+    if (dto.getSession() != null && !kept) {
+      LiveChatRetention.deletionDateOf(session, liveChatDeletionPeriodMinutes)
+          .ifPresent(due -> dto.getSession().setLiveChatDeletionDate(toIsoTime(due)));
+    }
+    return dto;
+  }
+
+  /**
+   * The consultant's archive: what they archived, and every live chat that ended, which goes there
+   * by itself until its clean-up deletes it (Staging demo, Dec 2026). Live Chats accepted from
+   * another Träger's queue keep the guest's tenant, so they are added across tenants as in the
+   * active list (#774).
+   */
   private List<Session> retrieveArchivedSessions(Consultant consultant) {
-    return this.sessionRepository.findByConsultantAndStatusOrderByUpdateDateDesc(
-        consultant, SessionStatus.IN_ARCHIVE);
+    var archiveStates = List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE);
+    var ownTenant =
+        this.sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, archiveStates);
+    var all = new ArrayList<>(ownTenant);
+    if (!TenantContext.isTechnicalOrSuperAdminContext()) {
+      var known = ownTenant.stream().map(Session::getId).collect(Collectors.toSet());
+      List<Session> otherTenants =
+          TenantContext.supplyAcrossTenants(
+              () ->
+                  this.sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+                      consultant, archiveStates));
+      otherTenants.stream()
+          .filter(session -> session.getRegistrationType() == RegistrationType.ANONYMOUS)
+          .filter(session -> session.isAdvisedBy(consultant.getId()))
+          .filter(session -> known.add(session.getId()))
+          .forEach(all::add);
+    }
+    return all.stream()
+        .filter(
+            session ->
+                session.getStatus() == SessionStatus.IN_ARCHIVE
+                    || LiveChatRetention.isEndedLiveChat(session))
+        .sorted(
+            Comparator.comparing(
+                Session::getUpdateDate, Comparator.nullsLast(Comparator.reverseOrder())))
+        .toList();
   }
 
   /**

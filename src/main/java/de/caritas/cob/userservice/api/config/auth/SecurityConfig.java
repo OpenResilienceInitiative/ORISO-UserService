@@ -52,15 +52,15 @@ public class SecurityConfig {
   /**
    * A public consultant id is either a UUID or a public slug ({@link PublicSlugFormat}: lowercase
    * letters and digits joined by single hyphens). The negative lookahead keeps the sibling literal
-   * routes under {@code /users/consultants/*} (search, absences, import, sessions, languages) out
-   * of the permitAll match — they carry their own role rules below and are also seeded as reserved
-   * slugs. Only non-capturing groups: Spring's PathPattern rejects capture groups in {var:regex}
-   * constraints.
+   * routes under {@code /users/consultants/*} (search, absences, import, sessions, languages,
+   * appointment-delegation) out of the permitAll match — they carry their own role rules below and
+   * are also seeded as reserved slugs. Only non-capturing groups: Spring's PathPattern rejects
+   * capture groups in {var:regex} constraints.
    */
   private static final String PUBLIC_CONSULTANT_ID_PATTERN =
       "(?:"
           + UUID_PATTERN
-          + ")|(?:(?!(?:search|absences|import|sessions|languages)$)"
+          + ")|(?:(?!(?:search|absences|import|sessions|languages|appointment-delegation)$)"
           + PublicSlugFormat.REGEX
           + ")";
 
@@ -586,6 +586,8 @@ public class SecurityConfig {
                     "/users/sessions/consultants/new",
                     "/users/sessions/new/{sessionId:[0-9]+}",
                     "/users/consultants/absences",
+                    "/users/consultants/appointment-delegation",
+                    "/service/users/consultants/appointment-delegation",
                     "/users/sessions/consultants",
                     "/users/sessions/consultants/deleted-askers",
                     "/service/users/sessions/consultants/deleted-askers",
@@ -622,6 +624,10 @@ public class SecurityConfig {
                     "/service/users/sessions/{sessionId:[0-9]+}/case-handover/extend",
                     "/users/sessions/{sessionId:[0-9]+}/case-handover/reclaim",
                     "/service/users/sessions/{sessionId:[0-9]+}/case-handover/reclaim",
+                    "/users/sessions/supervision/returns",
+                    "/service/users/sessions/supervision/returns",
+                    "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
+                    "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors",
@@ -992,8 +998,12 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/users/sessions/{sessionId:[0-9]+}/appointments",
                     "/service/users/sessions/{sessionId:[0-9]+}/appointments",
+                    "/users/sessions/{sessionId:[0-9]+}/appointments/summary",
+                    "/service/users/sessions/{sessionId:[0-9]+}/appointments/summary",
                     "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}",
                     "/service/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}",
+                    "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/reminder",
+                    "/service/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/reminder",
                     "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/cancel",
                     "/service/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/cancel",
                     "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/confirm",

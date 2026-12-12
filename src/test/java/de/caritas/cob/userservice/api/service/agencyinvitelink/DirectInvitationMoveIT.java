@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.service.archive.SessionArchiveService;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.service.session.SessionConsentService;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
@@ -81,6 +82,10 @@ class DirectInvitationMoveIT {
   @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private javax.sql.DataSource dataSource;
 
+  @MockitoBean
+  private de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder
+      statistics;
+
   @MockitoBean private AgencyService agencyService;
   @MockitoBean private TopicService topicService;
   @MockitoBean private DirectInvitePolicy directInvitePolicy;
@@ -88,6 +93,7 @@ class DirectInvitationMoveIT {
   @MockitoBean private TenantService tenantService;
   @MockitoBean private DirectCallKnockService directCallKnockService;
   @MockitoBean private DirectInvitationRoomMembership rooms;
+  @MockitoBean private SessionConsentService consents;
   @MockitoBean private EventNotificationService notifications;
   @MockitoBean private MatrixSessionSystemMessageService systemMessages;
   @MockitoBean private SessionArchiveService archive;
@@ -105,6 +111,9 @@ class DirectInvitationMoveIT {
   private static volatile Runnable beforeLockingRead = () -> {};
 
   private static volatile Runnable afterLockingRead = () -> {};
+
+  /** Run before every locking read of an invitation, with the repository method's name. */
+  private static volatile java.util.function.Consumer<String> beforeNamedLockingRead = name -> {};
 
   @TestConfiguration
   static class TestClock {
@@ -129,6 +138,7 @@ class DirectInvitationMoveIT {
                 Object result;
                 if (method.getName().endsWith("ForUpdate")) {
                   beforeLockingRead.run();
+                  beforeNamedLockingRead.accept(method.getName());
                 }
                 try {
                   result = method.invoke(repository, args);
@@ -199,6 +209,7 @@ class DirectInvitationMoveIT {
   void removeCommittedRows() {
     beforeLockingRead = () -> {};
     afterLockingRead = () -> {};
+    beforeNamedLockingRead = name -> {};
     tx.executeWithoutResult(
         status -> {
           members.findById(memberId).ifPresent(members::delete);
@@ -233,6 +244,55 @@ class DirectInvitationMoveIT {
         .remove(
             org.mockito.ArgumentMatchers.argThat(session -> sessionId.equals(session.getId())),
             org.mockito.ArgumentMatchers.eq("@move-guest:oriso"));
+  }
+
+  /**
+   * CodeRabbit on #1884: the move ends the overdue invitation first, then locks the appointment and
+   * takes it out of the statistics. The statistics recorder of another replica counts the
+   * appointment in between. The retraction must see it counted, as committed, not a copy of the
+   * appointment read before, or the counters keep the appointment at its old day.
+   */
+  @Test
+  void move_Should_RetractWithTheStatisticsFlagCommittedBeforeItsLock() throws Exception {
+    var start = LocalDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(0);
+    var guest = new User();
+    guest.setUserId("move-guest");
+    guest.setMatrixUserId("@move-guest:oriso");
+    org.mockito.Mockito.when(users.findById("move-guest")).thenReturn(java.util.Optional.of(guest));
+    org.mockito.Mockito.when(
+            rooms.remove(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+        .thenReturn(true);
+    var calls = new java.util.concurrent.atomic.AtomicInteger();
+    // The second locking read of the appointment's invitations is the move's own, right before it
+    // locks the appointment: the recorder commits there.
+    beforeNamedLockingRead =
+        name -> {
+          if ("findByAppointmentIdForUpdate".equals(name) && calls.incrementAndGet() == 2) {
+            CompletableFuture.runAsync(
+                    () ->
+                        new org.springframework.jdbc.core.JdbcTemplate(dataSource)
+                            .update(
+                                "UPDATE session_appointment SET stat_recorded = TRUE,"
+                                    + " stat_consultant_id = ? WHERE id = ?",
+                                owner.getId(),
+                                appointmentId.toString()))
+                .join();
+          }
+        };
+    var seen = new java.util.concurrent.atomic.AtomicReference<Boolean>();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              SessionAppointment retracted = invocation.getArgument(0);
+              seen.set(retracted.isStatRecorded());
+              return null;
+            })
+        .when(statistics)
+        .retract(org.mockito.ArgumentMatchers.any());
+
+    directLinks.update(owner, openId, move(start));
+
+    assertThat(calls.get()).as("the recorder committed between the two reads").isEqualTo(2);
+    assertThat(seen.get()).as("the retraction sees the appointment counted").isTrue();
   }
 
   /**

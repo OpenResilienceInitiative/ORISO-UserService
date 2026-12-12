@@ -433,6 +433,10 @@ class AgencyPasswordFreeSynapseIT {
     var supervisors =
         mock(de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository.class);
     when(sessionRepository.findById(session.getId())).thenReturn(Optional.of(session));
+    // The read-only guard reads the committed owner; the double follows the session's owner.
+    when(sessionRepository.findOwnerMatrixUserIdById(session.getId()))
+        .thenAnswer(
+            call -> Optional.ofNullable(session.getConsultant()).map(c -> c.getMatrixUserId()));
     var readOnly =
         new de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService(
             new MatrixTeamSessionRoomAccess(matrix), consultants, supervisors, sessionRepository);
@@ -580,17 +584,9 @@ class AgencyPasswordFreeSynapseIT {
                 sessionRepository,
                 sessions,
                 mock(AgencyEnquiryRevocations.class),
-                roomAttempts),
+                roomAttempts,
+                mock(AgencyDepartmentMembershipBackfill.class)),
             silentMembership,
-            new AgencyDepartmentMembershipBackfill(
-                new AgencyOpenEnquiryMembership(
-                    consultants,
-                    mock(ConsultantAgencyRepository.class),
-                    sessionRepository,
-                    silentMembership),
-                gateway,
-                pause,
-                Runnable::run),
             pause,
             roomAttempts)
         .ensureHoldingRoom(session, session.getUser());

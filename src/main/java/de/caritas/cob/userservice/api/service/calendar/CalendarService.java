@@ -113,6 +113,13 @@ public class CalendarService {
                             .relation(
                                 CalendarColleagueDTO.RelationEnum.valueOf(
                                     colleague.relation().name()))
+                            // The avatar the colleague chose, as in their own userData
+                            // (ORISO-Frontend#2754); both absent means initials.
+                            .avatarKind(
+                                colleague.consultant().getAvatarKind() == null
+                                    ? null
+                                    : colleague.consultant().getAvatarKind().name())
+                            .avatarId(colleague.consultant().getAvatarId())
                             .internalChat(
                                 chats
                                     .map(ids -> ids.contains(colleague.consultant().getId()))

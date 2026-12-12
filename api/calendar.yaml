@@ -1214,6 +1214,16 @@ components:
             the counsellor's ORISO username. Only for colleagues of the caller's own Träger
             (SAME_AGENCY, SAME_TENANT); absent for OTHER_TENANT, who differ by agencyName.
           type: string
+        avatarKind:
+          description: The colleague's stored avatar choice, the same value the counsellor's own
+            userData carries (ICON or INITIALS). Absent when no choice was made; the app then shows
+            initials. Sent for every relation (ORISO-Frontend#2754).
+          type: string
+          nullable: true
+        avatarId:
+          description: Lower-case motif id (e.g. owl, fox), only set together with avatarKind ICON.
+          type: string
+          nullable: true
         relation:
           type: string
           enum:

@@ -82,6 +82,18 @@ public class AgencyEnquiryRevocations {
         pending.add(taskFor(removed, binding.getSessionId(), binding.getRoomId(), null));
       }
     }
+    // FE#2710: a direct case is owned from creation but holds the department as silent members.
+    // A departing counsellor leaves those rooms like an open enquiry's; the retry below lets them
+    // leave with their own token, since an owned room has no agency operator.
+    for (var binding :
+        sessions.findDirectCaseRoomBindings(
+            removed.getAgencyId(),
+            consultant.getId(),
+            AgencyOpenEnquiryMembership.DIRECT_CASE_STATUSES)) {
+      if (recorded.add(new RoomBinding(binding.getSessionId(), binding.getRoomId()))) {
+        pending.add(taskFor(removed, binding.getSessionId(), binding.getRoomId(), null));
+      }
+    }
     if (departureOrder != null) {
       for (var decision : roomDecisions.affectedBy(removed, departureOrder)) {
         if (recorded.add(new RoomBinding(decision.getSessionId(), decision.getRoomId()))) {
@@ -131,6 +143,25 @@ public class AgencyEnquiryRevocations {
     if (!pending.isEmpty()) {
       tasks.saveAll(pending);
     }
+  }
+
+  /**
+   * FE#2710: a direct room has no publication transaction, so its fan-out is reconciled here, once
+   * the room id is committed. Taking the roster locks of the contacts orders this after any
+   * concurrent departure: a counsellor removed while the fan-out joined them gets a revocation
+   * task, and a departure that commits later finds the committed room itself ({@link #stage}).
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public void stageAfterDirectRoomFanOut(Session session, List<InitialRoomContact> contacts) {
+    if (contacts.isEmpty()) {
+      return;
+    }
+    contacts.stream()
+        .map(InitialRoomContact::consultantId)
+        .distinct()
+        .sorted()
+        .forEach(consultants::lockConsultant);
+    stageDuringPublication(session, contacts);
   }
 
   private record RoomBinding(Long sessionId, String roomId) {}

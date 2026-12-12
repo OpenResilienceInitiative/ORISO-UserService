@@ -67,11 +67,13 @@ class SessionRepositoryQueueCountIT {
    * server's local clock, and the test made the same mistake in the same direction.
    */
   @Test
-  void countPendingEnquiriesAheadOf_Should_countOnlyGuestsSeenWithinTheConfiguredWindow() {
+  void countPendingEnquiriesAheadOf_Should_countOnlyGuestsWhoAreAwake() {
     // A guest who walked away: last sign of life well outside the window.
     saveSession(session -> session.setUpdateDate(nowInUtc().minusMinutes(60)));
-    // A guest who is still here: the waiting room polled a minute ago.
+    // A guest asleep a minute ago keeps their place, but is skipped, so not counted ahead.
     saveSession(session -> session.setUpdateDate(nowInUtc().minusMinutes(1)));
+    // A guest who is still here: the waiting room polled a moment ago.
+    saveSession(session -> session.setUpdateDate(nowInUtc().minusSeconds(2)));
 
     long count =
         messenger.countPendingEnquiriesAheadOf(
@@ -260,6 +262,44 @@ class SessionRepositoryQueueCountIT {
     otherAgency.setStatus(Session.SessionStatus.IN_PROGRESS);
     sessionRepository.saveAll(java.util.List.of(otherType, otherAgency));
     messenger.requireFirstLiveChatEnquiry(later);
+  }
+
+  /**
+   * "Always take the first guest" (Frank, 9 Dec 2026): the first AWAKE guest is taken. A guest who
+   * is away keeps their place at the head but is skipped while someone awake waits behind them.
+   */
+  @Test
+  void awayGuestAtTheHeadIsSkippedWhileAnAwakeGuestWaitsBehindThem() {
+    var moment = nowInUtc().minusMinutes(2).truncatedTo(ChronoUnit.SECONDS);
+    long topic = 15005L;
+    var away =
+        saveSession(
+            session -> {
+              session.setMainTopicId(topic);
+              session.setCreateDate(moment.minusSeconds(30));
+              session.setUpdateDate(nowInUtc().minusMinutes(5));
+            });
+    var awake =
+        saveSession(
+            session -> {
+              session.setMainTopicId(topic);
+              session.setCreateDate(moment);
+              session.setUpdateDate(nowInUtc());
+            });
+
+    var refused =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> messenger.requireFirstLiveChatEnquiry(away));
+    assertThat(refused.getHttpStatus(), is(HttpStatus.CONFLICT));
+    assertThat(
+        refused.getCustomHttpHeaders().getFirst("X-Reason"), is("LIVE_CHAT_QUEUE_NOT_FIRST"));
+    messenger.requireFirstLiveChatEnquiry(awake);
+
+    // Nobody awake left: the away guest at the head may be taken.
+    awake.setStatus(Session.SessionStatus.IN_PROGRESS);
+    sessionRepository.save(awake);
+    messenger.requireFirstLiveChatEnquiry(away);
   }
 
   @Test

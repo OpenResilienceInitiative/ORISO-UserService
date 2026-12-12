@@ -76,17 +76,22 @@ class TeamSessionReadOnlyServiceTest {
     verify(matrix).getRoomMembers(ROOM);
   }
 
+  /**
+   * FE#2710 (ADR-019): every request room holds the department as silent members, so every owned
+   * 1:1 case makes them readers, whatever its case sharing model.
+   */
   @Test
-  void aCaseStampedOtherThanTeamIsNeverLoweredEvenWithTheTeamFlag() {
+  void aCaseStampedOtherThanTeamIsEnforcedToo() {
+    when(matrix.getRoomMembers(anyString())).thenReturn(Optional.empty());
     for (var model :
         java.util.List.of(
             de.caritas.cob.userservice.api.model.CaseSharingModel.NONE,
             de.caritas.cob.userservice.api.model.CaseSharingModel.CASE_HANDOVER)) {
       var stamped = session();
       stamped.setCaseSharingModel(model);
-      assertThat(service.enforce(stamped)).isTrue();
+      assertThat(service.enforce(stamped)).isFalse();
     }
-    verifyNoInteractions(matrix);
+    verify(matrix, org.mockito.Mockito.times(2)).getRoomMembers(ROOM);
   }
 
   @Test
@@ -125,9 +130,7 @@ class TeamSessionReadOnlyServiceTest {
   @Test
   void aReassignmentDuringTheRunNeverLowersTheNewOwner() {
     var session = session();
-    var reassigned = session();
-    reassigned.setConsultant(consultant(COLLEAGUE));
-    when(sessions.findById(42L)).thenReturn(Optional.of(reassigned));
+    when(sessions.findOwnerMatrixUserIdById(42L)).thenReturn(Optional.of(COLLEAGUE));
     when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, COLLEAGUE)));
     when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(COLLEAGUE)))
         .thenReturn(List.of(consultant(COLLEAGUE)));
@@ -140,9 +143,26 @@ class TeamSessionReadOnlyServiceTest {
   }
 
   @Test
-  void aSessionOutsideTeamCounsellingIsLeftAsItIs() {
-    var session = session();
+  void aSingleCounsellorCaseLowersItsSilentColleagues() {
+    var session = current(session());
     session.setTeamSession(false);
+    when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, ASKER, COLLEAGUE)));
+    when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(COLLEAGUE)))
+        .thenReturn(List.of(consultant(COLLEAGUE)));
+    when(matrix.loginAsUserAccessToken(OWNER)).thenReturn("owner-token");
+    when(matrix.getPowerLevels(ROOM, "owner-token"))
+        .thenReturn(Optional.of(Map.of("users_default", 0, "users", Map.of(OWNER, 100))));
+    when(matrix.makeUserReadOnly(ROOM, COLLEAGUE, -1, OWNER, "owner-token", null))
+        .thenReturn(Optional.of(0));
+
+    assertThat(service.enforce(session)).isTrue();
+    verify(matrix).makeUserReadOnly(ROOM, COLLEAGUE, -1, OWNER, "owner-token", null);
+  }
+
+  @Test
+  void aLiveChatIsLeftAsItIs() {
+    var session = session();
+    session.setConversationType(ConversationType.LIVE_CHAT);
 
     assertThat(service.enforce(session)).isTrue();
     verifyNoInteractions(matrix);
@@ -228,10 +248,9 @@ class TeamSessionReadOnlyServiceTest {
   @Test
   void aReassignmentCommittedDuringTheRestoreUndoesTheRaise() {
     var session = session();
-    var reassigned = session();
-    reassigned.setConsultant(consultant(FORMER_OWNER));
     // The owner is still current at the first check, but not any more right after the raise.
-    when(sessions.findById(42L)).thenReturn(Optional.of(session), Optional.of(reassigned));
+    when(sessions.findOwnerMatrixUserIdById(42L))
+        .thenReturn(Optional.of(OWNER), Optional.of(FORMER_OWNER));
     when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, FORMER_OWNER)));
     when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(FORMER_OWNER)))
         .thenReturn(List.of(consultant(FORMER_OWNER)));
@@ -253,9 +272,7 @@ class TeamSessionReadOnlyServiceTest {
   @Test
   void aDemotedOwnerIsNotRestoredOnceTheCaseBelongsToSomebodyElse() {
     var session = session();
-    var reassigned = session();
-    reassigned.setConsultant(consultant(FORMER_OWNER));
-    when(sessions.findById(42L)).thenReturn(Optional.of(reassigned));
+    when(sessions.findOwnerMatrixUserIdById(42L)).thenReturn(Optional.of(FORMER_OWNER));
     when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, FORMER_OWNER)));
     when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(FORMER_OWNER)))
         .thenReturn(List.of(consultant(FORMER_OWNER)));
@@ -330,8 +347,41 @@ class TeamSessionReadOnlyServiceTest {
     verify(matrix, never()).getRoomMembers(isNull());
   }
 
+  /**
+   * FE#2710: a co-access that ends must hand a silent member of a marked case back the reader
+   * level, not member level. The owner, an active supervisor and unmarked or non-1:1 cases are
+   * never held at reader level.
+   */
+  @Test
+  void keepsReaderLevelOnlyForAColleagueOfAMarkedOneToOneCase() {
+    var marked = session();
+    marked.setTeamSession(false);
+    marked.setTeamReadOnlySince(java.time.LocalDateTime.now());
+    var supervision = new SessionSupervisor();
+    supervision.setSupervisorConsultant(consultant(SUPERVISOR));
+    lenient()
+        .when(supervisors.findBySessionIdAndIsActiveTrue(42L))
+        .thenReturn(List.of(supervision));
+
+    assertThat(service.keepsReaderLevel(marked, consultant(COLLEAGUE))).isTrue();
+    assertThat(service.keepsReaderLevel(marked, consultant(OWNER))).isFalse();
+    assertThat(service.keepsReaderLevel(marked, consultant(SUPERVISOR))).isFalse();
+    assertThat(service.keepsReaderLevel(marked, null)).isFalse();
+
+    var unmarked = session();
+    assertThat(service.keepsReaderLevel(unmarked, consultant(COLLEAGUE))).isFalse();
+
+    var liveChat = session();
+    liveChat.setTeamReadOnlySince(java.time.LocalDateTime.now());
+    liveChat.setConversationType(ConversationType.LIVE_CHAT);
+    assertThat(service.keepsReaderLevel(liveChat, consultant(COLLEAGUE))).isFalse();
+  }
+
   private Session current(Session session) {
     lenient().when(sessions.findById(42L)).thenReturn(Optional.of(session));
+    lenient()
+        .when(sessions.findOwnerMatrixUserIdById(42L))
+        .thenReturn(Optional.ofNullable(session.getConsultant()).map(c -> c.getMatrixUserId()));
     return session;
   }
 

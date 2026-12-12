@@ -59,33 +59,64 @@ public interface ConsultantStatisticsRepository extends Repository<Session, Long
     long getTotal();
   }
 
+  /** A count of one kind, computed in memory from the encrypted rows (ADR-042 §4). */
+  record KindCount(SessionAppointment.Kind kind, long total) implements AppointmentKindCount {
+    @Override
+    public SessionAppointment.Kind getKind() {
+      return kind;
+    }
+
+    @Override
+    public long getTotal() {
+      return total;
+    }
+  }
+
+  /**
+   * The consultant's 1:1 appointments in the tenant that are in no counter (UserService#1880),
+   * scheduled and cancelled: the ones still running or ahead, those settled in the last minutes,
+   * and those marked without a counsellor (a tenant with statistics switched off), so marking a row
+   * never changes the counsellor's numbers. Their times are encrypted, so the period is checked in
+   * memory.
+   */
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN a.session s "
+          + "WHERE s.consultant.id = :consultantId AND s.tenantId = :tenantId "
+          + "AND a.status IN ('SCHEDULED', 'CANCELLED') "
+          + "AND (a.statRecorded = false OR a.statConsultantId IS NULL)")
+  List<SessionAppointment> findUnrecordedOfConsultant(
+      @Param("consultantId") String consultantId, @Param("tenantId") Long tenantId);
+
   /**
    * Scheduled (not cancelled) 1:1 appointments of the consultant's own sessions whose start lies in
    * {@code [from, to)}, counted per kind (ORISO-Frontend#2299). Callers cap {@code to} at now to
-   * count only realised appointments.
+   * count only realised appointments. Only rows not in any counter (UserService#1880): the rest is
+   * read from {@link ConsultantAppointmentStatRepository}. A row marked without a counsellor, for
+   * example in a tenant with statistics switched off, is in no counter and stays counted here, so
+   * marking it does not change the result. A row counted for a counsellor since deleted ({@link
+   * SessionAppointment#DELETED_COUNSELLOR}) is not: it was never this counsellor's (#1881 review).
    */
-  @Query(
-      "SELECT a.kind AS kind, COUNT(a) AS total FROM SessionAppointment a JOIN a.session s "
-          + "WHERE s.consultant.id = :consultantId AND s.tenantId = :tenantId "
-          + "AND a.status = 'SCHEDULED' AND a.startTime >= :from AND a.startTime < :to "
-          + "GROUP BY a.kind")
-  List<AppointmentKindCount> countScheduledAppointmentsByKindStartingIn(
-      @Param("consultantId") String consultantId,
-      @Param("tenantId") Long tenantId,
-      @Param("from") Instant from,
-      @Param("to") Instant to);
+  default List<AppointmentKindCount> countUnrecordedRealisedByKindStartingIn(
+      String consultantId, Long tenantId, Instant from, Instant to) {
+    var counts = new java.util.LinkedHashMap<SessionAppointment.Kind, Long>();
+    findUnrecordedOfConsultant(consultantId, tenantId).stream()
+        .filter(a -> a.getStatus() == SessionAppointment.Status.SCHEDULED)
+        .filter(AppointmentTimeFilter.startsIn(SessionAppointment::getStartTime, from, to))
+        .forEach(a -> counts.merge(a.getKind(), 1L, Long::sum));
+    return counts.entrySet().stream()
+        .<AppointmentKindCount>map(e -> new KindCount(e.getKey(), e.getValue()))
+        .toList();
+  }
 
   /**
    * Cancelled 1:1 appointments of the consultant's own sessions that would have started in the
-   * period.
+   * period and are not in any counter (UserService#1880), as above.
    */
-  @Query(
-      "SELECT COUNT(a) FROM SessionAppointment a JOIN a.session s "
-          + "WHERE s.consultant.id = :consultantId AND s.tenantId = :tenantId "
-          + "AND a.status = 'CANCELLED' AND a.startTime >= :from AND a.startTime < :to")
-  long countCancelledAppointmentsStartingIn(
-      @Param("consultantId") String consultantId,
-      @Param("tenantId") Long tenantId,
-      @Param("from") Instant from,
-      @Param("to") Instant to);
+  default long countUnrecordedCancelledStartingIn(
+      String consultantId, Long tenantId, Instant from, Instant to) {
+    return findUnrecordedOfConsultant(consultantId, tenantId).stream()
+        .filter(a -> a.getStatus() == SessionAppointment.Status.CANCELLED)
+        .filter(AppointmentTimeFilter.startsIn(SessionAppointment::getStartTime, from, to))
+        .count();
+  }
 }

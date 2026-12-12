@@ -185,8 +185,10 @@ public class AgencyInviteLinkController {
   // POST /users/invitelinks/{token}/redeem — public. Returns a Live Chat session or
   // registration routing metadata. Successful redemption keeps the link active.
   // ---------------------------------------------------------------------------------------------
-  // An optional body carries the animal handle a Live Chat guest rolled; it becomes the login.
-  // Without it (older clients) the server rolls one. Never anon_N (ORISO-Frontend#2346).
+  // The body carries the handle a Live Chat guest rolled; it becomes the login. It stays optional
+  // at the HTTP level because registration links need none, but a Live Chat redeem without it is
+  // refused with 400: the server never rolls a name and never falls back to anon_N (ADR-041,
+  // ORISO-Frontend#2346).
   @PostMapping("/users/invitelinks/{token}/redeem")
   public ResponseEntity<RedeemResponseDTO> redeem(
       @PathVariable String token, @RequestBody(required = false) RedeemRequestDTO request) {

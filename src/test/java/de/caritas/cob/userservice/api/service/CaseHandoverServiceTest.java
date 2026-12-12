@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -1834,31 +1835,36 @@ class CaseHandoverServiceTest {
     verify(caseHandoverRequestRepository, never()).save(any());
   }
 
+  /** FE#2851: the case goes back to a previous owner like to any other colleague. */
   @Test
-  void createOffer_rejectsReturningCaseToAPreviousOwner() {
+  void createOffer_offersTheCaseBackToAPreviousOwner() {
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
     session.setConsultant(requester);
+    givenAnEarlierTakeoverFrom(recipient);
     when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
-    when(caseHandoverRequestRepository.findByPreviousConsultantId("recipient"))
-        .thenReturn(
-            List.of(
-                CaseHandoverRequest.builder()
-                    .session(session)
-                    .status(CaseHandoverRequest.Status.GRANTED)
-                    .build()));
 
-    assertThrows(
-        de.caritas.cob.userservice.api.exception.httpresponses.ConflictException.class,
-        () ->
-            caseHandoverService.createOffer(
-                123L,
-                "recipient",
-                "UNPLANNED_ABSENCE",
-                null,
-                0L,
-                UUID.fromString("82703c1d-536d-4f2e-9d49-ad18742a46a3")));
+    CaseHandoverStatus result =
+        caseHandoverService.createOffer(
+            123L,
+            "recipient",
+            "UNPLANNED_ABSENCE",
+            null,
+            0L,
+            UUID.fromString("82703c1d-536d-4f2e-9d49-ad18742a46a3"));
 
-    verify(caseHandoverRequestRepository, never()).save(any());
+    assertEquals("PENDING_RECIPIENT_ACCEPTANCE", result.getStatus());
+    assertEquals("recipient", result.getRecipientConsultantId());
+    verify(caseHandoverRequestRepository).save(any(CaseHandoverRequest.class));
+  }
+
+  /** The case once moved from {@code previousOwner} to the current owner through a takeover. */
+  private void givenAnEarlierTakeoverFrom(Consultant previousOwner) {
+    CaseHandoverRequest takeover = grantedRequest(requester);
+    takeover.setPreviousConsultant(previousOwner);
+    takeover.setAccessType(CaseHandoverRequest.AccessType.TAKEOVER);
+    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(takeover));
+    when(caseHandoverRequestRepository.findByPreviousConsultantId(previousOwner.getId()))
+        .thenReturn(List.of(takeover));
   }
 
   @Test
@@ -2542,6 +2548,30 @@ class CaseHandoverServiceTest {
     assertEquals("GRANTED", replay.getStatus());
     assertEquals(recipient, session.getConsultant());
     verify(sessionOwnershipService, times(1))
+        .updateOwner(eq(session), eq(recipient), eq(SessionStatus.IN_PROGRESS), any());
+  }
+
+  /** FE#2851: a previous owner who accepts an offer owns the case again, as after a request. */
+  @Test
+  void resolveRecipientDecision_previousOwnerAcceptsAnOfferAndOwnsTheCaseAgain() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    CaseHandoverRequest request =
+        pushRequest(recipient, UUID.fromString("3f6d1c84-5f1e-4a0b-9d0e-2a8c7b6e5d41"));
+    session.setConsultant(requester);
+    givenAnEarlierTakeoverFrom(recipient);
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(recipient);
+    when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
+    when(authenticatedUser.getUserId()).thenReturn(recipient.getId());
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(501L, 123L))
+        .thenReturn(Optional.of(request));
+    when(caseHandoverRequestRepository.findByIdAndSessionIdForUpdate(501L, 123L))
+        .thenReturn(Optional.of(request));
+
+    CaseHandoverStatus granted = caseHandoverService.resolveRecipientDecision(123L, 501L, true);
+
+    assertEquals("GRANTED", granted.getStatus());
+    assertEquals(recipient, session.getConsultant());
+    verify(sessionOwnershipService)
         .updateOwner(eq(session), eq(recipient), eq(SessionStatus.IN_PROGRESS), any());
   }
 
@@ -3747,6 +3777,52 @@ class CaseHandoverServiceTest {
                         == TransactionDefinition.PROPAGATION_REQUIRES_NEW));
   }
 
+  /**
+   * FE#2710 (Codex P1 on #1843): A granted B co-access, then C took the case over. In a case that
+   * is read-only for colleagues the takeover made A a reader, so A can no longer change power
+   * levels or remove anyone. The sweep must use the current owner C, or B keeps reading and the
+   * grant never expires.
+   */
+  @Test
+  void expireCoAccess_afterATakeoverUsesTheCurrentOwnerAsMatrixOperator() {
+    CaseHandoverRequest request = grantedAdviceRequest();
+    request.setExpiresAt(LocalDateTime.of(2026, 8, 16, 10, 0));
+    request.setMatrixMembershipAdded(true);
+    Consultant taker = consultant("taker", "Taker");
+    taker.setMatrixUserId("@taker:matrix");
+    session.setConsultant(taker);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTeamReadOnlySince(LocalDateTime.of(2026, 8, 1, 9, 0));
+    session.setMatrixRoomId("!room:matrix");
+    requester.setMatrixUserId("@requester:matrix");
+    previous.setMatrixUserId("@previous:matrix");
+    when(matrixSynapseService.loginAsUserAccessToken("@previous:matrix"))
+        .thenReturn("previous-token");
+    when(matrixSynapseService.loginAsUserAccessToken("@taker:matrix")).thenReturn("taker-token");
+    // A sits at -1 since the takeover: Synapse refuses every power-level change with A's token.
+    when(matrixSynapseService.setUserPowerLevel(
+            anyString(), anyString(), anyInt(), eq("previous-token")))
+        .thenReturn(false);
+    when(matrixSynapseService.getRoomMembers("!room:matrix"))
+        .thenReturn(Optional.of(List.of("@requester:matrix", "@taker:matrix")));
+    when(matrixSynapseService.removeUserFromRoom(
+            "!room:matrix", "@requester:matrix", "taker-token"))
+        .thenReturn(true);
+    when(caseHandoverRequestRepository.findByStatusAndAccessTypeAndExpiresAtLessThanEqual(
+            CaseHandoverRequest.Status.GRANTED,
+            CaseHandoverRequest.AccessType.CO_ACCESS,
+            LocalDateTime.of(2026, 8, 16, 10, 0)))
+        .thenReturn(List.of(request));
+    when(caseHandoverRequestRepository.findByIdForUpdate(request.getId()))
+        .thenReturn(Optional.of(request));
+
+    assertEquals(1, caseHandoverService.expireCoAccess());
+
+    assertEquals(CaseHandoverRequest.Status.EXPIRED, request.getStatus());
+    verify(matrixSynapseService)
+        .removeUserFromRoom("!room:matrix", "@requester:matrix", "taker-token");
+  }
+
   @Test
   void hasAnyActiveCoAccessSeesALiveGrantOfAnyColleagueButNotAnExpiredOne() {
     CaseHandoverRequest grant = grantedAdviceRequest();
@@ -3849,6 +3925,327 @@ class CaseHandoverServiceTest {
     verify(sessionSupervisorFacade).attachStandingSupervisorIfAssigned(123L, previous);
   }
 
+  /**
+   * ORISO-Frontend#2934: the advice seeker is told the case is back with the original counsellor.
+   * Product owner, 11 Dec: their own hand-back card ("Ihre Beratungsperson {Name} ist wieder für
+   * Sie da."), not the takeover card. It goes out only once the reclaim commits.
+   */
+  @Test
+  void reclaim_tellsTheAdviceSeekerAfterCommitWithTheHandBackCardAndEvent() {
+    var takeover = givenGrantedTakeover("COUNSELLOR_IS_ILL");
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      caseHandoverService.reclaim(123L);
+
+      verify(matrixSessionSystemMessageService, never())
+          .postCaseHandBackMessage(any(), any(), any(), any());
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(TransactionSynchronization::afterCommit);
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    var metadata =
+        ArgumentCaptor.forClass(MatrixSessionSystemMessageService.GrantedAccessMetadata.class);
+    verify(matrixSessionSystemMessageService, times(1))
+        .postCaseHandBackMessage(
+            eq(session),
+            eq("Previous Counsellor"),
+            eq("Ihre Beratungsperson Previous Counsellor ist wieder für Sie da."),
+            metadata.capture());
+    assertNull(metadata.getValue().requestId());
+    verify(matrixSessionSystemMessageService, never())
+        .postCaseHandoverGrantedMessage(any(), any(), any(), any());
+    verify(eventNotificationService)
+        .createEvent(
+            eq("asker"),
+            eq("case.handover.granted"),
+            eq(EventNotificationService.CATEGORY_SYSTEM),
+            eq("Your counsellor is back"),
+            eq("Ihre Beratungsperson Previous Counsellor ist wieder für Sie da."),
+            any(),
+            any(),
+            eq(123L),
+            eq(7L));
+    verify(eventNotificationService).buildCaseHandBackParams(session, "Previous Counsellor");
+    verify(caseHandoverEmailNotification).clientInformedOfReclaim(takeover);
+  }
+
+  /**
+   * ORISO-Frontend#2934, product owner 11 Dec: an offer back to someone who owned the case before
+   * is a hand-back. The advice seeker reads "Ihre Beratungsperson {Name} ist wieder für Sie da.",
+   * not the absence text of the offer's reason, and not a "new counsellor" card.
+   */
+  @Test
+  void acceptedOffer_backToAPreviousOwner_postsTheHandBackCard() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    CaseHandoverRequest request = givenAcceptableOffer(recipient);
+    CaseHandoverRequest earlierTakeover =
+        CaseHandoverRequest.builder()
+            .id(400L)
+            .session(session)
+            .previousConsultant(recipient)
+            .requesterConsultant(requester)
+            .accessType(CaseHandoverRequest.AccessType.TAKEOVER)
+            .status(CaseHandoverRequest.Status.GRANTED)
+            .build();
+    when(caseHandoverRequestRepository.findBySessionId(123L))
+        .thenReturn(List.of(earlierTakeover, request));
+
+    caseHandoverService.resolveRecipientDecision(123L, 501L, true);
+
+    verify(matrixSessionSystemMessageService)
+        .postCaseHandBackMessage(
+            eq(session),
+            eq("Recipient"),
+            eq("Ihre Beratungsperson Recipient ist wieder für Sie da."),
+            any());
+    verify(matrixSessionSystemMessageService, never())
+        .postCaseHandoverGrantedMessage(any(), any(), any(), any());
+  }
+
+  /**
+   * A cover counsellor whose takeover was reclaimed owned the case too, although no request names
+   * them as previous owner. Offered the case again, the seeker reads that they are back.
+   */
+  @Test
+  void acceptedOffer_backToACoverCounsellorWhoseTakeoverWasReclaimed_postsTheHandBackCard() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    CaseHandoverRequest request = givenAcceptableOffer(recipient);
+    CaseHandoverRequest reclaimedTakeover =
+        CaseHandoverRequest.builder()
+            .id(400L)
+            .session(session)
+            .previousConsultant(requester)
+            .requesterConsultant(recipient)
+            .accessType(CaseHandoverRequest.AccessType.TAKEOVER)
+            .status(CaseHandoverRequest.Status.RECLAIMED)
+            .build();
+    when(caseHandoverRequestRepository.findBySessionId(123L))
+        .thenReturn(List.of(reclaimedTakeover, request));
+
+    caseHandoverService.resolveRecipientDecision(123L, 501L, true);
+
+    verify(matrixSessionSystemMessageService)
+        .postCaseHandBackMessage(eq(session), eq("Recipient"), anyString(), any());
+  }
+
+  /**
+   * Review on #1927: {@code access_type} stays nullable. Migration 0094 filled in the rows it
+   * found, but a pod from before 0094 still running in a rolling deploy writes rows without one. A
+   * granted takeover among them still made its requester the owner, so it still counts for the
+   * hand-back.
+   */
+  @Test
+  void acceptedOffer_backToACoverCounsellorFromALegacyRowWithoutAccessType_postsTheHandBackCard() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    CaseHandoverRequest request = givenAcceptableOffer(recipient);
+    CaseHandoverRequest legacyTakeover =
+        CaseHandoverRequest.builder()
+            .id(399L)
+            .session(session)
+            .previousConsultant(requester)
+            .requesterConsultant(recipient)
+            .reasonCode("COUNSELLOR_IS_ILL")
+            .status(CaseHandoverRequest.Status.RECLAIMED)
+            .build();
+    when(caseHandoverRequestRepository.findBySessionId(123L))
+        .thenReturn(List.of(legacyTakeover, request));
+
+    caseHandoverService.resolveRecipientDecision(123L, 501L, true);
+
+    verify(matrixSessionSystemMessageService)
+        .postCaseHandBackMessage(eq(session), eq("Recipient"), anyString(), any());
+  }
+
+  /** A failing history lookup must never fail the grant; it reads as a takeover. */
+  @Test
+  void acceptedOffer_whenTheOwnerHistoryCannotBeRead_stillGrantsWithTheTakeoverCard() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    givenAcceptableOffer(recipient);
+    when(caseHandoverRequestRepository.findBySessionId(123L))
+        .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("db hiccup"));
+    ArgumentCaptor<TransactionDefinition> definitions =
+        ArgumentCaptor.forClass(TransactionDefinition.class);
+
+    assertEquals(
+        "GRANTED", caseHandoverService.resolveRecipientDecision(123L, 501L, true).getStatus());
+
+    verify(matrixSessionSystemMessageService)
+        .postCaseHandoverGrantedMessage(eq(session), eq("Recipient"), anyString(), any());
+    // A failed query marks its transaction rollback-only. The lookup therefore runs in a
+    // read-only transaction of its own, which is rolled back alone; the grant's survives.
+    verify(transactionManager, org.mockito.Mockito.atLeastOnce())
+        .getTransaction(definitions.capture());
+    assertTrue(
+        definitions.getAllValues().stream()
+            .anyMatch(
+                definition ->
+                    definition.isReadOnly()
+                        && definition.getPropagationBehavior()
+                            == TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+    verify(transactionManager).rollback(transactionStatus);
+  }
+
+  /** Inside a sentence the neutral phrase is lower case; at its start upper case. */
+  @Test
+  void neutralAdvisorPhrase_followsTheSentence() {
+    String rendered =
+        ReflectionTestUtils.invokeMethod(
+            caseHandoverService,
+            "renderAdvisor",
+            "Während dieser Zeit betreut {{newAdvisor}} deinen Fall. {{newAdvisor}} ist da.",
+            null,
+            session);
+
+    assertEquals(
+        "Während dieser Zeit betreut eine andere Beratungsperson deinen Fall. Eine andere"
+            + " Beratungsperson ist da.",
+        rendered);
+  }
+
+  @Test
+  void acceptedOffer_toSomeoneWhoNeverOwnedTheCase_keepsTheTakeoverCard() {
+    Consultant recipient = eligibleConsultant("recipient", "Recipient");
+    CaseHandoverRequest request = givenAcceptableOffer(recipient);
+    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(request));
+
+    caseHandoverService.resolveRecipientDecision(123L, 501L, true);
+
+    verify(matrixSessionSystemMessageService)
+        .postCaseHandoverGrantedMessage(eq(session), eq("Recipient"), anyString(), any());
+    verify(matrixSessionSystemMessageService, never())
+        .postCaseHandBackMessage(any(), any(), any(), any());
+  }
+
+  /**
+   * ORISO-Frontend#2934: a counsellor without a public display name was shown to the advice seeker
+   * by their login ("jacqueline.bouvier_at_trail.ist", an e-mail in disguise). The seeker reads a
+   * neutral "Ihre Beratungsperson" instead, and the card carries no name at all.
+   */
+  @Test
+  void takeover_byACounsellorWithoutDisplayName_neverShowsTheSeekerTheLogin() {
+    requester.setDisplayName(null);
+    requester.setUsername("jacqueline.bouvier_at_trail.ist");
+    ArgumentCaptor<String> cardName = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<String> description = ArgumentCaptor.forClass(String.class);
+
+    requestAccess(123L, "COUNSELLOR_IS_ILL", "Colleague is unavailable.");
+
+    verify(matrixSessionSystemMessageService)
+        .postCaseHandoverGrantedMessage(
+            eq(session), cardName.capture(), description.capture(), any());
+    assertNull(cardName.getValue());
+    assertThat(description.getValue())
+        .startsWith("Eine andere Beratungsperson hat deinen Fall übernommen")
+        .doesNotContain("jacqueline");
+    verify(eventNotificationService)
+        .createEvent(
+            eq("asker"),
+            eq("case.handover.granted"),
+            any(),
+            any(),
+            org.mockito.ArgumentMatchers.argThat(text -> !text.contains("jacqueline")),
+            any(),
+            any(),
+            any(),
+            any());
+    // No name in the params: the client words a nameless counsellor itself.
+    verify(eventNotificationService)
+        .buildCaseHandoverParams(
+            eq(session), isNull(), isNull(), isNull(), isNull(), isNull(), anyString());
+  }
+
+  /** The consent prompt names the counsellor too, so the same rule applies before the grant. */
+  @Test
+  void consentPrompt_forACounsellorWithoutDisplayName_neverShowsTheSeekerTheLogin() {
+    Consultant recipient = eligibleConsultant("recipient", null);
+    recipient.setUsername("jacqueline.bouvier_at_trail.ist");
+    CaseHandoverRequest request = givenAcceptableOffer(recipient);
+    request.setClientConsent(CaseHandoverConsentMode.OPT_IN);
+    request.setClientConsentRequired(true);
+
+    caseHandoverService.resolveRecipientDecision(123L, 501L, true);
+
+    verify(eventNotificationService)
+        .createEvent(
+            eq("asker"),
+            eq("case.handover.consent.requested"),
+            any(),
+            any(),
+            org.mockito.ArgumentMatchers.argThat(
+                text ->
+                    text.startsWith("Eine andere Beratungsperson") && !text.contains("jacqueline")),
+            any(),
+            any(),
+            any(),
+            any());
+  }
+
+  private CaseHandoverRequest givenAcceptableOffer(Consultant recipient) {
+    CaseHandoverRequest request = pushRequest(recipient, UUID.randomUUID());
+    request.setClientConsent(CaseHandoverConsentMode.NONE);
+    session.setConsultant(requester);
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(recipient);
+    when(consultantService.getConsultant(recipient.getId())).thenReturn(Optional.of(recipient));
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(501L, 123L))
+        .thenReturn(Optional.of(request));
+    when(caseHandoverRequestRepository.findByIdAndSessionIdForUpdate(501L, 123L))
+        .thenReturn(Optional.of(request));
+    return request;
+  }
+
+  @Test
+  void reclaim_thatRollsBackPostsNoChatCard() {
+    givenGrantedTakeover("COUNSELLOR_IS_ILL");
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      caseHandoverService.reclaim(123L);
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    verify(matrixSessionSystemMessageService, never())
+        .postCaseHandoverGrantedMessage(any(), any(), any(), any());
+    verify(matrixSessionSystemMessageService, never())
+        .postCaseHandBackMessage(any(), any(), any(), any());
+  }
+
+  /** ORISO-Frontend#2934: a direct reassign tells the advice seeker like a takeover does. */
+  @Test
+  void notifyClientOfReassignment_postsTheTakeoverCardAndEventForTheNewOwner() {
+    session.setConsultant(requester);
+
+    caseHandoverService.notifyClientOfReassignment(session, requester);
+
+    verify(matrixSessionSystemMessageService, times(1))
+        .postCaseHandoverGrantedMessage(
+            eq(session), eq("Requesting Counsellor"), anyString(), any());
+    verify(eventNotificationService)
+        .createEvent(
+            eq("asker"),
+            eq("case.handover.granted"),
+            eq(EventNotificationService.CATEGORY_SYSTEM),
+            eq("New counsellor took over your case"),
+            anyString(),
+            any(),
+            any(),
+            eq(123L),
+            eq(7L));
+    verifyNoInteractions(caseHandoverEmailNotification);
+  }
+
+  @Test
+  void notifyClientOfReassignment_neverFailsTheSavedReassignment() {
+    doThrow(new IllegalStateException("event store down"))
+        .when(eventNotificationService)
+        .createEvent(any(), any(), any(), any(), any(), any(), any(), any(), any());
+
+    assertDoesNotThrow(() -> caseHandoverService.notifyClientOfReassignment(session, requester));
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"COUNSELLOR_LEFT", "ASSIGNMENT_ENDED"})
   void reclaim_isRefusedForPermanentReasons(String reasonCode) {
@@ -3882,10 +4279,52 @@ class CaseHandoverServiceTest {
   }
 
   /**
-   * In a read-only team case the takeover lowered the returning owner to reader level. The cover
-   * counsellor is the only one who can raise them again, so reclaim hands the room to the read-only
-   * re-enforcement instead of lowering the cover to member level first.
+   * FE#2710 (ADR-019): while the cover counsellor owned the case, the original counsellor was made
+   * a reader (-1). Once the cover counsellor stepped down to 0, nobody left in the room could raise
+   * the original counsellor again, so the cover counsellor hands the owner level back first.
    */
+  @Test
+  void reclaim_givesTheOwnerLevelBackBeforeTheCoverCounsellorStepsDown() {
+    givenGrantedTakeoverInMatrixRoom();
+    when(matrixSynapseService.loginAsUserAccessToken("@requester:matrix.test"))
+        .thenReturn("cover-token");
+    when(matrixSynapseService.setUserPowerLevel(any(), any(), anyInt(), any())).thenReturn(true);
+
+    caseHandoverService.reclaim(123L);
+
+    var order = org.mockito.Mockito.inOrder(matrixSynapseService);
+    order
+        .verify(matrixSynapseService)
+        .setUserPowerLevel("!case:matrix.test", "@previous:matrix.test", 100, "cover-token");
+    order
+        .verify(matrixSynapseService)
+        .setUserPowerLevel("!case:matrix.test", "@requester:matrix.test", 0, "cover-token");
+  }
+
+  /**
+   * FE#2710 (CodeRabbit on #1843): in a case that is read-only for colleagues, reclaim changes no
+   * Matrix level inside its transaction. Raising the returning owner there would survive a failed
+   * commit, which leaves ownership with the cover. The after-commit re-enforcement restores the
+   * committed owner with the cover's token and only then lowers the cover. If the restore fails,
+   * the cover keeps the owner level.
+   */
+  @Test
+  void reclaim_inAReadOnlyCaseWithoutTeamberatung_changesNoMatrixLevelBeforeCommit() {
+    var takeover = givenGrantedTakeoverInMatrixRoom();
+    session.setTeamSession(false);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTeamReadOnlySince(LocalDateTime.of(2026, 12, 2, 9, 0));
+    when(matrixSynapseService.loginAsUserAccessToken("@requester:matrix.test"))
+        .thenReturn("cover-token");
+
+    caseHandoverService.reclaim(123L);
+
+    assertEquals(previous, session.getConsultant());
+    assertEquals(CaseHandoverRequest.Status.RECLAIMED, takeover.getStatus());
+    verify(matrixSynapseService, never()).setUserPowerLevel(any(), any(), anyInt(), any());
+    verify(teamSessionReadOnlyService).reenforceAfterCommitIfMarked(123L);
+  }
+
   @Test
   void reclaim_inAReadOnlyTeamCase_reappliesReadOnlyInsteadOfDemotingTheCover() {
     var takeover = givenGrantedTakeoverInMatrixRoom();
@@ -5899,15 +6338,16 @@ class CaseHandoverServiceTest {
   }
 
   @Test
-  void listEligibleRecipients_leavesOutAPreviousOwnerBecauseReclaimIsRejected() {
+  void listEligibleRecipients_listsAPreviousOwnerSoTheCaseCanBeHandedBack() {
     givenOwnerAsksForRecipients();
     Consultant returning = departmentColleague("returning", "Returning Colleague", 5L);
     givenAgencyRoster(requester, returning);
-    CaseHandoverRequest granted = grantedRequest(requester);
-    granted.setPreviousConsultant(returning);
-    when(caseHandoverRequestRepository.findBySessionId(123L)).thenReturn(List.of(granted));
+    givenAnEarlierTakeoverFrom(returning);
 
-    assertTrue(caseHandoverService.listEligibleRecipients(123L).isEmpty());
+    List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
+
+    assertEquals(1, recipients.size());
+    assertEquals("returning", recipients.get(0).getConsultantId());
   }
 
   @Test
@@ -5945,9 +6385,14 @@ class CaseHandoverServiceTest {
             org.mockito.ArgumentMatchers.any(
                 MatrixSessionSystemMessageService.GrantedAccessMetadata.class));
 
-    // The username is what the Matrix ID in the same room already exposes.
-    assertEquals("beraterin1", advisorName.getValue());
-    assertThat(description.getValue()).doesNotContain("Angela").doesNotContain("Musterfrau");
+    // FE#2934 (product owner, 11 Dec): no login in the seeker's text either, although the Matrix
+    // ID carries it; the card has no name and the text says "Eine andere Beratungsperson".
+    assertNull(advisorName.getValue());
+    assertThat(description.getValue())
+        .startsWith("Eine andere Beratungsperson")
+        .doesNotContain("beraterin1")
+        .doesNotContain("Angela")
+        .doesNotContain("Musterfrau");
   }
 
   @Test
@@ -6142,6 +6587,39 @@ class CaseHandoverServiceTest {
         .setUserPowerLevel(anyString(), anyString(), eq(-1), anyString());
   }
 
+  /**
+   * ORISO-Frontend#2934: the "took over" card is posted as the new owner. A colleague who sits
+   * below posting level until the after-commit raise is refused by Matrix (403), so the card must
+   * follow the raise, not precede it.
+   */
+  @Test
+  void requestAccess_postsTheTakeoverCardOnlyAfterTheOwnerPowerLevelWasRaised() {
+    givenARoomTheRequesterCanJoin();
+    when(matrixSynapseService.setUserPowerLevel(
+            "!room:matrix", "@requester:matrix", 100, "previous-token"))
+        .thenReturn(true);
+
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      caseHandoverService.requestAccess(123L, "COUNSELLOR_IS_ILL", "Colleague is unavailable.");
+
+      verify(matrixSessionSystemMessageService, never())
+          .postCaseHandoverGrantedMessage(any(), any(), any(), any());
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(TransactionSynchronization::afterCommit);
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    var order = inOrder(matrixSynapseService, matrixSessionSystemMessageService);
+    order
+        .verify(matrixSynapseService)
+        .setUserPowerLevel("!room:matrix", "@requester:matrix", 100, "previous-token");
+    order
+        .verify(matrixSessionSystemMessageService)
+        .postCaseHandoverGrantedMessage(eq(session), anyString(), anyString(), any());
+  }
+
   /** An absence cover must never fail over Matrix room rights: at level 0 the owner can post. */
   @Test
   void requestAccess_completesTheTakeoverWhenTheOwnersPowerLevelCannotBeSet() {
@@ -6231,6 +6709,29 @@ class CaseHandoverServiceTest {
 
     assertEquals(CaseHandoverRequest.Status.EXPIRED, request.getStatus());
     verify(matrixSynapseService)
+        .setUserPowerLevel("!room:matrix", "@requester:matrix", 0, "previous-token");
+    verifyNoMatrixRemoval();
+  }
+
+  /**
+   * FE#2710 (ADR-019): in a marked 1:1 case the standing member was a silent reader before the
+   * co-access. Ending the co-access must not hand them member level, which would let them write to
+   * the advice seeker until the repair job comes by.
+   */
+  @Test
+  void expireCoAccess_keepsAStandingSilentMemberOfAReadOnlyCaseAtReaderLevel() {
+    CaseHandoverRequest request = expiredAdviceGrantOfAStandingMember();
+    when(teamSessionReadOnlyService.keepsReaderLevel(session, requester)).thenReturn(true);
+    when(matrixSynapseService.setUserPowerLevel(
+            "!room:matrix", "@requester:matrix", -1, "previous-token"))
+        .thenReturn(true);
+
+    assertEquals(1, caseHandoverService.expireCoAccess());
+
+    assertEquals(CaseHandoverRequest.Status.EXPIRED, request.getStatus());
+    verify(matrixSynapseService)
+        .setUserPowerLevel("!room:matrix", "@requester:matrix", -1, "previous-token");
+    verify(matrixSynapseService, never())
         .setUserPowerLevel("!room:matrix", "@requester:matrix", 0, "previous-token");
     verifyNoMatrixRemoval();
   }

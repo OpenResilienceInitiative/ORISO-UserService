@@ -46,9 +46,11 @@ class ReplicaSafetyInventoryContractTest {
           "dpa-signed-notice-exact-outbox",
           "case-handover-policy-cache-refresh",
           "live-chat-queue-policy-refresh",
+          "expired-live-chat-queue-cleanup",
           "case-handover-co-access-expiry",
           "case-handover-matrix-repair",
           "agency-enquiry-access-revocation",
+          "agency-department-membership",
           "enquiry-rejection-repair",
           "inquiry-acceptance-notice-retry",
           "call-share-link-sweep",
@@ -60,6 +62,7 @@ class ReplicaSafetyInventoryContractTest {
           "calendar-appointment-room-expiry",
           "group-chat-matrix-cleanup",
           "anonymous-deactivation-scheduler",
+          "personal-appointment-reminders",
           "group-chat-reminder-scheduler",
           "appointment-request-expiry-scheduler",
           "absence-appointment-sweep-scheduler",
@@ -85,6 +88,7 @@ class ReplicaSafetyInventoryContractTest {
           "account-invite-retention-scheduler",
           "team-discussion-retention-scheduler",
           "call-observation-retention-scheduler",
+          "case-handover-retention-scheduler",
           "team-discussion-orphan-cleanup-scheduler",
           "agency-deletion-audit-pull-scheduler",
           "team-discussion-access-repair",
@@ -92,7 +96,14 @@ class ReplicaSafetyInventoryContractTest {
           "case-sharing-model-snapshot",
           "statistics-dashboard-snapshot-scheduler",
           "calendar-import-scheduler",
-          "calendar-visibility-policy-cache");
+          "calendar-visibility-policy-cache",
+          "appointment-statistics-scheduler",
+          "appointment-retention-scheduler",
+          "appointment-key-rotation-scheduler",
+          "appointment-data-key-cache",
+          "appointment-statistics-walk-cursor",
+          "appointment-statistics-deferred-tenants",
+          "appointment-encryption-maintenance-scheduler");
 
   @Test
   void shouldInventoryEveryKnownReplicaLocalComponentWithAnActionableSignal() throws Exception {

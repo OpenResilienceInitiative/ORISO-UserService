@@ -15,12 +15,7 @@ import de.caritas.cob.userservice.api.service.emailsupplier.EmailSupplier;
 import de.caritas.cob.userservice.api.service.emailsupplier.TenantTemplateSupplier;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.net.URI;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.time.format.FormatStyle;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
@@ -49,7 +44,6 @@ public class CalendarMoveProposalMailSender {
       TenantSystemEmailDelivery.Purpose.FREE_TEXT_NOTICE;
 
   private static final Pattern UNRESOLVED = Pattern.compile("\\{\\{\\s*[\\w.]+\\s*}}");
-  private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
 
   private final ConsultantRepository consultants;
   private final IdentityClientConfig identityClientConfig;
@@ -66,9 +60,6 @@ public class CalendarMoveProposalMailSender {
 
   @Value("${app.base.url:}")
   private String applicationBaseUrl;
-
-  @Value("${calendar.zone:Europe/Berlin}")
-  private String zone = "Europe/Berlin";
 
   @Async
   public void send(CalendarMoveProposalEmailNotification.Mail mail) {
@@ -133,11 +124,7 @@ public class CalendarMoveProposalMailSender {
     values.put("unsubscribeUrl", baseUrl + "/profile/einstellungen/email");
     values.put("calendarUrl", baseUrl + "/booking/events");
     values.put("proposerName", isBlank(mail.proposerName()) ? "" : mail.proposerName());
-    var locale = localeOf(tone);
-    values.put("currentDate", date(mail.currentStart(), locale));
-    values.put("currentTime", time(mail.currentStart()));
-    values.put("proposedDate", date(mail.proposedStart(), locale));
-    values.put("proposedTime", time(mail.proposedStart()));
+    // ORISO-UserService#1874: no date or time in the mail; e-mail is not end-to-end encrypted.
     return values;
   }
 
@@ -165,20 +152,6 @@ public class CalendarMoveProposalMailSender {
     return tone == OrisoEmailRenderer.Tone.DE_FORMAL && !consultant.isLanguageFormal()
         ? OrisoEmailRenderer.Tone.DE_INFORMAL
         : tone;
-  }
-
-  private String date(Instant instant, Locale locale) {
-    return instant
-        .atZone(ZoneId.of(zone))
-        .format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale));
-  }
-
-  private String time(Instant instant) {
-    return instant.atZone(ZoneId.of(zone)).format(TIME);
-  }
-
-  private static Locale localeOf(OrisoEmailRenderer.Tone tone) {
-    return Locale.forLanguageTag(tone.directory().substring(0, 2));
   }
 
   private static String baseUrl(String value) {
