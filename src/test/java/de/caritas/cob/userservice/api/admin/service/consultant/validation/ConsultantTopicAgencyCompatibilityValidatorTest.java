@@ -473,6 +473,35 @@ class ConsultantTopicAgencyCompatibilityValidatorTest {
     assertTrue(exception.getMessage().contains("coverage: {10=[7]}"));
   }
 
+  /**
+   * #1420, decision A: the past centres are read in one batch; AgencyService answers it with 404
+   * when one of them is gone, so the others are read one by one and their Träger still counts.
+   */
+  @Test
+  void
+      validateCurrentTopicsAgainstAssignedAndAdditionalAgencies_KeepsThePastTraegerWhenOnePastCentreIsGone() {
+    when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull("consultant-id"))
+        .thenReturn(List.of());
+    when(consultantAgencyRepository.findByConsultantId("consultant-id"))
+        .thenReturn(List.of(consultantAgency(10L), consultantAgency(66L)));
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-id"))
+        .thenReturn(List.of());
+    when(agencyService.getAgenciesWithoutCaching(List.of(20L)))
+        .thenReturn(List.of(agency(20L, 2L, false, List.of())));
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L, 66L))).thenReturn(List.of());
+    when(agencyService.getAgencyWithoutCaching(10L)).thenReturn(agency(10L, 1L, false, List.of()));
+    when(agencyService.getAgencyWithoutCaching(66L)).thenReturn(null);
+
+    var refusal =
+        assertThrows(
+            AgencyOutsideTenantException.class,
+            () ->
+                validator.validateCurrentTopicsAgainstAssignedAndAdditionalAgencies(
+                    "consultant-id", List.of(20L), null));
+
+    assertTrue(refusal.getMessage().contains("Träger change"));
+  }
+
   private ConsultantAgency consultantAgency(Long agencyId) {
     var consultantAgency = new ConsultantAgency();
     consultantAgency.setAgencyId(agencyId);

@@ -27,7 +27,6 @@ import de.caritas.cob.userservice.api.port.out.IdentityRoleUpdater;
 import de.caritas.cob.userservice.api.service.ConsultantAgencyService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -364,6 +363,128 @@ class ConsultantAgencyRelationCreatorServiceNullTenantTest {
         .doesNotContain("Träger change");
   }
 
+  // Frank's decision of 12 Dec (ORISO-UserService#1420): a counsellor without Träger who ever held
+  // a centre of Träger A cannot get a centre of another Träger afterwards, in no number of steps.
+
+  /** Step 1 removed A1 (DELETE or PUT {}); step 2 is the single add of B. */
+  @Test
+  void refusesAddingACentreOfAnotherTraegerInASecondRequestAfterTheHeldTraegerWasRemoved() {
+    givenCentres(List.of(), List.of(CENTRE_A1));
+
+    var refusal =
+        assertThrows(
+            AgencyOutsideTenantException.class,
+            () ->
+                service.createNewConsultantAgency(
+                    CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_B)));
+
+    assertThat(refusal.getMessage())
+        .contains("Träger change")
+        .contains("/useradmin/consultants/{consultantId}/tenant")
+        .contains("[7]")
+        .contains("[8]");
+    verify(consultantAgencyService, never()).saveConsultantAgency(any());
+  }
+
+  /** PUT {} removed A1; the second PUT {B} creates B with nothing held before the request. */
+  @Test
+  void refusesTheSecondOfTwoCompleteCentreSetsThatMovesTheCounsellorToAnotherTraeger() {
+    givenCentres(List.of(), List.of(CENTRE_A1));
+
+    assertThrows(
+        AgencyOutsideTenantException.class,
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_B), Set.of()));
+
+    verify(consultantAgencyService, never()).saveConsultantAgency(any());
+  }
+
+  /** Holding only a centre without tenant now does not erase the past Träger A. */
+  @Test
+  void refusesTheSingleAddOfAnotherTraegerForACounsellorWhoOnceHeldTraegerA() {
+    givenCentres(List.of(CENTRE_WITHOUT_TENANT_1), List.of(CENTRE_A1, CENTRE_A2));
+
+    assertThrows(
+        AgencyOutsideTenantException.class,
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_B)));
+
+    verify(consultantAgencyService, never()).saveConsultantAgency(any());
+  }
+
+  /** The invite, import and create paths call prepareConsultantAgencyRelation directly. */
+  @Test
+  void refusesAnotherTraegerOnThePreparePathForACounsellorWhoOnceHeldTraegerA() {
+    givenCentres(List.of(), List.of(CENTRE_A1));
+
+    assertThrows(
+        AgencyOutsideTenantException.class, () -> prepare(CENTRE_B, Set.of(CENTRE_B, CENTRE_B2)));
+
+    verify(consultantAgencyService, never()).saveConsultantAgency(any());
+  }
+
+  @Test
+  void allowsReAddingACentreOfThePastTraegerAfterItWasRemoved() {
+    givenCentres(List.of(), List.of(CENTRE_A1));
+
+    assertDoesNotThrow(
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_A1)));
+    assertDoesNotThrow(
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_A2), Set.of()));
+
+    verify(consultantAgencyService, org.mockito.Mockito.times(2))
+        .saveConsultantAgency(any(ConsultantAgency.class));
+  }
+
+  /** A past centre without tenant is no Träger, so the first Träger can still be chosen. */
+  @Test
+  void allowsTheFirstTraegerForACounsellorWhoOnceHeldOnlyCentresWithoutTenant() {
+    givenCentres(List.of(), List.of(CENTRE_WITHOUT_TENANT_1));
+
+    assertDoesNotThrow(
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_B)));
+
+    verify(consultantAgencyService).saveConsultantAgency(any(ConsultantAgency.class));
+  }
+
+  /** Data from before #1420: A1 held, B removed earlier; B2 of the past Träger B may come back. */
+  @Test
+  void letsACounsellorWhoOnceSatInTwoTraegerSwapInsideThemAcrossRequests() {
+    givenCentres(List.of(), List.of(CENTRE_A1, CENTRE_B));
+
+    assertDoesNotThrow(
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_B2), Set.of()));
+    assertThrows(
+        AgencyOutsideTenantException.class,
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_C), Set.of()));
+  }
+
+  /** The history guard is only for counsellors without Träger; the tenant rule covers the rest. */
+  @Test
+  void ignoresThePastCentresOfACounsellorWithATraeger() {
+    consultant.setTenantId(TRAEGER_B);
+    givenCentres(List.of(), List.of(CENTRE_A1));
+
+    assertDoesNotThrow(
+        () ->
+            service.createNewConsultantAgency(
+                CONSULTANT_ID, new CreateConsultantAgencyDTO().agencyId(CENTRE_B)));
+
+    verify(consultantAgencyService).saveConsultantAgency(any(ConsultantAgency.class));
+  }
+
   private void prepare(long agencyId, Set<Long> requestedAgencyIds, Set<Long> heldBefore) {
     service.prepareConsultantAgencyRelation(
         new CreateConsultantAgencyDTOInputAdapter(
@@ -392,11 +513,32 @@ class ConsultantAgencyRelationCreatorServiceNullTenantTest {
   }
 
   private void givenAssignedCentres(Long... agencyIds) {
+    givenCentres(List.of(agencyIds), List.of());
+  }
+
+  /**
+   * The counsellor holds {@code assigned}; {@code removed} were taken away by earlier requests.
+   * Removing a centre only stamps a delete date on its relation, so all of them stay in the
+   * counsellor's history.
+   */
+  private void givenCentres(List<Long> assigned, List<Long> removed) {
     when(consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(CONSULTANT_ID))
         .thenReturn(
-            Arrays.stream(agencyIds)
-                .map(id -> ConsultantAgency.builder().agencyId(id).build())
-                .toList());
+            assigned.stream().map(id -> ConsultantAgency.builder().agencyId(id).build()).toList());
+    var history =
+        new java.util.ArrayList<>(
+            assigned.stream().map(id -> ConsultantAgency.builder().agencyId(id).build()).toList());
+    removed.stream()
+        .map(
+            id ->
+                ConsultantAgency.builder()
+                    .agencyId(id)
+                    .deleteDate(java.time.LocalDateTime.now())
+                    .build())
+        .forEach(history::add);
+    lenient()
+        .when(consultantAgencyRepository.findByConsultantId(CONSULTANT_ID))
+        .thenReturn(history);
   }
 
   private static AgencyDTO agency(Long agencyId, Long tenantId) {

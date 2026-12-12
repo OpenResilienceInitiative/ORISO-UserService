@@ -41,7 +41,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
       Collection<Long> topicIds, Collection<Long> agencyIds, Long tenantId) {
     var agencies =
         validateTopicsCoveredByAgencies(
-            topicIds, agencyIds, tenantId, Change.assignment(List.of()));
+            topicIds, agencyIds, tenantId, Change.assignment(null, List.of(), List.of()));
     return distributeOverOfferingAgencies(topicIds, agencies);
   }
 
@@ -142,7 +142,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
         consultantTopicRepository.findTopicIdsByConsultantId(consultantId),
         selectedAgencyIds,
         consultant.getTenantId(),
-        Change.assignment(assignedAgencyIdsOf(consultantId)));
+        Change.assignment(consultantId, assignedAgencyIdsOf(consultantId), List.of()));
   }
 
   public void validateCurrentTopicsAgainstAssignedAndAdditionalAgency(
@@ -177,7 +177,8 @@ public class ConsultantTopicAgencyCompatibilityValidator {
         consultantTopicRepository.findTopicIdsByConsultantId(consultantId),
         coveredAgencyIds,
         tenantId,
-        Change.assignment(assignedAgencyIds, normalizedIds(agencyIdsHeldBeforeRequest)));
+        Change.assignment(
+            consultantId, assignedAgencyIds, normalizedIds(agencyIdsHeldBeforeRequest)));
   }
 
   private List<AgencyDTO> validateTopicsCoveredByAgencies(
@@ -291,8 +292,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
       List<AgencyDTO> agencies, Long tenantId, Change change) {
     if (tenantId == null) {
       if (change.assignment()) {
-        assertAgenciesBelongToOneTenant(
-            agencies, change.heldAgencyIds(), change.agencyIdsHeldBeforeRequest());
+        assertAgenciesBelongToOneTenant(agencies, change);
       }
       return;
     }
@@ -317,19 +317,19 @@ public class ConsultantTopicAgencyCompatibilityValidator {
    * who already sits in several Träger (data from before #1420) may still get centres of those
    * Träger; only a Träger they do not hold yet is refused.
    *
+   * <p>The centres the counsellor held before this request marked some of them deleted ({@link
+   * Change#agencyIdsHeldBeforeRequest()}) count as held too, but never mixed with the centres added
+   * by this request, so a counsellor of one Träger cannot gain a second one.
+   *
    * @param agencies the centres the counsellor would hold: the ones held plus the requested ones
-   * @param heldAgencyIds the centres the counsellor holds already
-   * @param agencyIdsHeldBeforeRequest the centres the counsellor held before this request marked
-   *     some of them deleted; their Träger together also count as held, but never mixed with the
-   *     centres added by this request, so a counsellor of one Träger cannot gain a second one
+   * @param change the counsellor and the centres they hold
    */
-  private void assertAgenciesBelongToOneTenant(
-      List<AgencyDTO> agencies,
-      Collection<Long> heldAgencyIds,
-      Collection<Long> agencyIdsHeldBeforeRequest) {
+  private void assertAgenciesBelongToOneTenant(List<AgencyDTO> agencies, Change change) {
+    var heldAgencyIds = change.heldAgencyIds();
+    var agencyIdsHeldBeforeRequest = change.agencyIdsHeldBeforeRequest();
     var tenantIds = tenantIdsOf(agencies);
     if (tenantIds.size() <= 1) {
-      assertNotMovedToAnotherTraeger(tenantIds, agencies, agencyIdsHeldBeforeRequest);
+      assertNoTraegerOutsideThePastOnes(tenantIds, agencies, change);
       return;
     }
     var heldTenantIds =
@@ -338,7 +338,7 @@ public class ConsultantTopicAgencyCompatibilityValidator {
     if (heldTenantIds.containsAll(tenantIds)) {
       return;
     }
-    if (tenantIdsHeldBeforeRequest(agencies, agencyIdsHeldBeforeRequest).containsAll(tenantIds)) {
+    if (tenantIdsOfCentres(agencies, agencyIdsHeldBeforeRequest).containsAll(tenantIds)) {
       return;
     }
     var agencyIds =
@@ -355,46 +355,79 @@ public class ConsultantTopicAgencyCompatibilityValidator {
   }
 
   /**
-   * Frank's decision 5b (ORISO-UserService#1420): the admin's PUT of the complete centre set must
-   * not move a counsellor without Träger from the Träger they held to another one. It would bypass
-   * the Träger change (#1419) and leave their open cases behind. Swaps inside a held Träger stay
-   * allowed, as does the first Träger of a counsellor who held only centres without a tenant.
+   * Frank's decisions 5b (11 Dec) and A (12 Dec), ORISO-UserService#1420: a counsellor without
+   * Träger who ever held a centre of a Träger cannot get a centre of another Träger afterwards, not
+   * in one request (the admin's PUT of the complete centre set), not in two (remove A's centre,
+   * then add B's), and not through the single add. It would bypass the Träger change (#1419) and
+   * leave their open cases behind.
+   *
+   * <p>"Ever held" are all the counsellor's centre relations, the removed ones included: removing a
+   * centre only stamps a delete date on the relation. Swaps inside a past Träger stay allowed, as
+   * does the first Träger of a counsellor who held only centres without a tenant. A centre
+   * AgencyService no longer knows has no Träger here.
    */
-  private void assertNotMovedToAnotherTraeger(
-      Set<Long> tenantIds, List<AgencyDTO> agencies, Collection<Long> agencyIdsHeldBeforeRequest) {
-    if (tenantIds.isEmpty() || agencyIdsHeldBeforeRequest.isEmpty()) {
+  private void assertNoTraegerOutsideThePastOnes(
+      Set<Long> tenantIds, List<AgencyDTO> agencies, Change change) {
+    if (tenantIds.isEmpty()) {
       return;
     }
-    var heldTenantIds = tenantIdsHeldBeforeRequest(agencies, agencyIdsHeldBeforeRequest);
-    if (heldTenantIds.isEmpty() || heldTenantIds.containsAll(tenantIds)) {
+    // The held centres are part of the past ones: no lookup when they cover the Träger already.
+    var heldTenantIds =
+        tenantIdsOf(
+            agencies.stream()
+                .filter(agency -> change.heldAgencyIds().contains(agency.getId()))
+                .toList());
+    if (heldTenantIds.containsAll(tenantIds)) {
+      return;
+    }
+    var pastTenantIds = tenantIdsOfCentres(agencies, pastAgencyIdsOf(change));
+    if (pastTenantIds.isEmpty() || pastTenantIds.containsAll(tenantIds)) {
       return;
     }
     throw new AgencyOutsideTenantException(
         String.format(
-            "A counsellor without a Träger cannot be moved from Träger %s to Träger %s by"
-                + " replacing their counselling centres. A platform admin has to use the Träger"
-                + " change instead (PUT /useradmin/consultants/{consultantId}/tenant).",
-            heldTenantIds, tenantIds));
+            "A counsellor without a Träger who held counselling centres of Träger %s cannot get"
+                + " a counselling centre of Träger %s, neither by replacing their centres nor by"
+                + " removing and adding centres. A platform admin has to use the Träger change"
+                + " instead (PUT /useradmin/consultants/{consultantId}/tenant).",
+            pastTenantIds, tenantIds));
+  }
+
+  private Set<Long> pastAgencyIdsOf(Change change) {
+    var pastAgencyIds = new TreeSet<>(change.heldAgencyIds());
+    pastAgencyIds.addAll(change.agencyIdsHeldBeforeRequest());
+    if (change.consultantId() != null) {
+      consultantAgencyRepository.findByConsultantId(change.consultantId()).stream()
+          .map(ConsultantAgency::getAgencyId)
+          .filter(Objects::nonNull)
+          .forEach(pastAgencyIds::add);
+    }
+    return pastAgencyIds;
   }
 
   /**
-   * Reads the Träger of centres this request already marked deleted only when they are needed, one
-   * centre at a time: AgencyService answers a batch with one unknown id with 404 for all of them.
+   * Reads the Träger of the given centres, taking those already in {@code agencies} from there. The
+   * others (centres removed from the counsellor) are read in one batch; when AgencyService does not
+   * return all of them, the missing ones are read one by one: it answers a batch with one unknown
+   * id with 404 for all of them, and an unknown centre must not hide the Träger of the others.
    */
-  private Set<Long> tenantIdsHeldBeforeRequest(
-      List<AgencyDTO> agencies, Collection<Long> agencyIdsHeldBeforeRequest) {
-    if (agencyIdsHeldBeforeRequest.isEmpty()) {
-      return Set.of();
+  private Set<Long> tenantIdsOfCentres(List<AgencyDTO> agencies, Collection<Long> agencyIds) {
+    if (agencyIds.isEmpty()) {
+      return new TreeSet<>();
     }
-    var listed =
-        agencies.stream()
-            .filter(agency -> agencyIdsHeldBeforeRequest.contains(agency.getId()))
-            .toList();
+    var listed = agencies.stream().filter(agency -> agencyIds.contains(agency.getId())).toList();
+    var tenantIds = tenantIdsOf(listed);
     var listedIds = listed.stream().map(AgencyDTO::getId).collect(Collectors.toSet());
     var notListed =
-        agencyIdsHeldBeforeRequest.stream().filter(id -> !listedIds.contains(id)).toList();
-    var tenantIds = tenantIdsOf(listed);
+        agencyIds.stream().filter(id -> !listedIds.contains(id)).distinct().sorted().toList();
+    if (notListed.isEmpty()) {
+      return tenantIds;
+    }
+    var found = agenciesFor(notListed);
+    tenantIds.addAll(tenantIdsOf(found));
+    var foundIds = found.stream().map(AgencyDTO::getId).collect(Collectors.toSet());
     notListed.stream()
+        .filter(id -> !foundIds.contains(id))
         .map(agencyService::getAgencyWithoutCaching)
         .filter(Objects::nonNull)
         .map(AgencyDTO::getTenantId)
@@ -416,18 +449,21 @@ public class ConsultantTopicAgencyCompatibilityValidator {
    */
   private record Change(
       boolean assignment,
+      String consultantId,
       Collection<Long> heldAgencyIds,
       Collection<Long> agencyIdsHeldBeforeRequest) {
 
-    private static final Change TOPICS_ONLY = new Change(false, List.of(), List.of());
+    private static final Change TOPICS_ONLY = new Change(false, null, List.of(), List.of());
 
-    private static Change assignment(Collection<Long> heldAgencyIds) {
-      return assignment(heldAgencyIds, List.of());
-    }
-
+    /**
+     * @param consultantId the counsellor, whose past centres are read; {@code null} when the
+     *     counsellor is not known yet (the validation before an account is created)
+     */
     private static Change assignment(
-        Collection<Long> heldAgencyIds, Collection<Long> agencyIdsHeldBeforeRequest) {
-      return new Change(true, heldAgencyIds, agencyIdsHeldBeforeRequest);
+        String consultantId,
+        Collection<Long> heldAgencyIds,
+        Collection<Long> agencyIdsHeldBeforeRequest) {
+      return new Change(true, consultantId, heldAgencyIds, agencyIdsHeldBeforeRequest);
     }
   }
 
