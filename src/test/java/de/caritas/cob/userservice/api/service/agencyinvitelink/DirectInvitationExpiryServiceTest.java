@@ -91,7 +91,8 @@ class DirectInvitationExpiryServiceTest {
     guestUser.setUserId("guest-1");
     guestUser.setMatrixUserId("@guest-1:x");
     when(links.findByIdForUpdate(LINK_ID)).thenReturn(Optional.of(link));
-    when(appointments.findById(appointment.getId())).thenReturn(Optional.of(appointment));
+    when(appointments.findSessionOf(appointment.getId()))
+        .thenReturn(Optional.ofNullable(appointment.getSession()));
     account =
         DirectInvitationMember.builder()
             .id(2L)
@@ -159,7 +160,7 @@ class DirectInvitationExpiryServiceTest {
 
   @Test
   void expire_Should_StillCloseTheLink_When_NobodyEverOpenedIt() {
-    when(appointments.findById(any())).thenReturn(Optional.of(new SessionAppointment()));
+    when(appointments.findSessionOf(any())).thenReturn(Optional.empty());
 
     assertThat(service.expire(LINK_ID)).isTrue();
     assertThat(link.getStatus()).isEqualTo("EXPIRED");

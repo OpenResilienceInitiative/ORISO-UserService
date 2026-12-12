@@ -51,6 +51,16 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   @Query("SELECT session FROM Session session WHERE session.id = :sessionId")
   Optional<Session> findByIdForUpdate(@Param("sessionId") Long sessionId);
 
+  /**
+   * Locks the conversation's row and reads its counsellor as committed: a caller that read the
+   * conversation before the lock learns of a handover committed meanwhile (review on #1884). Empty
+   * also when the conversation has no counsellor.
+   */
+  @Query(
+      value = "SELECT consultant_id FROM session WHERE id = :sessionId FOR UPDATE",
+      nativeQuery = true)
+  Optional<String> lockAndFindConsultantIdOf(@Param("sessionId") Long sessionId);
+
   @Query("SELECT session.user.userId FROM Session session WHERE session.id = :sessionId")
   Optional<String> findUserIdBySessionId(@Param("sessionId") Long sessionId);
 
