@@ -77,6 +77,9 @@ class SessionRepositoryIT {
     session.setDeletionDueAt(now);
     var dueNow = underTest.save(session);
     givenValidSession();
+    session.setDeletionDueAt(now.minusSeconds(1));
+    var overdue = underTest.save(session);
+    givenValidSession();
     session.setDeletionDueAt(now.plusSeconds(1));
     var notYet = underTest.save(session);
     givenValidSession();
@@ -86,7 +89,7 @@ class SessionRepositoryIT {
     var ids = underTest.findIdsByDeletionDueAtLessThanEqual(now);
 
     org.assertj.core.api.Assertions.assertThat(ids)
-        .contains(dueNow.getId())
+        .contains(dueNow.getId(), overdue.getId())
         .doesNotContain(notYet.getId(), notPending.getId());
   }
 
