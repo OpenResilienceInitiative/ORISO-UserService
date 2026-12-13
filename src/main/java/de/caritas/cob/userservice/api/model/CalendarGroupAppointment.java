@@ -35,14 +35,37 @@ import org.hibernate.type.SqlTypes;
 @Setter
 public class CalendarGroupAppointment implements FieldEncrypted {
 
-  /** The title is free text (UserService#1947); times stay plaintext, the finders filter them. */
+  /**
+   * Times and kind as for a 1:1 appointment (ADR-042 §4), the title as free text
+   * (UserService#1947). The finders filter the times in memory.
+   */
   private static final List<EncryptedColumn<?>> ENCRYPTED =
       List.of(
+          EncryptedColumn.<CalendarGroupAppointment>instant(
+              "start_time",
+              "storedStart",
+              "startEncrypted",
+              e -> current(e.storedStart, e.startEncrypted, e.start),
+              (e, v) -> e.start = v),
+          EncryptedColumn.<CalendarGroupAppointment>instant(
+              "end_time",
+              "storedEnd",
+              "endEncrypted",
+              e -> current(e.storedEnd, e.endEncrypted, e.end),
+              (e, v) -> e.end = v),
+          EncryptedColumn.<CalendarGroupAppointment, SessionAppointment.Kind>enumerated(
+                  "kind",
+                  "storedKind",
+                  "kindEncrypted",
+                  SessionAppointment.Kind.class,
+                  e -> current(e.storedKind, e.kindEncrypted, e.kind),
+                  (e, v) -> e.kind = v)
+              .required(),
           EncryptedColumn.<CalendarGroupAppointment>text(
               "title",
               "storedTitle",
               "titleEncrypted",
-              CalendarGroupAppointment::getTitle,
+              e -> current(e.storedTitle, e.titleEncrypted, e.title),
               (e, v) -> e.title = v));
 
   @Id
@@ -56,14 +79,42 @@ public class CalendarGroupAppointment implements FieldEncrypted {
   @Column(name = "tenant_id")
   private Long tenantId;
 
+  @Transient private Instant start;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
   @Column(name = "start_time")
-  private Instant start;
+  private Instant storedStart;
 
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "start_time_enc", length = 96)
+  private byte[] startEncrypted;
+
+  @Transient private Instant end;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
   @Column(name = "end_time")
-  private Instant end;
+  private Instant storedEnd;
 
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "end_time_enc", length = 96)
+  private byte[] endEncrypted;
+
+  @Transient private SessionAppointment.Kind kind;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
   @Enumerated(EnumType.STRING)
-  private SessionAppointment.Kind kind;
+  @Column(name = "kind", length = 16)
+  private SessionAppointment.Kind storedKind;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "kind_enc", length = 96)
+  private byte[] kindEncrypted;
 
   @Transient private String title;
 
@@ -115,6 +166,26 @@ public class CalendarGroupAppointment implements FieldEncrypted {
     private Answer answer = Answer.PENDING;
   }
 
+  public void setStart(Instant start) {
+    start = EncryptedColumn.atStoredPrecision(start);
+    this.start = start;
+    this.storedStart = start;
+    this.startEncrypted = null;
+  }
+
+  public void setEnd(Instant end) {
+    end = EncryptedColumn.atStoredPrecision(end);
+    this.end = end;
+    this.storedEnd = end;
+    this.endEncrypted = null;
+  }
+
+  public void setKind(SessionAppointment.Kind kind) {
+    this.kind = kind;
+    this.storedKind = kind;
+    this.kindEncrypted = null;
+  }
+
   /** Clearing the sealed copy too makes a change to null reach the database. */
   public void setTitle(String title) {
     this.title = title;
@@ -124,7 +195,19 @@ public class CalendarGroupAppointment implements FieldEncrypted {
 
   @PostLoad
   void loadStoredValues() {
+    start = storedStart;
+    end = storedEnd;
+    kind = storedKind;
     title = storedTitle;
+  }
+
+  /**
+   * The value to seal: what a setter or a merge put in the mapped column, or, for a row loaded
+   * sealed and not changed since, the opened value. A merge copies only mapped columns, not the
+   * transient value the code reads.
+   */
+  private static <V> V current(V stored, byte[] sealed, V opened) {
+    return stored != null || sealed == null ? stored : opened;
   }
 
   @Override

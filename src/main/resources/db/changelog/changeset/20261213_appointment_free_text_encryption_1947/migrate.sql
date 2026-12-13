@@ -20,7 +20,15 @@ UPDATE agency_invite_link SET crypto_row_id = UUID() WHERE crypto_row_id IS NULL
 CREATE INDEX IF NOT EXISTS idx_agency_invite_link_key
   ON agency_invite_link (key_tenant_id, key_version);
 
+-- Group appointments (#1845) came after #1880: their times and kind are sealed here too, like a
+-- 1:1 appointment's, and become nullable. The finders filter the times in memory.
 ALTER TABLE calendar_group_appointment
+  MODIFY start_time DATETIME(6) NULL,
+  MODIFY end_time DATETIME(6) NULL,
+  MODIFY kind VARCHAR(16) NULL,
+  ADD COLUMN IF NOT EXISTS start_time_enc VARBINARY(96) NULL,
+  ADD COLUMN IF NOT EXISTS end_time_enc VARBINARY(96) NULL,
+  ADD COLUMN IF NOT EXISTS kind_enc VARBINARY(96) NULL,
   ADD COLUMN IF NOT EXISTS title_enc VARBINARY(1100) NULL,
   ADD COLUMN IF NOT EXISTS key_tenant_id BIGINT NULL,
   ADD COLUMN IF NOT EXISTS key_version INT NULL;

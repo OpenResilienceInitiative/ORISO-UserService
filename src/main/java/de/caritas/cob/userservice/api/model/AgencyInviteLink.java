@@ -49,13 +49,13 @@ public class AgencyInviteLink implements FieldEncrypted {
               "name",
               "storedName",
               "nameEncrypted",
-              AgencyInviteLink::getName,
+              e -> current(e.storedName, e.nameEncrypted, e.name),
               (e, v) -> e.name = v),
           EncryptedColumn.<AgencyInviteLink>text(
               "notes",
               "storedNotes",
               "notesEncrypted",
-              AgencyInviteLink::getNotes,
+              e -> current(e.storedNotes, e.notesEncrypted, e.notes),
               (e, v) -> e.notes = v));
 
   @Id
@@ -275,25 +275,38 @@ public class AgencyInviteLink implements FieldEncrypted {
   }
 
   /**
-   * JPA callbacks run before the encryption listener reads the row. A new row, or one an older
-   * release inserted after the migration filled the existing rows, gets its crypto id here. The
-   * builder sets only the values the code uses, so they are copied to the plaintext columns; the
-   * listener empties those again while encryption is on.
+   * JPA callbacks run before the encryption listener reads the row. The builder sets only the
+   * values the code uses, so a new row copies them to the plaintext columns; the listener empties
+   * those again while encryption is on.
    */
   @PrePersist
+  void beforeInsert() {
+    assignCryptoRowId();
+    storedName = name;
+    storedNotes = notes;
+  }
+
+  /** A row an older release inserted after the migration filled the existing rows. */
   @PreUpdate
-  void beforeWrite() {
+  void assignCryptoRowId() {
     if (cryptoRowId == null) {
       cryptoRowId = UUID.randomUUID().toString();
     }
-    storedName = name;
-    storedNotes = notes;
   }
 
   @PostLoad
   void loadStoredValues() {
     name = storedName;
     notes = storedNotes;
+  }
+
+  /**
+   * The value to seal: what a setter or a merge put in the mapped column, or, for a row loaded
+   * sealed and not changed since, the opened value. A merge copies only mapped columns, not the
+   * transient value the code reads.
+   */
+  private static <V> V current(V stored, byte[] sealed, V opened) {
+    return stored != null || sealed == null ? stored : opened;
   }
 
   @Override

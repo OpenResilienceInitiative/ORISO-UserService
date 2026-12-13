@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
 import de.caritas.cob.userservice.api.port.out.CalendarBlockerRepository;
+import de.caritas.cob.userservice.api.port.out.CalendarGroupRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import jakarta.persistence.EntityManager;
 import java.security.SecureRandom;
@@ -62,6 +63,7 @@ class AppointmentFieldEncryptionIT {
   @Autowired private EntityManager entityManager;
   @Autowired private SessionAppointmentRepository appointments;
   @Autowired private CalendarBlockerRepository blockers;
+  @Autowired private CalendarGroupRepository groups;
 
   @Test
   void anAppointmentShouldBeStoredSealedAndReadBackUnchanged() {
@@ -258,8 +260,14 @@ class AppointmentFieldEncryptionIT {
 
     assertThat(row("calendar_move_proposal", "reason", proposal.getId())).containsOnlyNulls();
     assertThat(row("calendar_move_proposal", "reason_enc", proposal.getId())).doesNotContainNull();
-    assertThat(row("calendar_group_appointment", "title", group.getId())).containsOnlyNulls();
-    assertThat(row("calendar_group_appointment", "title_enc, key_tenant_id", group.getId()))
+    assertThat(
+            row("calendar_group_appointment", "start_time, end_time, kind, title", group.getId()))
+        .containsOnlyNulls();
+    assertThat(
+            row(
+                "calendar_group_appointment",
+                "start_time_enc, end_time_enc, kind_enc, title_enc, key_tenant_id",
+                group.getId()))
         .doesNotContainNull()
         .contains(7L);
     assertThat(linkRow("name, notes", link.getId())).containsOnlyNulls();
@@ -270,8 +278,12 @@ class AppointmentFieldEncryptionIT {
     entityManager.clear();
     assertThat(entityManager.find(CalendarMoveProposal.class, proposal.getId()).getReason())
         .isEqualTo("Bin krank");
-    assertThat(entityManager.find(CalendarGroupAppointment.class, group.getId()).getTitle())
-        .isEqualTo("Trauergruppe");
+    var loadedGroup = entityManager.find(CalendarGroupAppointment.class, group.getId());
+    assertThat(loadedGroup.getTitle()).isEqualTo("Trauergruppe");
+    assertThat(loadedGroup.getStart()).isEqualTo(START);
+    assertThat(loadedGroup.getKind()).isEqualTo(Kind.VIDEO);
+    assertThat(groups.owned("group-owner", START, END, 7L)).hasSize(1);
+    assertThat(groups.owned("group-owner", END, END.plusSeconds(3600), 7L)).isEmpty();
     var loaded = entityManager.find(AgencyInviteLink.class, link.getId());
     assertThat(loaded.getName()).isEqualTo("Flyer Schule");
     assertThat(loaded.getNotes()).isEqualTo("für Frau M.");

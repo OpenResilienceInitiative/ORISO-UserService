@@ -89,7 +89,7 @@ public class CalendarMoveProposal implements FieldEncrypted {
               "reason",
               "storedReason",
               "reasonEncrypted",
-              CalendarMoveProposal::getReason,
+              e -> current(e.storedReason, e.reasonEncrypted, e.reason),
               (e, v) -> e.reason = v));
 
   @Id
@@ -234,6 +234,15 @@ public class CalendarMoveProposal implements FieldEncrypted {
     entryStart = storedEntryStart;
     entryEnd = storedEntryEnd;
     reason = storedReason;
+  }
+
+  /**
+   * The value to seal: what a setter or a merge put in the mapped column, or, for a row loaded
+   * sealed and not changed since, the opened value. A merge copies only mapped columns, not the
+   * transient value the code reads.
+   */
+  private static <V> V current(V stored, byte[] sealed, V opened) {
+    return stored != null || sealed == null ? stored : opened;
   }
 
   @Override
