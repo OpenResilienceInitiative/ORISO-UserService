@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService;
@@ -59,7 +60,8 @@ class AssignSessionSilentMembersTest {
             mock(SessionToConsultantVerifier.class),
             new UnauthorizedMembersProvider(consultantService),
             mock(SessionSupervisorFacade.class),
-            mock(TeamSessionReadOnlyService.class));
+            mock(TeamSessionReadOnlyService.class),
+            mock(CaseHandoverService.class));
     when(caller.getUserId()).thenReturn("admin");
 
     // A direct room as the fan-out leaves it: owner at 100, colleagues of the centre as readers.

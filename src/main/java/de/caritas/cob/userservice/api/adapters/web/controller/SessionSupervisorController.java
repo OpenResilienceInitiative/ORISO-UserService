@@ -235,9 +235,46 @@ public class SessionSupervisorController {
             request.getSupervisorConsultantId(),
             currentConsultant,
             request.getReasonCode(),
-            request.getNotes());
+            request.getNotes(),
+            request.temporary);
     fireSupervisorReplacedNotifications(replacement, request.isNotifyClient());
     return ResponseEntity.ok(mapToDTO(replacement.added()));
+  }
+
+  public record ReturnAnswer(
+      @NotNull @jakarta.validation.constraints.Pattern(regexp = "take_back|later|keep_permanent")
+          String decision) {}
+
+  @GetMapping("/supervision/returns")
+  public ResponseEntity<java.util.List<SessionSupervisorFacade.PendingReturn>> pendingReturns() {
+    var actor = userAccountService.retrieveValidatedConsultant();
+    if (actor == null) return ResponseEntity.status(403).build();
+    return ResponseEntity.ok(sessionSupervisorFacade.pendingReturns(actor));
+  }
+
+  @PutMapping("/{sessionId}/supervisors/{supervisorId}/return")
+  public ResponseEntity<Void> answerReturn(
+      @PathVariable("sessionId") Long sessionId,
+      @PathVariable("supervisorId") Long supervisorId,
+      @Valid @RequestBody ReturnAnswer answer) {
+    var actor = userAccountService.retrieveValidatedConsultant();
+    if (actor == null) return ResponseEntity.status(403).build();
+    sessionSupervisorFacade
+        .answerReturn(sessionId, supervisorId, actor, answer.decision())
+        .ifPresent(
+            replacement -> {
+              fireSupervisorReplacedNotifications(replacement, false);
+              var session = replacement.added().getSession();
+              if (session.getConsultant() != null) {
+                eventNotificationService.createSupervisorReplacedNotification(
+                    session,
+                    session.getConsultant().getId(),
+                    consultantDisplayNameResolver.resolveInternalDisplayName(
+                        replacement.replaced().getSupervisorConsultant()),
+                    consultantDisplayNameResolver.resolveInternalDisplayName(actor));
+              }
+            });
+    return ResponseEntity.noContent().build();
   }
 
   private void fireSupervisorReplacedNotifications(
@@ -337,6 +374,8 @@ public class SessionSupervisorController {
 
   /** Request DTO for replacing a supervisor (#2494 *6). */
   public static class ReplaceSupervisorRequestDTO extends AddSupervisorRequestDTO {
+    public boolean temporary;
+
     /** Whether the advice seeker is told; absent means yes. */
     private Boolean notifyClient;
 

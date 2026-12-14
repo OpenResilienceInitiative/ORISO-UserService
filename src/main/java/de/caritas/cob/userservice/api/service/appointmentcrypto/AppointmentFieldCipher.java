@@ -25,7 +25,19 @@ public class AppointmentFieldCipher {
   }
 
   public byte[] encrypt(long tenantId, String rowId, String column, byte[] plaintext) {
-    var key = keyring.current(tenantId);
+    return encrypt(currentKey(tenantId), tenantId, rowId, column, plaintext);
+  }
+
+  /** The key new values of the tenant are sealed with; resolve it once per row. */
+  public DataKey currentKey(long tenantId) {
+    return keyring.current(tenantId);
+  }
+
+  /**
+   * Seals with the given key, so all fields of one row carry the same version even when a rotation
+   * commits while the row is being sealed.
+   */
+  public byte[] encrypt(DataKey key, long tenantId, String rowId, String column, byte[] plaintext) {
     var nonce = new byte[MasterKey.NONCE_BYTES];
     RANDOM.nextBytes(nonce);
     try {

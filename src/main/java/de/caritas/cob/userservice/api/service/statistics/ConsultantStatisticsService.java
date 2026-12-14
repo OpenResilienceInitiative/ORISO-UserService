@@ -84,6 +84,7 @@ public class ConsultantStatisticsService {
       long numberOfCancelledAppointments,
       List<ConsultantStatistics> breakdown) {}
 
+  @Transactional(readOnly = true)
   public ConsultantStatistics buildStatistics(String startDate, String endDate) {
     return buildStatistics(startDate, endDate, null);
   }

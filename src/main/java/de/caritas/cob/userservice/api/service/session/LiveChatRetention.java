@@ -34,11 +34,28 @@ public final class LiveChatRetention {
     return AnonymousSessionRegistration.matches(session);
   }
 
+  /**
+   * A Live Chat whose archive or restore may end it for the guest or bring it back as ended. A
+   * legacy row without modality counts only with registration type ANONYMOUS: the postcode 00000
+   * alone is no proof, because invite-link askers are registered accounts stored with it too, and
+   * ending disables the identity (review on #1879). Such a registered row keeps the ordinary
+   * archive and restore.
+   */
+  private static boolean isGuestLiveChat(Session session) {
+    if (session == null) {
+      return false;
+    }
+    if (session.getConversationType() != null) {
+      return session.getConversationType() == ConversationType.LIVE_CHAT;
+    }
+    return session.getRegistrationType() == RegistrationType.ANONYMOUS;
+  }
+
   /** A running Live Chat: archiving it ends it for the guest first. */
   public static boolean isRunningLiveChat(Session session) {
     return session != null
         && session.getStatus() == SessionStatus.IN_PROGRESS
-        && isLiveChat(session);
+        && isGuestLiveChat(session);
   }
 
   /** A Live Chat the guest or the counsellor ended: it shows in the archive already. */
@@ -50,7 +67,7 @@ public final class LiveChatRetention {
   public static boolean isArchivedLiveChat(Session session) {
     return session != null
         && session.getStatus() == SessionStatus.IN_ARCHIVE
-        && isLiveChat(session);
+        && isGuestLiveChat(session);
   }
 
   /**

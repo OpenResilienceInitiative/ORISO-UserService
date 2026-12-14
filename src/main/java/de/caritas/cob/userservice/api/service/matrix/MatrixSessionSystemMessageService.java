@@ -108,6 +108,30 @@ public class MatrixSessionSystemMessageService {
 
   public void postCaseHandoverGrantedMessage(
       Session session, String newAdvisorName, String description, GrantedAccessMetadata metadata) {
+    postOwnerChangedMessage(session, newAdvisorName, description, metadata, false);
+  }
+
+  /**
+   * ORISO-Frontend#2934, product owner 11 Dec: the case is back with a counsellor who owned it
+   * before. The same card, marked {@code "handBack": true}, so the client words it as "Ihre
+   * Beratungsperson {Name} ist wieder für Sie da." instead of "new counsellor took over".
+   *
+   * @param returningAdvisorName the returning counsellor's public name; null when they have none
+   */
+  public void postCaseHandBackMessage(
+      Session session,
+      String returningAdvisorName,
+      String description,
+      GrantedAccessMetadata metadata) {
+    postOwnerChangedMessage(session, returningAdvisorName, description, metadata, true);
+  }
+
+  private void postOwnerChangedMessage(
+      Session session,
+      String newAdvisorName,
+      String description,
+      GrantedAccessMetadata metadata,
+      boolean handBack) {
     if (session == null || session.getId() == null) {
       return;
     }
@@ -120,7 +144,7 @@ public class MatrixSessionSystemMessageService {
       return;
     }
 
-    var body = buildCaseHandoverGrantedBody(newAdvisorName, description, metadata);
+    var body = buildCaseHandoverGrantedBody(newAdvisorName, description, metadata, handBack);
     if (body == null) {
       return;
     }
@@ -231,9 +255,12 @@ public class MatrixSessionSystemMessageService {
   }
 
   private String buildCaseHandoverGrantedBody(
-      String newAdvisorName, String description, GrantedAccessMetadata metadata) {
+      String newAdvisorName, String description, GrantedAccessMetadata metadata, boolean handBack) {
     var payload = new java.util.LinkedHashMap<String, Object>();
     payload.put("type", CASE_HANDOVER_GRANTED_TYPE);
+    if (handBack) {
+      payload.put("handBack", true);
+    }
     if (isNotBlank(newAdvisorName)) {
       payload.put("username", newAdvisorName);
     }

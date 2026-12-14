@@ -59,8 +59,10 @@ class ReplicaSafetyInventoryContractTest {
           "group-chat-deactivation-scheduler",
           "group-chat-admission-retry",
           "group-chat-admission-matrix-repair",
+          "calendar-appointment-room-expiry",
           "group-chat-matrix-cleanup",
           "anonymous-deactivation-scheduler",
+          "personal-appointment-reminders",
           "group-chat-reminder-scheduler",
           "appointment-request-expiry-scheduler",
           "absence-appointment-sweep-scheduler",
@@ -98,10 +100,12 @@ class ReplicaSafetyInventoryContractTest {
           "calendar-import-scheduler",
           "calendar-visibility-policy-cache",
           "appointment-statistics-scheduler",
+          "appointment-retention-scheduler",
           "appointment-key-rotation-scheduler",
           "appointment-data-key-cache",
           "appointment-statistics-walk-cursor",
-          "appointment-statistics-deferred-tenants");
+          "appointment-statistics-deferred-tenants",
+          "appointment-encryption-maintenance-scheduler");
 
   @Test
   void shouldInventoryEveryKnownReplicaLocalComponentWithAnActionableSignal() throws Exception {

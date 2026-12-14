@@ -226,7 +226,8 @@ class AdminDashboardStatisticsServiceTest {
         List.of(),
         List.of(),
         periods,
-        periods);
+        periods,
+        null);
   }
 
   /** A hidden row as releases before UserService#1560 stored it: with its exact count. */
@@ -241,6 +242,7 @@ class AdminDashboardStatisticsServiceTest {
         List.of(),
         List.of(),
         List.of(),
+        null,
         null,
         null);
   }
@@ -750,6 +752,62 @@ class AdminDashboardStatisticsServiceTest {
             .orElseThrow();
     assertThat(tenantTwo.suppressed()).isTrue();
     assertThat(tenantTwo.metrics()).isNull();
+  }
+
+  @Test
+  void buildDashboard_Should_CountActiveAgencies_PerTenantAndForThePlatform() {
+    // A-B2: the platform answer has no agency rows, so the count must come with the totals
+    givenPlatformAdminWithTenants(List.of(groupCount(1L, 6), groupCount(3L, 8)));
+    when(adminStatisticsRepository.countActiveAgenciesByTenant())
+        .thenReturn(List.of(groupCount(1L, 4), groupCount(3L, 2)));
+
+    var dashboard = service.buildDashboard();
+
+    var platform = dashboard.targets().get(0);
+    assertThat(platform.targetType()).isEqualTo(TargetType.PLATFORM);
+    // agencies are no personal data: the total counts those of a hidden Träger as well
+    assertThat(platform.activeAgencyCount()).isEqualTo(6L);
+    assertThat(tenantRow(dashboard, 3L).activeAgencyCount()).isEqualTo(2L);
+  }
+
+  @Test
+  void buildDashboard_Should_NotCountActiveAgencies_OfAHiddenTenant() {
+    givenPlatformAdminWithTenants(List.of(groupCount(1L, 6), groupCount(2L, 1), groupCount(3L, 8)));
+    when(adminStatisticsRepository.countActiveAgenciesByTenant())
+        .thenReturn(List.of(groupCount(1L, 4), groupCount(2L, 1), groupCount(3L, 2)));
+
+    var dashboard = service.buildDashboard();
+
+    assertThat(tenantRow(dashboard, 2L).suppressed()).isTrue();
+    assertThat(tenantRow(dashboard, 2L).activeAgencyCount()).isNull();
+  }
+
+  @Test
+  void buildDashboard_Should_CountTheAgenciesWithActiveCounsellors_OnTheTenantTotal() {
+    givenTenantAdmin();
+    givenEmptyTenantScopedQueries();
+    when(adminStatisticsRepository.countConsultantsByAgency(TENANT_ID))
+        .thenReturn(
+            List.of(groupCount(AGENCY_WITH_TEAM, 5), groupCount(AGENCY_WITH_FEW_COUNSELORS, 4)));
+    when(adminStatisticsRepository.countActiveCasesByAgency(TENANT_ID))
+        .thenReturn(List.of(groupCount(AGENCY_WITH_TEAM, 7), groupCount(99L, 1)));
+    when(adminStatisticsRepository.countConsultantsForTenant(TENANT_ID)).thenReturn(9L);
+
+    var dashboard = service.buildDashboard();
+
+    var tenantTotal = dashboard.targets().get(0);
+    assertThat(tenantTotal.targetType()).isEqualTo(TargetType.TENANT);
+    // agency 99 only has old cases and no active counsellor: it is not an active agency
+    assertThat(tenantTotal.activeAgencyCount()).isEqualTo(2L);
+    assertThat(dashboard.targets().get(1).activeAgencyCount()).isNull();
+  }
+
+  private static TargetStatistics tenantRow(DashboardStatistics dashboard, long tenantId) {
+    return dashboard.targets().stream()
+        .filter(target -> target.targetType() == TargetType.TENANT)
+        .filter(target -> Long.valueOf(tenantId).equals(target.tenantId()))
+        .findFirst()
+        .orElseThrow();
   }
 
   @Test

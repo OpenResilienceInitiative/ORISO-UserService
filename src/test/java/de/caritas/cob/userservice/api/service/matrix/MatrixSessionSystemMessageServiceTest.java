@@ -430,6 +430,59 @@ class MatrixSessionSystemMessageServiceTest {
         .doesNotContain("reasonLabel", "explanation", "policyAuthority");
   }
 
+  /** ORISO-Frontend#2934: the hand-back card is the same notice, marked so the client words it. */
+  @Test
+  void postCaseHandBackMessage_marksTheCardAsAHandBack() {
+    var session = sessionWithUserMatrixId(USER_MATRIX_ID, "asker.username");
+    when(matrixSynapseService.loginAsUserAccessToken(USER_MATRIX_ID)).thenReturn(ACCESS_TOKEN);
+    when(matrixSynapseService.sendMessage(anyString(), anyString(), eq(ACCESS_TOKEN)))
+        .thenReturn(Map.of("event_id", "$evt"));
+
+    matrixSessionSystemMessageService.postCaseHandBackMessage(
+        session, "Jacqueline", "Ihre Beratungsperson Jacqueline ist wieder für Sie da.", null);
+
+    var body = ArgumentCaptor.forClass(String.class);
+    verify(matrixSynapseService).sendMessage(eq(MATRIX_ROOM_ID), body.capture(), eq(ACCESS_TOKEN));
+    assertThat(body.getValue())
+        .startsWith("[SYSTEM_NOTIFICATION]")
+        .contains(
+            "\"type\":\"CASE_HANDOVER_GRANTED\"",
+            "\"username\":\"Jacqueline\"",
+            "\"handBack\":true");
+  }
+
+  /** A hand-back to a counsellor without a public name is still marked and names nobody. */
+  @Test
+  void postCaseHandBackMessage_withoutAName_isStillAHandBackAndNamesNobody() {
+    var session = sessionWithUserMatrixId(USER_MATRIX_ID, "asker.username");
+    when(matrixSynapseService.loginAsUserAccessToken(USER_MATRIX_ID)).thenReturn(ACCESS_TOKEN);
+    when(matrixSynapseService.sendMessage(anyString(), anyString(), eq(ACCESS_TOKEN)))
+        .thenReturn(Map.of("event_id", "$evt"));
+
+    matrixSessionSystemMessageService.postCaseHandBackMessage(
+        session, null, "Ihre bisherige Beratungsperson ist wieder für Sie da.", null);
+
+    var body = ArgumentCaptor.forClass(String.class);
+    verify(matrixSynapseService).sendMessage(eq(MATRIX_ROOM_ID), body.capture(), eq(ACCESS_TOKEN));
+    assertThat(body.getValue()).contains("\"handBack\":true").doesNotContain("username");
+  }
+
+  /** The takeover card stays unmarked, and a card without a name carries no username at all. */
+  @Test
+  void postCaseHandoverGrantedMessage_isNoHandBackAndOmitsAMissingName() {
+    var session = sessionWithUserMatrixId(USER_MATRIX_ID, "asker.username");
+    when(matrixSynapseService.loginAsUserAccessToken(USER_MATRIX_ID)).thenReturn(ACCESS_TOKEN);
+    when(matrixSynapseService.sendMessage(anyString(), anyString(), eq(ACCESS_TOKEN)))
+        .thenReturn(Map.of("event_id", "$evt"));
+
+    matrixSessionSystemMessageService.postCaseHandoverGrantedMessage(
+        session, null, "Ihre Beratungsperson hat deinen Fall übernommen.", null);
+
+    var body = ArgumentCaptor.forClass(String.class);
+    verify(matrixSynapseService).sendMessage(eq(MATRIX_ROOM_ID), body.capture(), eq(ACCESS_TOKEN));
+    assertThat(body.getValue()).doesNotContain("handBack", "username");
+  }
+
   @Test
   void postUserLeftChatMessage_shouldNotSendMessage_whenAgencyCredentialsEmpty() {
     var session = sessionWithoutHumanMatrixIds();

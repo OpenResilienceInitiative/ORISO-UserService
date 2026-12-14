@@ -1,16 +1,19 @@
 package de.caritas.cob.userservice.api.port.out;
 
 import de.caritas.cob.userservice.api.model.AppointmentDataKey;
+import jakarta.persistence.LockModeType;
 import jakarta.persistence.QueryHint;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.QueryHints;
 import org.springframework.data.repository.Repository;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * The wrapped appointment data keys (ADR-042 §4, UserService#1880).
@@ -31,6 +34,20 @@ public interface AppointmentDataKeyRepository
   Optional<AppointmentDataKey> find(
       @Param("tenantId") Long tenantId, @Param("version") Integer version);
 
+  /**
+   * {@link #find} as a locking read, which sees the latest committed row also where the caller's
+   * snapshot is older (CodeRabbit on #1884). A shared lock: other readers go on; only a re-wrap or
+   * delete of that version waits for the caller's transaction.
+   */
+  @Lock(LockModeType.PESSIMISTIC_READ)
+  // Joins the caller's transaction, so the read stays on its connection; a call outside one, as
+  // from the key cleanup, gets its own instead of failing (CodeRabbit on #1884).
+  @Transactional
+  @QueryHints(@QueryHint(name = NO_FLUSH, value = "COMMIT"))
+  @Query("SELECT k FROM AppointmentDataKey k WHERE k.tenantId = :tenantId AND k.version = :version")
+  Optional<AppointmentDataKey> findCommitted(
+      @Param("tenantId") Long tenantId, @Param("version") Integer version);
+
   @QueryHints(@QueryHint(name = NO_FLUSH, value = "COMMIT"))
   @Query("SELECT k FROM AppointmentDataKey k WHERE k.tenantId = :tenantId ORDER BY k.version DESC")
   List<AppointmentDataKey> newestFirst(@Param("tenantId") Long tenantId, Pageable pageable);
@@ -46,6 +63,15 @@ public interface AppointmentDataKeyRepository
           + " WHERE n.tenantId = k.tenantId)"
           + " ORDER BY k.tenantId")
   List<NewestVersion> newestPerTenant();
+
+  @Query(
+      "SELECT k.version FROM AppointmentDataKey k WHERE k.tenantId = :tenantId ORDER BY k.version")
+  List<Integer> versions(@Param("tenantId") Long tenantId);
+
+  @Modifying
+  @Transactional
+  @Query("DELETE FROM AppointmentDataKey k WHERE k.tenantId = :tenantId AND k.version = :version")
+  int delete(@Param("tenantId") Long tenantId, @Param("version") Integer version);
 
   /**
    * Compares the master key ids byte for byte: the column's collation would take ids that differ

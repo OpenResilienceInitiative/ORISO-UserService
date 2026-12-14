@@ -176,5 +176,15 @@ public enum HttpStatusExceptionReason {
    * ORISO-Frontend#2357: the knock's waiting page stopped asking (tab closed, connection lost), so
    * the person is not let in. The knock stays pending and is listed again once the page is back.
    */
-  CALL_KNOCK_NOT_WAITING
+  CALL_KNOCK_NOT_WAITING,
+  /**
+   * ORISO-Admin#940: a second factor is already active. Replacing it goes through DELETE
+   * /users/2fa, which asks for its code.
+   */
+  SECOND_FACTOR_ALREADY_ACTIVE,
+  /**
+   * ORISO-Admin#940: the e-mail second factor is active and sends its codes to the account's e-mail
+   * address. Changing or removing the address needs DELETE /users/2fa first.
+   */
+  EMAIL_SECOND_FACTOR_ACTIVE
 }

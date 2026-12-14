@@ -38,7 +38,8 @@ import org.testcontainers.containers.MariaDBContainer;
   LiveChatInactivityFence.class,
   LiveChatFinishExecutor.class,
   LiveChatAccountClaimService.class,
-  LiveChatAccountConversionExecutor.class
+  LiveChatAccountConversionExecutor.class,
+  ArchivedBeforeCleanupStart.class
 })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class LiveChatAccountClaimsMariaDbIT {

@@ -32,6 +32,27 @@ class UserVerifierTest {
   EasyRandom easyRandom = new EasyRandom();
 
   @Test
+  void checkIfUsernameIsAvailable_ShouldNot_WriteTheUsernameToTheLog() {
+    var logbackLogger =
+        (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(UserVerifier.class);
+    var appender =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    appender.start();
+    logbackLogger.addAppender(appender);
+    UserDTO userDTO = new UserDTO();
+    userDTO.setUsername("max.mustermann");
+    try {
+      userVerifier.checkIfUsernameIsAvailable(userDTO);
+    } finally {
+      logbackLogger.detachAppender(appender);
+    }
+
+    org.assertj.core.api.Assertions.assertThat(appender.list)
+        .extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+        .noneMatch(m -> m.contains("max.mustermann"));
+  }
+
+  @Test
   void
       checkIfUsernameIsAvailable_ShouldNot_ThrowException_And_ShouldNot_QueryKeycloak_When_UsernameCheckIsBypassed() {
     // Production currently bypasses the username availability check entirely (keycloak permission

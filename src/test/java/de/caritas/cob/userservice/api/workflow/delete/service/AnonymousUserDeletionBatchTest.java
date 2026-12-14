@@ -35,9 +35,25 @@ class AnonymousUserDeletionBatchTest {
   @Mock private AnonymousUserDeletionUnit deletionUnit;
   @Mock private LiveChatAccountClaimService claims;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
+      archivedBeforeCleanupStart;
+
   @BeforeEach
   void allowOrdinaryCleanup() {
     lenient().when(claims.claimOverdueCleanup(anyString(), any())).thenReturn(true);
+  }
+
+  @Test
+  void forgetsTheMarksOfChatsThatLeftTheArchiveBeforeSelecting() {
+    // #2856: a chat archived before the deploy, ended and archived again is a new archive.
+    when(deletionCandidates.findOverdueAnonymousUserIds(any())).thenReturn(List.of());
+
+    deletionBatch.deleteOverdueUsers();
+
+    var order = org.mockito.Mockito.inOrder(archivedBeforeCleanupStart, deletionCandidates);
+    order.verify(archivedBeforeCleanupStart).forgetThoseNoLongerArchived();
+    order.verify(deletionCandidates).findOverdueAnonymousUserIds(any());
   }
 
   @Test

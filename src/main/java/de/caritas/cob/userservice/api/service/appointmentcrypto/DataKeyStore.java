@@ -22,6 +22,12 @@ public interface DataKeyStore {
   /** Each tenant's newest version, read at once for all tenants. */
   List<NewestDataKey> newestPerTenant();
 
+  /** The tenant's stored versions, oldest first. */
+  List<Integer> versions(long tenantId);
+
+  /** Removes a version no row uses any more (ADR-042 §4). */
+  void delete(long tenantId, int version);
+
   /** Every stored version of every tenant; read once at start to check the master keys. */
   List<StoredDataKey> all();
 

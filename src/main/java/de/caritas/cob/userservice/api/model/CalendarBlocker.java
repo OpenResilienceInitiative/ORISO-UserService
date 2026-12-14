@@ -1,5 +1,8 @@
 package de.caritas.cob.userservice.api.model;
 
+import de.caritas.cob.userservice.api.service.appointmentcrypto.EncryptedColumn;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.FieldEncrypted;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -8,9 +11,13 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
+import jakarta.persistence.PostLoad;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -32,12 +39,33 @@ import org.hibernate.type.SqlTypes;
 @Getter
 @Setter
 @NoArgsConstructor
-public class CalendarBlocker {
+public class CalendarBlocker implements FieldEncrypted {
 
   public enum Source {
     ORISO,
     EXTERNAL
   }
+
+  private static final List<EncryptedColumn<?>> ENCRYPTED =
+      List.of(
+          EncryptedColumn.<CalendarBlocker>instant(
+              "start_time",
+              "storedStartTime",
+              "startTimeEncrypted",
+              CalendarBlocker::getStartTime,
+              (e, v) -> e.startTime = v),
+          EncryptedColumn.<CalendarBlocker>instant(
+              "end_time",
+              "storedEndTime",
+              "endTimeEncrypted",
+              CalendarBlocker::getEndTime,
+              (e, v) -> e.endTime = v),
+          EncryptedColumn.<CalendarBlocker>text(
+              "note",
+              "storedNote",
+              "noteEncrypted",
+              CalendarBlocker::getNote,
+              (e, v) -> e.note = v));
 
   @Id
   @GeneratedValue(strategy = GenerationType.UUID)
@@ -51,17 +79,44 @@ public class CalendarBlocker {
   @Column(name = "tenant_id")
   private Long tenantId;
 
-  @Column(name = "start_time", nullable = false)
-  private Instant startTime;
+  @Transient private Instant startTime;
 
-  @Column(name = "end_time", nullable = false)
-  private Instant endTime;
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "start_time")
+  private Instant storedStartTime;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "start_time_enc", length = 96)
+  private byte[] startTimeEncrypted;
+
+  @Transient private Instant endTime;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "end_time")
+  private Instant storedEndTime;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "end_time_enc", length = 96)
+  private byte[] endTimeEncrypted;
 
   @Column(name = "all_day", nullable = false)
   private boolean allDay;
 
-  @Column(length = 255)
-  private String note;
+  @Transient private String note;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "note", length = 255)
+  private String storedNote;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "note_enc", length = 1100)
+  private byte[] noteEncrypted;
 
   @JdbcTypeCode(SqlTypes.CHAR)
   @Column(name = "series_id", columnDefinition = "char(36)")
@@ -73,4 +128,52 @@ public class CalendarBlocker {
 
   @Column(name = "create_date", nullable = false)
   private Instant createDate;
+
+  /** The data key the values are sealed with; empty while they are stored in plaintext. */
+  @Setter(AccessLevel.NONE)
+  @Column(name = "key_tenant_id")
+  private Long keyTenantId;
+
+  @Setter(AccessLevel.NONE)
+  @Column(name = "key_version")
+  private Integer keyVersion;
+
+  public void setStartTime(Instant startTime) {
+    startTime = EncryptedColumn.atStoredPrecision(startTime);
+    this.startTime = startTime;
+    this.storedStartTime = startTime;
+  }
+
+  public void setEndTime(Instant endTime) {
+    endTime = EncryptedColumn.atStoredPrecision(endTime);
+    this.endTime = endTime;
+    this.storedEndTime = endTime;
+  }
+
+  public void setNote(String note) {
+    this.note = note;
+    this.storedNote = note;
+  }
+
+  @PostLoad
+  void loadStoredValues() {
+    startTime = storedStartTime;
+    endTime = storedEndTime;
+    note = storedNote;
+  }
+
+  @Override
+  public String cryptoRowId() {
+    return String.valueOf(id);
+  }
+
+  @Override
+  public Long cryptoTenantId() {
+    return tenantId != null ? tenantId : TenantContext.getCurrentTenant();
+  }
+
+  @Override
+  public List<EncryptedColumn<?>> encryptedColumns() {
+    return ENCRYPTED;
+  }
 }

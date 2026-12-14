@@ -30,7 +30,7 @@ public class UserVerifier {
   public void checkIfUsernameIsAvailable(UserDTO userDTO) {
     // Temporarily bypass username availability check due to Keycloak permission issues
     // TODO: Fix Keycloak permissions for technical user
-    log.info("Skipping username availability check for user: {}", userDTO.getUsername());
+    log.info("Skipping username availability check (Keycloak permission workaround).");
     return;
   }
 

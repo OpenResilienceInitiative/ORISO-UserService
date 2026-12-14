@@ -162,8 +162,21 @@ public class CaseHandoverEmailNotification {
   public void clientInformed(CaseHandoverRequest request) {
     if (request == null
         || (request.getStatus() != Status.GRANTED
-            && request.getStatus() != Status.GRANTED_PENDING_CLIENT_OPTOUT)
-        || (request.getClientConsent() != CaseHandoverConsentMode.OPT_OUT
+            && request.getStatus() != Status.GRANTED_PENDING_CLIENT_OPTOUT)) return;
+    informClient(request);
+  }
+
+  /**
+   * ORISO-Frontend#2934: the case goes back to the counsellor a takeover moved it away from. The
+   * advice seeker is mailed under the same rule as that takeover's grant (OPT_OUT, NONE).
+   */
+  public void clientInformedOfReclaim(CaseHandoverRequest request) {
+    if (request == null || request.getStatus() != Status.RECLAIMED) return;
+    informClient(request);
+  }
+
+  private void informClient(CaseHandoverRequest request) {
+    if ((request.getClientConsent() != CaseHandoverConsentMode.OPT_OUT
             && request.getClientConsent() != CaseHandoverConsentMode.NONE)
         || request.getSession() == null) return;
     User recipient = request.getSession().getUser();

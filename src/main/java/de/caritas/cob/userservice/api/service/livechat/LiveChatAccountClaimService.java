@@ -34,6 +34,7 @@ public class LiveChatAccountClaimService {
   private final @NonNull UserRepository users;
   private final @NonNull SessionRepository sessions;
   private final @NonNull LiveChatAccountClaimRepository records;
+  private final @NonNull ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public LiveChatAccountClaim claimConversion(String userId, String intentId, String password) {
@@ -103,7 +104,8 @@ public class LiveChatAccountClaimService {
                       session ->
                           LiveChatRetention.RETAINED_STATES.contains(session.getStatus())
                               && session.getUpdateDate() != null
-                              && session.getUpdateDate().isBefore(cutoff));
+                              && session.getUpdateDate().isBefore(cutoff)
+                              && !archivedBeforeCleanupStart.keeps(session));
             },
             true)
         .isPresent();
@@ -147,6 +149,8 @@ public class LiveChatAccountClaimService {
     }
     locked.setStatus(SessionStatus.DONE);
     sessions.save(locked);
+    // #2856: restored, it is an ended chat now and goes like one; a later archive is a new one.
+    archivedBeforeCleanupStart.forget(sessionId);
   }
 
   /**

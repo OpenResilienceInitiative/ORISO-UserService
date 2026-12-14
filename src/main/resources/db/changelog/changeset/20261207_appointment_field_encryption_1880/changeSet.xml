@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <changeSet id="20261207-appointment-field-encryption-1880" author="oriso">
+    <sqlFile path="migrate.sql" relativeToChangelogFile="true"/>
+    <!-- No destructive rollback. Once encryption is on, a sealed row keeps its plaintext columns
+         empty: the *_enc columns, the once-blocker fingerprint and session_appointment_summary
+         hold the only copy of those times, kinds and notes. Dropping them would lose them for
+         good. The previous release ignores the extra columns and table, so they stay.
+         Decrypting every row back is not enough before dropping them by hand (CodeRabbit on
+         #1884): the once-blocker fingerprint is an HMAC and cannot be decrypted. Write a
+         blocker's live start and end back into its plaintext columns only where the stored
+         fingerprint still matches the live blocker (CalendarConsultationOnceBlocker.isUnchanged);
+         a blocker moved since must keep blocking, so drop that snapshot instead and let the
+         counsellor create the one-off again over it; and
+         session_appointment_summary also holds the count and last date of appointments the
+         retention job already purged, which no appointment row can restore, so its rows must be
+         kept or exported separately. -->
+    <rollback><sql>SELECT 1;</sql></rollback>
+  </changeSet>
+</databaseChangeLog>

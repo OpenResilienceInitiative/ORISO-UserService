@@ -226,6 +226,10 @@ class SessionServiceTest {
   private de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
       liveChatAccountClaims;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
+      archivedBeforeCleanupStart;
+
   @Mock private AgencyService agencyService;
   @Mock private ConsultantService consultantService;
   @Mock private ConsultingTypeManager consultingTypeManager;
@@ -361,6 +365,30 @@ class SessionServiceTest {
         .containsEntry(1L, "2026-12-06T14:00:00Z")
         .containsEntry(2L, "2026-12-06T13:00:00Z")
         .containsEntry(3L, "null");
+  }
+
+  @Test
+  void getArchivedSessionsForConsultant_Should_promiseNoDeletionForAChatArchivedBeforeTheCleanup() {
+    // #2856: a Live Chat archived before the deploy stays, so it shows no deletion date.
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        sessionService, "liveChatDeletionPeriodMinutes", 2820);
+    Consultant consultant = mock(Consultant.class);
+    var oldArchived = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
+    oldArchived.setUpdateDate(java.time.LocalDateTime.of(2026, 12, 1, 10, 0));
+    var guest = new de.caritas.cob.userservice.api.model.User();
+    guest.setUserId("old-guest");
+    guest.setUsername("enc.guest");
+    oldArchived.setUser(guest);
+    when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+            consultant, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+        .thenReturn(List.of(oldArchived));
+    when(archivedBeforeCleanupStart.guestsKept(java.util.Set.of("old-guest")))
+        .thenReturn(java.util.Set.of("old-guest"));
+
+    var archive = sessionService.getArchivedSessionsForConsultant(consultant);
+
+    assertThat(archive).hasSize(1);
+    assertThat(archive.get(0).getSession().getLiveChatDeletionDate()).isNull();
   }
 
   @Test

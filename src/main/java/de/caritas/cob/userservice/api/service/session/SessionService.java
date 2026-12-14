@@ -93,6 +93,8 @@ public class SessionService {
   private final @NonNull DirectInvitationMemberRepository directInvitationMembers;
   private final @NonNull de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
       liveChatAccountClaims;
+  private final @NonNull de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
+      archivedBeforeCleanupStart;
 
   @Value("${feature.topics.enabled}")
   private boolean topicsFeatureEnabled;
@@ -1287,14 +1289,17 @@ public class SessionService {
     final List<Session> sessions =
         withoutExcluded(retrieveArchivedSessions(consultant), consultant);
 
+    var guests =
+        sessions.stream()
+            .filter(LiveChatRetention::isLiveChat)
+            .map(Session::getUser)
+            .filter(java.util.Objects::nonNull)
+            .map(de.caritas.cob.userservice.api.model.User::getUserId)
+            .collect(Collectors.toSet());
     var keptAccounts =
-        liveChatAccountClaims.accountsTheCleanUpKeeps(
-            sessions.stream()
-                .filter(LiveChatRetention::isLiveChat)
-                .map(Session::getUser)
-                .filter(java.util.Objects::nonNull)
-                .map(de.caritas.cob.userservice.api.model.User::getUserId)
-                .collect(Collectors.toSet()));
+        new java.util.HashSet<>(liveChatAccountClaims.accountsTheCleanUpKeeps(guests));
+    // #2856: a guest with a chat archived before the clean-up of archived chats is kept whole.
+    keptAccounts.addAll(archivedBeforeCleanupStart.guestsKept(guests));
     return sessions.stream()
         .map(session -> toArchivedSessionDto(session, keptAccounts))
         .collect(Collectors.toList());
@@ -1302,7 +1307,8 @@ public class SessionService {
 
   /**
    * A Live Chat in the archive tells by when its clean-up removes it. A guest who kept their
-   * account (conversion) is not removed, so their chat gets no date.
+   * account (conversion), or who has a chat archived before the clean-up of archived chats was
+   * deployed (#2856), is not removed, so their chats get no date.
    */
   private ConsultantSessionResponseDTO toArchivedSessionDto(
       Session session, java.util.Set<String> keptAccounts) {
