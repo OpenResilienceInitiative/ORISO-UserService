@@ -83,6 +83,13 @@ class CalendarColleagueAppointmentControllerIT {
   @Autowired private CalendarColleagueAppointmentRepository meetings;
   @Autowired private CalendarAutoAcceptRepository autoAccept;
 
+  @Autowired
+  private de.caritas.cob.userservice.api.workflow.delete.action.consultant
+          .DeleteConsultantCalendarAction
+      deleteCalendar;
+
+  @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
+
   @MockitoBean TenantService tenantService;
   @MockitoBean TenantResolverService tenantResolverService;
   @MockitoBean AgencyService agencyService;
@@ -268,6 +275,63 @@ class CalendarColleagueAppointmentControllerIT {
     assertThat(answers)
         .extracting(row -> row.get("status"))
         .containsExactlyInAnyOrder("CONFIRMED", "DECLINED");
+  }
+
+  /** #1846 review: deleting one invitee's account keeps the team appointment for the others. */
+  @Test
+  void deletingOneInviteeKeepsTheTeamAppointmentForTheOthers() throws Exception {
+    when(rooms.openAppointment(any(), any()))
+        .thenReturn(new OpenedRoom("!team:synthetic", 4712L, true));
+    var fourth = fixtures.consultant(TENANT, AGENCY);
+    actAs(counsellor);
+    var body =
+        Map.of(
+            "colleagueIds",
+            List.of(colleague.getId(), third.getId(), fourth.getId()),
+            "kind",
+            "VIDEO",
+            "start",
+            in(24).toString(),
+            "end",
+            in(25).toString());
+    mockMvc
+        .perform(
+            csrf(post("/users/calendar/colleague-appointments"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(JSON.writeValueAsString(body)))
+        .andExpect(status().isCreated());
+    // The pair appointment of the counsellor with the deleted colleague goes with them.
+    create(third, "ONSITE");
+    assertThat(list(entries())).hasSize(2);
+
+    // The bulk delete alone takes the pair and leaves the shared team untouched.
+    Tenants.acrossAll(
+        () ->
+            new org.springframework.transaction.support.TransactionTemplate(transactions)
+                .executeWithoutResult(tx -> meetings.deleteByConsultantId(third.getId())));
+    var mine = list(entries());
+    assertThat(mine).hasSize(1);
+    assertThat(invitees(mine.getFirst()))
+        .containsExactlyInAnyOrder(colleague.getId(), third.getId(), fourth.getId());
+
+    deleteCalendar.execute(
+        new de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO(
+            third, new java.util.ArrayList<>()));
+
+    mine = list(entries());
+    assertThat(mine).hasSize(1);
+    assertThat(mine.getFirst().get("matrixRoomId")).isEqualTo("!team:synthetic");
+    assertThat(invitees(mine.getFirst()))
+        .containsExactlyInAnyOrder(colleague.getId(), fourth.getId());
+    actAs(colleague);
+    assertThat(list(entries())).hasSize(1);
+    actAs(fourth);
+    assertThat(list(entries())).hasSize(1);
+  }
+
+  private static List<Object> invitees(Map<String, Object> entry) {
+    return ((List<Map<String, Object>>) entry.get("invitees"))
+        .stream().map(row -> row.get("id")).toList();
   }
 
   private MockHttpServletRequestBuilder entries() {

@@ -456,6 +456,7 @@ class DeleteTemporaryAccountsSchedulerIT {
     chat.setSourceLanguage("de");
     chat.setMatrixRoomId(matrixRoomId);
     chat.setConversationType(ConversationType.SELF_HELP);
+    chat.setAppointmentRoom(false);
     chat.setInviteToken(GroupChatInviteTokens.newToken());
     chat.setUpdateDate(LocalDateTime.now());
     chat = chatRepository.save(chat);
