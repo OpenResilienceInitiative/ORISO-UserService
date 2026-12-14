@@ -23,6 +23,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.CalendarWorkingDayExcepti
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarWorkingHoursDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ColleagueAppointmentCreateDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.GroupAppointmentCreateDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.GroupAppointmentNoticeRecipientsDTO;
 import de.caritas.cob.userservice.api.service.calendar.CalendarBlockerService;
 import de.caritas.cob.userservice.api.service.calendar.CalendarColleagueAppointmentService;
 import de.caritas.cob.userservice.api.service.calendar.CalendarConsultationHoursService;
@@ -84,8 +85,14 @@ public class CalendarController implements UsersApi {
   }
 
   @Override
-  public ResponseEntity<Void> cancelCalendarGroupAppointment(UUID appointmentId) {
-    groups.cancel(appointmentId);
+  public ResponseEntity<GroupAppointmentNoticeRecipientsDTO> cancelCalendarGroupAppointment(
+      UUID appointmentId, Boolean includeNoticeRecipients) {
+    boolean include = Boolean.TRUE.equals(includeNoticeRecipients);
+    var sessionIds = groups.cancel(appointmentId, include);
+    if (include)
+      return ResponseEntity.ok()
+          .cacheControl(CacheControl.noStore())
+          .body(new GroupAppointmentNoticeRecipientsDTO().noticeSessionIds(sessionIds));
     return ResponseEntity.noContent().build();
   }
 

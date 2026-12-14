@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.port.out;
 
 import de.caritas.cob.userservice.api.model.CalendarGroupAppointment;
+import de.caritas.cob.userservice.api.model.Session;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.List;
@@ -47,19 +48,9 @@ public interface CalendarGroupRepository extends JpaRepository<CalendarGroupAppo
         null);
   }
 
-  interface Label {
-    Long getId();
-
-    String getAsker();
-
-    String getUsername();
-
-    String getAvatarId();
-  }
-
   @Query(
-      "select s.id as id,u.userId as asker,u.username as username,u.avatarId as avatarId from Session s join s.user u where s.id in :ids and s.consultant.id=:owner and s.deleteDate is null and u.deleteDate is null")
-  List<Label> labels(Set<Long> ids, String owner);
+      "select s from Session s join fetch s.user join fetch s.consultant where s.tenantId=:tenant and s.id in :ids")
+  List<Session> rosterSessions(Set<Long> ids, Long tenant);
 
   Optional<CalendarGroupAppointment> findByChatId(Long chatId);
 
