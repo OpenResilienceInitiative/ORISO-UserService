@@ -75,14 +75,19 @@ public class CalendarGroupService {
       throw new BadRequestException("Choose a future slot of at most one day.");
     var kind = Kind.valueOf(request.getKind().name());
     var ids = new HashSet<>(request.getSessionIds());
+    boolean update = g.getId() != null;
     if (ids.contains(null)
-        || ids.size() < 2
+        || ids.size() < (update ? 1 : 2)
         || ids.size() > 100
         || ids.size() != request.getSessionIds().size())
       throw new BadRequestException("Choose distinct sessions.");
-    if (g.getId() != null && !ids.equals(g.getSeats().keySet()))
+    var roster = update ? g.getSeats().keySet() : ids;
+    var members = resolve(g, roster);
+    // Accept the roster from a cached owner view as well as today's visible participants.
+    // Every live participant must stay; no new session can be added by moving an appointment.
+    if (update
+        && (!roster.containsAll(ids) || members.stream().anyMatch(s -> !ids.contains(s.getId()))))
       throw new BadRequestException("Create a new appointment to change its members.");
-    var members = resolve(g, ids);
     if (kind != Kind.ONSITE) {
       if (!digital()) throw new ForbiddenException("Private digital appointments disabled.");
       var types = members.stream().map(Session::getConsultingTypeId).distinct().toList();
@@ -93,28 +98,20 @@ public class CalendarGroupService {
     if (!freeTime.isFreeBesides(caller.getUserId(), start, end, g.getId()))
       throw new ConflictException("This time is already booked.");
     if (!start.equals(g.getStart()) || !end.equals(g.getEnd()) || kind != g.getKind()) {
-      var skipped = new java.util.HashMap<>(g.getSeats());
-      g.getSeats().clear();
       for (var session : members) {
-        var seat = new CalendarGroupAppointment.Seat();
+        var seat =
+            g.getSeats()
+                .computeIfAbsent(session.getId(), ignored -> new CalendarGroupAppointment.Seat());
         seat.setAskerId(session.getUser().getUserId());
-        g.getSeats().put(session.getId(), seat);
+        seat.setAnswer(Answer.PENDING);
       }
-      // A seat skipped as no longer eligible stays, asked again like everyone else.
-      skipped.forEach(
-          (id, old) -> {
-            if (!g.getSeats().containsKey(id)) {
-              var seat = new CalendarGroupAppointment.Seat();
-              seat.setAskerId(old.getAskerId());
-              g.getSeats().put(id, seat);
-            }
-          });
     }
     g.setStart(start);
     g.setEnd(end);
     g.setKind(kind);
     g.setTitle(request.getTitle());
-    return view(groups.save(g), true);
+    var entry = view(groups.save(g), true);
+    return entry.noticeSessionIds(noticeSessionIds(g, entry.getSessionIds().stream()));
   }
 
   private List<Session> resolve(CalendarGroupAppointment g, Set<Long> ids) {
@@ -151,10 +148,27 @@ public class CalendarGroupService {
   }
 
   @Transactional
-  public void cancel(UUID id) {
+  public List<Long> cancel(UUID id, boolean includeNoticeRecipients) {
     var g = owned(id);
     upcoming(g);
+    var recipients =
+        includeNoticeRecipients
+            ? noticeSessionIds(
+                g,
+                groups.rosterSessions(g.getSeats().keySet(), g.getTenantId()).stream()
+                    .filter(session -> CalendarRoomAccess.eligible(g, session))
+                    .map(Session::getId))
+            : List.<Long>of();
     groups.delete(g);
+    return recipients;
+  }
+
+  private static List<Long> noticeSessionIds(
+      CalendarGroupAppointment g, java.util.stream.Stream<Long> eligibleIds) {
+    return eligibleIds
+        .filter(id -> g.getSeats().get(id).getAnswer() != Answer.DECLINED)
+        .sorted()
+        .toList();
   }
 
   @Transactional

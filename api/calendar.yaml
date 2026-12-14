@@ -791,6 +791,7 @@ paths:
     post:
       tags: [calendar-controller]
       summary: 'Create a private group appointment'
+      description: Requires at least two distinct eligible sessions.
       operationId: createCalendarGroupAppointment
       requestBody:
         required: true
@@ -863,9 +864,21 @@ paths:
       operationId: cancelCalendarGroupAppointment
       parameters:
         - $ref: '#/components/parameters/ColleagueAppointmentId'
+        - name: includeNoticeRecipients
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
       responses:
+        200:
+          description: Current recipients of cancellation notices, when requested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupAppointmentNoticeRecipientsDTO'
         204:
-          description: Success
+          description: Cancelled without a recipient list.
         403:
           description: Forbidden or private rooms disabled
         404:
@@ -1153,6 +1166,12 @@ components:
           type: boolean
         sessionIds:
           description: Visible only to the organizer of a private group appointment.
+          type: array
+          items:
+            type: integer
+            format: int64
+        noticeSessionIds:
+          description: Current private notice recipients, returned only to the organizer on group create or update.
           type: array
           items:
             type: integer
@@ -1525,13 +1544,23 @@ components:
           maxItems: 4
           items:
             $ref: '#/components/schemas/CalendarWorkingTimeWindowDTO'
+    GroupAppointmentNoticeRecipientsDTO:
+      type: object
+      required: [noticeSessionIds]
+      properties:
+        noticeSessionIds:
+          type: array
+          items:
+            type: integer
+            format: int64
     GroupAppointmentCreateDTO:
       type: object
       required: [sessionIds, start, end, kind]
       properties:
         sessionIds:
           type: array
-          minItems: 2
+          description: Creation requires at least two sessions. A move can retain one remaining eligible session.
+          minItems: 1
           maxItems: 100
           items:
             type: integer
