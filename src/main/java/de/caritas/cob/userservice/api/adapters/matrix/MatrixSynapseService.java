@@ -1675,6 +1675,22 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   }
 
   /**
+   * The encrypted members-only room of a private group appointment, created by the admin, who alone
+   * invites into it. Without an admin token or with encryption off there is none.
+   */
+  public ResponseEntity<MatrixCreateRoomResponseDTO> createPrivateAppointmentRoom(String alias)
+      throws MatrixCreateRoomException {
+    String token = getAdminAccessToken();
+    if (token == null || !matrixConfig.isEncryptionEnabled())
+      throw new MatrixCreateRoomException("Private calendar room unavailable");
+    try {
+      return matrixRoomClient.createMembersOnlyRoom("Gruppentermin", alias, token, true);
+    } catch (MatrixRoomRuleException failure) {
+      throw removeRoomWithoutRules(failure);
+    }
+  }
+
+  /**
    * Creates a new room in Matrix Synapse.
    *
    * @param roomName the room name

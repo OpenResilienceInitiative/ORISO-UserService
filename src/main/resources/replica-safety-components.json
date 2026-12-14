@@ -1566,6 +1566,29 @@
       }
     },
     {
+      "id": "calendar-appointment-room-expiry",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/calendar/CalendarGroupRooms.java",
+      "kind": "scheduler",
+      "owner": "sessions-group-chat",
+      "risk": "duplicate-side-effect",
+      "components": ["closeExpired"],
+      "decision": "Each transaction locks the appointment and checks its room binding before purging. Retrying after rollback may repeat a Matrix purge. Missing rooms are treated as already gone.",
+      "signals": ["userservice.scheduler.executions", "userservice.scheduler.duration"],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "row-lock",
+        "evidence": [
+          {
+            "contains": ["groups.lock(id).ifPresent(this::close)", "if (room == null) return;"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/port/out/CalendarGroupRepository.java",
+            "contains": ["@Lock(LockModeType.PESSIMISTIC_WRITE)", "lock(UUID id)"]
+          }
+        ]
+      }
+    },
+    {
       "id": "group-chat-matrix-cleanup",
       "source": "src/main/java/de/caritas/cob/userservice/api/service/chat/GroupChatMatrixCleanupScheduler.java",
       "kind": "scheduler",

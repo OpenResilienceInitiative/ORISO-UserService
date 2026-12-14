@@ -105,6 +105,46 @@ class MatrixBrowserDeviceSynapseIT {
   }
 
   @Test
+  void calendarBulkSyncSeesUnchangedRoomsAndImmediateDeparturesWithoutCreatingADevice() {
+    var viewer = createSyntheticUser("calendar-viewer");
+    var peer = createSyntheticUser("calendar-peer");
+    var synapse = browserService();
+    var viewerToken = synapse.loginAsUserAccessToken(viewer);
+    var peerToken = synapse.loginAsUserAccessToken(peer);
+    var config = new MatrixConfig();
+    config.setApiUrl(baseUrl);
+    var membership = new CalendarMatrixMembership(config, HTTP, synapse, JSON);
+    var first =
+        (String)
+            post(
+                    "/_matrix/client/v3/createRoom",
+                    viewerToken,
+                    Map.of("invite", java.util.List.of(peer)))
+                .get("room_id");
+    var second =
+        (String)
+            post(
+                    "/_matrix/client/v3/createRoom",
+                    viewerToken,
+                    Map.of("invite", java.util.List.of(peer)))
+                .get("room_id");
+    for (var room : java.util.List.of(first, second))
+      post("/_matrix/client/v3/rooms/" + room + "/join", peerToken, Map.of());
+    var rooms = java.util.Set.of(first, second);
+    var both = java.util.Set.of(viewer, peer);
+    for (int i = 0; i < 4; i++)
+      assertThat(membership.joinedMembers(viewer, rooms))
+          .isEqualTo(Map.of(first, both, second, both));
+    post("/_matrix/client/v3/rooms/" + first + "/leave", peerToken, Map.of());
+    post("/_matrix/client/v3/rooms/" + second + "/leave", viewerToken, Map.of());
+    for (int i = 0; i < 3; i++)
+      assertThat(membership.joinedMembers(viewer, rooms))
+          .isEqualTo(Map.of(first, java.util.Set.of(viewer)));
+    assertThat(get("/_matrix/client/v3/devices", viewerToken).get("devices"))
+        .isEqualTo(java.util.List.of());
+  }
+
+  @Test
   void originalDeviceCanReplaceCrossSigningIdentityAfterAnotherBackendInstanceLogsInDeviceB()
       throws Exception {
     var userId = createSyntheticUser("reset-two-devices");

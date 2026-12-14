@@ -141,4 +141,31 @@ public class ChatTest {
 
     assertThat(chat.occurrenceStart(1), is(LocalDateTime.of(2026, 7, 17, 18, 0)));
   }
+
+  @Test
+  void beforeInsert_Should_fillCreateAndUpdateDate_When_theChatWasBuiltWithoutThem() {
+    // A group appointment room (#1845) is built with new Chat() and no dates; MariaDB rejects
+    // the explicit NULL that Hibernate would write ("Column 'create_date' cannot be null").
+    var chat = new Chat();
+
+    chat.beforeInsert();
+
+    assertThat(chat.getCreateDate(), notNullValue());
+    assertThat(chat.getUpdateDate(), notNullValue());
+    assertThat(chat.getInviteToken(), notNullValue());
+  }
+
+  @Test
+  void beforeInsert_Should_keepGivenDates() {
+    var created = LocalDateTime.of(2026, 12, 1, 9, 0);
+    var updated = LocalDateTime.of(2026, 12, 2, 9, 0);
+    var chat = new Chat();
+    chat.setCreateDate(created);
+    chat.setUpdateDate(updated);
+
+    chat.beforeInsert();
+
+    assertThat(chat.getCreateDate(), is(created));
+    assertThat(chat.getUpdateDate(), is(updated));
+  }
 }

@@ -302,7 +302,8 @@ public class GroupChatJoinRequestService {
   }
 
   private static boolean isSelfHelp(Chat series) {
-    return ChatConverter.conversationTypeOf(series) == ConversationType.SELF_HELP;
+    return !series.isAppointmentRoom()
+        && ChatConverter.conversationTypeOf(series) == ConversationType.SELF_HELP;
   }
 
   private Consultant requireConsultant(String consultantId) {
