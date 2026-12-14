@@ -196,6 +196,8 @@ class MultiTenantRegistrationIT {
 
   @BeforeEach
   void oneAgencyOfTenantTwo() throws Exception {
+    when(topicService.getAllActiveTopicsMap())
+        .thenReturn(Map.of(1L, new TopicDTO().id(1L).status("ACTIVE")));
     dpaOwner =
         de.caritas.cob.userservice.api.testHelper.DpaOwnerHttpFixtures.permitWithTenantLookup(
             ownerFactory, TENANT);
@@ -392,8 +394,6 @@ class MultiTenantRegistrationIT {
   @Test
   void registerAdviceSeeker_Should_CreateUserAndSessionInTheAgencysTenant_When_TopicChosen()
       throws Exception {
-    when(topicService.getAllActiveTopicsMap())
-        .thenReturn(Map.of(1L, new TopicDTO().id(1L).status("ACTIVE")));
     var result =
         mockMvc.perform(register(Map.of("mainTopicId", 1, "topicIds", List.of(1)))).andReturn();
 
@@ -760,6 +760,9 @@ class MultiTenantRegistrationIT {
     body.put("termsAccepted", "true");
     body.put("consultingType", "1");
     body.put("preferredLanguage", "de");
+    // Topics are always on: registration requires a main topic.
+    body.put("mainTopicId", 1);
+    body.put("topicIds", List.of(1));
     body.putAll(extra);
     return post("/users/askers/new")
         .cookie(CSRF_COOKIE)

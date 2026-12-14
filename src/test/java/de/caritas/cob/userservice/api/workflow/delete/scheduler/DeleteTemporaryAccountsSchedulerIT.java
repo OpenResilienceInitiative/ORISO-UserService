@@ -96,7 +96,6 @@ import org.springframework.web.util.UriTemplateHandler;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(
     properties = {
-      "feature.topics.enabled=true",
       "keycloak.realm=test",
       "identity.openid-connect-url=http://localhost:8080/auth/realms/test/protocol/openid-connect"
     })
