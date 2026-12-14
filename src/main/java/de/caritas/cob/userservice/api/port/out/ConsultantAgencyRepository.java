@@ -76,6 +76,14 @@ public interface ConsultantAgencyRepository extends CrudRepository<ConsultantAge
 
   boolean existsByConsultantIdAndAgencyIdAndDeleteDateIsNull(String consultantId, Long agencyId);
 
+  /**
+   * #1850: whether any consultant record holding this Matrix account still has an active relation
+   * to the agency. consultant.matrix_user_id is not unique (FE#2209 round 10), so a departed
+   * record's revocation must not remove an account another record still holds there.
+   */
+  boolean existsByConsultantMatrixUserIdAndAgencyIdAndDeleteDateIsNull(
+      String matrixUserId, Long agencyId);
+
   List<ConsultantAgency> findByConsultantId(String consultantId);
 
   List<ConsultantAgency> findByConsultantIdAndStatusAndDeleteDateIsNull(

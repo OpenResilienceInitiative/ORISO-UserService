@@ -6,6 +6,7 @@ import static org.apache.commons.lang3.StringUtils.isBlank;
 import de.caritas.cob.userservice.api.model.AgencyEnquiryRevocationTask;
 import de.caritas.cob.userservice.api.model.AgencyEnquiryRoomDecision;
 import de.caritas.cob.userservice.api.model.AgencyEnquiryRoomDecision.Outcome;
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.AgencyEnquiryRevocationTaskRepository;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -408,13 +410,26 @@ public class AgencyEnquiryRevocations {
   private void attemptLocked(AgencyEnquiryRevocationTask snapshot, String token) {
     // Roster changes take this lock too. A re-grant either precedes this decision or waits for the
     // kick to finish, then its normal post-commit membership sync runs.
-    consultants.lockConsultant(snapshot.getConsultantId());
+    lockHoldersOfMatrixAccount(snapshot);
     var task = tasks.findByIdForUpdate(snapshot.getId()).orElse(null);
     if (task == null || task.getRetryAt().isAfter(LocalDateTime.now(clock))) {
       return;
     }
     if (assignments.existsByConsultantIdAndAgencyIdAndDeleteDateIsNull(
         task.getConsultantId(), task.getAgencyId())) {
+      tasks.delete(task);
+      return;
+    }
+    // #1850: consultant.matrix_user_id is not unique (FE#2209 round 10). Staging may keep a shared
+    // account once, but each task runs alone: decide here whether any record still holds it.
+    if (!isBlank(task.getMemberId())
+        && assignments.existsByConsultantMatrixUserIdAndAgencyIdAndDeleteDateIsNull(
+            task.getMemberId(), task.getAgencyId())) {
+      log.info(
+          "Revocation task {} is obsolete: another record holding its Matrix account is still"
+              + " assigned to agency {}",
+          task.getId(),
+          task.getAgencyId());
       tasks.delete(task);
       return;
     }
@@ -425,8 +440,7 @@ public class AgencyEnquiryRevocations {
       retryUnlessConfirmedOut(task);
       return;
     }
-    if (session.getConsultant() != null
-        && task.getConsultantId().equals(session.getConsultant().getId())) {
+    if (isCurrentOwner(task, session)) {
       tasks.delete(task);
       return;
     }
@@ -447,6 +461,40 @@ public class AgencyEnquiryRevocations {
     } else {
       defer(task);
     }
+  }
+
+  /**
+   * Locks every record holding the task's Matrix account, in the same id order as {@link
+   * #lockContacts}, so that no re-grant of any of them can commit between the check and the kick.
+   */
+  private void lockHoldersOfMatrixAccount(AgencyEnquiryRevocationTask snapshot) {
+    var holders = new TreeSet<String>();
+    holders.add(snapshot.getConsultantId());
+    if (!isBlank(snapshot.getMemberId())) {
+      consultants.findByMatrixUserId(snapshot.getMemberId()).stream()
+          .map(Consultant::getId)
+          .forEach(holders::add);
+    }
+    holders.forEach(consultants::lockConsultant);
+  }
+
+  /** The owner is kept by record and by Matrix account: a shared account is the owner's too. */
+  private boolean isCurrentOwner(AgencyEnquiryRevocationTask task, Session session) {
+    var owner = session.getConsultant();
+    if (owner == null) {
+      return false;
+    }
+    if (task.getConsultantId().equals(owner.getId())) {
+      return true;
+    }
+    if (!isBlank(task.getMemberId()) && task.getMemberId().equals(owner.getMatrixUserId())) {
+      log.info(
+          "Revocation task {} is obsolete: its Matrix account is the case owner's in session {}",
+          task.getId(),
+          task.getSessionId());
+      return true;
+    }
+    return false;
   }
 
   private boolean decisionAllowsRevocation(

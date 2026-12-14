@@ -350,6 +350,81 @@ class AgencyEnquiryRevocationsTest {
     verify(tasks).delete(task);
   }
 
+  /**
+   * #1850 review: two departed records share one Matrix account and both got a task. The second
+   * record is re-granted before the first task runs. That task must not remove the shared account,
+   * and it decides under the locks of every record holding it, so a re-grant cannot slip past.
+   */
+  @Test
+  void aTaskNeverRemovesASharedMatrixAccountAnotherRecordRegainedInTheAgency() {
+    var task = queuedTask();
+    ready(task);
+    // The second departed record's task, staged by the same sweep for the same shared account.
+    var regranted =
+        AgencyEnquiryRevocationTask.builder()
+            .consultantId("c-2")
+            .agencyId(AGENCY_ID)
+            .sessionId(SESSION_ID)
+            .roomId(ROOM)
+            .memberId(MEMBER_ID)
+            .retryAt(now())
+            .build();
+    ReflectionTestUtils.setField(regranted, "id", TASK_ID + 1);
+    when(tasks.dueIds(now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
+        .thenReturn(List.of(TASK_ID + 1, TASK_ID));
+    when(tasks.findById(TASK_ID + 1)).thenReturn(Optional.of(regranted));
+    when(tasks.findByIdForUpdate(TASK_ID + 1)).thenReturn(Optional.of(regranted));
+    when(consultants.findByMatrixUserId(MEMBER_ID))
+        .thenReturn(List.of(consultant("c-2", MEMBER_ID), consultant(CONSULTANT_ID, MEMBER_ID)));
+    // "c-2" was re-granted after staging; "c-1" stays departed.
+    when(assignments.existsByConsultantIdAndAgencyIdAndDeleteDateIsNull("c-2", AGENCY_ID))
+        .thenReturn(true);
+    org.mockito.Mockito.lenient()
+        .when(
+            assignments.existsByConsultantMatrixUserIdAndAgencyIdAndDeleteDateIsNull(
+                MEMBER_ID, AGENCY_ID))
+        .thenReturn(true);
+    org.mockito.Mockito.lenient()
+        .when(sessions.findByIdForUpdate(SESSION_ID))
+        .thenReturn(Optional.of(enquiry(SESSION_ID, SessionStatus.NEW)));
+    org.mockito.Mockito.lenient()
+        .when(rooms.removeUserFromRoom(ROOM, MEMBER_ID, OPERATOR_TOKEN))
+        .thenReturn(true);
+
+    revocations.retryDue();
+
+    verify(rooms, never()).removeUserFromRoom(any(), any(), any());
+    verify(rooms, never()).leaveRoom(any(), any());
+    verify(tasks).delete(regranted);
+    var order = inOrder(consultants, assignments, tasks);
+    order.verify(consultants).lockConsultant(CONSULTANT_ID);
+    order.verify(consultants).lockConsultant("c-2");
+    order
+        .verify(assignments)
+        .existsByConsultantMatrixUserIdAndAgencyIdAndDeleteDateIsNull(MEMBER_ID, AGENCY_ID);
+    order.verify(tasks).delete(task);
+  }
+
+  /**
+   * #1850 review: the owner check compares Matrix accounts, not only consultant ids. A departed
+   * record sharing the current owner's Matrix account never removes the owner from the case room.
+   */
+  @Test
+  void aTaskNeverRemovesTheCurrentOwnersMatrixAccountThroughAnotherRecord() {
+    var task = queuedTask();
+    ready(task);
+    var accepted = enquiry(SESSION_ID, SessionStatus.IN_PROGRESS);
+    accepted.setConsultant(consultant("c-owner", MEMBER_ID));
+    when(sessions.findByIdForUpdate(SESSION_ID)).thenReturn(Optional.of(accepted));
+    org.mockito.Mockito.lenient().when(rooms.loginAsUser(MEMBER_ID)).thenReturn("member-token");
+
+    revocations.retryDue();
+
+    verify(rooms, never()).removeUserFromRoom(any(), any(), any());
+    verify(rooms, never()).leaveRoom(any(), any());
+    verify(tasks).delete(task);
+  }
+
   @Test
   void certificateOrOperatorServiceFailureStillMovesTheRetryPastOtherTasks() {
     var task = queuedTask();
