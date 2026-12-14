@@ -49,10 +49,26 @@ public interface CalendarColleagueAppointmentRepository
   @Query("SELECT a FROM CalendarColleagueAppointment a WHERE a.id = :id")
   Optional<CalendarColleagueAppointment> findByIdForUpdate(@Param("id") UUID id);
 
-  /** Removes every appointment a deleted counsellor was part of, on either side. */
+  /**
+   * The appointments a counsellor is invited to together with other colleagues. When that
+   * counsellor is deleted only their answer goes; the appointment stands for the others.
+   */
+  @Query(
+      "SELECT distinct a FROM CalendarColleagueAppointment a join a.attendees v "
+          + "WHERE key(v) = :consultantId AND a.organizerId <> :consultantId "
+          + "AND size(a.attendees) > 1")
+  List<CalendarColleagueAppointment> findSharedInvitations(
+      @Param("consultantId") String consultantId);
+
+  /**
+   * Removes the appointments a deleted counsellor organized or was the only invitee of. Of an
+   * appointment shared with other invitees only their answer goes, see {@link
+   * #findSharedInvitations}.
+   */
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Query(
       "DELETE FROM CalendarColleagueAppointment a "
-          + "WHERE a.organizerId = :consultantId OR a.inviteeId = :consultantId OR :consultantId in indices(a.attendees)")
+          + "WHERE a.organizerId = :consultantId "
+          + "OR (a.inviteeId = :consultantId AND size(a.attendees) <= 1)")
   int deleteByConsultantId(@Param("consultantId") String consultantId);
 }
