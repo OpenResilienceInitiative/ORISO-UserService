@@ -59,7 +59,11 @@ class CalendarServiceTest {
   @Mock CalendarColleagueScope colleagues;
   @Mock AgencyService agencyService;
   @Mock CalendarColleagueAppointmentReader meetings;
+  @Mock de.caritas.cob.userservice.api.port.out.CalendarRosterRepository rosters;
+  @Mock de.caritas.cob.userservice.api.port.out.ConsultantRepository people;
   @Mock CalendarChatReach chatReach;
+  @Mock de.caritas.cob.userservice.api.port.out.CalendarRoomMembership membership;
+  @Mock de.caritas.cob.userservice.api.port.out.UserRepository users;
 
   private final AuthenticatedUser caller = new AuthenticatedUser();
   private CalendarService service;
@@ -77,6 +81,12 @@ class CalendarServiceTest {
             colleagues,
             chatReach,
             agencyService,
+            new CalendarParticipantPreviews(
+                rosters,
+                people,
+                membership,
+                users,
+                new de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver()),
             Clock.fixed(NOW, ZoneOffset.UTC));
   }
 
@@ -464,6 +474,55 @@ class CalendarServiceTest {
     assertThat(entry.getMatrixRoomId()).isEqualTo("!room:oriso");
     assertThat(entry.getChatId()).isEqualTo(77L);
     assertThat(entry.getMovable()).as("moved by cancelling and making a new one").isFalse();
+  }
+
+  @Test
+  void fiftyOccurrencesShareOneRosterReadAndUseOnlyPseudonyms() {
+    when(reader.groupOccurrencesOfConsultant(eq(ME), any(), any()))
+        .thenReturn(java.util.Collections.nCopies(50, group()));
+    var room =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.port.out.CalendarRosterRepository.JoinedSeries.class);
+    when(room.getRoom()).thenReturn("!group:test");
+    when(room.getSeries()).thenReturn(7L);
+    var staff = new de.caritas.cob.userservice.api.model.Consultant();
+    staff.setId(ME);
+    staff.setMatrixUserId("@me:test");
+    staff.setInternalDisplayName("bluebird");
+    staff.setAvatarId("bird");
+    when(people.findByIdAndDeleteDateIsNull(ME)).thenReturn(Optional.of(staff));
+    when(rosters.forConsultant(Set.of(7L), ME)).thenReturn(List.of(room));
+    when(membership.joinedMembers("@me:test", Set.of("!group:test")))
+        .thenReturn(Map.of("!group:test", Set.of("@me:test")));
+    when(people.findAllByMatrixUserIdInAndDeleteDateIsNull(Set.of("@me:test")))
+        .thenReturn(List.of(staff));
+    var result = service.ownEntries(FROM, TO);
+    assertThat(result).hasSize(50);
+    assertThat(result.getFirst().getParticipants().getFirst().getDisplayName())
+        .isEqualTo("bluebird");
+    assertThat(result.getFirst().getParticipants().getFirst().getAvatarId()).isEqualTo("bird");
+    org.mockito.Mockito.verify(membership).joinedMembers("@me:test", Set.of("!group:test"));
+  }
+
+  @Test
+  void teamEntryCountsTheOwnerAndLimitsItsPreviewToThree() {
+    var team = new de.caritas.cob.userservice.api.model.CalendarColleagueAppointment();
+    team.setId(java.util.UUID.randomUUID());
+    team.setOrganizerId(ME);
+    team.setInviteeId("a");
+    team.setKind(SessionAppointment.Kind.ONSITE);
+    team.setStartTime(FROM.toInstant());
+    team.setEndTime(TO.toInstant());
+    for (var id : List.of("a", "b", "c", "d"))
+      team.getAttendees()
+          .put(
+              id, de.caritas.cob.userservice.api.model.CalendarColleagueAppointment.Status.PENDING);
+    team.summarize();
+    when(meetings.entriesOf(eq(ME), any(), any(), eq(false)))
+        .thenReturn(List.of(CalendarColleagueAppointmentReader.entryOf(team, ME, Map.of())));
+    var entry = service.ownEntries(FROM, TO).getFirst();
+    assertThat(entry.getParticipantCount()).isEqualTo(5);
+    assertThat(entry.getParticipants()).hasSize(3);
   }
 
   @Test

@@ -39,7 +39,22 @@ record CalendarEntry(
       boolean invited,
       String matrixRoomId,
       Long chatId,
-      java.util.List<de.caritas.cob.userservice.api.adapters.web.dto.CalendarInviteeDTO> invitees) {
+      java.util.List<de.caritas.cob.userservice.api.adapters.web.dto.CalendarInviteeDTO> invitees,
+      boolean group,
+      java.util.List<Long> sessionIds,
+      int count) {
+    Meeting(
+        String id,
+        String name,
+        boolean confirmed,
+        boolean invited,
+        String room,
+        Long chat,
+        java.util.List<de.caritas.cob.userservice.api.adapters.web.dto.CalendarInviteeDTO>
+            invitees) {
+      this(id, name, confirmed, invited, room, chat, invitees, false, null, 0);
+    }
+
     Meeting(
         String colleagueId,
         String colleagueName,

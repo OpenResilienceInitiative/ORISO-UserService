@@ -104,6 +104,24 @@ public class ConsultantDisplayNameResolver {
   }
 
   /**
+   * The name a colleague may read in words, without the login fallback: the internal display name,
+   * else the public display name, else null (callers show a role instead). ORISO-Frontend#2951 /
+   * #2934: the supervisor-return dialog named the stand-in by login.
+   *
+   * @param consultant the colleague (nullable)
+   * @return a usable display name, or null
+   */
+  public String resolveColleagueDisplayName(Consultant consultant) {
+    if (consultant == null) {
+      return null;
+    }
+    if (isUsable(consultant.getInternalDisplayName())) {
+      return consultant.getInternalDisplayName();
+    }
+    return isUsable(consultant.getDisplayName()) ? consultant.getDisplayName() : null;
+  }
+
+  /**
    * An encoded value would render as noise rather than as a pseudonym, so it is treated as absent
    * and the username is used instead. Mirrors the check the notification service applies before
    * putting a counsellor's name in front of a client.

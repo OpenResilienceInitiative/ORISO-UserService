@@ -318,6 +318,16 @@ public class Session implements TenantAware, SessionRoom {
   @Builder.Default
   private boolean directInvitationConversation = false;
 
+  /**
+   * ORISO-Frontend#1315: when the advice seeker was told in her room that a supervisor of the
+   * counselling centre reads along (standing supervision, ADR-008 addendum 2026-09-05); null while
+   * she was not. At most one such notice per session: a re-assignment or a case handover finds it
+   * set. Written only by {@code SessionRepository#claimSupervisionActiveNotice} and cleared only by
+   * {@code #releaseSupervisionActiveNotice}, so a stale entity save cannot erase it.
+   */
+  @Column(name = "supervision_active_notice_at", updatable = false)
+  private LocalDateTime supervisionActiveNoticeAt;
+
   @OneToMany(
       targetEntity = SessionTopic.class,
       mappedBy = "session",
