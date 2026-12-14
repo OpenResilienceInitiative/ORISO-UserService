@@ -194,10 +194,22 @@ public class Chat {
   @Column(name = "invite_token", length = 64)
   private String inviteToken;
 
+  /**
+   * Fills what every new chat needs. create_date and update_date are NOT NULL in MariaDB, and
+   * Hibernate writes an explicit NULL for an unset field, so the column default never applies; a
+   * group appointment room (#1845) was saved without them and could not be opened.
+   */
   @PrePersist
-  void ensureInviteToken() {
+  void beforeInsert() {
     if (inviteToken == null) {
       inviteToken = GroupChatInviteTokens.newToken();
+    }
+    var now = LocalDateTime.now(ZoneOffset.UTC);
+    if (createDate == null) {
+      createDate = now;
+    }
+    if (updateDate == null) {
+      updateDate = now;
     }
   }
 
@@ -233,7 +245,8 @@ public class Chat {
    * without a date, and a series needs an anchor and an interval.
    */
   public boolean hasDates() {
-    return conversationType != ConversationType.INTERNAL_GROUP
+    return !appointmentRoom
+        && conversationType != ConversationType.INTERNAL_GROUP
         && initialStartDate != null
         && (repeatCount <= 1 || chatInterval != null);
   }
