@@ -197,6 +197,13 @@ class CalendarGroupAppointmentControllerIT {
     actAs(counsellor);
     var owner = list(entries()).getFirst();
     assertThat((List<?>) owner.get("sessionIds")).hasSize(2);
+    assertThat(owner.get("participantCount")).isEqualTo(3);
+    var preview = JSON.valueToTree(owner.get("participants"));
+    assertThat(preview.findValuesAsText("id"))
+        .containsExactlyInAnyOrder(counsellor.getId(), alice.getUserId(), bob.getUserId());
+    assertThat(preview.toString())
+        .contains(alice.getUsername(), bob.getUsername())
+        .doesNotContain(alice.getEmail(), bob.getEmail());
     var id = owner.get("id");
     actAs(third);
     mockMvc
@@ -207,6 +214,8 @@ class CalendarGroupAppointmentControllerIT {
         .andExpect(status().isNotFound());
     Tenants.actAs(caller, alice.getUserId(), TENANT, UserRole.USER);
     var invitation = list(entries()).getFirst();
+    assertThat(invitation.get("participantCount")).isEqualTo(3);
+    assertThat(invitation.get("participants")).isNull();
     assertThat(invitation.get("id")).isEqualTo(id);
     assertThat(invitation).doesNotContainKeys("sessionIds", "noticeSessionIds", "invitees");
     assertThat(invitation.toString()).doesNotContain(bob.getUserId(), bob.getUsername());
