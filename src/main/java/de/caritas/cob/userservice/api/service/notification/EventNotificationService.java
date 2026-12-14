@@ -279,8 +279,11 @@ public class EventNotificationService {
 
   /**
    * ORISO-Frontend#2494 *6: one entry for the advice seeker when the counsellor replaced the
-   * supervisor and chose to tell them. Names are the Matrix display names the room already shows
-   * (ADR-002 §2), never a real name.
+   * supervisor and chose to tell them. A caller addressing the advice seeker passes {@code
+   * ConsultantDisplayNameResolver#resolveClientDisplayName}: the public display name or null, never
+   * a real name (ADR-002 §2) and never a login (ORISO-Frontend#2934). Null names fall back to "A
+   * supervisor" / "the previous supervisor" and are left out of the params. Staff callers pass
+   * internal names.
    */
   @Transactional
   public void createSupervisorReplacedNotification(

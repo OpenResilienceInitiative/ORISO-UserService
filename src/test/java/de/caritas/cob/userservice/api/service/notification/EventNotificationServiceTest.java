@@ -928,6 +928,28 @@ class EventNotificationServiceTest {
     assertEquals("Sam Supervisor", params.get("supervisorName").asText());
   }
 
+  /**
+   * ORISO-Frontend#2934: without a public display name the controller passes no name, so the advice
+   * seeker's entry neither names a login nor reads "null ...".
+   */
+  @Test
+  void supervisorEntries_withoutAName_useTheNeutralWordingAndNoNameParams() throws Exception {
+    eventNotificationService.createSupervisorAddedNotification(sessionMock(), "asker-1", null);
+    eventNotificationService.createSupervisorRemovedNotification(sessionMock(), "asker-1", null);
+    eventNotificationService.createSupervisorReplacedNotification(
+        sessionMock(), "asker-1", null, null);
+
+    verify(eventNotificationRepository, times(3)).save(eventCaptor.capture());
+    for (EventNotification saved : eventCaptor.getAllValues()) {
+      assertTrue(saved.getText().startsWith("A supervisor "), saved.getText());
+      assertFalse(saved.getText().contains("null"), saved.getText());
+      JsonNode params = objectMapper.readTree(saved.getParams());
+      assertFalse(params.has("supervisorName"));
+      assertFalse(params.has("previousSupervisorName"));
+    }
+    assertTrue(eventCaptor.getAllValues().get(2).getText().contains("the previous supervisor"));
+  }
+
   // ---------------------------------------------------------------------------
   // createSupervisorAssignedNotification
   // ---------------------------------------------------------------------------
