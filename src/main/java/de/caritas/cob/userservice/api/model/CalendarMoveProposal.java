@@ -84,7 +84,13 @@ public class CalendarMoveProposal implements FieldEncrypted {
               "storedEntryEnd",
               "entryEndEncrypted",
               CalendarMoveProposal::getEntryEnd,
-              (e, v) -> e.entryEnd = v));
+              (e, v) -> e.entryEnd = v),
+          EncryptedColumn.<CalendarMoveProposal>text(
+              "reason",
+              "storedReason",
+              "reasonEncrypted",
+              e -> current(e.storedReason, e.reasonEncrypted, e.reason),
+              (e, v) -> e.reason = v));
 
   @Id
   @GeneratedValue(strategy = GenerationType.UUID)
@@ -165,8 +171,18 @@ public class CalendarMoveProposal implements FieldEncrypted {
   private Instant decidedAt;
 
   /** Why the proposer asks (ORISO-UserService#1663); null when they gave none. */
-  @Column(length = 500)
-  private String reason;
+  @Transient private String reason;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "reason", length = 500)
+  private String storedReason;
+
+  /** UTF-8 can take 4 bytes a character: 500 characters plus key version, nonce and tag. */
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @Column(name = "reason_enc", length = 2100)
+  private byte[] reasonEncrypted;
 
   /** The data key the values are sealed with; empty while they are stored in plaintext. */
   @Setter(AccessLevel.NONE)
@@ -201,12 +217,32 @@ public class CalendarMoveProposal implements FieldEncrypted {
     this.storedEntryEnd = entryEnd;
   }
 
+  /**
+   * Clearing the sealed copy as well makes a change to null reach the database: the plaintext
+   * column of a sealed row is already empty, so it alone would not mark the row as changed.
+   */
+  public void setReason(String reason) {
+    this.reason = reason;
+    this.storedReason = reason;
+    this.reasonEncrypted = null;
+  }
+
   @PostLoad
   void loadStoredValues() {
     proposedStart = storedProposedStart;
     proposedEnd = storedProposedEnd;
     entryStart = storedEntryStart;
     entryEnd = storedEntryEnd;
+    reason = storedReason;
+  }
+
+  /**
+   * The value to seal: what a setter or a merge put in the mapped column, or, for a row loaded
+   * sealed and not changed since, the opened value. A merge copies only mapped columns, not the
+   * transient value the code reads.
+   */
+  private static <V> V current(V stored, byte[] sealed, V opened) {
+    return stored != null || sealed == null ? stored : opened;
   }
 
   @Override
