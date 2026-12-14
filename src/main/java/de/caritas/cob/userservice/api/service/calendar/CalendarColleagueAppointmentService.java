@@ -49,6 +49,8 @@ public class CalendarColleagueAppointmentService {
   private final de.caritas.cob.userservice.api.facade.InternalChatInvitationFacade invitations;
   private final de.caritas.cob.userservice.api.service.chat.GroupChatRoleService roles;
   private final de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService cleanup;
+  private final de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository participants;
+  private final de.caritas.cob.userservice.api.port.out.ChatRepository chats;
   private final Clock clock;
 
   /** Makes one appointment and opens its chat when everyone is reachable. */
@@ -159,14 +161,23 @@ public class CalendarColleagueAppointmentService {
       boolean withChat) {
     var ids = people.keySet();
     var chatId = appointment.getChatId();
-    boolean team = withChat && ids.size() > 1;
-    if (chatId != null && previous.size() > 1) {
+    // A team appointment keeps its team room, also when it shrinks to one colleague: that
+    // colleague stays a member and only the removed members leave.
+    boolean teamRoom =
+        chatId != null
+            && (previous.size() > 1
+                || chats
+                    .findById(chatId)
+                    .map(de.caritas.cob.userservice.api.model.Chat::isAppointmentRoom)
+                    .orElse(false));
+    boolean team = withChat && (ids.size() > 1 || teamRoom);
+    if (teamRoom) {
       cleanup.lockOwner(creator);
       var owner =
           new de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService.GroupOwner(
               chatId, creator.getId(), creator.getTenantId());
       for (var id : previous) {
-        if (!team || !ids.contains(id)) {
+        if ((!team || !ids.contains(id)) && isMember(chatId, id)) {
           var marker = cleanup.recordRemoval(owner, id, appointment.getMatrixRoomId());
           roles.removeParticipant(chatId, creator.getId(), id);
           cleanup.clear(marker);
@@ -193,6 +204,19 @@ public class CalendarColleagueAppointmentService {
       appointment.setChatId(null);
       appointment.setMatrixRoomId(null);
     }
+  }
+
+  /**
+   * Whether {@code consultantId} still takes part in the room with an active Matrix identity. One
+   * whose account is gone, or who left the room another way, has nothing left to remove.
+   */
+  private boolean isMember(Long chatId, String consultantId) {
+    return participants.findBySeriesIdAndConsultantId(chatId, consultantId).isPresent()
+        && TenantContext.supplyAcrossTenants(
+                () -> consultants.findByIdAndDeleteDateIsNull(consultantId))
+            .map(de.caritas.cob.userservice.api.model.Consultant::getMatrixUserId)
+            .filter(matrixId -> !matrixId.isBlank())
+            .isPresent();
   }
 
   /** The invited counsellor fixes the appointment. */

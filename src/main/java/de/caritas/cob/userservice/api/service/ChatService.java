@@ -64,6 +64,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 public class ChatService {
 
+  private final de.caritas.cob.userservice.api.service.calendar.CalendarRoomAccess calendarAccess;
   private final @NonNull ChatRepository chatRepository;
   private final @NonNull de.caritas.cob.userservice.api.service.matrixgroup
           .GroupMatrixLifecycleCleanup
@@ -286,7 +287,12 @@ public class ChatService {
             .toList();
     List<Chat> assignedChats =
         chatRepository.findAssignedByUserId(userId).stream()
-            .filter(chat -> !membersOnlyChatAccess.concerns(chat))
+            .filter(
+                chat ->
+                    de.caritas.cob.userservice.api.service.calendar.CalendarRoomAccess.concerns(
+                            chat)
+                        ? calendarAccess.admitted(chat).containsKey(userId)
+                        : !membersOnlyChatAccess.concerns(chat))
             .toList();
     var allChats = new ArrayList<>(chats);
     assignedChats.stream()
@@ -517,8 +523,14 @@ public class ChatService {
   public List<ConsultantSessionResponseDTO> getChatSessionsForConsultantByRoomIds(
       Set<String> matrixRoomIds, Consultant consultant) {
     var chats =
-        groupChatConsultantAccess.filterAccessible(
-            chatRepository.findByMatrixRoomIdIn(matrixRoomIds), consultant);
+        groupChatConsultantAccess
+            .filterAccessible(chatRepository.findByMatrixRoomIdIn(matrixRoomIds), consultant)
+            .stream()
+            .filter(
+                c ->
+                    !de.caritas.cob.userservice.api.service.calendar.CalendarRoomAccess.concerns(c)
+                        || calendarAccess.admitted(c).containsKey(consultant.getId()))
+            .toList();
     var chatAgenciesByChatId = loadChatAgenciesByChatId(chats);
     return toConsultantResponses(chats, chatAgenciesByChatId);
   }
