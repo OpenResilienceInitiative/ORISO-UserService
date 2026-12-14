@@ -443,6 +443,16 @@ public final class FakeSynapseHomeserver extends RestTemplate {
             "M_UNKNOWN",
             "Must provide a password to re-activate an account.");
       }
+      // Like Synapse v1.158.0: an erased account has no profile row, and the admin PUT applies the
+      // display name before the reactivation, so a name in the reactivation request fails.
+      if (Boolean.FALSE.equals(body.get("deactivated"))
+          && deactivatedAccounts.contains(mxid)
+          && body.containsKey("displayname")) {
+        throw error(
+            HttpStatus.INTERNAL_SERVER_ERROR,
+            "M_UNKNOWN",
+            "Internal server error (profile row missing for an erased account)");
+      }
       // Synapse applies the profile before the deactivation status.
       if (body.containsKey("displayname")) {
         displayNames.put(mxid, (String) body.get("displayname"));

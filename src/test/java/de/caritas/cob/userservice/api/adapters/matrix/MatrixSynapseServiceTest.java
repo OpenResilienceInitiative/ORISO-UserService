@@ -929,6 +929,16 @@ class MatrixSynapseServiceTest {
             any(HttpEntity.class),
             eq(Map.class)))
         .thenReturn(ResponseEntity.ok(Map.of()));
+    var nameCaptor = ArgumentCaptor.forClass(HttpEntity.class);
+    when(restTemplate.exchange(
+            eq(
+                URI.create(
+                    "https://matrix.example.com/_synapse/admin/v2/users/"
+                        + "%40newuser%3Amatrix.example.com")),
+            eq(HttpMethod.PUT),
+            any(HttpEntity.class),
+            eq(String.class)))
+        .thenReturn(ResponseEntity.ok("{}"));
 
     var response = matrixSynapseService().createUser("newuser", "new-secret", "New User");
 
@@ -944,19 +954,22 @@ class MatrixSynapseServiceTest {
             eq(Map.class));
     assertThat(updateCaptor.getValue().getHeaders().getFirst("Authorization"))
         .isEqualTo("Bearer " + ADMIN_TOKEN);
-    // One request: Synapse refuses to reactivate a password account without a password, and the
-    // display name must not trail the reactivation (ORISO-UserService#1203).
+    // Synapse refuses to reactivate a password account without a password. The display name is
+    // NOT part of this request: erasure deleted the profile row, and Synapse v1.158.0 refuses a
+    // name in the reactivation PUT for an erased account (Frank's decision 3c, 11 Dec, evidence
+    // in ORISO-UserService#1916). The name follows in its own request.
     assertThat(updateCaptor.getValue().getBody())
-        .isEqualTo(
-            Map.of(
-                "deactivated",
-                false,
-                "password",
-                "new-secret",
-                "logout_devices",
-                false,
-                "displayname",
-                "New User"));
+        .isEqualTo(Map.of("deactivated", false, "password", "new-secret", "logout_devices", false));
+    verify(restTemplate)
+        .exchange(
+            eq(
+                URI.create(
+                    "https://matrix.example.com/_synapse/admin/v2/users/"
+                        + "%40newuser%3Amatrix.example.com")),
+            eq(HttpMethod.PUT),
+            nameCaptor.capture(),
+            eq(String.class));
+    assertThat(nameCaptor.getValue().getBody()).isEqualTo(Map.of("displayname", "New User"));
   }
 
   @Test

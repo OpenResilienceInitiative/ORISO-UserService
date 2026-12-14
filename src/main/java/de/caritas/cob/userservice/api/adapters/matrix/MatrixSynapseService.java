@@ -475,24 +475,33 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
             String.format("Matrix user (%s) is already active", redactor.pseudonym(username)));
       }
 
-      // One request, so the account never comes back under its old profile: Synapse applies the
-      // password and the display name before it changes the deactivation status, and a request
-      // it refuses leaves the account deactivated. Synapse also refuses to reactivate a
-      // password-login account without a password. Its JSON keys are spelled out on purpose.
+      // Reactivate without the display name: erasure deleted the profile row, and Synapse's admin
+      // PUT applies a display name before it reactivates, so a name in this request fails for an
+      // erased account (Synapse v1.158.0; Frank's decision 3c of 11 Dec). Synapse refuses to
+      // reactivate a password-login account without a password. Its JSON keys are spelled out on
+      // purpose.
       var reactivateRequest = new java.util.HashMap<String, Object>();
       reactivateRequest.put("deactivated", false);
       reactivateRequest.put("password", password);
       reactivateRequest.put("logout_devices", false);
-      reactivateRequest.put(
-          "displayname",
-          displayName == null || displayName.isBlank()
-              ? username.toLowerCase(java.util.Locale.ROOT)
-              : displayName);
       restTemplate.exchange(
           userUri,
           org.springframework.http.HttpMethod.PUT,
           new HttpEntity<>(reactivateRequest, headers),
           java.util.Map.class);
+
+      // Reactivation recreated the profile row: now publish the resolved name, never a real name
+      // (#1203). A refusal must not orphan the reactivated account; it keeps its new holder and
+      // only the alias is missing until the next identity update.
+      var resolvedName =
+          displayName == null || displayName.isBlank()
+              ? username.toLowerCase(java.util.Locale.ROOT)
+              : displayName;
+      if (!updateUserDisplayName(matrixUserId, resolvedName)) {
+        log.warn(
+            "Reactivated Matrix user {} but could not set the display name",
+            redactor.pseudonym(matrixUserId));
+      }
 
       var body = new MatrixCreateUserResponseDTO();
       body.setUserId(matrixUserId);
