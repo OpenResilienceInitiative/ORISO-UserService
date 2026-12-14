@@ -924,6 +924,26 @@ public class SecurityConfig {
                 .access(this::canReportDeletion)
                 .requestMatchers("/users/deletion-audit-logs", "/service/users/deletion-audit-logs")
                 .access(this::canAccessPlatformAuditLogs)
+                .requestMatchers(
+                    "/users/calendar/group-appointments",
+                    "/service/users/calendar/group-appointments")
+                .hasAuthority(CONSULTANT_DEFAULT)
+                .requestMatchers(
+                    "/users/calendar/group-appointments/{appointmentId}",
+                    "/service/users/calendar/group-appointments/{appointmentId}")
+                .hasAuthority(CONSULTANT_DEFAULT)
+                .requestMatchers(
+                    "/users/calendar/group-appointments/{appointmentId}/accept",
+                    "/service/users/calendar/group-appointments/{appointmentId}/accept")
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
+                .requestMatchers(
+                    "/users/calendar/group-appointments/{appointmentId}/decline",
+                    "/service/users/calendar/group-appointments/{appointmentId}/decline")
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
+                .requestMatchers(
+                    "/users/calendar/group-appointments/{appointmentId}/join",
+                    "/service/users/calendar/group-appointments/{appointmentId}/join")
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 // Calendar (ADR-032): an asker reads only their own; everything else is a
                 // counsellor's, and CalendarService decides whose calendar may be looked at.
                 .requestMatchers(
@@ -978,6 +998,8 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/users/sessions/{sessionId:[0-9]+}/appointments",
                     "/service/users/sessions/{sessionId:[0-9]+}/appointments",
+                    "/users/sessions/{sessionId:[0-9]+}/appointments/summary",
+                    "/service/users/sessions/{sessionId:[0-9]+}/appointments/summary",
                     "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}",
                     "/service/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}",
                     "/users/sessions/{sessionId:[0-9]+}/appointments/{appointmentId}/reminder",

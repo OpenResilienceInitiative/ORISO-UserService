@@ -58,6 +58,11 @@ public class AppointmentEncryptionConfig {
   }
 
   @Bean
+  BlockerFingerprint appointmentBlockerFingerprint(MasterKey masterKey) {
+    return BlockerFingerprint.withKey(masterKey.derive(BlockerFingerprint.PURPOSE));
+  }
+
+  @Bean
   AppointmentFieldCipher appointmentFieldCipher(AppointmentKeyring keyring) {
     return new AppointmentFieldCipher(keyring);
   }

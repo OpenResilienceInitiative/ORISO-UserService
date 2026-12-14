@@ -5,6 +5,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -243,6 +244,37 @@ public class AppointmentKeyring {
             Arrays.fill(bytes, (byte) 0);
           }
         });
+  }
+
+  public List<Long> tenants() {
+    return store.newestPerTenant().stream().map(NewestDataKey::tenantId).toList();
+  }
+
+  /**
+   * The tenant's versions that a newer version replaced before {@code supersededBefore}: candidates
+   * for removal once no row uses them. The grace period outlasts any write that read the old
+   * version as current just before the rotation and seals with it a moment later.
+   */
+  public List<Integer> retiredVersions(long tenantId, Instant supersededBefore) {
+    var versions = store.versions(tenantId);
+    var retired = new java.util.ArrayList<Integer>();
+    for (int i = 0; i + 1 < versions.size(); i++) {
+      var successor = store.find(tenantId, versions.get(i + 1));
+      if (successor.isPresent() && successor.get().createdAt().isBefore(supersededBefore)) {
+        retired.add(versions.get(i));
+      }
+    }
+    return retired;
+  }
+
+  /** Removes an old version; the caller has made sure no row is sealed with it. */
+  public void remove(long tenantId, int version) {
+    var newest = store.newest(tenantId).map(StoredDataKey::version).orElse(0);
+    if (version >= newest) {
+      throw new AppointmentCryptoException("The current data key version is never removed");
+    }
+    store.delete(tenantId, version);
+    unwrapped.remove(cacheKey(tenantId, version));
   }
 
   private MasterKey wrappingKeyOf(StoredDataKey stored) {

@@ -31,6 +31,7 @@ import de.caritas.cob.userservice.api.model.SuccessWithEmail;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountStatusLookup;
 import de.caritas.cob.userservice.api.port.out.IdentityAuthentication;
+import de.caritas.cob.userservice.api.port.out.IdentityAuthentication.SecondFactorCheck;
 import de.caritas.cob.userservice.api.port.out.IdentityClient;
 import de.caritas.cob.userservice.api.port.out.IdentityClientConfig;
 import de.caritas.cob.userservice.api.port.out.IdentityDeactivator;
@@ -220,6 +221,12 @@ public class KeycloakService
   @Override
   public boolean verifyPasswordIgnoringSecondFactor(String username, String password) {
     return keycloakAuthClient.verifyIgnoringOtp(username, password);
+  }
+
+  @Override
+  public SecondFactorCheck verifyPasswordAndSecondFactor(
+      String username, String password, String otp) {
+    return keycloakAuthClient.verifyPasswordAndOtp(username, password, otp);
   }
 
   @Override

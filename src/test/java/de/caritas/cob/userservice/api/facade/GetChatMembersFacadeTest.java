@@ -10,6 +10,7 @@ import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -131,7 +132,7 @@ public class GetChatMembersFacadeTest {
     var chat = matrixChat();
     when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
     when(groupChatMembershipService.resolveMatrixRoomId(chat)).thenReturn(MATRIX_ROOM_ID);
-    when(groupChatMembershipService.resolveHumanMembers(MATRIX_ROOM_ID))
+    when(groupChatMembershipService.resolveHumanMembers(eq(MATRIX_ROOM_ID), eq(false)))
         .thenReturn(
             List.of(
                 new ResolvedRoomMember(
@@ -179,7 +180,8 @@ public class GetChatMembersFacadeTest {
     var chat = matrixChat();
     when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
     when(groupChatMembershipService.resolveMatrixRoomId(chat)).thenReturn(MATRIX_ROOM_ID);
-    when(groupChatMembershipService.resolveHumanMembers(MATRIX_ROOM_ID)).thenReturn(List.of());
+    when(groupChatMembershipService.resolveHumanMembers(eq(MATRIX_ROOM_ID), eq(false)))
+        .thenReturn(List.of());
 
     ChatMembersResponseDTO response = getChatMembersFacade.getChatMembers(CHAT_ID);
 
@@ -207,7 +209,7 @@ public class GetChatMembersFacadeTest {
     when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
     when(groupChatMembershipService.resolveMatrixRoomId(chat)).thenReturn(MATRIX_ROOM_ID);
     // enc.<hex> style encoding is decoded by the UsernameTranscoder; a plain username round-trips.
-    when(groupChatMembershipService.resolveHumanMembers(anyString()))
+    when(groupChatMembershipService.resolveHumanMembers(anyString(), eq(false)))
         .thenReturn(
             List.of(
                 new ResolvedRoomMember(
@@ -222,6 +224,46 @@ public class GetChatMembersFacadeTest {
     ChatMembersResponseDTO response = getChatMembersFacade.getChatMembers(CHAT_ID);
 
     assertThat(response.getMembers().get(0).getUsername(), is("plainUsername"));
+  }
+
+  // ORISO-UserService#1203: colleague names are chosen only where advice seekers are kept out.
+
+  @Test
+  public void getChatMembers_Should_UseThePublicNameRule_ForAConversationCircle() {
+    var chat = matrixChat();
+    chat.setConversationType(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+    assertAudienceFlag(chat, false);
+  }
+
+  @Test
+  public void
+      getChatMembers_Should_UseThePublicNameRule_ForALegacyInternalChatOpenToAdviceSeekers() {
+    // The 0065 backfill typed every legacy one-off chat INTERNAL_GROUP. Without members-only, a
+    // same-agency advice seeker may join it (ChatPermissionVerifier), so it is no colleague room.
+    var chat = matrixChat();
+    chat.setConversationType(de.caritas.cob.userservice.api.model.ConversationType.INTERNAL_GROUP);
+    chat.setMembersOnly(false);
+    assertAudienceFlag(chat, false);
+  }
+
+  @Test
+  public void getChatMembers_Should_ListColleaguesByName_InAMembersOnlyInternalChat() {
+    var chat = matrixChat();
+    chat.setConversationType(de.caritas.cob.userservice.api.model.ConversationType.INTERNAL_GROUP);
+    chat.setMembersOnly(true);
+    assertAudienceFlag(chat, true);
+  }
+
+  private void assertAudienceFlag(Chat chat, boolean colleagueOnly) {
+    when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
+    when(groupChatMembershipService.resolveMatrixRoomId(chat)).thenReturn(MATRIX_ROOM_ID);
+    when(groupChatMembershipService.resolveHumanMembers(MATRIX_ROOM_ID, colleagueOnly))
+        .thenReturn(List.of(consultantMember()));
+
+    var response = getChatMembersFacade.getChatMembers(CHAT_ID);
+
+    assertThat(response.getMembers().get(0).getUserId(), is("consultant-id"));
+    verify(groupChatMembershipService).resolveHumanMembers(MATRIX_ROOM_ID, colleagueOnly);
   }
 
   private static ResolvedRoomMember consultantMember() {
@@ -250,7 +292,7 @@ public class GetChatMembersFacadeTest {
     var chat = matrixChat();
     when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
     when(groupChatMembershipService.resolveMatrixRoomId(chat)).thenReturn(MATRIX_ROOM_ID);
-    when(groupChatMembershipService.resolveHumanMembers(MATRIX_ROOM_ID))
+    when(groupChatMembershipService.resolveHumanMembers(eq(MATRIX_ROOM_ID), eq(false)))
         .thenReturn(List.of(members));
   }
 

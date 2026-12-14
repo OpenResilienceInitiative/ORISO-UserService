@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AppointmentSlotDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.PersonalReminderDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SelfBookingMedium;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentSummaryDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionAppointmentTimeDTO;
 import de.caritas.cob.userservice.api.service.sessionappointment.PersonalReminders;
 import de.caritas.cob.userservice.api.service.sessionappointment.SessionAppointmentService;
@@ -28,6 +29,11 @@ public class SessionAppointmentController implements UsersApi {
   @Override
   public ResponseEntity<List<SessionAppointmentDTO>> getSessionAppointments(Long sessionId) {
     return ResponseEntity.ok(service.list(sessionId));
+  }
+
+  @Override
+  public ResponseEntity<SessionAppointmentSummaryDTO> getSessionAppointmentSummary(Long sessionId) {
+    return ResponseEntity.ok(service.summary(sessionId));
   }
 
   @Override

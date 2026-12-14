@@ -197,6 +197,7 @@ public class SessionDataServiceTest {
   @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
   void liveChatAliasUsesItsOwnTypingRuleRatherThanCounselling(boolean editable) {
     var session = aliasSession();
+    session.getUser().setUsername("pferd_jules_4821");
     session.setRegistrationType(Session.RegistrationType.ANONYMOUS);
     var policy = tenant(true);
     policy
@@ -214,9 +215,118 @@ public class SessionDataServiceTest {
           .isInstanceOf(
               de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException.class);
       sessionDataService.saveSessionData(
-          session, new SessionDataDTO().displayName("ruhiges Pferd Jules"));
+          session, new SessionDataDTO().displayName(session.getUser().getUsername()));
     }
     verify(sessionDataRepository).saveAll(any());
+  }
+
+  /*
+   * ORISO-Frontend#2988 (Dirk, Staging, 11 Dec 2026): a reopened tab showed the old name card with
+   * a freshly rolled name ("mitfühlende Maus Rio") and saved it over the guest's identity
+   * (`baer_jules_3873`). The counsellor then read two names for one person. Where a Träger allows
+   * no free names, a live-chat guest has exactly one name: their login.
+   */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(
+      strings = {"mitfühlende Maus Rio", "baer_rio_1234", "Baer_Jules_3873", " baer_jules_3873"})
+  void liveChatGuestCannotSaveASecondGeneratedNameWhenFreeNamesAreOff(String otherName) {
+    var session = liveChatGuestSession();
+    when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(liveChatTyping(false));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                sessionDataService.saveSessionData(
+                    session, new SessionDataDTO().displayName(otherName)))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException.class);
+    org.mockito.Mockito.verifyNoInteractions(sessionDataRepository);
+  }
+
+  @Test
+  void liveChatGuestMaySaveTheirOwnLoginAsTheirName() {
+    var session = liveChatGuestSession();
+    when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(liveChatTyping(false));
+
+    sessionDataService.saveSessionData(
+        session, new SessionDataDTO().displayName("baer_jules_3873"));
+
+    verify(sessionDataRepository).saveAll(any());
+  }
+
+  @Test
+  void liveChatGuestMayStillTypeANameWhereTheTraegerAllowsIt() {
+    var session = liveChatGuestSession();
+    when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(liveChatTyping(true));
+
+    sessionDataService.saveSessionData(session, new SessionDataDTO().displayName("Jules"));
+
+    verify(sessionDataRepository).saveAll(any());
+  }
+
+  @Test
+  void theGlobalNoFreeNamesSwitchAlsoLimitsALiveChatGuestToTheirLogin() {
+    var session = liveChatGuestSession();
+    when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(tenant(false));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                sessionDataService.saveSessionData(
+                    session, new SessionDataDTO().displayName("ruhiges Pferd Jules")))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException.class);
+    sessionDataService.saveSessionData(
+        session, new SessionDataDTO().displayName("baer_jules_3873"));
+    verify(sessionDataRepository).saveAll(any());
+  }
+
+  @Test
+  void anUnchangedEarlierLiveChatAliasIsStillAccepted() {
+    var session = liveChatGuestSession();
+    session.setSessionData(
+        java.util.List.of(
+            new de.caritas.cob.userservice.api.model.SessionData(
+                session,
+                de.caritas.cob.userservice.api.model.SessionData.SessionDataType.REGISTRATION,
+                "displayName",
+                "mitfühlende Maus Rio")));
+
+    sessionDataService.saveSessionData(
+        session, new SessionDataDTO().displayName("mitfühlende Maus Rio"));
+
+    org.mockito.Mockito.verifyNoInteractions(tenantService);
+    verify(sessionDataRepository).saveAll(any());
+  }
+
+  @Test
+  void mailCounsellingKeepsTheGeneratedChoice() {
+    var session = aliasSession();
+    session.getUser().setUsername("baer_jules_3873");
+    session.setConversationType(ConversationType.AGENCY_COUNSELLING);
+    when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(tenant(false));
+
+    sessionDataService.saveSessionData(
+        session, new SessionDataDTO().displayName("mitfühlende Maus Rio"));
+
+    verify(sessionDataRepository).saveAll(any());
+  }
+
+  private Session liveChatGuestSession() {
+    var session = aliasSession();
+    session.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    session.setConversationType(ConversationType.LIVE_CHAT);
+    session
+        .getUser()
+        .setUsername(
+            new de.caritas.cob.userservice.api.helper.UsernameTranscoder()
+                .encodeUsername("baer_jules_3873"));
+    return session;
+  }
+
+  private de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO
+      liveChatTyping(boolean editable) {
+    var policy = tenant(true);
+    policy.getSettings().featureDisplayNameEditableLiveChatEnabled(editable);
+    return policy;
   }
 
   @Test

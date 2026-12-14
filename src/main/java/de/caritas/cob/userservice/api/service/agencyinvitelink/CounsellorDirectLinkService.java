@@ -36,6 +36,7 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -226,7 +227,9 @@ public class CounsellorDirectLinkService {
    * The medium is fixed after creation; every other field is optional. One transaction: a refused
    * step (for example the policy check) leaves the appointment where it was.
    */
-  @Transactional
+  // READ COMMITTED: a moved appointment is retracted from the statistics, see
+  // SessionAppointmentService#reschedule.
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public AgencyInviteLink update(Consultant owner, Long linkId, UpdateCommand cmd) {
     var moved = List.<AgencyInviteLink>of();
     if (cmd != null && (cmd.appointmentStart() != null || cmd.appointmentEnd() != null)) {

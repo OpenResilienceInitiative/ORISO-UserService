@@ -192,9 +192,10 @@ class DeleteTemporaryAccountsSchedulerIT {
     givenTheConsultingTypeService();
     when(topicServiceApiControllerFactory.createControllerApi()).thenReturn(topicControllerApi);
     when(topicControllerApi.getApiClient()).thenReturn(new ApiClient());
-    when(topicControllerApi.getAllTopics())
-        .thenReturn(
-            List.of(new TopicDTO().id(1L).name("topic").status("ACTIVE").internalIdentifier("t1")));
+    var topics =
+        List.of(new TopicDTO().id(1L).name("topic").status("ACTIVE").internalIdentifier("t1"));
+    when(topicControllerApi.getAllTopics()).thenReturn(topics);
+    when(topicControllerApi.getAllActiveTopics()).thenReturn(topics);
     when(mailServiceApiControllerFactory.createControllerApi()).thenReturn(mailsControllerApi);
   }
 
@@ -455,6 +456,7 @@ class DeleteTemporaryAccountsSchedulerIT {
     chat.setSourceLanguage("de");
     chat.setMatrixRoomId(matrixRoomId);
     chat.setConversationType(ConversationType.SELF_HELP);
+    chat.setAppointmentRoom(false);
     chat.setInviteToken(GroupChatInviteTokens.newToken());
     chat.setUpdateDate(LocalDateTime.now());
     chat = chatRepository.save(chat);

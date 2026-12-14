@@ -3549,7 +3549,7 @@ public class CaseHandoverService {
                           request ->
                               isConsultant(request.getPreviousConsultant(), consultantId)
                                   || (EFFECTIVE_TAKEOVER_STATUSES.contains(request.getStatus())
-                                      && request.getAccessType() == AccessType.TAKEOVER
+                                      && effectiveAccessType(request) == AccessType.TAKEOVER
                                       && isConsultant(
                                           request.getRequesterConsultant(), consultantId)))));
     } catch (RuntimeException lookupFailure) {

@@ -77,7 +77,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 @AutoConfigureMockMvc
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@TestPropertySource(properties = {"multitenancy.enabled=true"})
+// Q6 (ORISO-Frontend#2337): encryption is now on by default; this setup keeps internal chats
+// unavailable on purpose (colleagues_Should_ListThoseInScope expects internalChat=false).
+@TestPropertySource(properties = {"multitenancy.enabled=true", "matrix.encryptionEnabled=false"})
 @Import(TenantFixtures.class)
 @WithTenant(CalendarControllerIT.TENANT)
 @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT, AuthorityValue.USER_DEFAULT})
@@ -196,6 +198,7 @@ class CalendarControllerIT {
     assertThat(appointment.get("sessionId")).isEqualTo(session.getId().intValue());
     assertThat(appointment.get("title")).isEqualTo(asker.getUsername());
     assertThat(appointment.get("movable")).isEqualTo(true);
+    assertThat(appointment).doesNotContainKeys("participants", "participantCount");
     assertThat(entries.get(1).get("id")).isEqualTo("chat-" + chat.getId() + "-0");
     assertThat(entries.get(1).get("title")).isEqualTo("Synthetic group topic");
     assertThat(entries.get(1).get("movable")).isEqualTo(false);
@@ -590,6 +593,146 @@ class CalendarControllerIT {
     // Another counsellor's calendar knows nothing of it.
     actAsCounsellor(colleague);
     assertThat(list(entries(in(0), in(24 * 30)))).isEmpty();
+  }
+
+  @Autowired private jakarta.persistence.EntityManagerFactory entityManagerFactory;
+
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  de.caritas.cob.userservice.api.port.out.CalendarRoomMembership calendarMembers;
+
+  @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+  @Test
+  void fiftyDifferentGroupSeriesUseTheSameNumberOfQueriesAsOne() throws Exception {
+    actAsCounsellor(counsellor);
+    var from = in(0);
+    var to = in(48);
+    var roomIds = new java.util.HashSet<String>();
+    jdbc.update(
+        "update consultant set matrix_user_id=? where consultant_id=?",
+        "@owner:test",
+        counsellor.getId());
+    var roomMembers = new java.util.HashSet<>(Set.of("@owner:test"));
+    for (int i = 0; i < 4; i++) {
+      var seeker = fixtures.adviceSeeker(TENANT);
+      seeker.setMatrixUserId("@seeker-" + i + ":test");
+      seeker.setAvatarId("synthetic-avatar-" + i);
+      users.save(seeker);
+      roomMembers.add(seeker.getMatrixUserId());
+    }
+    java.util.function.IntConsumer addRoom =
+        i -> {
+          var chat = groupChatOf(counsellor, in(12));
+          chat.setActive(true);
+          chat.setMatrixRoomId("!room" + i + ":test");
+          chats.save(chat);
+          roomIds.add(chat.getMatrixRoomId());
+        };
+    addRoom.accept(0);
+    when(calendarMembers.joinedMembers(
+            org.mockito.ArgumentMatchers.eq("@owner:test"), org.mockito.ArgumentMatchers.anySet()))
+        .thenAnswer(
+            call -> {
+              Set<String> requested = call.getArgument(1);
+              return requested.stream()
+                  .collect(java.util.stream.Collectors.toMap(id -> id, id -> roomMembers));
+            });
+    var stats = entityManagerFactory.unwrap(org.hibernate.SessionFactory.class).getStatistics();
+    var wasEnabled = stats.isStatisticsEnabled();
+    stats.setStatisticsEnabled(true);
+    try {
+      long beforeOne = stats.getPrepareStatementCount();
+      assertThat(list(entries(from, to))).hasSize(1);
+      long queriesForOne = stats.getPrepareStatementCount() - beforeOne;
+      for (int i = 1; i < 50; i++) addRoom.accept(i);
+      long beforeFifty = stats.getPrepareStatementCount();
+      assertThat(list(entries(from, to)))
+          .hasSize(50)
+          .allSatisfy(
+              entry -> {
+                assertThat(entry.get("participantCount")).isEqualTo(5);
+                assertThat((List<?>) entry.get("participants")).hasSize(3);
+                assertThat(entry.get("participants").toString()).contains("synthetic-avatar-");
+              });
+      org.mockito.Mockito.verify(calendarMembers).joinedMembers("@owner:test", roomIds);
+      assertThat(stats.getPrepareStatementCount() - beforeFifty).isLessThanOrEqualTo(queriesForOne);
+    } finally {
+      stats.setStatisticsEnabled(wasEnabled);
+    }
+  }
+
+  @Autowired private de.caritas.cob.userservice.api.port.out.UserChatRepository userChats;
+  @Autowired private de.caritas.cob.userservice.api.port.out.UserRepository users;
+
+  @Test
+  void groupPreviewUsesRoleAppropriateNamesAndChecksCurrentMembership() throws Exception {
+    counsellor.setMatrixUserId("@owner:test");
+    counsellor.setDisplayName(null);
+    counsellor.setInternalDisplayName("Private staff label");
+    counsellor.setAvatarId("staff-avatar");
+    consultants.save(counsellor);
+    asker.setMatrixUserId("@seeker:example.test");
+    asker.setAvatarId("seeker-avatar");
+    users.save(asker);
+    var chat = groupChatOf(counsellor, in(12));
+    chat.setActive(true);
+    chat.setMatrixRoomId("!group:example.test");
+    chats.save(chat);
+    var stale = fixtures.adviceSeeker(TENANT);
+    var former =
+        userChats.save(
+            de.caritas.cob.userservice.api.model.UserChat.builder().user(stale).chat(chat).build());
+    var foreign = fixtures.adviceSeeker(OTHER_TENANT);
+    jdbc.update(
+        "update user set matrix_user_id=? where user_id=?", "@foreign:test", foreign.getUserId());
+    var live = fixtures.adviceSeeker(TENANT);
+    jdbc.update("update user set matrix_user_id=? where user_id=?", "@live:test", live.getUserId());
+    var members =
+        Map.of(
+            chat.getMatrixRoomId(),
+            Set.of("@owner:test", "@live:test", "@foreign:test", asker.getMatrixUserId()));
+    when(calendarMembers.joinedMembers("@owner:test", Set.of(chat.getMatrixRoomId())))
+        .thenReturn(members);
+    var joined =
+        userChats.save(
+            de.caritas.cob.userservice.api.model.UserChat.builder().user(asker).chat(chat).build());
+    try {
+      actAsCounsellor(counsellor);
+      var own = list(entries(in(0), in(48))).getFirst();
+      assertThat(own.get("participantCount")).isEqualTo(3);
+      assertThat(own.get("participants").toString())
+          .contains("Private staff label", asker.getUsername(), "seeker-avatar")
+          .doesNotContain(
+              asker.getEmail(), counsellor.getUsername(), stale.getUserId(), foreign.getUserId());
+
+      actAsAsker(asker);
+      when(calendarMembers.joinedMembers(asker.getMatrixUserId(), Set.of(chat.getMatrixRoomId())))
+          .thenReturn(members);
+      var invited = list(entries(in(0), in(48))).getFirst();
+      assertThat(invited.get("participantCount")).isEqualTo(3);
+      assertThat(invited.get("participants").toString())
+          .contains("staff-avatar")
+          .doesNotContain(
+              "Private staff label",
+              counsellor.getUsername(),
+              counsellor.getFullName(),
+              asker.getUserId(),
+              "seeker-avatar");
+      jdbc.update(
+          "update consultant set display_name=? where consultant_id=?",
+          "Public pseudonym",
+          counsellor.getId());
+      assertThat(list(entries(in(0), in(48))).getFirst().get("participants").toString())
+          .contains("Public pseudonym");
+
+      when(calendarMembers.joinedMembers(asker.getMatrixUserId(), Set.of(chat.getMatrixRoomId())))
+          .thenReturn(Map.of(chat.getMatrixRoomId(), Set.of("@owner:test")));
+      assertThat(list(entries(in(0), in(48))).getFirst())
+          .doesNotContainKeys("participants", "participantCount");
+    } finally {
+      userChats.delete(joined);
+      userChats.delete(former);
+    }
   }
 
   private SessionAppointment appointmentOf(
