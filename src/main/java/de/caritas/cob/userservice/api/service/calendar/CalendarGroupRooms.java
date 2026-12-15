@@ -6,11 +6,13 @@ import de.caritas.cob.userservice.api.adapters.web.dto.CalendarRoomDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.model.CalendarGroupAppointment;
 import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.UserChat;
 import de.caritas.cob.userservice.api.port.out.CalendarGroupRepository;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
@@ -35,6 +37,7 @@ public class CalendarGroupRooms {
   private final MatrixConfig config;
   private final MatrixSynapseService matrix;
   private final ChatRepository chats;
+  private final ChatAgencyRepository chatAgencies;
   private final UserChatRepository users;
   private final GroupChatParticipantRepository staff;
   private final CalendarGroupRepository groups;
@@ -81,6 +84,13 @@ public class CalendarGroupRooms {
     }
     if (!owner && users.findByChatAndUser(chat, session.getUser()).isEmpty()) {
       users.save(UserChat.builder().chat(chat).user(session.getUser()).build());
+    }
+    // The host's consultation supplies the agency for call settings. The appointment roster
+    // remains the only source of admission, and reopening an older room repairs its missing link.
+    if (owner
+        && session.getAgencyId() != null
+        && chatAgencies.findByChat_Id(chat.getId()).isEmpty()) {
+      chatAgencies.save(new ChatAgency(chat, session.getAgencyId()));
     }
     return new CalendarRoomDTO().chatId(g.getChatId()).matrixRoomId(room);
   }

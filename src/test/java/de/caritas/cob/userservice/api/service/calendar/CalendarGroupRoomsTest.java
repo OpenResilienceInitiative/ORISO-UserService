@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserChat;
 import de.caritas.cob.userservice.api.port.out.CalendarGroupRepository;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
@@ -50,6 +51,7 @@ class CalendarGroupRoomsTest {
   @Mock MatrixConfig config;
   @Mock MatrixSynapseService matrix;
   @Mock ChatRepository chats;
+  @Mock ChatAgencyRepository chatAgencies;
   @Mock UserChatRepository users;
   @Mock GroupChatParticipantRepository staff;
   @Mock CalendarGroupRepository groups;
@@ -69,6 +71,7 @@ class CalendarGroupRoomsTest {
             config,
             matrix,
             chats,
+            chatAgencies,
             users,
             staff,
             groups,
