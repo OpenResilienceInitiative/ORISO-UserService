@@ -237,6 +237,14 @@ class OutboundHttpMetricsTest {
     context.setUriTemplate("/_matrix/client/r0/rooms/{roomId}?since={since}");
 
     assertThat(uriTag(convention, context)).isEqualTo("/_matrix/client/r0/rooms/{roomId}");
+
+    context.setUriTemplate("https://keycloak.example/otp-config/setup-otp/person@example.org");
+
+    assertThat(uriTag(convention, context)).isEqualTo("untemplated");
+
+    context.setUriTemplate("/setup-otp/person@example.org?filter={filter}");
+
+    assertThat(uriTag(convention, context)).isEqualTo("untemplated");
   }
 
   @Test

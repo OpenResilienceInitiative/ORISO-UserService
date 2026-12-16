@@ -285,7 +285,7 @@ public class CallShareLinkService {
               binding.getCallId(),
               seat.callRoomId(),
               seat.guestMatrixUserId());
-      case ALREADY_PARTICIPANT -> throw new AlreadyInConversationException();
+      case ALREADY_PARTICIPANT -> throw new AlreadyInConversationException(binding.getSessionId());
       case MATRIX_UNAVAILABLE ->
           throw new ResponseStatusException(
               HttpStatus.BAD_GATEWAY, "call_state_lookup_unavailable");
@@ -738,12 +738,23 @@ public class CallShareLinkService {
     }
   }
 
-  /** The guest is a member of the call's conversation and joins it the normal way. */
+  /**
+   * The guest is a member of the call's conversation and joins it the normal way. Carries that
+   * conversation's session (null for a group call), so the page can open it and join the call there
+   * (Dev, 4 Dec 2026: an admitted member was otherwise left outside the call).
+   */
   public static class AlreadyInConversationException extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
-    public AlreadyInConversationException() {
+    private final Long sessionId;
+
+    public AlreadyInConversationException(Long sessionId) {
       super("already_conversation_member");
+      this.sessionId = sessionId;
+    }
+
+    public Long getSessionId() {
+      return sessionId;
     }
   }
 }

@@ -164,6 +164,57 @@ class EmailBrandingResolverTest {
                     .isEqualTo("Beratung Mitten"));
   }
 
+  // ORISO-Frontend#2926: the app, settings and unsubscribe links of a Träger's mail go to the
+  // same Träger domain as its imprint and privacy links, not to the bare platform URL.
+  @Test
+  void resolve_Should_carryTheTenantAppBaseNextToItsFooterLinks() {
+    var resolved = tenant("Nord", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+    when(tenantTemplateSupplier.getTenantBaseUrl(resolved))
+        .thenReturn("https://nord.app.oriso.org");
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    var branding = subject.resolve(7L);
+
+    assertThat(branding.imprintUrl()).isEqualTo("https://nord.app.oriso.org/impressum");
+    assertThat(branding.appBaseUrl()).isEqualTo("https://nord.app.oriso.org");
+  }
+
+  // Review (xhigh): without multitenancy a derived Träger host may not exist; the mail's own links
+  // then keep the caller's platform URL, like notification mails do.
+  @Test
+  void resolve_Should_leaveTheAppBaseToTheCaller_When_multitenancyIsOff() {
+    var resolved = tenant("Nord", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+
+    assertThat(resolver("").resolve(7L).appBaseUrl()).isNull();
+  }
+
+  @Test
+  void resolve_Should_leaveTheAppBaseToTheCaller_ForPlatformMail() {
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    assertThat(subject.resolve(null).appBaseUrl()).isNull();
+  }
+
+  @Test
+  void resolveNotification_Should_carryTheVerifiedTenantAppBase() {
+    var resolved = tenant("Nord", null);
+    resolved.setSubdomain("nord");
+    when(tenantService.getRestrictedTenantDataFresh(7L)).thenReturn(resolved);
+    when(tenantTemplateSupplier.getTenantBaseUrl(resolved))
+        .thenReturn("https://nord.app.oriso.org");
+    var subject = resolver("");
+    ReflectionTestUtils.setField(subject, "multitenancyEnabled", true);
+
+    assertThat(subject.resolveNotification(7L, "https://nord.app.oriso.org").appBaseUrl())
+        .isEqualTo("https://nord.app.oriso.org");
+  }
+
   @Test
   void notificationBrandingRequiresTheExactTenantUrl() {
     var resolved = tenant("Nord", null);

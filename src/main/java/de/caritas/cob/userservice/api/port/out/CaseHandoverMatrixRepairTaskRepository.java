@@ -56,6 +56,11 @@ public interface CaseHandoverMatrixRepairTaskRepository
       @Param("memberId") String memberId,
       @Param("tenantId") Long tenantId);
 
+  @Query(
+      "SELECT DISTINCT task.requesterConsultantId FROM CaseHandoverMatrixRepairTask task"
+          + " WHERE task.sessionId = :sessionId")
+  List<String> findRequesterConsultantIdsBySessionId(@Param("sessionId") Long sessionId);
+
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT task FROM CaseHandoverMatrixRepairTask task WHERE task.id = :id")
   Optional<CaseHandoverMatrixRepairTask> findByIdForUpdate(@Param("id") Long id);

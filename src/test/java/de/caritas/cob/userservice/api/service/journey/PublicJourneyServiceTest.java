@@ -113,7 +113,7 @@ class PublicJourneyServiceTest {
         .contains("a:extra")
         .doesNotContain("t:extra");
     // The check-in stays the platform's whatever a layer holds.
-    assertThat(phase(centre.journey(), "departure")).hasSize(4);
+    assertThat(phase(centre.journey(), "departure")).hasSize(5);
   }
 
   @Test

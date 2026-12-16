@@ -22,7 +22,6 @@ import de.caritas.cob.userservice.api.service.email.layout.EmailBranding;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
 import de.caritas.cob.userservice.api.service.emailsupplier.TenantTemplateSupplier;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO;
-import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -59,13 +58,7 @@ class CalendarMoveProposalMailSenderTest {
           brandValues,
           new OrisoEmailRenderer(true));
   private final CalendarMoveProposalEmailNotification.Mail mail =
-      new CalendarMoveProposalEmailNotification.Mail(
-          UUID.randomUUID(),
-          OWNER,
-          "Anna Proposer",
-          // 10:00 and 14:30 in Berlin, winter time.
-          Instant.parse("2026-11-18T09:00:00Z"),
-          Instant.parse("2026-11-19T13:30:00Z"));
+      new CalendarMoveProposalEmailNotification.Mail(UUID.randomUUID(), OWNER, "Anna Proposer");
   private Consultant owner;
 
   @BeforeEach
@@ -89,7 +82,7 @@ class CalendarMoveProposalMailSenderTest {
   }
 
   @Test
-  void send_Should_TellTheOwnerWhoProposesWhichTimes_AndNothingAboutTheConversation() {
+  void send_Should_TellTheOwnerWhoProposes_AndNoTimeOrConversation() {
     sender.send(mail);
 
     var sent = ArgumentCaptor.forClass(RenderedEmail.class);
@@ -103,11 +96,10 @@ class CalendarMoveProposalMailSenderTest {
     var email = sent.getValue();
     assertThat(email.subject()).isEqualTo("Vorschlag: Termin verschieben");
     assertThat(email.text())
-        .contains(
-            "Anna Proposer schlägt vor, Ihren Termin am 18.11.2026 um 10:00 Uhr auf den"
-                + " 19.11.2026 um 14:30 Uhr zu verschieben.")
+        .contains("Anna Proposer schlägt vor, einen Ihrer Termine zu verschieben.")
         .contains(BASE_URL + "/booking/events")
-        .doesNotContain("{{");
+        // ORISO-UserService#1874: e-mail is not end-to-end encrypted; no date or time.
+        .doesNotContain("{{", "2026", "10:00", "14:30");
     assertThat(email.html()).contains(BASE_URL + "/booking/events").doesNotContain("{{");
   }
 
@@ -133,16 +125,16 @@ class CalendarMoveProposalMailSenderTest {
                     "calendar-move-proposal",
                     tone,
                     Map.of(
-                        "proposerName", "Anna Proposer",
-                        "currentDate", "18.11.2026",
-                        "currentTime", "10:00",
-                        "proposedDate", "19.11.2026",
-                        "proposedTime", "14:30",
-                        "calendarUrl", BASE_URL + "/booking/events"));
-        assertThat(rendered.text())
+                        "proposerName",
+                        "Anna Proposer",
+                        "calendarUrl",
+                        BASE_URL + "/booking/events"));
+        // ORISO-UserService#1874: the template asks for no date or time at all.
+        assertThat(rendered.text() + rendered.html() + rendered.subject())
             .as(tone.directory())
-            .contains("Anna Proposer", "18.11.2026", "10:00", "19.11.2026", "14:30")
-            .contains(BASE_URL + "/booking/events");
+            .contains("Anna Proposer")
+            .contains(BASE_URL + "/booking/events")
+            .doesNotContain("{{current", "{{proposed");
       }
     }
     assertThat(CalendarMoveProposalMailSender.toneOf(owner)).isEqualTo(OrisoEmailRenderer.Tone.TR);

@@ -7,6 +7,7 @@ import de.caritas.cob.userservice.api.identity.IdentityEmailVerificationStart;
 import de.caritas.cob.userservice.api.identity.IdentityOtpCredential;
 import de.caritas.cob.userservice.api.port.in.IdentityManaging;
 import de.caritas.cob.userservice.api.port.out.IdentityAuthentication;
+import de.caritas.cob.userservice.api.port.out.IdentityAuthentication.SecondFactorCheck;
 import de.caritas.cob.userservice.api.port.out.IdentityClient;
 import de.caritas.cob.userservice.api.port.out.IdentityEmailAddressUpdater;
 import de.caritas.cob.userservice.api.port.out.IdentityEmailOwnerLookup;
@@ -61,6 +62,12 @@ public class IdentityManager implements IdentityManaging {
   @Override
   public boolean validatePasswordIgnoring2fa(String username, String password) {
     return identityAuthentication.verifyPasswordIgnoringSecondFactor(username, password);
+  }
+
+  @Override
+  public SecondFactorCheck validatePasswordAndSecondFactor(
+      String username, String password, String otp) {
+    return identityAuthentication.verifyPasswordAndSecondFactor(username, password, otp);
   }
 
   @Override

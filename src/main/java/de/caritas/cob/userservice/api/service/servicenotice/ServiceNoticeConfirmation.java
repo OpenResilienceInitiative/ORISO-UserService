@@ -11,7 +11,6 @@ import de.caritas.cob.userservice.api.service.notification.EventNotificationServ
 import de.caritas.cob.userservice.api.service.servicenotice.ServiceNoticeAudience.MailDecision;
 import de.caritas.cob.userservice.api.service.servicenotice.ServiceNoticeAudience.Member;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
@@ -36,8 +35,6 @@ public class ServiceNoticeConfirmation {
 
   static final String FEED_EVENT_TYPE = "service.notice.planned";
   static final String CONFIRMED = "CONFIRMED";
-  // The maintenance window is entered as wall-clock time of the operating organisation.
-  private static final ZoneId OPERATOR_ZONE = ZoneId.of("Europe/Berlin");
   private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
 
   private final ServiceNoticeCampaignRepository campaigns;
@@ -92,8 +89,7 @@ public class ServiceNoticeConfirmation {
       var rows = recipients.findByCampaignIdOrderById(campaign.getId());
       return new Recorded(summary(campaign, rows, true), campaign, rows);
     }
-    if (!LocalDateTime.of(campaign.getMaintenanceDate(), campaign.getMaintenanceEnd())
-        .isAfter(LocalDateTime.now(OPERATOR_ZONE))) {
+    if (campaign.windowHasEnded()) {
       throw new Refused("The maintenance window is already over");
     }
     var members = audience.members();

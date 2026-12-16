@@ -113,6 +113,10 @@ public class ConversationFeatureGate {
                   de.caritas.cob.userservice.tenantservice.generated.web.model.Settings
                       ::getFeatureTeamDiscussionEnabled,
                   Map.of()),
+              ConversationFeature.MULTIPLE_SUPERVISORS,
+              new Flags<>(
+                  settings -> Boolean.TRUE.equals(settings.getFeatureMultipleSupervisorsEnabled()),
+                  Map.of()),
               ConversationFeature.TEAM_DISCUSSION_AFTER_ACCEPT,
               new Flags<>(
                   (de.caritas.cob.userservice.tenantservice.generated.web.model.Settings
@@ -147,8 +151,12 @@ public class ConversationFeatureGate {
                   ConversationKind.GROUP, Settings::getFeatureVoiceMessagesGroupChatsEnabled)),
           ConversationFeature.TEAM_DISCUSSION,
           new Flags<>(Settings::getFeatureTeamDiscussionEnabled, Map.of()),
+          ConversationFeature.MULTIPLE_SUPERVISORS,
+          new Flags<>(
+              settings -> Boolean.TRUE.equals(settings.getFeatureMultipleSupervisorsEnabled()),
+              Map.of()),
           ConversationFeature.TEAM_DISCUSSION_AFTER_ACCEPT,
-          // Unset is off for this switch only (see ConversationFeature).
+          // Unset is off for these two switches (see ConversationFeature).
           new Flags<>(
               (Settings settings) ->
                   Boolean.TRUE.equals(settings.getFeatureTeamDiscussionAfterAcceptEnabled()),
@@ -225,6 +233,9 @@ public class ConversationFeatureGate {
       ConversationKind kind,
       Long tenantId,
       List<Long> agencyIds) {
+    if (features.contains(ConversationFeature.MULTIPLE_SUPERVISORS) && agencyIds.isEmpty()) {
+      throw featureDisabled();
+    }
     if (tenantId != null && tenantId <= 0) {
       // 0 is the technical tenant and TenantService rejects it; a negative id is no Träger either.
       // Refuse here instead of letting the lookup throw into a 500.

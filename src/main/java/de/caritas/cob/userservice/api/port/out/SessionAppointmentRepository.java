@@ -1,9 +1,16 @@
 package de.caritas.cob.userservice.api.port.out;
 
+import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.overlaps;
+import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.select;
+import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.startsIn;
+
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
+import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -13,31 +20,69 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * Appointment rows. Start, end and kind are stored encrypted (ADR-042 §4, UserService#1880): no
+ * query compares or sorts them. Each finder below selects by counsellor, conversation, asker and
+ * status, and its default method filters and sorts the times in memory ({@link
+ * AppointmentTimeFilter}). Locking finders lock the candidate rows, a superset of the old range.
+ */
 public interface SessionAppointmentRepository extends CrudRepository<SessionAppointment, UUID> {
 
+  @Query("SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId")
+  List<SessionAppointment> findAllOfSession(@Param("sessionId") Long sessionId);
+
+  /**
+   * Conversations whose stored summary counts fewer appointments than the statistics hold for them
+   * (ADR-042 §5): those counted before the summary existed, or without a summary row at all.
+   */
   @Query(
-      "SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId ORDER BY a.startTime DESC")
-  List<SessionAppointment> findNewestOfSession(
-      @Param("sessionId") Long sessionId, Pageable pageable);
+      "SELECT a.session.id FROM SessionAppointment a WHERE a.statRecorded = true "
+          + "AND a.status = 'SCHEDULED' AND a.session IS NOT NULL GROUP BY a.session.id "
+          + "HAVING COUNT(a) > COALESCE((SELECT s.appointmentCount FROM SessionAppointmentSummary s "
+          + "WHERE s.sessionId = a.session.id), 0) ORDER BY a.session.id")
+  List<Long> findSessionsCountedBeyondTheirSummary(Pageable pageable);
+
+  default List<SessionAppointment> findNewestOfSession(Long sessionId, Pageable pageable) {
+    return AppointmentTimeFilter.page(
+        findAllOfSession(sessionId).stream()
+            .sorted(Comparator.comparing(SessionAppointment::getStartTime).reversed())
+            .toList(),
+        pageable);
+  }
+
+  @Query(
+      "SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId "
+          + "AND a.status = 'SCHEDULED' ORDER BY a.id")
+  List<SessionAppointment> findScheduledOfSession(@Param("sessionId") Long sessionId);
 
   /**
    * The conversation's scheduled appointments at exactly this time: a repeated create finds the one
    * the first create stored. A list, because rows stored twice before that check existed may still
    * be there; the lowest id first, so every repeat gets the same one.
    */
-  @Query(
-      "SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId "
-          + "AND a.status = 'SCHEDULED' AND a.startTime = :start AND a.endTime = :end "
-          + "ORDER BY a.id")
-  List<SessionAppointment> findScheduledOfSessionAt(
-      @Param("sessionId") Long sessionId, @Param("start") Instant start, @Param("end") Instant end);
+  default List<SessionAppointment> findScheduledOfSessionAt(
+      Long sessionId, Instant start, Instant end) {
+    return findScheduledOfSession(sessionId).stream()
+        .filter(a -> a.getStartTime().equals(start) && a.getEndTime().equals(end))
+        .toList();
+  }
 
   /** Locked, so that a cancellation and a reschedule of one appointment cannot overwrite. */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT a FROM SessionAppointment a WHERE a.id = :id AND a.session.id = :sessionId")
   Optional<SessionAppointment> findOfSessionForUpdate(
       @Param("id") UUID id, @Param("sessionId") Long sessionId);
+
+  /**
+   * The appointment's conversation, without loading the appointment itself: a caller that locks and
+   * changes the appointment later in the same transaction must get it from that locking read, not
+   * as a copy read earlier, whose statistics flag another replica may have changed meanwhile
+   * (CodeRabbit on #1884).
+   */
+  @Query("SELECT a.session FROM SessionAppointment a WHERE a.id = :id")
+  Optional<Session> findSessionOf(@Param("id") UUID id);
 
   /**
    * Locked like {@link #findOfSessionForUpdate}, by the appointment alone: a move proposal
@@ -55,17 +100,27 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    */
   @Query(
       "SELECT a FROM SessionAppointment a JOIN FETCH a.session s JOIN FETCH s.user "
-          + "WHERE ((a.status = 'SCHEDULED' "
+          + "WHERE (a.status = 'SCHEDULED' "
           + "AND (s.consultant.id = :consultantId OR s.id IN :coAccessSessionIds)) "
-          + "OR (a.status = 'REQUESTED' AND s.consultant.id = :consultantId "
-          + "AND a.startTime > :now)) "
-          + "AND a.endTime > :now "
-          + "ORDER BY a.startTime")
-  List<SessionAppointment> findUpcomingOfConsultant(
+          + "OR (a.status = 'REQUESTED' AND s.consultant.id = :consultantId)")
+  List<SessionAppointment> findOnOfConsultant(
       @Param("consultantId") String consultantId,
-      @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds,
-      @Param("now") Instant now,
-      Pageable pageable);
+      @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds);
+
+  default List<SessionAppointment> findUpcomingOfConsultant(
+      String consultantId, Collection<Long> coAccessSessionIds, Instant now, Pageable pageable) {
+    return select(
+        findOnOfConsultant(consultantId, coAccessSessionIds),
+        a -> isUpcoming(a, now),
+        SessionAppointment::getStartTime,
+        pageable);
+  }
+
+  /** Not ended; a request only until its start, then it is expired (#2287). */
+  static boolean isUpcoming(SessionAppointment a, Instant now) {
+    return a.getEndTime().isAfter(now)
+        && (a.getStatus() != Status.REQUESTED || a.getStartTime().isAfter(now));
+  }
 
   /**
    * The asker's upcoming appointments and their own requests still waiting (#2287); a request whose
@@ -73,12 +128,14 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    */
   @Query(
       "SELECT a FROM SessionAppointment a JOIN FETCH a.session s LEFT JOIN FETCH s.consultant "
-          + "WHERE s.user.userId = :userId "
-          + "AND (a.status = 'SCHEDULED' OR (a.status = 'REQUESTED' AND a.startTime > :now)) "
-          + "AND a.endTime > :now "
-          + "ORDER BY a.startTime")
-  List<SessionAppointment> findUpcomingOfAsker(
-      @Param("userId") String userId, @Param("now") Instant now, Pageable pageable);
+          + "WHERE s.user.userId = :userId AND a.status IN ('SCHEDULED', 'REQUESTED')")
+  List<SessionAppointment> findOnOfAsker(@Param("userId") String userId);
+
+  default List<SessionAppointment> findUpcomingOfAsker(
+      String userId, Instant now, Pageable pageable) {
+    return select(
+        findOnOfAsker(userId), a -> isUpcoming(a, now), SessionAppointment::getStartTime, pageable);
+  }
 
   /**
    * The scheduled appointments of a counsellor's own and co-access sessions that overlap the window
@@ -87,14 +144,27 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   @Query(
       "SELECT a FROM SessionAppointment a JOIN FETCH a.session s JOIN FETCH s.user "
           + "WHERE (s.consultant.id = :consultantId OR s.id IN :coAccessSessionIds) "
-          + "AND a.status = 'SCHEDULED' AND a.startTime < :to AND a.endTime > :from "
-          + "ORDER BY a.startTime")
-  List<SessionAppointment> findScheduledOfConsultantBetween(
+          + "AND a.status = 'SCHEDULED'")
+  List<SessionAppointment> findScheduledOfConsultant(
       @Param("consultantId") String consultantId,
-      @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds,
-      @Param("from") Instant from,
-      @Param("to") Instant to,
-      Pageable pageable);
+      @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds);
+
+  default List<SessionAppointment> findScheduledOfConsultantBetween(
+      String consultantId,
+      Collection<Long> coAccessSessionIds,
+      Instant from,
+      Instant to,
+      Pageable pageable) {
+    return select(
+        findScheduledOfConsultant(consultantId, coAccessSessionIds),
+        overlapping(from, to),
+        SessionAppointment::getStartTime,
+        pageable);
+  }
+
+  static java.util.function.Predicate<SessionAppointment> overlapping(Instant from, Instant to) {
+    return overlaps(SessionAppointment::getStartTime, SessionAppointment::getEndTime, from, to);
+  }
 
   /**
    * The scheduled appointments of the counsellor's own direct invitations that nobody opened yet
@@ -103,59 +173,58 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    */
   @Query(
       "SELECT a FROM SessionAppointment a WHERE a.session IS NULL AND a.status = 'SCHEDULED' "
-          + "AND a.startTime < :to AND a.endTime > :from "
           + "AND EXISTS (SELECT l.id FROM AgencyInviteLink l WHERE l.appointmentId = a.id "
-          + "AND l.consultantId = :consultantId AND l.linkKind = 'COUNSELLOR') "
-          + "ORDER BY a.startTime")
-  List<SessionAppointment> findUnopenedInvitationsOfConsultantBetween(
-      @Param("consultantId") String consultantId,
-      @Param("from") Instant from,
-      @Param("to") Instant to,
-      Pageable pageable);
+          + "AND l.consultantId = :consultantId AND l.linkKind = 'COUNSELLOR')")
+  List<SessionAppointment> findUnopenedInvitationsOfConsultant(
+      @Param("consultantId") String consultantId);
+
+  default List<SessionAppointment> findUnopenedInvitationsOfConsultantBetween(
+      String consultantId, Instant from, Instant to, Pageable pageable) {
+    return select(
+        findUnopenedInvitationsOfConsultant(consultantId),
+        overlapping(from, to),
+        SessionAppointment::getStartTime,
+        pageable);
+  }
 
   @Query(
       "SELECT a FROM SessionAppointment a JOIN FETCH a.session s LEFT JOIN FETCH s.consultant "
-          + "WHERE s.user.userId = :userId AND a.status = 'SCHEDULED' "
-          + "AND a.startTime < :to AND a.endTime > :from "
-          + "ORDER BY a.startTime")
-  List<SessionAppointment> findScheduledOfAskerBetween(
-      @Param("userId") String userId,
-      @Param("from") Instant from,
-      @Param("to") Instant to,
-      Pageable pageable);
+          + "WHERE s.user.userId = :userId AND a.status = 'SCHEDULED'")
+  List<SessionAppointment> findScheduledOfAsker(@Param("userId") String userId);
+
+  default List<SessionAppointment> findScheduledOfAskerBetween(
+      String userId, Instant from, Instant to, Pageable pageable) {
+    return select(
+        findScheduledOfAsker(userId),
+        overlapping(from, to),
+        SessionAppointment::getStartTime,
+        pageable);
+  }
 
   /**
-   * The appointments that take a counsellor's time in the window, read with a lock (self-booking,
-   * ORISO-Frontend#1050, #2287): scheduled and requested ones in their own conversations, scheduled
-   * ones in conversations they hold co-access to, as their calendar shows them. A locking read sees
-   * what other transactions committed after this one began, which a plain read at REPEATABLE READ
-   * does not: the last check before a booking is stored must not miss the booking that won the
+   * The appointments that take a counsellor's time, locked (self-booking, ORISO-Frontend#1050,
+   * #2287): scheduled and requested ones in their own conversations, scheduled ones in
+   * conversations they hold co-access to, as their calendar shows them, and those of the
+   * conversation {@code sessionId} by its id. A locking read sees what other transactions
+   * committed: the last check before a booking is stored must not miss the booking that won the
    * race, also not one in a co-access conversation, whose booking locks another counsellor's row.
+   *
+   * <p>One statement on this table alone (review on #1884): the conversations are selected by a
+   * subquery, which reads them without locking them, and the status is checked on the locked rows
+   * themselves. The times are encrypted (ADR-042 §4), so ended rows are locked too and the window
+   * is checked in memory. Two bookings can still lock rows in different orders; the database then
+   * aborts one, and the caller retries it ({@code LockConflictRetry}).
    */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query(
-      "SELECT a FROM SessionAppointment a WHERE a.startTime < :to AND a.endTime > :from AND ("
-          + "(a.session.consultant.id = :consultantId AND a.status IN ('SCHEDULED', 'REQUESTED'))"
-          + " OR (a.session.id IN :coAccessSessionIds AND a.status = 'SCHEDULED'))")
-  List<SessionAppointment> lockScheduledOfConsultantBetween(
+      "SELECT a FROM SessionAppointment a WHERE (a.status IN ('SCHEDULED', 'REQUESTED') AND ("
+          + "a.session.id IN (SELECT s.id FROM Session s WHERE s.consultant.id = :consultantId)"
+          + " OR a.session.id = :sessionId))"
+          + " OR (a.status = 'SCHEDULED' AND a.session.id IN :coAccessSessionIds)")
+  List<SessionAppointment> lockTakingOfConsultantAndSession(
       @Param("consultantId") String consultantId,
       @Param("coAccessSessionIds") Collection<Long> coAccessSessionIds,
-      @Param("from") Instant from,
-      @Param("to") Instant to);
-
-  /**
-   * The conversation's scheduled and requested appointments that have not ended, read with a lock:
-   * the self-booking limit counts what other transactions committed meanwhile (security review); a
-   * request waiting for the counsellor counts as well (ORISO-Frontend#2287), until its start: then
-   * it is expired.
-   */
-  @Lock(LockModeType.PESSIMISTIC_WRITE)
-  @Query(
-      "SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId "
-          + "AND (a.status = 'SCHEDULED' OR (a.status = 'REQUESTED' AND a.startTime > :now)) "
-          + "AND a.endTime > :now")
-  List<SessionAppointment> lockUpcomingOfSession(
-      @Param("sessionId") Long sessionId, @Param("now") Instant now);
+      @Param("sessionId") Long sessionId);
 
   /**
    * The requests waiting for the counsellor of their conversation that overlap the window
@@ -165,26 +234,27 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    */
   @Query(
       "SELECT a FROM SessionAppointment a JOIN FETCH a.session s JOIN FETCH s.user "
-          + "WHERE s.consultant.id = :consultantId "
-          + "AND a.status = 'REQUESTED' AND a.startTime < :to AND a.endTime > :from "
-          + "ORDER BY a.startTime")
-  List<SessionAppointment> findRequestedOfConsultantBetween(
-      @Param("consultantId") String consultantId,
-      @Param("from") Instant from,
-      @Param("to") Instant to);
+          + "WHERE s.consultant.id = :consultantId AND a.status = 'REQUESTED'")
+  List<SessionAppointment> findRequestedOfConsultant(@Param("consultantId") String consultantId);
 
-  /**
-   * Declines every request nobody answered by its start (ORISO-Frontend#2287, Frank 17 Nov 2026):
-   * at the start itself it is expired. Marks the conversation notice as pending.
-   */
-  @Modifying(clearAutomatically = true, flushAutomatically = true)
+  default List<SessionAppointment> findRequestedOfConsultantBetween(
+      String consultantId, Instant from, Instant to) {
+    return select(
+        findRequestedOfConsultant(consultantId),
+        overlapping(from, to),
+        SessionAppointment::getStartTime,
+        null);
+  }
+
+  @Query("SELECT a FROM SessionAppointment a WHERE a.status = :status")
+  List<SessionAppointment> findWithStatus(@Param("status") SessionAppointment.Status status);
+
+  /** Locks the given rows that still have the status, in id order. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query(
-      "UPDATE SessionAppointment a SET a.status = :declined, a.autoDeclined = true, "
-          + "a.noticePending = true WHERE a.status = :requested AND a.startTime <= :now")
-  int declineRequestsStartedBy(
-      @Param("now") Instant now,
-      @Param("requested") SessionAppointment.Status requested,
-      @Param("declined") SessionAppointment.Status declined);
+      "SELECT a FROM SessionAppointment a WHERE a.id IN :ids AND a.status = :status ORDER BY a.id")
+  List<SessionAppointment> lockWithStatus(
+      @Param("ids") Collection<UUID> ids, @Param("status") SessionAppointment.Status status);
 
   /** Claims the pending notice of an automatic decline; 1 for the one caller that got it. */
   @Modifying(clearAutomatically = true, flushAutomatically = true)
@@ -199,13 +269,16 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    * #lockOwnActiveStartingBetween}.
    */
   @Query(
-      "SELECT a.id FROM SessionAppointment a WHERE a.session.consultant.id = :consultantId "
-          + "AND a.status IN ('SCHEDULED', 'REQUESTED') "
-          + "AND a.startTime >= :from AND a.startTime < :to")
-  List<UUID> findOwnActiveStartingBetween(
-      @Param("consultantId") String consultantId,
-      @Param("from") Instant from,
-      @Param("to") Instant to);
+      "SELECT a FROM SessionAppointment a WHERE a.session.consultant.id = :consultantId "
+          + "AND a.status IN ('SCHEDULED', 'REQUESTED')")
+  List<SessionAppointment> findOwnActive(@Param("consultantId") String consultantId);
+
+  default List<UUID> findOwnActiveStartingBetween(String consultantId, Instant from, Instant to) {
+    return findOwnActive(consultantId).stream()
+        .filter(startsIn(SessionAppointment::getStartTime, from, to))
+        .map(SessionAppointment::getId)
+        .toList();
+  }
 
   /**
    * FE#2500: one of those appointments, locked and checked again, so a reschedule or a booking
@@ -216,11 +289,153 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   @Query(
       "SELECT a FROM SessionAppointment a WHERE a.id = :id "
           + "AND a.session.consultant.id = :consultantId "
-          + "AND a.status IN ('SCHEDULED', 'REQUESTED') "
-          + "AND a.startTime >= :from AND a.startTime < :to")
-  Optional<SessionAppointment> lockOwnActiveStartingBetween(
-      @Param("id") UUID id,
-      @Param("consultantId") String consultantId,
-      @Param("from") Instant from,
-      @Param("to") Instant to);
+          + "AND a.status IN ('SCHEDULED', 'REQUESTED')")
+  Optional<SessionAppointment> lockOwnActive(
+      @Param("id") UUID id, @Param("consultantId") String consultantId);
+
+  default Optional<SessionAppointment> lockOwnActiveStartingBetween(
+      UUID id, String consultantId, Instant from, Instant to) {
+    return lockOwnActive(id, consultantId)
+        .filter(startsIn(SessionAppointment::getStartTime, from, to));
+  }
+
+  /**
+   * UserService#1880: an appointment to record in the statistics counters, with the tenant and
+   * counsellor of its conversation, read without a lock.
+   */
+  interface StatisticsCandidate {
+    UUID getId();
+
+    Long getTenantId();
+
+    /** {@code null} for a conversation without a counsellor. */
+    String getConsultantId();
+
+    /** When the recorder first held the appointment back; {@code null} if it never did. */
+    Instant getStatHeldSince();
+  }
+
+  /**
+   * UserService#1880: candidates of the statistics counters, a page in id order: appointments not
+   * yet counted that are scheduled or cancelled. Only appointments of a conversation count, as the
+   * statistics always did. Read without a lock.
+   *
+   * <p>The end is encrypted (ADR-042 §4), so whether a scheduled one has ended is checked in memory
+   * by the caller; the page is bounded in SQL and paged by id, so rows not yet settled are read
+   * once per run, not once per batch (review on #1884).
+   *
+   * <p>Those of a counsellor whose deletion has begun wait: the deletion removes the counsellor's
+   * counters, and counting now would create them again (review on #1883); once the deletion has
+   * cleared the conversation's counsellor they are only marked. A cancelled deletion lets the ones
+   * still stored be counted as before.
+   *
+   * <p>The retention purge does not wait for the statistics for ever (ADR-042, retention comes
+   * first): a row of a counsellor whose deletion has begun goes at its normal period, also when the
+   * deletion is cancelled later; a row held back (tenant switch unreadable, tenant deleted) goes
+   * once past its period and held back for {@code appointment.retention.statistics-grace} since
+   * {@code statHeldSince}; a row never held back nor counted goes at its period plus that grace
+   * plus {@code appointment.retention.uncounted-cap}; with the statistics switched off every
+   * uncounted row goes at its period. Their counts are lost.
+   */
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.statRecorded = false AND (c.id IS NULL OR c.deleteDate IS NULL) "
+          + "AND a.status IN ('SCHEDULED', 'CANCELLED') ORDER BY a.id")
+  List<SessionAppointment> findUnrecordedInStatistics(Pageable pageable);
+
+  /** Like {@link #findUnrecordedInStatistics}, the page after the given id (keyset cursor). */
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.statRecorded = false AND (c.id IS NULL OR c.deleteDate IS NULL) "
+          + "AND a.id > :after AND a.status IN ('SCHEDULED', 'CANCELLED') ORDER BY a.id")
+  List<SessionAppointment> findUnrecordedInStatisticsAfter(
+      @Param("after") UUID after, Pageable pageable);
+
+  /**
+   * UserService#1880: these appointments as statistics candidates, with the tenant and counsellor
+   * of their conversation, read without a lock: the statistics switch of each tenant is looked up
+   * before any row is locked, and rows whose switch is unknown are never locked.
+   */
+  @Query(
+      "SELECT a.id AS id, s.tenantId AS tenantId, c.id AS consultantId, "
+          + "a.statHeldSince AS statHeldSince "
+          + "FROM SessionAppointment a JOIN a.session s LEFT JOIN s.consultant c "
+          + "WHERE a.id IN :ids")
+  List<StatisticsCandidate> findStatisticsCandidatesOf(@Param("ids") Collection<UUID> ids);
+
+  /**
+   * UserService#1880: notes when the recorder first held these appointments back (their tenant's
+   * statistics switch could not be read); a time already set stays. One bulk statement, no row read
+   * and locked first. The retention purge's statistics grace runs from this time. A row another
+   * replica has counted since the page was read is left alone, so it keeps no stale time that a
+   * later retraction would carry over (#1883 review).
+   */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statHeldSince = :now "
+          + "WHERE a.id IN :ids AND a.statHeldSince IS NULL AND a.statRecorded = false")
+  int markStatisticsHeldBack(@Param("ids") Collection<UUID> ids, @Param("now") Instant now);
+
+  /**
+   * UserService#1880: a deleted counsellor's id leaves the appointments counted for them. They stay
+   * marked as counted, for no counsellor ({@link SessionAppointment#DELETED_COUNSELLOR}), so they
+   * are not counted live for the conversation's next counsellor either; a later retraction finds no
+   * counter to take them from.
+   */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statConsultantId = '"
+          + SessionAppointment.DELETED_COUNSELLOR
+          + "' WHERE a.statConsultantId = :consultantId")
+  int clearStatisticsCounsellor(@Param("consultantId") String consultantId);
+
+  /**
+   * UserService#1880: the recorder skips a counsellor whose deletion is pending, so an appointment
+   * of theirs that settled meanwhile was never counted. The hard delete marks it as counted for the
+   * deleted counsellor before it clears the conversations' counsellor; otherwise the recorder would
+   * count it for no counsellor and it would show up live for the conversation's next counsellor. An
+   * appointment still to come is left for whoever holds the conversation when it settles.
+   */
+  @Transactional
+  default int markSettledUncountedOfDeletedCounsellor(String consultantId, Instant now) {
+    // The end time is encrypted (#1884), so it cannot be compared in JPQL: the candidates are
+    // selected by status and counsellor, settled in memory and marked by id (review on #1884).
+    var settled =
+        findUncountedScheduledOrCancelledOfConsultant(consultantId).stream()
+            .filter(
+                a ->
+                    a.getStatus() == Status.CANCELLED
+                        || (a.getStatus() == Status.SCHEDULED && !a.getEndTime().isAfter(now)))
+            .map(SessionAppointment::getId)
+            .toList();
+    int marked = 0;
+    for (int from = 0; from < settled.size(); from += MARK_BATCH_SIZE) {
+      marked +=
+          markUncountedForDeletedCounsellor(
+              settled.subList(from, Math.min(from + MARK_BATCH_SIZE, settled.size())));
+    }
+    return marked;
+  }
+
+  /** Bounds the id list of one update statement. */
+  int MARK_BATCH_SIZE = 500;
+
+  @Query(
+      "SELECT a FROM SessionAppointment a WHERE a.statRecorded = false "
+          + "AND a.status IN ('SCHEDULED', 'CANCELLED') "
+          + "AND a.session.id IN (SELECT s.id FROM Session s WHERE s.consultant.id = :consultantId)")
+  List<SessionAppointment> findUncountedScheduledOrCancelledOfConsultant(
+      @Param("consultantId") String consultantId);
+
+  /** Re-checks {@code statRecorded}, so a row the recorder counted meanwhile keeps its counter. */
+  @Transactional
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.statConsultantId = '"
+          + SessionAppointment.DELETED_COUNSELLOR
+          + "', a.statRecorded = true, a.statHeldSince = NULL "
+          + "WHERE a.statRecorded = false AND a.id IN :ids")
+  int markUncountedForDeletedCounsellor(@Param("ids") List<UUID> ids);
 }

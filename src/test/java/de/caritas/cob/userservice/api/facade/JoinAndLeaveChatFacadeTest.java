@@ -92,7 +92,62 @@ class JoinAndLeaveChatFacadeTest {
     Chat chat = mock(Chat.class);
     when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
 
-    assertThrows(ConflictException.class, () -> facade.joinChat(CHAT_ID, authenticatedUser));
+    var refusal =
+        assertThrows(ConflictException.class, () -> facade.joinChat(CHAT_ID, authenticatedUser));
+
+    assertEquals(
+        Optional.of(HttpStatusExceptionReason.GROUP_CHAT_NOT_STARTED), refusal.getReason());
+    verify(groupChatMembershipService, never())
+        .addMemberToRoom(
+            org.mockito.ArgumentMatchers.<Chat>any(), org.mockito.ArgumentMatchers.any());
+  }
+
+  // Live circle, 4 Dec 2026: a guest let in from the waiting room before the start pressed
+  // "Beitreten" and landed in the circle's room. An admission never opens a circle not started.
+  @Test
+  void joinChatShouldRefuseAdmittedAdviceSeekerOfAVideoCircleThatIsNotStarted() {
+    Chat chat = mock(Chat.class);
+    when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
+    org.mockito.Mockito.lenient().when(chat.getChatModality()).thenReturn(Chat.ChatModality.VIDEO);
+    org.mockito.Mockito.lenient()
+        .when(groupWaitingRoom.isAdmitted(CHAT_ID, "asker-id"))
+        .thenReturn(true);
+
+    var refusal =
+        assertThrows(ConflictException.class, () -> facade.joinChat(CHAT_ID, authenticatedUser));
+
+    assertEquals(
+        Optional.of(HttpStatusExceptionReason.GROUP_CHAT_NOT_STARTED), refusal.getReason());
+    verify(groupChatMembershipService, never())
+        .addMemberToRoom(
+            org.mockito.ArgumentMatchers.<Chat>any(), org.mockito.ArgumentMatchers.any());
+  }
+
+  // A recurring circle stopped between reading it and locking it is refused on the locked row.
+  @Test
+  void joinChatShouldRefuseWhenTheLockedOccurrenceIsNoLongerRunning() {
+    Chat observed = activeChatWithoutRoom();
+    when(observed.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+    when(observed.isRepetitive()).thenReturn(true);
+    Chat locked = mock(Chat.class);
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              java.util.function.Function<Chat, ?> work = invocation.getArgument(1);
+              return work.apply(locked);
+            })
+        .when(recurringStops)
+        .withLockedOccurrence(
+            org.mockito.ArgumentMatchers.eq(observed), org.mockito.ArgumentMatchers.any());
+
+    var refusal =
+        assertThrows(ConflictException.class, () -> facade.joinChat(CHAT_ID, authenticatedUser));
+
+    assertEquals(
+        Optional.of(HttpStatusExceptionReason.GROUP_CHAT_NOT_STARTED), refusal.getReason());
+    verify(groupChatMembershipService, never())
+        .addMemberToRoom(
+            org.mockito.ArgumentMatchers.<Chat>any(), org.mockito.ArgumentMatchers.any());
   }
 
   @Test
@@ -302,6 +357,40 @@ class JoinAndLeaveChatFacadeTest {
 
     verify(groupChatRoleService).leaveSeries(chat, consultant);
     verify(matrixChatShutdownService, never()).shutdownRoom(chat);
+  }
+
+  /** #1846 review: a counsellor can leave the team room of an appointment with colleagues. */
+  @Test
+  void consultantShouldLeaveATeamAppointmentRoom() {
+    Chat chat = activeMatrixChat();
+    when(chat.isAppointmentRoom()).thenReturn(true);
+    org.mockito.Mockito.lenient()
+        .when(chat.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.INTERNAL_GROUP);
+    Consultant consultant = mock(Consultant.class);
+    when(consultant.getMatrixUserId()).thenReturn(MATRIX_USER_ID);
+    when(consultantService.getConsultantViaAuthenticatedUser(authenticatedUser))
+        .thenReturn(Optional.of(consultant));
+    when(groupChatMembershipService.hasRemainingHumanMembers(chat, MATRIX_USER_ID))
+        .thenReturn(true);
+
+    facade.leaveChat(CHAT_ID, authenticatedUser);
+
+    verify(groupChatRoleService).leaveSeries(chat, consultant);
+  }
+
+  /** The private room of a group appointment with advice seekers is left through the calendar. */
+  @Test
+  void leaveChatShouldRefuseTheRoomOfAGroupAppointmentWithAdviceSeekers() {
+    Chat chat = activeChatWithoutRoom();
+    when(chat.isAppointmentRoom()).thenReturn(true);
+    org.mockito.Mockito.lenient()
+        .when(chat.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+
+    assertThrows(ForbiddenException.class, () -> facade.leaveChat(CHAT_ID, authenticatedUser));
+    verify(groupChatRoleService, never())
+        .leaveSeries(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
   }
 
   @Test

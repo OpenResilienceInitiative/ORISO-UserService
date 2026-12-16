@@ -79,8 +79,8 @@ class GroupChatLifecycleNotificationServiceTest {
     JsonNode params = objectMapper.readTree(paramsCaptor.getValue());
     assertThat(params.get("seriesId").asLong()).isEqualTo(42L);
     assertThat(params.get("occurrenceIndex").asInt()).isEqualTo(3);
-    assertThat(params.get("start").asText()).isEqualTo(occurrenceStart.toString());
-    assertThat(params.get("occurrenceStart").asText()).isEqualTo(occurrenceStart.toString());
+    assertThat(params.has("start")).as("no appointment time in the plaintext feed").isFalse();
+    assertThat(params.has("occurrenceStart")).isFalse();
     assertThat(params.get("roomRef").asText()).isEqualTo("!room:matrix.example");
     assertThat(params.get("callRoomId").asText()).isEqualTo("!call:matrix.example");
     assertThat(params.get("isVideo").asBoolean()).isTrue();
@@ -112,6 +112,36 @@ class GroupChatLifecycleNotificationServiceTest {
             eq(EventNotificationService.CATEGORY_SYSTEM),
             eq("Group chat cancelled"),
             eq("A group chat occurrence was cancelled."),
+            anyString(),
+            isNull(),
+            eq(7L),
+            isNull());
+  }
+
+  @Test
+  void anOccurrenceWithoutIndex_isKeyedByAHashNotByItsStart() throws Exception {
+    LocalDateTime occurrenceStart = LocalDateTime.of(2026, 7, 11, 9, 0);
+
+    service.createCancelledNotifications(
+        7L, null, occurrenceStart, null, null, false, List.of("user-a"));
+
+    // ORISO-UserService#1874: the key is stored with the feed row; it must not name the time.
+    String expected =
+        "group-chat:group_chat.cancelled:7:t"
+            + java.util.HexFormat.of()
+                .formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(
+                            "7|2026-07-11T09:00"
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    verify(eventNotificationService)
+        .createEventOnce(
+            eq(expected),
+            eq("user-a"),
+            eq(EVENT_GROUP_CHAT_CANCELLED),
+            eq(EventNotificationService.CATEGORY_SYSTEM),
+            anyString(),
+            anyString(),
             anyString(),
             isNull(),
             eq(7L),

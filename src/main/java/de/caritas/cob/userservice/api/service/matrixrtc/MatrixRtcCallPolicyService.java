@@ -141,6 +141,9 @@ public class MatrixRtcCallPolicyService {
       return CallMediaPolicy.denied();
     }
 
+    var admitted = context.get().calendarMembers();
+    if (admitted != null && !admitted.contains(matrixUserId)) return CallMediaPolicy.denied();
+
     // Frank, 17 Nov 2026: only counsellors start calls. Anybody else gets media only for a running
     // call a counsellor of the Träger started (CounsellorStartedCall); asking for any other call
     // room is a start and is refused, whatever the client shows.

@@ -33,6 +33,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.facade.userdata.AgencyAdminDataProvider;
 import de.caritas.cob.userservice.api.facade.userdata.AskerDataProvider;
 import de.caritas.cob.userservice.api.facade.userdata.ConsultantDataFacade;
@@ -41,6 +42,7 @@ import de.caritas.cob.userservice.api.facade.userdata.KeycloakUserDataProvider;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.identity.IdentityOtpCredential;
+import de.caritas.cob.userservice.api.identity.IdentityOtpType;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.in.AccountManaging;
@@ -473,6 +475,99 @@ class UserAccountControllerDelegateTest {
 
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
     verify(userAccountProvider).changeUserAccountEmailAddress(Optional.empty());
+  }
+
+  @Test
+  void updateEmailAddressIsRefusedWhileTheEmailSecondFactorIsActive() {
+    givenTheSecondFactor(IdentityOtpType.EMAIL);
+
+    assertThatThrownBy(() -> delegate.updateEmailAddress("other@example.org"))
+        .isInstanceOfSatisfying(
+            ConflictException.class,
+            conflict ->
+                assertThat(conflict.getReason())
+                    .contains(HttpStatusExceptionReason.EMAIL_SECOND_FACTOR_ACTIVE));
+    verifyNoInteractions(userAccountProvider);
+  }
+
+  @Test
+  void updateEmailAddressToTheSameAddressIsRefusedWhileTheEmailSecondFactorIsActive() {
+    givenTheSecondFactor(IdentityOtpType.EMAIL);
+
+    assertThatThrownBy(() -> delegate.updateEmailAddress("Name@Example.org"))
+        .isInstanceOf(ConflictException.class);
+    verifyNoInteractions(userAccountProvider);
+  }
+
+  @Test
+  void deleteEmailAddressIsRefusedWhileTheEmailSecondFactorIsActive() {
+    givenTheSecondFactor(IdentityOtpType.EMAIL);
+
+    assertThatThrownBy(() -> delegate.deleteEmailAddress())
+        .isInstanceOfSatisfying(
+            ConflictException.class,
+            conflict ->
+                assertThat(conflict.getReason())
+                    .contains(HttpStatusExceptionReason.EMAIL_SECOND_FACTOR_ACTIVE));
+    verifyNoInteractions(userAccountProvider);
+  }
+
+  @Test
+  void updateEmailAddressStillWorksWhileTheAppSecondFactorIsActive() {
+    givenTheSecondFactor(IdentityOtpType.APP);
+
+    var response = delegate.updateEmailAddress("Name@Example.org");
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    verify(userAccountProvider).changeUserAccountEmailAddress(Optional.of("name@example.org"));
+  }
+
+  @Test
+  void deleteEmailAddressStillWorksWhileTheAppSecondFactorIsActive() {
+    givenTheSecondFactor(IdentityOtpType.APP);
+
+    var response = delegate.deleteEmailAddress();
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    verify(userAccountProvider).changeUserAccountEmailAddress(Optional.empty());
+  }
+
+  @Test
+  void updateEmailAddressStillWorksWithoutASecondFactor() {
+    givenTwoFactorAllowedFor(USERNAME);
+    when(identityManager.getOtpCredential(USERNAME)).thenReturn(IdentityOtpCredential.empty());
+
+    var response = delegate.updateEmailAddress("Name@Example.org");
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    verify(userAccountProvider).changeUserAccountEmailAddress(Optional.of("name@example.org"));
+  }
+
+  @Test
+  void emailAddressChangeFailsClosedWhenTheSecondFactorLookupFails() {
+    givenTwoFactorAllowedFor(USERNAME);
+    when(identityManager.getOtpCredential(USERNAME))
+        .thenThrow(new IllegalStateException("identity provider down"));
+
+    assertThatThrownBy(() -> delegate.updateEmailAddress("other@example.org"))
+        .isInstanceOf(ServiceUnavailableException.class);
+    assertThatThrownBy(() -> delegate.deleteEmailAddress())
+        .isInstanceOf(ServiceUnavailableException.class);
+    verifyNoInteractions(userAccountProvider);
+  }
+
+  private void givenTheSecondFactor(IdentityOtpType type) {
+    givenTwoFactorAllowedFor(USERNAME);
+    when(identityManager.getOtpCredential(USERNAME))
+        .thenReturn(new IdentityOtpCredential(true, null, null, type));
+  }
+
+  private void givenTwoFactorAllowedFor(String username) {
+    var roles = Set.of(UserRole.CONSULTANT.getValue());
+    when(authenticatedUser.getRoles()).thenReturn(roles);
+    when(identityPolicy.isTwoFactorAuthenticationAllowed(roles)).thenReturn(true);
+    when(authenticatedUser.getUsername()).thenReturn(username);
+    when(usernameTranscoder.encodeUsername(username)).thenReturn(username);
   }
 
   @Test

@@ -9,12 +9,7 @@ import de.caritas.cob.userservice.api.service.email.TenantEmailBrandValues;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
 import de.caritas.cob.userservice.api.service.emailsupplier.TenantTemplateSupplier;
 import java.net.URI;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
-import java.time.format.FormatStyle;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
@@ -81,15 +76,7 @@ public class GroupAppointmentMailComposer {
     values.put("settingsUrl", baseUrl + "/profile/einstellungen");
     values.put("unsubscribeUrl", baseUrl + "/profile/einstellungen/email");
     values.put("appointmentUrl", baseUrl + "/login?seriesId=" + mail.getSeriesId());
-    var localTime =
-        mail.getScheduledStartUtc()
-            .atOffset(ZoneOffset.UTC)
-            .atZoneSameInstant(ZoneId.of(mail.getTimezone()));
-    var locale = locale(eligible.recipient().tone());
-    values.put(
-        "appointmentDate",
-        localTime.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)));
-    values.put("appointmentTime", localTime.format(DateTimeFormatter.ofPattern("HH:mm z", locale)));
+    // ORISO-UserService#1874: no date or time in the mail; e-mail is not end-to-end encrypted.
     String templateId = template(mail);
     var email = renderer.render(templateId, eligible.recipient().tone(), values);
     if (UNRESOLVED.matcher(email.subject()).find()
@@ -129,11 +116,6 @@ public class GroupAppointmentMailComposer {
       case CANCELLED -> TenantSystemEmailDelivery.Purpose.SELF_HELP_APPOINTMENT_CANCELLED;
       case REMINDER -> TenantSystemEmailDelivery.Purpose.SELF_HELP_APPOINTMENT_REMINDER;
     };
-  }
-
-  private static Locale locale(OrisoEmailRenderer.Tone tone) {
-    return Locale.forLanguageTag(
-        tone == OrisoEmailRenderer.Tone.DE_INFORMAL ? "de" : tone.directory().substring(0, 2));
   }
 
   private static String requireBaseUrl(String value) {

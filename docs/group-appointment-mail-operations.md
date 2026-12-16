@@ -51,6 +51,7 @@ addresses, group topics, names or message content into the incident record.
 4. Enable the worker for a controlled Dev run and verify a received confirmation, reschedule,
    cancellation and 24-hour reminder for both roles, including an OWN and a PLATFORM route.
    Compare the received correlation header to the outbox row and check neutral subject/preview,
-   local date and time, links, and absence of group topic or participant identity in the mail.
+   links, and absence of date, time, group topic or participant identity in the mail
+   (ORISO-UserService#1874: the time is shown only after sign-in).
 5. Keep the worker disabled in Stage until the Stage operator supplies its origins and SMTP
    settings and separately verifies deployment revision, receipt and login return path.

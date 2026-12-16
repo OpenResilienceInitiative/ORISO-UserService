@@ -317,6 +317,19 @@ public interface AdminStatisticsRepository extends Repository<Session, Long> {
               + " GROUP BY ca.tenant_id")
   List<GroupCountProjection> countConsultantsByTenant();
 
+  /** Agencies with at least one active counsellor, per tenant (same population as above). */
+  @Query(
+      nativeQuery = true,
+      value =
+          "SELECT ca.tenant_id AS groupId, COUNT(DISTINCT ca.agency_id) AS total "
+              + "FROM consultant_agency ca "
+              + "JOIN consultant c ON c.consultant_id = ca.consultant_id "
+              + "WHERE ca.tenant_id IS NOT NULL AND ca.agency_id IS NOT NULL "
+              + "AND ca.delete_date IS NULL AND ca.status = 'CREATED' AND "
+              + ACTIVE_CONSULTANT
+              + " GROUP BY ca.tenant_id")
+  List<GroupCountProjection> countActiveAgenciesByTenant();
+
   @Query(
       nativeQuery = true,
       value =

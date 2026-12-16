@@ -102,7 +102,8 @@ class GroupAppointmentMailComposerTest {
             values.capture());
     assertThat(values.getValue())
         .containsEntry("appointmentUrl", "https://group-owner.oriso.example/login?seriesId=42");
-    assertThat(String.valueOf(values.getValue().get("appointmentTime"))).startsWith("09:00 ");
+    // ORISO-UserService#1874: e-mail is not end-to-end encrypted; no date or time.
+    assertThat(values.getValue()).doesNotContainKeys("appointmentDate", "appointmentTime");
   }
 
   @Test

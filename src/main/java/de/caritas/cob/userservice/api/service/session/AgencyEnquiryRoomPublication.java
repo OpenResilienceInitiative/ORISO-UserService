@@ -26,6 +26,7 @@ public class AgencyEnquiryRoomPublication {
   private final SessionService sessionService;
   private final AgencyEnquiryRevocations revocations;
   private final AgencyEnquiryRoomAttempts roomAttempts;
+  private final AgencyDepartmentMembershipBackfill departmentMembership;
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
   public Optional<String> publish(
@@ -86,6 +87,10 @@ public class AgencyEnquiryRoomPublication {
       revocations.stageDuringPublication(current, ordered);
     }
     sessionService.saveSession(current);
+    if (claim != null) {
+      departmentMembership.enqueue(
+          current, claim.plan().agencyMatrixUserId(), claim.plan().deferredConsultantIds());
+    }
     roomAttempts.completePublication(current);
     return Optional.of(roomId);
   }

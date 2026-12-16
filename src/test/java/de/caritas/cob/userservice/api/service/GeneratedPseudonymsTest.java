@@ -36,6 +36,20 @@ class GeneratedPseudonymsTest {
   }
 
   @Test
+  void cyrillicAnimalsUseTheArtworkWordTheFrontendWrites() {
+    assertThat(vocabulary.containsHandle("owl_slava_1234")).isTrue();
+    assertThat(vocabulary.containsHandle("nightingale_slava_1234")).isTrue();
+    assertThat(vocabulary.containsHandle("owl_1234")).as("Cyrillic given name").isTrue();
+    assertThat(vocabulary.containsHandle("owl_personal_1234")).isFalse();
+  }
+
+  @Test
+  void stillAcceptsHandlesOfFrontendsThatDroppedTheCyrillicAnimal() {
+    assertThat(vocabulary.containsHandle("slava_1234")).isTrue();
+    assertThat(vocabulary.handleBasesSnapshot()).doesNotContain("slava");
+  }
+
+  @Test
   void supportsEveryCuratedLocaleAndBothGenderGroupsWithUnicode() throws Exception {
     var languages =
         new ObjectMapper()

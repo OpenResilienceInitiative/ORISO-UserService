@@ -42,6 +42,9 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class Messenger implements Messaging {
 
+  /** Later than any arrival, so the queue count covers the whole queue. */
+  private static final LocalDateTime END_OF_QUEUE = LocalDateTime.of(9999, 12, 31, 0, 0);
+
   private final UserRepository userRepository;
   private final ConsultantRepository consultantRepository;
   private final ChatRepository chatRepository;
@@ -228,10 +231,32 @@ public class Messenger implements Messaging {
             session.getId(),
             // Only awake guests hold up the next one; a sleeping guest keeps their place.
             awakeCutoff());
-    if (earlier > 0) {
+    if (earlier > 0 || isAsleepWhileAnAwakeGuestWaits(session)) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.LIVE_CHAT_QUEUE_NOT_FIRST, HttpStatus.CONFLICT);
     }
+  }
+
+  /**
+   * The first AWAKE guest is taken (Frank, 9 Dec 2026): a guest who is away keeps their place but
+   * is skipped. Nobody awake is ahead of them, so they would pass the check above; while anyone
+   * awake waits in the same queue, they are not the one to take. With nobody awake, they may be.
+   */
+  private boolean isAsleepWhileAnAwakeGuestWaits(Session session) {
+    var awakeCutoff = awakeCutoff();
+    var lastSeen = session.getUpdateDate();
+    if (lastSeen != null && !lastSeen.isBefore(awakeCutoff)) {
+      return false;
+    }
+    // Everyone in this queue: the guest themselves is asleep, so the awake count leaves them out.
+    return queryEarlierPending(
+            session.getAgencyId(),
+            session.getConsultingTypeId(),
+            session.getMainTopicId(),
+            END_OF_QUEUE,
+            Long.MAX_VALUE,
+            awakeCutoff)
+        > 0;
   }
 
   private static boolean isTopicLiveChat(Session session) {

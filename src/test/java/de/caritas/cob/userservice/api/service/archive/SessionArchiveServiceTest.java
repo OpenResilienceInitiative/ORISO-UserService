@@ -57,6 +57,13 @@ public class SessionArchiveServiceTest {
   de.caritas.cob.userservice.api.service.furthercounselling.TopicDuplicateService
       topicDuplicateService;
 
+  @Mock
+  de.caritas.cob.userservice.api.conversation.facade.FinishAnonymousConversationFacade
+      finishAnonymousConversationFacade;
+
+  @Mock
+  de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService liveChatAccountClaims;
+
   @Test
   public void archiveSession_Should_ThrowNotFoundException_WhenSessionIsNotFound() {
     assertThrows(
@@ -174,6 +181,294 @@ public class SessionArchiveServiceTest {
     sessionArchiveService.archiveSession(SESSION_ID);
 
     verify(session, times(1)).setStatus(SessionStatus.IN_ARCHIVE);
+  }
+
+  @Test
+  public void archiveSession_Should_AcceptALiveChatTheGuestAlreadyEnded_WithoutAnyChange() {
+    // The guest ended or deleted the chat first; it is in the archive by itself. A counsellor's
+    // page that still shows it running must not get an error for archiving it.
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.DONE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    sessionArchiveService.archiveSession(SESSION_ID);
+
+    verify(session, times(0)).setStatus(any());
+    verify(sessionRepository, times(0)).save(any());
+    verifyNoInteractions(sessionArchiveValidator);
+  }
+
+  /**
+   * Codex on #1879: a legacy guest (REGISTERED with the live-chat postcode, no stamped modality) is
+   * a running Live Chat. Ending it saves the session, whose default stamp would call it
+   * counselling; archiving stamps it as a Live Chat first, so it stays one in the archive and when
+   * restored.
+   */
+  @Test
+  public void archiveSession_Should_NotEndARegisteredAskerWithTheGuestPostcode() {
+    // Review on #1879: invite-link askers are registered accounts stored with postcode 00000.
+    // Ending would disable their login, so without a Live Chat modality they are archived the
+    // ordinary way and nothing is ended.
+    Session session = new Session();
+    session.setId(SESSION_ID);
+    session.setStatus(SessionStatus.IN_PROGRESS);
+    session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setPostcode("00000");
+    session.setConversationType(null);
+    Session spied = Mockito.spy(session);
+    when(spied.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(spied));
+
+    sessionArchiveService.archiveSession(SESSION_ID);
+
+    verifyNoInteractions(finishAnonymousConversationFacade);
+    verify(spied).setStatus(SessionStatus.IN_ARCHIVE);
+    assertThat(spied.getConversationType()).isNull();
+  }
+
+  @Test
+  public void dearchiveSession_Should_ReopenARegisteredAskerWithTheGuestPostcode() {
+    // The same row comes back the ordinary way (IN_PROGRESS), not as an ended Live Chat.
+    Session session = new Session();
+    session.setId(SESSION_ID);
+    session.setStatus(SessionStatus.IN_ARCHIVE);
+    session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setPostcode("00000");
+    Session spied = Mockito.spy(session);
+    when(spied.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(spied));
+
+    sessionArchiveService.dearchiveSession(SESSION_ID);
+
+    verifyNoInteractions(liveChatAccountClaims);
+    verify(spied).setStatus(SessionStatus.IN_PROGRESS);
+  }
+
+  @Test
+  public void archiveSession_Should_EndARunningLiveChatForTheGuestAndMoveItToTheArchive() {
+    // Product decision Dec 2026: archiving a running live chat ends it for the guest as well.
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_PROGRESS);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.getId()).thenReturn(SESSION_ID);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    sessionArchiveService.archiveSession(SESSION_ID);
+
+    var order = Mockito.inOrder(finishAnonymousConversationFacade, session, sessionRepository);
+    order.verify(finishAnonymousConversationFacade).finishBeforeArchive(session);
+    order.verify(session).setStatus(SessionStatus.IN_ARCHIVE);
+    order.verify(sessionRepository).save(session);
+    verifyNoInteractions(sessionArchiveValidator);
+  }
+
+  @Test
+  public void archiveSession_Should_NotArchiveARunningLiveChatThatChangedHandsWhileItEnded() {
+    // A handover committed between the first check and the reload: the stored row belongs to
+    // another counsellor now, and the caller must not archive it.
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_PROGRESS);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.getId()).thenReturn(SESSION_ID);
+    when(session.isAdvised(any())).thenReturn(true);
+    Session handedOver = Mockito.mock(Session.class);
+    when(sessionRepository.findById(SESSION_ID))
+        .thenReturn(Optional.of(session))
+        .thenReturn(Optional.of(session))
+        .thenReturn(Optional.of(handedOver));
+
+    assertThrows(ForbiddenException.class, () -> sessionArchiveService.archiveSession(SESSION_ID));
+
+    verify(handedOver, times(0)).setStatus(any());
+    verify(sessionRepository, times(0)).save(any());
+  }
+
+  @Test
+  public void archiveSession_Should_NotEndTheLiveChatOfSomebodyElse() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_PROGRESS);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    assertThrows(ForbiddenException.class, () -> sessionArchiveService.archiveSession(SESSION_ID));
+
+    verifyNoInteractions(finishAnonymousConversationFacade);
+    verify(session, times(0)).setStatus(any());
+  }
+
+  @Test
+  public void archiveSession_Should_NotEndAnythingForAnOrdinaryConversation() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_PROGRESS);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    sessionArchiveService.archiveSession(SESSION_ID);
+
+    verifyNoInteractions(finishAnonymousConversationFacade);
+    verify(session).setStatus(SessionStatus.IN_ARCHIVE);
+  }
+
+  @Test
+  public void dearchiveSession_Should_BringALiveChatBackAsEnded() {
+    // Product decision Dec 2026: the guest is gone; back to "running" would stop the clean-up.
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_ARCHIVE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.isAdvised(any())).thenReturn(true);
+    User guest = new User();
+    guest.setUserId("guest");
+    when(session.getUser()).thenReturn(guest);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    sessionArchiveService.dearchiveSession(SESSION_ID);
+
+    verify(liveChatAccountClaims)
+        .restoreArchivedLiveChat(Mockito.eq(SESSION_ID), Mockito.eq("guest"), any());
+    verify(session, times(0)).setStatus(SessionStatus.IN_PROGRESS);
+    verifyNoInteractions(sessionArchiveValidator);
+  }
+
+  /**
+   * CodeRabbit on #1879: a handover can commit between the first check and the restore. The restore
+   * checks the caller again against the row it locked, so the former counsellor is refused.
+   */
+  @Test
+  public void dearchiveSession_Should_CheckTheCallerAgainstTheLockedRow_When_RestoringALiveChat() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_ARCHIVE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.isAdvised(any())).thenReturn(true);
+    User guest = new User();
+    guest.setUserId("guest");
+    when(session.getUser()).thenReturn(guest);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    Session handedOver = Mockito.mock(Session.class);
+    when(handedOver.getId()).thenReturn(SESSION_ID);
+    @SuppressWarnings("unchecked")
+    org.mockito.ArgumentCaptor<java.util.function.Consumer<Session>> recheck =
+        org.mockito.ArgumentCaptor.forClass(java.util.function.Consumer.class);
+
+    sessionArchiveService.dearchiveSession(SESSION_ID);
+
+    verify(liveChatAccountClaims)
+        .restoreArchivedLiveChat(Mockito.eq(SESSION_ID), Mockito.eq("guest"), recheck.capture());
+    assertThrows(ForbiddenException.class, () -> recheck.getValue().accept(handedOver));
+  }
+
+  @Test
+  public void dearchiveSession_Should_LeaveAnEndedLiveChatAsItIs() {
+    // An ended Live Chat shows in the archive by itself; restoring it has nothing to do (no 409).
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.DONE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    sessionArchiveService.dearchiveSession(SESSION_ID);
+
+    verify(session, times(0)).setStatus(any());
+    verifyNoInteractions(sessionArchiveValidator, liveChatAccountClaims);
+  }
+
+  @Test
+  public void dearchiveSession_Should_RefuseTheTechnicalSessionOfAMembersOnlyChat() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_ARCHIVE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(session.isAdvised(any())).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(membersOnlyChatAccess.concerns(session)).thenReturn(true);
+
+    assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException
+            .class,
+        () -> sessionArchiveService.dearchiveSession(SESSION_ID));
+
+    verifyNoInteractions(liveChatAccountClaims);
+  }
+
+  @Test
+  public void dearchiveSession_Should_RefuseALiveChatOfSomebodyElse() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.IN_ARCHIVE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    assertThrows(
+        ForbiddenException.class, () -> sessionArchiveService.dearchiveSession(SESSION_ID));
+
+    verify(session, times(0)).setStatus(any());
+  }
+
+  @Test
+  public void archiveSession_Should_StillRefuseAnEndedLiveChatOfSomebodyElse() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getStatus()).thenReturn(SessionStatus.DONE);
+    when(session.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+
+    assertThrows(ForbiddenException.class, () -> sessionArchiveService.archiveSession(SESSION_ID));
+  }
+
+  @Test
+  public void archiveSession_Should_ReachTheAcceptedLiveChatOfAnotherTenant() {
+    // #774: the chat keeps the guest's tenant; the counsellor's tenant does not find it.
+    Session session = Mockito.mock(Session.class);
+    when(authenticatedUser.getUserId()).thenReturn("counsellor-id");
+    when(session.getRegistrationType()).thenReturn(Session.RegistrationType.ANONYMOUS);
+    when(session.isAdvisedBy("counsellor-id")).thenReturn(true);
+    when(sessionRepository.findById(SESSION_ID))
+        .thenReturn(Optional.empty())
+        .thenReturn(Optional.of(session));
+
+    sessionArchiveService.archiveSession(SESSION_ID);
+
+    verify(session).setStatus(SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository).save(session);
+  }
+
+  @Test
+  public void archiveSession_Should_NotReachARegisteredSessionOfAnotherTenant() {
+    Session session = Mockito.mock(Session.class);
+    when(session.getRegistrationType()).thenReturn(Session.RegistrationType.REGISTERED);
+    when(sessionRepository.findById(SESSION_ID))
+        .thenReturn(Optional.empty())
+        .thenReturn(Optional.of(session));
+
+    assertThrows(NotFoundException.class, () -> sessionArchiveService.archiveSession(SESSION_ID));
+
+    verify(session, times(0)).setStatus(any());
+  }
+
+  @Test
+  public void archiveSession_Should_NotReachTheLiveChatOfAnotherCounsellorInAnotherTenant() {
+    Session session = Mockito.mock(Session.class);
+    when(authenticatedUser.getUserId()).thenReturn("counsellor-id");
+    when(session.getRegistrationType()).thenReturn(Session.RegistrationType.ANONYMOUS);
+    when(session.isAdvisedBy("counsellor-id")).thenReturn(false);
+    when(sessionRepository.findById(SESSION_ID))
+        .thenReturn(Optional.empty())
+        .thenReturn(Optional.of(session));
+
+    assertThrows(NotFoundException.class, () -> sessionArchiveService.archiveSession(SESSION_ID));
+
+    verify(session, times(0)).setStatus(any());
   }
 
   @Test

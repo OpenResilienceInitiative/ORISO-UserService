@@ -137,8 +137,7 @@ class CalendarMoveProposalServiceTest {
     verify(mail).proposed(told.capture());
     assertThat(told.getValue().approverId()).isEqualTo(OWNER);
     assertThat(told.getValue().proposerName()).isEqualTo("Proposer Name");
-    assertThat(told.getValue().currentStart()).isEqualTo(ENTRY_START);
-    assertThat(told.getValue().proposedStart()).isEqualTo(NEW_START);
+    assertThat(told.getValue().proposalId()).isEqualTo(stored.getValue().getId());
   }
 
   /** ORISO-UserService#1663: the proposer may say why; the colleague reads it with the time. */

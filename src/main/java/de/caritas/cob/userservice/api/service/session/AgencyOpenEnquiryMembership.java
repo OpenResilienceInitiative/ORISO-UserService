@@ -68,6 +68,7 @@ public class AgencyOpenEnquiryMembership {
 
     return sessions
         .findByIdForUpdate(sessionId)
+        .filter(session -> session.getDeleteDate() == null)
         .filter(
             session ->
                 isOpenToDepartment(session, agencyId)

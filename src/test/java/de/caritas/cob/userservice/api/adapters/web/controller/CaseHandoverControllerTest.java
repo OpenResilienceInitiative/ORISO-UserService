@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -29,6 +30,7 @@ import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.CaseHandoverService.CaseHandoverReason;
 import de.caritas.cob.userservice.api.service.CaseHandoverService.CaseHandoverRecipient;
 import de.caritas.cob.userservice.api.service.CaseHandoverService.CaseHandoverStatus;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -41,6 +43,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -696,22 +699,56 @@ class CaseHandoverControllerTest {
             .page(2)
             .perPage(10)
             .build();
-    when(caseHandoverLogsService.listCaseHandoverLogs(2, 10)).thenReturn(result);
+    when(caseHandoverLogsService.listCaseHandoverLogs(2, 10, AdminLogFilter.none()))
+        .thenReturn(result);
 
-    var response = controller.listLogs(2, 10);
+    var response = controller.listLogs(2, 10, null, null, null, null, null);
 
     assertEquals(HttpStatus.OK, response.getStatusCode());
     assertNotNull(response.getBody());
     assertEquals(42L, response.getBody().total);
     assertEquals(2, response.getBody().page);
     assertEquals(10, response.getBody().perPage);
-    verify(caseHandoverLogsService).listCaseHandoverLogs(2, 10);
+    verify(caseHandoverLogsService).listCaseHandoverLogs(2, 10, AdminLogFilter.none());
+  }
+
+  @Test
+  void listLogs_Should_PassTheFiltersOn() {
+    // ORISO-Admin#1368: Von/Bis, Träger, Beratungsstelle and Typ reach the query.
+    when(caseHandoverLogsService.listCaseHandoverLogs(eq(1), eq(20), any(AdminLogFilter.class)))
+        .thenReturn(CaseHandoverLogsResult.builder().data(List.of()).page(1).perPage(20).build());
+
+    controller.listLogs(1, 20, "2026-12-01", "2026-12-02", 4L, 7L, List.of("granted"));
+
+    var filter = ArgumentCaptor.forClass(AdminLogFilter.class);
+    verify(caseHandoverLogsService).listCaseHandoverLogs(eq(1), eq(20), filter.capture());
+    assertEquals(4L, filter.getValue().tenantId());
+    assertEquals(7L, filter.getValue().agencyId());
+    assertEquals(java.util.Set.of("GRANTED"), filter.getValue().types());
+    assertNotNull(filter.getValue().from());
+    assertNotNull(filter.getValue().toExclusive());
+  }
+
+  @Test
+  void listLogs_Should_Refuse_When_TypeIsUnknown() {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class,
+        () -> controller.listLogs(1, 20, null, null, null, null, List.of("ADDED")));
   }
 
   @Test
   void listLogs_parameters_haveMinAnnotations() throws Exception {
     // Business reason: page and page size constraints prevent invalid pagination requests.
-    Method method = CaseHandoverController.class.getMethod("listLogs", int.class, int.class);
+    Method method =
+        CaseHandoverController.class.getMethod(
+            "listLogs",
+            int.class,
+            int.class,
+            String.class,
+            String.class,
+            Long.class,
+            Long.class,
+            List.class);
 
     assertTrue(method.getParameters()[0].isAnnotationPresent(Min.class));
     assertTrue(method.getParameters()[1].isAnnotationPresent(Min.class));

@@ -16,12 +16,7 @@ import de.caritas.cob.userservice.api.service.emailsupplier.TenantTemplateSuppli
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
 import java.net.URI;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.time.format.FormatStyle;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
@@ -43,8 +38,12 @@ import org.springframework.transaction.event.TransactionalEventListener;
 @Slf4j
 public class AbsenceCancellationMailSender {
 
-  /** One cancelled appointment, published by the cancellation and sent after its commit. */
-  public record Mail(Long sessionId, Instant startTime) {}
+  /**
+   * One cancelled appointment, published by the cancellation and sent after its commit. Only its
+   * conversation travels: the mail names no date or time, because e-mail is not end-to-end
+   * encrypted (ORISO-UserService#1874).
+   */
+  public record Mail(Long sessionId) {}
 
   static final String TEMPLATE = "selbsthilfe-termin-abgesagt-teilnahme";
 
@@ -72,9 +71,6 @@ public class AbsenceCancellationMailSender {
 
   @Value("${app.base.url:}")
   private String applicationBaseUrl;
-
-  @Value("${calendar.zone:Europe/Berlin}")
-  private String zone = "Europe/Berlin";
 
   @Async
   @TransactionalEventListener
@@ -114,12 +110,6 @@ public class AbsenceCancellationMailSender {
       values.put("settingsUrl", baseUrl + "/profile/einstellungen");
       values.put("unsubscribeUrl", baseUrl + "/profile/einstellungen/email");
       values.put("appointmentUrl", baseUrl + "/sessions/user/view/session/" + session.getId());
-      var start = mail.startTime().atZone(ZoneId.of(zone));
-      var locale = Locale.forLanguageTag(tone.directory().substring(0, 2));
-      values.put(
-          "appointmentDate",
-          start.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)));
-      values.put("appointmentTime", start.format(DateTimeFormatter.ofPattern("HH:mm z", locale)));
       var email = renderer.render(TEMPLATE, tone, values);
       if (UNRESOLVED.matcher(email.subject()).find()
           || UNRESOLVED.matcher(email.html()).find()

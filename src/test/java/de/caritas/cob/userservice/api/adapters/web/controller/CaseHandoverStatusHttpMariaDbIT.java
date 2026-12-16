@@ -342,6 +342,55 @@ class CaseHandoverStatusHttpMariaDbIT {
     }
   }
 
+  /** FE#2851: the owner can hand a case back to the colleague it was taken over from. */
+  @Test
+  void ownerSeesThePreviousOwnerAsAHandoverRecipient() throws Exception {
+    transactions.executeWithoutResult(
+        ignored -> {
+          var now = LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1);
+          var previousOwner = consultantRepository.findById(OWNER_B_ID).orElseThrow();
+          consultantTopicRepository.save(
+              ConsultantTopic.builder()
+                  .consultant(previousOwner)
+                  .agencyId(700L)
+                  .topicId(5L)
+                  .createDate(now)
+                  .updateDate(now)
+                  .build());
+          Session session = sessionRepository.findById(sessionId).orElseThrow();
+          session.setMainTopicId(5L);
+          sessionRepository.save(session);
+          caseHandoverRequestRepository.save(
+              CaseHandoverRequest.builder()
+                  .session(session)
+                  .requesterConsultant(ownerA)
+                  .initiatorConsultant(ownerA)
+                  .previousConsultant(previousOwner)
+                  .direction(CaseHandoverRequest.Direction.PULL)
+                  .expectedOwnershipRevision(0L)
+                  .reasonCode("UNPLANNED_ABSENCE")
+                  .reasonLabel("Other emergency")
+                  .explanation("")
+                  .status(CaseHandoverRequest.Status.GRANTED)
+                  .accessType(CaseHandoverRequest.AccessType.TAKEOVER)
+                  .clientConsent(CaseHandoverConsentMode.NONE)
+                  .clientConsentRequired(false)
+                  .policyAuthority("test")
+                  .auditOutcome("ACCESS_GRANTED")
+                  .createdAt(now)
+                  .resolvedAt(now)
+                  .tenantId(7L)
+                  .build());
+        });
+
+    mvc.perform(
+            get("/service/users/sessions/" + sessionId + "/case-handover/recipients")
+                .header("Authorization", "Bearer " + OWNER_A_ID))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].consultantId").value(OWNER_B_ID));
+  }
+
   private void saveCandidateRequest(
       Session session,
       Consultant requester,
