@@ -132,6 +132,7 @@ public class MatrixSessionSystemMessageService {
       String description,
       GrantedAccessMetadata metadata,
       boolean handBack) {
+    if (metadata != null && metadata.clientConsent() == CaseHandoverConsentMode.SILENT) return;
     if (session == null || session.getId() == null) {
       return;
     }

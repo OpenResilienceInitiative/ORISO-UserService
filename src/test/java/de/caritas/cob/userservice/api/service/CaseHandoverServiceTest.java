@@ -70,6 +70,7 @@ import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverConsentValue;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.PermissionPolicyMode;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -210,7 +211,14 @@ class CaseHandoverServiceTest {
     var client = installAuthoritativePolicies(true);
     var on = authoritativePolicies(7L, true);
     var off = authoritativePolicies(7L, false);
-    when(client.getTenantPermissionPolicies(7L)).thenReturn(on, off, on);
+    var changed = authoritativePolicies(7L, false);
+    changed
+        .getCaseHandoverPolicies()
+        .getReasons()
+        .get("COUNSELLOR_ASKED_FOR_ADVICE")
+        .getMaxAccessDurationMinutes()
+        .setValue(45);
+    when(client.getTenantPermissionPolicies(7L)).thenReturn(on, off, changed, on);
     var before = caseHandoverService.listReasons(7L);
     assertThat(before).isNotEmpty().allMatch(CaseHandoverService.CaseHandoverReason::isEnabled);
     assertThat(caseHandoverService.listReasons(7L)).isEmpty();
@@ -219,7 +227,8 @@ class CaseHandoverServiceTest {
       var configured = caseHandoverService.listReasonPolicies(7L);
       assertThat(configured)
           .anyMatch(CaseHandoverService.CaseHandoverReason::isEnabled)
-          .anyMatch(reason -> !reason.isEnabled());
+          .anyMatch(reason -> !reason.isEnabled())
+          .anyMatch(reason -> Integer.valueOf(45).equals(reason.getMaxAccessDurationMinutes()));
     } finally {
       TenantContext.clear();
     }
@@ -227,7 +236,7 @@ class CaseHandoverServiceTest {
         .extracting(CaseHandoverService.CaseHandoverReason::getCode)
         .containsExactlyElementsOf(
             before.stream().map(CaseHandoverService.CaseHandoverReason::getCode).toList());
-    verify(client, times(3)).getTenantPermissionPolicies(7L);
+    verify(client, times(4)).getTenantPermissionPolicies(7L);
   }
 
   @Test
@@ -243,6 +252,206 @@ class CaseHandoverServiceTest {
     verify(caseHandoverEmailNotification).ownershipGranted(any());
     // ORISO-Frontend#2714: a grant without asking still informs the advice seeker by mail.
     verify(caseHandoverEmailNotification).clientInformed(any());
+  }
+
+  @Test
+  void silentTakeoverGrantsAndAuditsAccessAndNotifiesStaffOnly() {
+    var client = installAuthoritativePolicies(true);
+    var response = authoritativePolicies(7L, true);
+    var reason = response.getCaseHandoverPolicies().getReasons().get("COUNSELLOR_IS_ILL");
+    reason
+        .getClientConsent()
+        .value(CaseHandoverConsentValue.SILENT)
+        .mode(PermissionPolicyMode.SUGGESTED);
+    reason.getClientConsentRequired().mode(PermissionPolicyMode.SUGGESTED);
+    reason.setApprovalRoles(
+        new de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                .StringListPermissionPolicy(null)
+            .value(Set.of())
+            .mode(PermissionPolicyMode.SUGGESTED));
+    when(client.getTenantPermissionPolicies(7L)).thenReturn(response);
+    assignPersistedRequestId(901L);
+
+    var status = caseHandoverService.requestAccess(123L, "UNPLANNED_ABSENCE", "cover");
+
+    assertThat(status.getStatus()).isEqualTo("GRANTED");
+    assertThat(status.getClientConsent()).isEqualTo(CaseHandoverConsentMode.SILENT);
+    assertThat(status.isCanViewContent()).isTrue();
+    assertThat(session.getConsultant()).isEqualTo(requester);
+    verify(client).getTenantPermissionPolicies(7L);
+    verify(caseHandoverRequestRepository)
+        .save(
+            argThat(
+                request ->
+                    "ACCESS_GRANTED".equals(request.getAuditOutcome())
+                        && request.getClientConsent() == CaseHandoverConsentMode.SILENT));
+    verify(caseHandoverEmailNotification).ownershipGranted(any());
+    for (String id : List.of("requester", "previous")) {
+      verify(eventNotificationService)
+          .createEvent(
+              eq(id),
+              eq("case.handover.granted"),
+              any(),
+              any(),
+              any(),
+              any(),
+              any(),
+              eq(123L),
+              eq(7L));
+    }
+    verifyNoClientHandoverNotification();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "enforced",
+        "missing-mode",
+        "legacy-enforced",
+        "missing-mirror",
+        "requires-client",
+        "approval-role"
+      })
+  void silentAccessFailsClosedWhenTheAuthorityIsIncompleteOrContradictory(String invalid) {
+    var client = installAuthoritativePolicies(true);
+    var policies = tenantPolicies("Rat", 45, CaseHandoverConsentValue.SILENT, Set.of());
+    var reason = policies.getReasons().get("COUNSELLOR_ASKED_FOR_ADVICE");
+    switch (invalid) {
+      case "enforced" -> reason.getClientConsent().setMode(PermissionPolicyMode.ENFORCED);
+      case "missing-mode" -> reason.getClientConsent().setMode(null);
+      case "legacy-enforced" ->
+          reason.getClientConsentRequired().setMode(PermissionPolicyMode.ENFORCED);
+      case "missing-mirror" -> reason.setClientConsentRequired(null);
+      case "requires-client" -> reason.getClientConsentRequired().setValue(true);
+      case "approval-role" -> reason.getApprovalRoles().setValue(Set.of("CLIENT"));
+    }
+    when(client.getTenantPermissionPolicies(7L))
+        .thenReturn(authoritativePolicies(7L, true).caseHandoverPolicies(policies));
+
+    assertThrows(
+        ServiceUnavailableException.class,
+        () -> caseHandoverService.requestAccess(123L, "ADVICE_REQUESTED", "review"));
+
+    verify(caseHandoverRequestRepository, never()).save(any());
+    verifyNoInteractions(sessionOwnershipService, matrixSynapseService);
+    verifyNoClientHandoverNotification();
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = CaseHandoverConsentValue.class,
+      names = {"NONE", "SILENT"})
+  void currentAdvicePolicyControlsDurationAndRenderedClientNotice(CaseHandoverConsentValue mode) {
+    var client = installAuthoritativePolicies(true);
+    var policies = tenantPolicies("Rat", 45, mode, Set.of());
+    var advice = policies.getReasons().get("COUNSELLOR_ASKED_FOR_ADVICE");
+    advice
+        .getClientNotificationTemplates()
+        .setValue(Map.of("de", "Mit {{newAdvisor}} für {{duration}}."));
+    when(client.getTenantPermissionPolicies(7L))
+        .thenReturn(authoritativePolicies(7L, true).caseHandoverPolicies(policies));
+    assignPersistedRequestId(902L);
+
+    var result = caseHandoverService.requestAccess(123L, "ADVICE_REQUESTED", "review");
+
+    assertThat(result.getStatus()).isEqualTo("GRANTED");
+    assertThat(result.getExpiresAt()).isEqualTo(LocalDateTime.of(2026, 8, 16, 10, 45));
+    assertThat(session.getConsultant()).isEqualTo(previous);
+    verify(client).getTenantPermissionPolicies(7L);
+    if (mode == CaseHandoverConsentValue.SILENT) {
+      verifyNoClientHandoverNotification();
+    } else {
+      verify(matrixSessionSystemMessageService)
+          .postCaseHandoverGrantedMessage(
+              eq(session),
+              eq("Requesting Counsellor"),
+              eq("Mit Requesting Counsellor für 45 Minuten."),
+              any());
+      verify(caseHandoverEmailNotification).clientInformed(any());
+      verify(eventNotificationService)
+          .createEvent(
+              eq("asker"),
+              eq("case.handover.granted"),
+              any(),
+              any(),
+              eq("Mit Requesting Counsellor für 45 Minuten."),
+              any(),
+              any(),
+              eq(123L),
+              eq(7L));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void legacyAdviceDefaultsAreNeutralDuringOutageAndCustomTextStaysIntact(boolean custom) {
+    var client = installAuthoritativePolicies(true);
+    var policies = tenantPolicies("Rat", 45, CaseHandoverConsentValue.NONE, Set.of());
+    var advice = policies.getReasons().get("COUNSELLOR_ASKED_FOR_ADVICE");
+    String shipped =
+        "Du hast einem zeitlich begrenzten Einblick zugestimmt. {{newAdvisor}} kann diese Sitzung für {{duration}} mitlesen. Deine bisherige Berater:in bleibt für dich zuständig.";
+    advice
+        .getClientNotificationTemplates()
+        .setValue(Map.of("de", custom ? shipped + " Eigener Zusatz." : shipped));
+    when(client.getTenantPermissionPolicies(7L))
+        .thenReturn(authoritativePolicies(7L, true).caseHandoverPolicies(policies))
+        .thenThrow(new IllegalStateException("offline"));
+    caseHandoverService.listReasons(7L);
+    assignPersistedRequestId(903L);
+
+    caseHandoverService.requestAccess(123L, "ADVICE_REQUESTED", "review");
+
+    String expected =
+        "Requesting Counsellor kann diese Sitzung für 45 Minuten mitlesen. Deine bisherige Berater:in bleibt für dich zuständig.";
+    if (custom)
+      expected =
+          "Du hast einem zeitlich begrenzten Einblick zugestimmt. " + expected + " Eigener Zusatz.";
+    verify(matrixSessionSystemMessageService)
+        .postCaseHandoverGrantedMessage(
+            eq(session), eq("Requesting Counsellor"), eq(expected), any());
+  }
+
+  @Test
+  void silentTakeoverRemainsSilentWhenReclaimed() {
+    var takeover = givenGrantedTakeover("COUNSELLOR_IS_ILL");
+    takeover.setClientConsent(CaseHandoverConsentMode.SILENT);
+
+    caseHandoverService.reclaim(123L);
+
+    assertThat(session.getConsultant()).isEqualTo(previous);
+    assertThat(takeover.getAuditOutcome()).isEqualTo("RECLAIMED");
+    verifyNoClientHandoverNotification();
+  }
+
+  @ParameterizedTest
+  @EnumSource(CaseHandoverRequest.Status.class)
+  void silentRequestCannotBeReadOrDecidedByTheAdviceSeekerEvenWithItsId(
+      CaseHandoverRequest.Status status) {
+    var request = pendingConsentRequest();
+    request.setClientConsent(CaseHandoverConsentMode.SILENT);
+    request.setClientConsentRequired(false);
+    request.setStatus(status);
+    when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+    when(caseHandoverRequestRepository.findByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+
+    var hidden = de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException.class;
+    assertThrows(hidden, () -> caseHandoverService.getRequestStatus(123L, 88L));
+    assertThrows(hidden, () -> caseHandoverService.resolveClientConsent(123L, 88L, true));
+    assertThrows(hidden, () -> caseHandoverService.resolveClientConsent(123L, 88L, false));
+    verify(caseHandoverRequestRepository, never()).save(any());
+    verifyNoClientHandoverNotification();
+  }
+
+  private void verifyNoClientHandoverNotification() {
+    verifyNoInteractions(matrixSessionSystemMessageService);
+    verify(eventNotificationService, never())
+        .createEvent(eq("asker"), any(), any(), any(), any(), any(), any(), any(), any());
+    verify(caseHandoverEmailNotification, never()).consentRequested(any());
+    verify(caseHandoverEmailNotification, never()).clientInformed(any());
+    verify(caseHandoverEmailNotification, never()).clientInformedOfReclaim(any());
   }
 
   @Test
@@ -463,6 +672,8 @@ class CaseHandoverServiceTest {
     when(caseHandoverReasonPolicyRepository.findAllByOrderByDisplayOrderAscCodeAsc())
         .thenReturn(List.of());
     when(caseHandoverPolicyCacheService.getEffective(any())).thenReturn(defaultTenantPolicies());
+    when(caseHandoverPolicyCacheService.getForUpdate(any()))
+        .thenAnswer(call -> caseHandoverPolicyCacheService.getEffective(call.getArgument(0)));
     when(caseHandoverPolicyCacheService.getCurrent(any()))
         .thenAnswer(
             call -> {
@@ -498,7 +709,7 @@ class CaseHandoverServiceTest {
   @ParameterizedTest
   @EnumSource(
       value = CaseHandoverConsentValue.class,
-      names = {"NONE", "OPT_OUT"})
+      names = {"NONE", "OPT_OUT", "SILENT"})
   void requestAccess_standingAskParksCoAccessWithoutMatrixGrant(CaseHandoverConsentValue baseline) {
     session.setAlwaysAskBeforeAdditionalAccess(true);
     session.setMatrixRoomId("!case:example.org");
@@ -905,7 +1116,9 @@ class CaseHandoverServiceTest {
                       .clientConsent(CaseHandoverConsentMode.NONE)
                       .build()));
 
-      assertEquals("Ausfall aktualisiert", updated.get(3).getLabel());
+      assertThat(updated)
+          .extracting(CaseHandoverService.CaseHandoverReason::getLabel)
+          .containsExactly("Ausfall aktualisiert");
       verify(caseHandoverPolicyCacheService).updateEffective(eq(7L), any());
     } finally {
       TenantContext.clear();
@@ -1547,7 +1760,8 @@ class CaseHandoverServiceTest {
   @ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
     "false,NONE,NONE", "false,OPT_OUT,OPT_OUT", "false,OPT_IN,OPT_IN",
-    "true,NONE,OPT_IN", "true,OPT_OUT,OPT_IN", "true,OPT_IN,OPT_IN"
+    "true,NONE,OPT_IN", "true,OPT_OUT,OPT_IN", "true,OPT_IN,OPT_IN",
+    "false,SILENT,SILENT", "true,SILENT,OPT_IN"
   })
   void createOffer_freezesStandingPreferenceWithoutWeakeningReasonPolicy(
       boolean alwaysAsk, CaseHandoverConsentValue baseline, CaseHandoverConsentMode expected) {
@@ -1556,7 +1770,12 @@ class CaseHandoverServiceTest {
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
     when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
     var policies = defaultTenantPolicies();
-    policies.getReasons().get("COUNSELLOR_IS_ILL").getClientConsent().setValue(baseline);
+    var reason = policies.getReasons().get("COUNSELLOR_IS_ILL");
+    reason.getClientConsent().value(baseline).mode(PermissionPolicyMode.SUGGESTED);
+    reason
+        .getClientConsentRequired()
+        .value(baseline == CaseHandoverConsentValue.OPT_IN)
+        .mode(PermissionPolicyMode.SUGGESTED);
     when(caseHandoverPolicyCacheService.getEffective(7L)).thenReturn(policies);
 
     var result =
@@ -1656,7 +1875,7 @@ class CaseHandoverServiceTest {
   @ParameterizedTest
   @EnumSource(
       value = CaseHandoverConsentMode.class,
-      names = {"NONE", "OPT_IN"})
+      names = {"NONE", "OPT_IN", "SILENT"})
   void resolveRecipientDecision_preservesFrozenConsentAfterPreferenceAndPolicyChange(
       CaseHandoverConsentMode frozen) {
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
@@ -1696,6 +1915,7 @@ class CaseHandoverServiceTest {
       verify(sessionOwnershipService, times(1))
           .updateOwner(eq(session), eq(recipient), any(), any());
       verify(caseHandoverEmailNotification, times(1)).ownershipGranted(request);
+      if (frozen == CaseHandoverConsentMode.SILENT) verifyNoClientHandoverNotification();
     }
   }
 
@@ -3741,9 +3961,14 @@ class CaseHandoverServiceTest {
     assertFalse(status.isCanViewContent());
   }
 
-  @Test
-  void expireCoAccess_persistsAuditStateUsingInjectedClock() {
+  @ParameterizedTest
+  @EnumSource(
+      value = CaseHandoverConsentMode.class,
+      names = {"OPT_IN", "SILENT"})
+  void expireCoAccess_persistsAuditStateUsingInjectedClock(CaseHandoverConsentMode mode) {
     CaseHandoverRequest request = grantedAdviceRequest();
+    request.setClientConsent(mode);
+    request.setClientConsentRequired(mode == CaseHandoverConsentMode.OPT_IN);
     request.setExpiresAt(LocalDateTime.of(2026, 8, 16, 10, 0));
     request.setMatrixMembershipAdded(true);
     session.setMatrixRoomId("!room:matrix");
@@ -3768,6 +3993,7 @@ class CaseHandoverServiceTest {
 
     assertEquals(CaseHandoverRequest.Status.EXPIRED, request.getStatus());
     assertEquals("ACCESS_EXPIRED", request.getAuditOutcome());
+    verifyNoClientHandoverNotification();
     verify(matrixSynapseService)
         .removeUserFromRoom("!room:matrix", "@requester:matrix", "previous-token");
     verify(caseHandoverRequestRepository).save(request);
@@ -5647,7 +5873,8 @@ class CaseHandoverServiceTest {
             description.capture(),
             org.mockito.ArgumentMatchers.any(
                 MatrixSessionSystemMessageService.GrantedAccessMetadata.class));
-    assertTrue(description.getValue().contains("zeitlich begrenzten Einblick"));
+    assertTrue(description.getValue().contains("mitlesen"));
+    assertFalse(description.getValue().contains("zugestimmt"));
     assertTrue(description.getValue().contains("3 Stunden"));
     assertTrue(description.getValue().contains("bleibt für dich zuständig"));
     assertFalse(description.getValue().contains("Fall übernommen"));
@@ -7095,8 +7322,10 @@ class CaseHandoverServiceTest {
               consentValue,
           Set<String> approvalRoleValues) {
     var mode =
-        de.caritas.cob.userservice.tenantadminservice.generated.web.model.PermissionPolicyMode
-            .ENFORCED;
+        consentValue == CaseHandoverConsentValue.SILENT
+                || consentValue == CaseHandoverConsentValue.NONE
+            ? PermissionPolicyMode.SUGGESTED
+            : PermissionPolicyMode.ENFORCED;
     var enabled =
         new de.caritas.cob.userservice.tenantadminservice.generated.web.model
                 .BooleanPermissionPolicy(null)

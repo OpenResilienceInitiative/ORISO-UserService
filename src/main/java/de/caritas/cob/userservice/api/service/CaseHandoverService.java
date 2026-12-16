@@ -57,6 +57,14 @@ import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.BooleanPermissionPolicy;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverConsentValue;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.ConsentPermissionPolicy;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.ExplanationLevelPermissionPolicy;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.IntegerPermissionPolicy;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.MultilingualTextPermissionPolicy;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.PermissionPolicyMode;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.StringListPermissionPolicy;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -220,23 +228,47 @@ public class CaseHandoverService {
               "ግዝያዊ ናይ ኣማኻሪ ምእታው",
               "{{newAdvisor}} ንግዚኡ ናብ ጉዳይካ ክኣቱ ይኽእል። ነዚ ምእታው ክትነጽጎ ትኽእል።"));
 
-  /**
-   * Default client-facing notification templates per reason and language (de/en/tr/uk). Source:
-   * vault doc "Case Handover — System-Benachrichtigungen & Rechtstexte (Entwurf)"; tr/uk are
-   * machine-drafted pending native review. {@code {{newAdvisor}}} is substituted at send time.
-   */
+  private static final String ADVISOR_PLACEHOLDER = "{{newAdvisor}}";
+
+  // Old snapshots may still contain the original opt-in-only copy during a provider outage.
+  // Match a whole shipped translation, never a prefix of a tenant's own text.
+  private static final Map<String, String> ORIGINAL_ADVICE_TEMPLATES =
+      Map.of(
+          "de",
+              "Du hast einem zeitlich begrenzten Einblick zugestimmt. {{newAdvisor}} kann diese Sitzung für {{duration}} mitlesen. Deine bisherige Berater:in bleibt für dich zuständig.",
+          "en",
+              "You agreed to a time-limited review. {{newAdvisor}} can read this session for {{duration}}. Your current counsellor remains responsible for you.",
+          "fr",
+              "Vous avez accepté une consultation temporaire. {{newAdvisor}} peut consulter cette session pendant {{duration}}. Votre conseiller·ère habituel·le reste responsable de votre accompagnement.",
+          "ru",
+              "Вы согласились на временный просмотр консультации. {{newAdvisor}} может просматривать её в течение {{duration}}. Ваш текущий консультант по-прежнему отвечает за ваше консультирование.",
+          "tr",
+              "Süreli incelemeyi onayladınız. {{newAdvisor}} bu oturumu {{duration}} boyunca okuyabilir. Mevcut danışmanınız sizden sorumlu olmaya devam eder.",
+          "uk",
+              "Ви погодилися на тимчасовий перегляд консультації. {{newAdvisor}} може читати цю сесію протягом {{duration}}. Ваш поточний консультант залишається відповідальним за вас.",
+          "ti",
+              "ንግዜኡ ዝተወሰነ ምርኣይ ተሰማሚዕኩም። {{newAdvisor}} ነዚ ክፍለ ግዜ ን{{duration}} ከንብቦ ይኽእል። እቲ ሕጂ ዘሎ ኣማኻሪኹም ብሓላፍነት ይቕጽል።");
+
+  private static final Map<String, String> DEFAULT_ADVICE_TEMPLATES =
+      Map.of(
+          "de",
+              "{{newAdvisor}} kann diese Sitzung für {{duration}} mitlesen. Deine bisherige Berater:in bleibt für dich zuständig.",
+          "en",
+              "{{newAdvisor}} can read this session for {{duration}}. Your current counsellor remains responsible for you.",
+          "fr",
+              "{{newAdvisor}} peut consulter cette session pendant {{duration}}. Votre conseiller·ère habituel·le reste responsable de votre accompagnement.",
+          "ru",
+              "{{newAdvisor}} может просматривать эту консультацию в течение {{duration}}. Ваш текущий консультант по-прежнему отвечает за ваше консультирование.",
+          "tr",
+              "{{newAdvisor}} bu oturumu {{duration}} boyunca okuyabilir. Mevcut danışmanınız sizden sorumlu olmaya devam eder.",
+          "uk",
+              "{{newAdvisor}} може читати цю сесію протягом {{duration}}. Ваш поточний консультант залишається відповідальним за вас.",
+          "ti", "{{newAdvisor}} ነዚ ክፍለ ግዜ ን{{duration}} ከንብቦ ይኽእል። እቲ ሕጂ ዘሎ ኣማኻሪኹም ብሓላፍነት ይቕጽል።");
+
   private static final Map<String, Map<String, String>> DEFAULT_CLIENT_NOTIFICATION_TEMPLATES =
       Map.of(
           CaseHandoverReasonCodes.ADVICE_REQUESTED,
-          Map.of(
-              "de",
-              "Du hast einem zeitlich begrenzten Einblick zugestimmt. {{newAdvisor}} kann diese Sitzung für {{duration}} mitlesen. Deine bisherige Berater:in bleibt für dich zuständig.",
-              "en",
-              "You agreed to a time-limited review. {{newAdvisor}} can read this session for {{duration}}. Your current counsellor remains responsible for you.",
-              "tr",
-              "Süreli incelemeyi onayladınız. {{newAdvisor}} bu oturumu {{duration}} boyunca okuyabilir. Mevcut danışmanınız sizden sorumlu olmaya devam eder.",
-              "uk",
-              "Ви погодилися на тимчасовий перегляд консультації. {{newAdvisor}} може читати цю сесію протягом {{duration}}. Ваш поточний консультант залишається відповідальним за вас."),
+          DEFAULT_ADVICE_TEMPLATES,
           CaseHandoverReasonCodes.PLANNED_ABSENCE,
           Map.of(
               "de",
@@ -499,25 +531,22 @@ public class CaseHandoverService {
       throw new BadRequestException("A tenant is required to update handover policies");
     }
 
-    var current = caseHandoverPolicyCacheService.getEffective(tenantId);
+    var current = caseHandoverPolicyCacheService.getForUpdate(tenantId);
     Map<
             String,
             de.caritas.cob.userservice.tenantadminservice.generated.web.model
                 .CaseHandoverReasonPolicy>
-        policies = new java.util.LinkedHashMap<>(current.getReasons());
+        policies = new LinkedHashMap<>();
     for (CaseHandoverReason requested : requestedReasons) {
       String code = CaseHandoverReasonCodes.canonical(requested.getCode());
       // TenantService still keys policies by the retired codes.
-      var policy =
-          policies.entrySet().stream()
+      var selected =
+          current.getReasons().entrySet().stream()
               .filter(entry -> CaseHandoverReasonCodes.canonical(entry.getKey()).equals(code))
-              .map(Map.Entry::getValue)
               .findFirst()
-              .orElse(null);
-      if (policy == null) {
-        throw new BadRequestException("Unknown handover reason");
-      }
-      applyPolicyUpdate(policy, requested);
+              .orElseThrow(() -> new BadRequestException("Unknown handover reason"));
+      applyPolicyUpdate(selected.getValue(), requested);
+      policies.put(selected.getKey(), selected.getValue());
     }
 
     var effective =
@@ -580,72 +609,118 @@ public class CaseHandoverService {
           policy,
       CaseHandoverReason requested) {
     if (requested.getLabel() != null && !requested.getLabel().isBlank()) {
-      var labels = new java.util.LinkedHashMap<>(valueOf(policy.getLabels()));
+      var labels = new LinkedHashMap<>(valueOf(policy.getLabels()));
       labels.put("de", requested.getLabel().trim());
-      policy.getLabels().setValue(labels);
+      policy.setLabels(updateText(policy.getLabels(), labels));
     }
-    policy.getEnabled().setValue(requested.isEnabled());
+    policy.setEnabled(updateFlag(policy.getEnabled(), requested.isEnabled()));
+    policy.setAccessAllowed(updateFlag(policy.getAccessAllowed(), isAccessAllowed(requested)));
     applyExplanationLevel(policy, requested.getExplanationLevel());
-    policy.getAccessAllowed().setValue(isAccessAllowed(requested));
-    CaseHandoverConsentMode consent =
-        requested.getClientConsent() != null
-            ? requested.getClientConsent()
-            : (requested.isClientConsentRequired()
-                ? CaseHandoverConsentMode.OPT_IN
-                : CaseHandoverConsentMode.NONE);
-    var consentPolicy = policy.getClientConsent();
-    if (consentPolicy == null) {
-      consentPolicy =
-          new de.caritas.cob.userservice.tenantadminservice.generated.web.model
-                  .ConsentPermissionPolicy(policy.getClientConsentRequired().getInherited())
-              .mode(policy.getClientConsentRequired().getMode());
-      policy.setClientConsent(consentPolicy);
-    }
-    consentPolicy.setValue(
-        de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverConsentValue
-            .valueOf(consent.name()));
-    if (requested.getClientConsentMode() != null) {
-      var mode = parsePermissionPolicyMode(requested.getClientConsentMode());
-      consentPolicy.setMode(mode);
-      policy.getClientConsentRequired().setMode(mode);
-    }
-    policy.getClientConsentRequired().setValue(consent == CaseHandoverConsentMode.OPT_IN);
+    applyConsentUpdate(policy, requested);
     if (requested.getApprovalRoles() != null) {
       validateSupportedApprovalRoles(requested.getApprovalRoles());
-      policy.getApprovalRoles().setValue(Set.copyOf(requested.getApprovalRoles()));
+      var roles = policy.getApprovalRoles();
+      if (!requested.getApprovalRoles().equals(roles.getValue())) {
+        policy.setApprovalRoles(
+            new StringListPermissionPolicy(false)
+                .mode(editableMode(roles.getMode(), roles.getInherited()))
+                .value(Set.copyOf(requested.getApprovalRoles())));
+      }
+    }
+    if (policy.getClientConsent() != null
+        && policy.getClientConsent().getValue() == CaseHandoverConsentValue.SILENT
+        && policy.getApprovalRoles().getValue().contains("CLIENT")) {
+      throw new BadRequestException("Silent handover conflicts with required client approval");
     }
     if (requested.getClientNotificationTemplates() != null) {
-      policy
-          .getClientNotificationTemplates()
-          .setValue(Map.copyOf(requested.getClientNotificationTemplates()));
+      policy.setClientNotificationTemplates(
+          updateText(
+              policy.getClientNotificationTemplates(), requested.getClientNotificationTemplates()));
     }
     if (ADVICE_NEEDED.equals(CaseHandoverReasonCodes.canonical(requested.getCode()))
         && requested.getMaxAccessDurationMinutes() != null) {
-      var durationPolicy = policy.getMaxAccessDurationMinutes();
-      if (durationPolicy == null) {
-        // A tenant seeded before the duration policy existed carries no object here, and
-        // TenantService's resolver hands back null rather than a default. Skipping the write in
-        // that case is what made the field read 180 forever; create the tenant-local policy
-        // instead, at the platform default mode for this field.
-        durationPolicy =
-            new de.caritas.cob.userservice.tenantadminservice.generated.web.model
-                    .IntegerPermissionPolicy(null)
+      var duration = policy.getMaxAccessDurationMinutes();
+      var minutes =
+          validateMaxAccessDuration(ADVICE_NEEDED, requested.getMaxAccessDurationMinutes());
+      if (duration == null || !minutes.equals(duration.getValue())) {
+        policy.setMaxAccessDurationMinutes(
+            new IntegerPermissionPolicy(false)
                 .mode(
-                    de.caritas.cob.userservice.tenantadminservice.generated.web.model
-                        .PermissionPolicyMode.SUGGESTED);
-        policy.setMaxAccessDurationMinutes(durationPolicy);
+                    duration == null
+                        ? PermissionPolicyMode.SUGGESTED
+                        : editableMode(duration.getMode(), duration.getInherited()))
+                .value(minutes));
       }
-      durationPolicy.setValue(
-          validateMaxAccessDuration(ADVICE_NEEDED, requested.getMaxAccessDurationMinutes()));
     }
   }
 
-  private static de.caritas.cob.userservice.tenantadminservice.generated.web.model
-          .PermissionPolicyMode
-      parsePermissionPolicyMode(String mode) {
+  // The legacy Admin sends back its entire GET. Keep unchanged fields inherited, including
+  // platform locks. A changed value needs an explicit tenant override on the wire.
+  private static PermissionPolicyMode editableMode(PermissionPolicyMode mode, Boolean inherited) {
+    if (Boolean.TRUE.equals(inherited) && mode == PermissionPolicyMode.ENFORCED) {
+      throw new ForbiddenException("The platform requires this handover setting");
+    }
+    return mode;
+  }
+
+  private static BooleanPermissionPolicy updateFlag(
+      BooleanPermissionPolicy current, boolean value) {
+    return Objects.equals(current.getValue(), value)
+        ? current
+        : new BooleanPermissionPolicy(false)
+            .mode(editableMode(current.getMode(), current.getInherited()))
+            .value(value);
+  }
+
+  private static MultilingualTextPermissionPolicy updateText(
+      MultilingualTextPermissionPolicy current, Map<String, String> values) {
+    return values.equals(current.getValue())
+        ? current
+        : new MultilingualTextPermissionPolicy(false)
+            .mode(editableMode(current.getMode(), current.getInherited()))
+            .value(Map.copyOf(values));
+  }
+
+  private void applyConsentUpdate(
+      de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverReasonPolicy
+          policy,
+      CaseHandoverReason requested) {
+    var current = policy.getClientConsent();
+    var mirror = policy.getClientConsentRequired();
+    var currentMode = current == null ? mirror.getMode() : current.getMode();
+    var mode =
+        requested.getClientConsentMode() == null
+            ? currentMode
+            : parsePermissionPolicyMode(requested.getClientConsentMode());
+    CaseHandoverConsentValue value;
+    if (requested.getClientConsent() != null) {
+      value = CaseHandoverConsentValue.valueOf(requested.getClientConsent().name());
+    } else if (current != null
+        && Objects.equals(mirror.getValue(), requested.isClientConsentRequired())) {
+      // A boolean-only client cannot distinguish SILENT, NONE and OPT_OUT.
+      value = current.getValue();
+    } else {
+      value =
+          requested.isClientConsentRequired()
+              ? CaseHandoverConsentValue.OPT_IN
+              : CaseHandoverConsentValue.NONE;
+    }
+    if (current != null && current.getValue() == value && currentMode == mode) return;
+    if (current != null) editableMode(current.getMode(), current.getInherited());
+    editableMode(mirror.getMode(), mirror.getInherited());
+    if (value == CaseHandoverConsentValue.SILENT && mode != PermissionPolicyMode.SUGGESTED) {
+      throw new BadRequestException("Silent handover requires SUGGESTED mode");
+    }
+    policy.setClientConsent(new ConsentPermissionPolicy(false).value(value).mode(mode));
+    policy.setClientConsentRequired(
+        new BooleanPermissionPolicy(false)
+            .value(value == CaseHandoverConsentValue.OPT_IN)
+            .mode(mode));
+  }
+
+  private static PermissionPolicyMode parsePermissionPolicyMode(String mode) {
     try {
-      return de.caritas.cob.userservice.tenantadminservice.generated.web.model.PermissionPolicyMode
-          .valueOf(mode.trim().toUpperCase(Locale.ROOT));
+      return PermissionPolicyMode.valueOf(mode.trim().toUpperCase(Locale.ROOT));
     } catch (IllegalArgumentException exception) {
       throw new BadRequestException("Unsupported handover policy mode: " + mode);
     }
@@ -847,6 +922,7 @@ public class CaseHandoverService {
    * </ul>
    */
   private boolean isReadableBySessionAsker(CaseHandoverRequest request) {
+    if (request.getClientConsent() == CaseHandoverConsentMode.SILENT) return false;
     Status status = request.getStatus();
     if (status == Status.PENDING
         || status == Status.PENDING_CLIENT_CONSENT
@@ -1220,13 +1296,13 @@ public class CaseHandoverService {
               switch (clientConsent) {
                 case OPT_IN -> Status.PENDING_CLIENT_CONSENT;
                 case OPT_OUT -> Status.GRANTED_PENDING_CLIENT_OPTOUT;
-                case NONE -> Status.GRANTED;
+                case NONE, SILENT -> Status.GRANTED;
               };
           String auditOutcome =
               switch (clientConsent) {
                 case OPT_IN -> OUTCOME_PENDING_CLIENT_CONSENT;
                 case OPT_OUT -> OUTCOME_ACCESS_GRANTED_PENDING_CLIENT_OPTOUT;
-                case NONE -> OUTCOME_ACCESS_GRANTED;
+                case NONE, SILENT -> OUTCOME_ACCESS_GRANTED;
               };
 
           CaseHandoverRequest request =
@@ -1686,6 +1762,10 @@ public class CaseHandoverService {
                     requestId, sessionId))
             .orElseThrow(() -> new NotFoundException("Case handover request not found"));
 
+    // A terminal replay must not disclose a silent request, even to the session owner.
+    if (request.getClientConsent() == CaseHandoverConsentMode.SILENT) {
+      throw new NotFoundException("Case handover request not found");
+    }
     if (session.getUser() == null || !user.getUserId().equals(session.getUser().getUserId())) {
       throw new ForbiddenException("Current user is not allowed to decide this request");
     }
@@ -1826,8 +1906,10 @@ public class CaseHandoverService {
     // ORISO-Frontend#2934: the advice seeker is told the case is back with the original counsellor,
     // the same way as a takeover, and mailed under the takeover's consent rule.
     // Product owner, 11 Dec: a reclaim is a hand-back ("... ist wieder für Sie da.").
-    notifyClientOwnerChangedWithoutRequest(session, original, true);
-    caseHandoverEmailNotification.clientInformedOfReclaim(takeover);
+    if (takeover.getClientConsent() != CaseHandoverConsentMode.SILENT) {
+      notifyClientOwnerChangedWithoutRequest(session, original, true);
+      caseHandoverEmailNotification.clientInformedOfReclaim(takeover);
+    }
     if (isReadOnlyCase(session)) {
       // The takeover left the returning owner at reader level. Only the cover counsellor still
       // holds a level that may raise them, so the cover is not lowered to member level here: the
@@ -2645,7 +2727,10 @@ public class CaseHandoverService {
         .enabled(Boolean.TRUE.equals(policy.getEnabled()))
         .displayOrder(policy.getDisplayOrder())
         .policyAuthority(policy.getPolicyAuthority())
-        .clientNotificationTemplates(policy.getClientNotificationTemplates())
+        .clientNotificationTemplates(
+            clientTemplates(
+                CaseHandoverReasonCodes.canonical(policy.getCode()),
+                policy.getClientNotificationTemplates()))
         .maxAccessDurationMinutes(
             ADVICE_NEEDED.equals(code)
                 ? Optional.ofNullable(policy.getMaxAccessDurationMinutes())
@@ -2690,13 +2775,23 @@ public class CaseHandoverService {
         .displayOrder(displayOrder(code))
         .policyAuthority(TENANT_POLICY_AUTHORITY)
         .approvalRoles(approvalRoles)
-        .clientNotificationTemplates(valueOf(policy.getClientNotificationTemplates()))
+        .clientNotificationTemplates(
+            clientTemplates(code, valueOf(policy.getClientNotificationTemplates())))
         .maxAccessDurationMinutes(duration)
         .explanationLevel(
             policy.getExplanationLevel() == null || policy.getExplanationLevel().getValue() == null
                 ? EXPLANATION_OFF
                 : policy.getExplanationLevel().getValue().getValue())
         .build();
+  }
+
+  private Map<String, String> clientTemplates(String code, Map<String, String> templates) {
+    if (!ADVICE_NEEDED.equals(code) || templates == null || templates.isEmpty()) return templates;
+    var result = new LinkedHashMap<>(templates);
+    ORIGINAL_ADVICE_TEMPLATES.forEach(
+        (language, original) ->
+            result.replace(language, original, DEFAULT_ADVICE_TEMPLATES.get(language)));
+    return Map.copyOf(result);
   }
 
   private boolean booleanValue(
@@ -2803,16 +2898,14 @@ public class CaseHandoverService {
       throw new BadRequestException("Unknown explanation level");
     }
     var current = policy.getExplanationLevel();
-    if (current == null) {
+    if (current == null || current.getValue() != value) {
       policy.setExplanationLevel(
-          new de.caritas.cob.userservice.tenantadminservice.generated.web.model
-                  .ExplanationLevelPermissionPolicy()
-              .value(value)
+          new ExplanationLevelPermissionPolicy(false)
               .mode(
-                  de.caritas.cob.userservice.tenantadminservice.generated.web.model
-                      .PermissionPolicyMode.SUGGESTED));
-    } else {
-      current.setValue(value);
+                  current == null
+                      ? PermissionPolicyMode.SUGGESTED
+                      : editableMode(current.getMode(), current.getInherited()))
+              .value(value));
     }
   }
 
@@ -3254,14 +3347,13 @@ public class CaseHandoverService {
         });
   }
 
-  private void notifyGranted(CaseHandoverRequest request, CaseHandoverReason reason) {
-    caseHandoverEmailNotification.ownershipGranted(request);
+  private void notifyClientGranted(CaseHandoverRequest request, CaseHandoverReason reason) {
+    if (request.getClientConsent() == CaseHandoverConsentMode.SILENT) return;
     caseHandoverEmailNotification.clientInformed(request);
     Session session = request.getSession();
     Consultant requester = request.getRequesterConsultant();
-    String requesterName = resolveConsultantName(requester);
     // FE#2934: what the advice seeker reads names the counsellor by public display name, or by a
-    // neutral phrase, never by login. Staff-facing events below keep requesterName.
+    // neutral phrase, never by login. Staff events use requesterName.
     String clientName = consultantDisplayNameResolver.resolveClientDisplayName(requester);
     ClientHandoverCopy clientCopy = resolveClientHandoverCopy(session);
     boolean coAccess = effectiveAccessType(request) == AccessType.CO_ACCESS;
@@ -3304,6 +3396,15 @@ public class CaseHandoverService {
         // posted as that owner, so it has to follow the raise (registration order) or Matrix
         // answers 403 and the advice seeker is never told (ORISO-Frontend#2934).
         !coAccess);
+  }
+
+  private void notifyGranted(CaseHandoverRequest request, CaseHandoverReason reason) {
+    caseHandoverEmailNotification.ownershipGranted(request);
+    notifyClientGranted(request, reason);
+    Session session = request.getSession();
+    Consultant requester = request.getRequesterConsultant();
+    String requesterName = resolveConsultantName(requester);
+    boolean coAccess = effectiveAccessType(request) == AccessType.CO_ACCESS;
     // #1010 task 1a: the explanation is counsellor-written free text that can reference case
     // content. It is no longer copied into the notification, which kept it in plaintext for good;
     // the handover-request API serves it on demand instead.
@@ -3487,8 +3588,6 @@ public class CaseHandoverService {
     }
     return rendered.append(template.substring(from)).toString();
   }
-
-  private static final String ADVISOR_PLACEHOLDER = "{{newAdvisor}}";
 
   private static boolean startsSentence(String text, int index) {
     for (int i = index - 1; i >= 0; i--) {

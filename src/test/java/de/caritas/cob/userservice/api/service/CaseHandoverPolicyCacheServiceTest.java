@@ -571,8 +571,12 @@ class CaseHandoverPolicyCacheServiceTest {
             .policies(Map.of("somePolicy", generalPolicy, "caseHandoverEnabled", generalPolicy))
             .caseHandoverPolicies(new CaseHandoverPolicies().reasons(Map.of()));
     var requested = new CaseHandoverPolicies().reasons(Map.of());
-    when(tenantControllerApi.getTenantPermissionPoliciesAsCaller(42L)).thenReturn(current);
-    when(tenantControllerApi.updateTenantPermissionPoliciesAsCaller(42L, current))
+    var partial =
+        new TenantPermissionPolicies()
+            .tenantId(42L)
+            .policies(Map.of())
+            .caseHandoverPolicies(requested);
+    when(tenantControllerApi.updateTenantPermissionPoliciesAsCaller(42L, partial))
         .thenReturn(current);
     when(repository.findById(42L)).thenReturn(Optional.empty());
 
@@ -582,7 +586,7 @@ class CaseHandoverPolicyCacheServiceTest {
     verify(tenantControllerApi, never()).getTenantPermissionPolicies(any());
 
     assertThat(current.getPolicies()).containsKey("somePolicy");
-    assertThat(current.getCaseHandoverPolicies()).isSameAs(requested);
+    verify(tenantControllerApi).updateTenantPermissionPoliciesAsCaller(42L, partial);
     verify(repository).save(any(TenantCaseHandoverPolicyCache.class));
   }
 

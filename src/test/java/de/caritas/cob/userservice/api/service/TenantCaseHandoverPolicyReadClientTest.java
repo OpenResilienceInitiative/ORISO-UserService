@@ -149,6 +149,20 @@ class TenantCaseHandoverPolicyReadClientTest {
   }
 
   @Test
+  void rejectedPolicyEditRemainsAClientErrorWithoutTheProviderBody() {
+    when(requestUser.getAccessToken()).thenReturn("synthetic-admin-token");
+    server
+        .expect(anything())
+        .andRespond(withStatus(HttpStatus.BAD_REQUEST).body("synthetic-sensitive-downstream-body"));
+    assertThatThrownBy(() -> client.updateTenantPermissionPoliciesAsCaller(40L, policyRequest()))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class)
+        .hasMessageNotContaining("synthetic-sensitive")
+        .hasNoCause();
+    server.verify();
+  }
+
+  @Test
   void callerPolicyReadCarriesTheCallingAdminsToken() {
     when(requestUser.getAccessToken()).thenReturn("synthetic-admin-token");
     server

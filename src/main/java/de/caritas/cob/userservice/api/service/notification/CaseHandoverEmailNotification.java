@@ -121,7 +121,7 @@ public class CaseHandoverEmailNotification {
   private final @NonNull IdentityClientConfig identityClientConfig;
 
   public void consentRequested(CaseHandoverRequest request) {
-    if (request == null) return;
+    if (request == null || request.getClientConsent() == CaseHandoverConsentMode.SILENT) return;
     boolean requiredTakeover =
         CaseHandoverRequiredConsentMailEligibility.requiresPersonalConsent(request);
     boolean optionalCoAccess =

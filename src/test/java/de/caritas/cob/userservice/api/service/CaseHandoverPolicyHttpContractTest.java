@@ -270,13 +270,7 @@ class CaseHandoverPolicyHttpContractTest {
           }}}}
         """;
 
-    // Cache miss: the last-known-good snapshot is filled by the service identity ...
-    server
-        .expect(ExpectedCount.once(), requestTo(POLICY_URL))
-        .andExpect(method(HttpMethod.GET))
-        .andExpect(header("Authorization", "Bearer synthetic-token"))
-        .andRespond(withSuccess(storedWithoutDuration, MediaType.APPLICATION_JSON));
-    // ... but the admin's read-modify-write reaches TenantService with the admin's own token.
+    // The entire read-modify-write uses the admin's token and one fresh resolution.
     server
         .expect(ExpectedCount.once(), requestTo(POLICY_URL))
         .andExpect(method(HttpMethod.GET))
@@ -346,15 +340,88 @@ class CaseHandoverPolicyHttpContractTest {
         CaseHandoverService.CaseHandoverReason.class);
   }
 
+  @Test
+  void legacyAdminEditsOnlyOverrideChangedFieldsWithoutPinningUnrelatedPolicies() {
+    var inherited =
+        STORED_POLICY.replace(
+            "\"mode\":\"SUGGESTED\"", "\"mode\":\"SUGGESTED\",\"inherited\":true");
+    givenAllowedSnapshot();
+    server
+        .expect(requestTo(POLICY_URL))
+        .andExpect(method(HttpMethod.GET))
+        .andExpect(header("Authorization", "Bearer synthetic-admin-token"))
+        .andRespond(withSuccess(inherited, MediaType.APPLICATION_JSON));
+    var sentBody = new java.util.concurrent.atomic.AtomicReference<String>();
+    server
+        .expect(requestTo(POLICY_URL))
+        .andExpect(method(HttpMethod.PUT))
+        .andExpect(header("Authorization", "Bearer synthetic-admin-token"))
+        .andExpect(
+            request ->
+                sentBody.set(
+                    ((org.springframework.mock.http.client.MockClientHttpRequest) request)
+                        .getBodyAsString()))
+        .andRespond(withSuccess(inherited, MediaType.APPLICATION_JSON));
+
+    var edited =
+        MAPPER.readValue(
+            """
+        {"code":"ADVICE_REQUESTED","label":"Zweitmeinung","enabled":true,"accessAllowed":true,
+         "clientConsent":{"value":"SILENT","mode":"SUGGESTED"},"clientConsentRequired":false,
+         "approvalRoles":[],"clientNotificationTemplates":{"de":"Einblick für {{duration}}."},
+         "explanationLevel":"OPTIONAL","maxAccessDurationMinutes":45}
+        """,
+            CaseHandoverService.CaseHandoverReason.class);
+    caseHandoverService.updateReasonPolicies(7L, List.of(edited));
+
+    server.verify();
+    JsonNode body = MAPPER.readTree(sentBody.get());
+    assertThat(body.path("policies").isObject()).isTrue();
+    assertThat(body.path("policies").size()).isZero();
+    var advice =
+        body.path("caseHandoverPolicies").path("reasons").path("COUNSELLOR_ASKED_FOR_ADVICE");
+    for (String field :
+        List.of(
+            "labels",
+            "clientConsent",
+            "clientConsentRequired",
+            "approvalRoles",
+            "clientNotificationTemplates",
+            "explanationLevel",
+            "maxAccessDurationMinutes")) {
+      assertThat(advice.path(field).path("inherited").asBoolean(true)).as(field).isFalse();
+    }
+    assertThat(advice.path("enabled").path("inherited").asBoolean(false)).isTrue();
+    assertThat(advice.path("accessAllowed").path("inherited").asBoolean(false)).isTrue();
+    assertThat(advice.path("clientConsent").path("value").asString()).isEqualTo("SILENT");
+    assertThat(advice.path("clientConsentRequired").path("value").asBoolean(true)).isFalse();
+  }
+
+  @Test
+  void legacyWriteCannotTurnLockedConsentIntoASilentGrant() {
+    var locked =
+        STORED_POLICY.replace("\"mode\":\"SUGGESTED\"", "\"mode\":\"ENFORCED\",\"inherited\":true");
+    server
+        .expect(requestTo(POLICY_URL))
+        .andExpect(method(HttpMethod.GET))
+        .andRespond(withSuccess(locked, MediaType.APPLICATION_JSON));
+    var edited =
+        MAPPER.readValue(
+            """
+        {"code":"ADVICE_REQUESTED","label":"Rat benötigt","enabled":true,"accessAllowed":true,
+         "clientConsent":{"value":"SILENT","mode":"SUGGESTED"},"approvalRoles":[]}
+        """,
+            CaseHandoverService.CaseHandoverReason.class);
+
+    assertThatThrownBy(() -> caseHandoverService.updateReasonPolicies(7L, List.of(edited)))
+        .isInstanceOf(ForbiddenException.class);
+    server.verify();
+  }
+
   /** FE#1725 story 30: the platform admin edits a Träger's rules from its centre page. */
   @Test
   void aPlatformAdminWritesTheNamedTraegerWithItsOwnToken() {
     TenantContext.setCurrentTenant(0L);
-    server
-        .expect(ExpectedCount.once(), requestTo(POLICY_URL))
-        .andExpect(method(HttpMethod.GET))
-        .andExpect(header("Authorization", "Bearer synthetic-token"))
-        .andRespond(withSuccess(STORED_POLICY, MediaType.APPLICATION_JSON));
     server
         .expect(ExpectedCount.once(), requestTo(POLICY_URL))
         .andExpect(method(HttpMethod.GET))
@@ -417,7 +484,7 @@ class CaseHandoverPolicyHttpContractTest {
   void aTraegerAdminNamingTheirOwnTraegerWritesIt() {
     // TenantContext is 7, as for the existing token-tenant path.
     server
-        .expect(ExpectedCount.twice(), requestTo(POLICY_URL))
+        .expect(ExpectedCount.once(), requestTo(POLICY_URL))
         .andExpect(method(HttpMethod.GET))
         .andRespond(withSuccess(STORED_POLICY, MediaType.APPLICATION_JSON));
     server
