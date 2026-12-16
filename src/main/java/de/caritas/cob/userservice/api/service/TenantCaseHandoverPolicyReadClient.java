@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service;
 import de.caritas.cob.userservice.api.config.apiclient.TenantAdminServiceApiControllerFactory;
 import de.caritas.cob.userservice.api.config.auth.RoutineTaskAuthentication;
 import de.caritas.cob.userservice.api.config.auth.TaskPurpose;
+import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.port.out.IdentityAuthentication;
 import de.caritas.cob.userservice.api.port.out.IdentityClientConfig;
@@ -109,6 +110,9 @@ public class TenantCaseHandoverPolicyReadClient {
       return operation.apply(api);
     } catch (RestClientResponseException exception) {
       int status = exception.getStatusCode().value();
+      if (status == 400) {
+        throw new BadRequestException("TenantService rejected the handover policy request");
+      }
       if (status == 401 || status == 403) {
         // The callee refused this admin; surface it as the admin's own missing right.
         throw new ForbiddenException(operationName + " was not permitted for the caller");

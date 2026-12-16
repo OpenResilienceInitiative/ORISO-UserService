@@ -84,6 +84,7 @@ class CaseHandoverReasonPolicyAuthorizationIT {
     when(tenantService.getRestrictedTenantDataFresh(anyLong()))
         .thenReturn(new RestrictedTenantDTO().active(true).subdomain("synthetic"));
     when(policies.getEffective(anyLong())).thenAnswer(call -> stored());
+    when(policies.getForUpdate(anyLong())).thenAnswer(call -> stored());
     when(policies.updateEffective(anyLong(), any())).thenAnswer(call -> stored());
   }
 
@@ -149,6 +150,7 @@ class CaseHandoverReasonPolicyAuthorizationIT {
     read(OTHER, technical).andExpect(status().isForbidden());
     verify(policies, never()).updateEffective(anyLong(), any());
     verify(policies, never()).getEffective(anyLong());
+    verify(policies, never()).getForUpdate(anyLong());
   }
 
   private ResultActions write(Long tenantId, JwtRequestPostProcessor token) throws Exception {

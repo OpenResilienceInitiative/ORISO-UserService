@@ -222,6 +222,31 @@ class CaseHandoverRequiredConsentMailIT {
     assertThat(sent.getValue().sessionId()).isEqualTo(session.getId());
   }
 
+  @Test
+  void silentTakeoverPersistsItsOwnModeAndQueuesOnlyTheStaffMailAfterCommit() {
+    var silent = policy(CaseHandoverConsentValue.NONE);
+    silent.getReasons().values().forEach(reason -> reason.getClientConsent().silent(true));
+    when(policies.getEffective(7L)).thenReturn(silent);
+    incoming.setNotificationsEnabled(true);
+    incoming.setNotificationsSettings("{\"reassignmentNotificationEnabled\":true}");
+    consultants.save(incoming);
+
+    var result = handovers.requestAccess(session.getId(), "UNPLANNED_ABSENCE", "Cover");
+
+    assertThat(result.getStatus()).isEqualTo("GRANTED");
+    var saved = requests.findById(result.getRequestId()).orElseThrow();
+    assertThat(saved.getClientConsent()).isEqualTo(CaseHandoverConsentMode.SILENT);
+    assertThat(saved.getAuditOutcome()).isEqualTo("ACCESS_GRANTED");
+    assertThat(feed.getFeed(seeker.getUserId(), 0, 10).getItems()).isEmpty();
+    assertThat(feed.getFeed(incoming.getId(), 0, 10).getItems())
+        .extracting(EventNotificationService.NotificationItem::getEventType)
+        .contains("case.handover.granted");
+    var sent = ArgumentCaptor.forClass(CaseHandoverEmailNotification.Mail.class);
+    verify(queuedMail).send(sent.capture());
+    assertThat(sent.getValue().outcome()).isEqualTo(CaseHandoverEmailNotification.Outcome.GRANTED);
+    assertThat(sent.getValue().recipient()).isEqualTo(incoming.getEmail());
+  }
+
   @ParameterizedTest
   @EnumSource(
       value = CaseHandoverConsentValue.class,
@@ -565,7 +590,10 @@ class CaseHandoverRequiredConsentMailIT {
   }
 
   private CaseHandoverPolicies policy(CaseHandoverConsentValue consent) {
-    var mode = PermissionPolicyMode.ENFORCED;
+    var mode =
+        consent == CaseHandoverConsentValue.NONE
+            ? PermissionPolicyMode.SUGGESTED
+            : PermissionPolicyMode.ENFORCED;
     var enabled = new BooleanPermissionPolicy(null).value(true).mode(mode);
     var reason =
         new CaseHandoverReasonPolicy()

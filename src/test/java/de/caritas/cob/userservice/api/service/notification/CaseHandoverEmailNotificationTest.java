@@ -115,6 +115,22 @@ class CaseHandoverEmailNotificationTest {
     assertThat(sent.getValue().accessType()).isEqualTo(type);
   }
 
+  @ParameterizedTest
+  @EnumSource(AccessType.class)
+  void silentRequestsNeverQueueClientMailEvenWithAStaleStatus(AccessType type) {
+    var request = request(Status.PENDING_CLIENT_CONSENT, type);
+    request.setClientConsent(CaseHandoverConsentMode.SILENT);
+    transaction.executeWithoutResult(
+        status -> {
+          notification.consentRequested(request);
+          request.setStatus(Status.GRANTED);
+          notification.clientInformed(request);
+          request.setStatus(Status.RECLAIMED);
+          notification.clientInformedOfReclaim(request);
+        });
+    verifyNoInteractions(sender);
+  }
+
   @Test
   void noneGrantInformsTheAdviceSeeker() {
     var request = request(Status.GRANTED, AccessType.TAKEOVER);

@@ -6,7 +6,10 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailable
 import de.caritas.cob.userservice.api.model.TenantCaseHandoverPolicyCache;
 import de.caritas.cob.userservice.api.port.out.TenantCaseHandoverPolicyCacheRepository;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverConsentValue;
 import de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverPolicies;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverReasonPolicy;
+import de.caritas.cob.userservice.tenantadminservice.generated.web.model.PermissionPolicyMode;
 import de.caritas.cob.userservice.tenantadminservice.generated.web.model.TenantPermissionPolicies;
 import java.time.Clock;
 import java.time.Duration;
@@ -125,10 +128,29 @@ public class CaseHandoverPolicyCacheService {
         || response.getCaseHandoverPolicies() == null
         || response.getCaseHandoverPolicies().getReasons() == null
         || response.getCaseHandoverPolicies().getReasons().values().stream()
-            .anyMatch(policy -> policy == null || policy.getCode() == null)) {
+            .anyMatch(
+                policy ->
+                    policy == null || policy.getCode() == null || invalidSilentPolicy(policy))) {
       throw new ServiceUnavailableException("No complete tenant Case Handover policy is available");
     }
     return new CurrentPolicy(master.getValue(), response.getCaseHandoverPolicies());
+  }
+
+  // Silence must be explicit and consistent across the typed value and legacy approval fields.
+  // Validate before persisting a live response and when reusing a snapshot during an outage.
+  private static boolean invalidSilentPolicy(CaseHandoverReasonPolicy reason) {
+    var consent = reason.getClientConsent();
+    if (consent == null || !Boolean.TRUE.equals(consent.getSilent())) return false;
+    var mirror = reason.getClientConsentRequired();
+    var roles = reason.getApprovalRoles();
+    return consent.getValue() != CaseHandoverConsentValue.NONE
+        || consent.getMode() != PermissionPolicyMode.SUGGESTED
+        || mirror == null
+        || mirror.getMode() != PermissionPolicyMode.SUGGESTED
+        || !Boolean.FALSE.equals(mirror.getValue())
+        || roles == null
+        || roles.getValue() == null
+        || !roles.getValue().isEmpty();
   }
 
   private void markStale(TenantCaseHandoverPolicyCache cache) {
@@ -149,12 +171,16 @@ public class CaseHandoverPolicyCacheService {
   }
 
   public CaseHandoverPolicies getEffective(Long tenantId) {
-    // An unreadable snapshot is not a usable snapshot. Falling through to refresh is what the
-    // last-known-good contract promises; propagating the deserialize failure here would instead
-    // surface as "Cached Case Handover policy is invalid" and hide the real state from the caller.
-    return inNewTransaction(() -> repository.findById(tenantId))
-        .flatMap(this::deserializeQuietly)
-        .orElseGet(() -> refresh(tenantId));
+    // Admin reads include disabled reasons and must see changes made directly in TenantService.
+    // Only the read-only migration bridge may display a legacy reasons-only snapshot on failure.
+    try {
+      return getCurrent(tenantId).policies();
+    } catch (ServiceUnavailableException unavailable) {
+      return inNewTransaction(() -> repository.findById(tenantId))
+          .filter(cache -> tenantId != null && tenantId.equals(cache.getTenantId()))
+          .flatMap(this::deserializeQuietly)
+          .orElseThrow(() -> unavailable);
+    }
   }
 
   /**
@@ -248,18 +274,19 @@ public class CaseHandoverPolicyCacheService {
         });
   }
 
-  /**
-   * Writes through to TenantService and immediately replaces the local enforcement snapshot. The
-   * read-modify-write runs with the calling admin's own token, so TenantService decides whether
-   * this admin may change the tenant's settings (ORISO-Helm#367).
-   */
+  /** Compare edits with the current resolved fields and locks, never with a cached GET. */
+  public CaseHandoverPolicies getForUpdate(Long tenantId) {
+    var response = tenantPolicyReadClient.getTenantPermissionPoliciesAsCaller(tenantId);
+    return validateCurrent(tenantId, response).policies();
+  }
+
+  /** Send only the requested handover reasons. Echoing resolved toggles would pin their values. */
   public CaseHandoverPolicies updateEffective(Long tenantId, CaseHandoverPolicies policies) {
-    TenantPermissionPolicies requestedPolicies =
-        tenantPolicyReadClient.getTenantPermissionPoliciesAsCaller(tenantId);
-    if (requestedPolicies == null || !tenantId.equals(requestedPolicies.getTenantId())) {
-      throw new ServiceUnavailableException("Tenant Case Handover policy update failed");
-    }
-    requestedPolicies.setCaseHandoverPolicies(policies);
+    var requestedPolicies =
+        new TenantPermissionPolicies()
+            .tenantId(tenantId)
+            .policies(java.util.Map.of())
+            .caseHandoverPolicies(policies);
     var resolved =
         tenantPolicyReadClient.updateTenantPermissionPoliciesAsCaller(tenantId, requestedPolicies);
     if (resolved == null

@@ -58,8 +58,8 @@ jobs:
       uses: actions/checkout@v6
       with:
         repository: OpenResilienceInitiative/ORISO-TenantService
-        # TenantService #429 adds opt-in multiple supervisors. Merge the provider first.
-        ref: ${{ github.event_name != 'push' && '6e59d6458f09001b4f85e3a44e65d50729f7df9f' || 'dev' }}
+        # TenantService #441 adds the optional silent handover flag. Merge the provider first.
+        ref: ${{ github.event_name != 'push' && '992e6aab2c461658f41c93e57d69dfa2f9adf89d' || 'dev' }}
         path: .providers/tenant
         persist-credentials: false
 

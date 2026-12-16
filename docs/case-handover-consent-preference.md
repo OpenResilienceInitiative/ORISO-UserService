@@ -24,6 +24,12 @@ Existing pending/granted requests keep their frozen decision and consent policy.
 Source/API regressions and local database roundtrips are separate from merged deployment, real Dev persistence/access, received mail and human acceptance.
 
 
+### Silent handovers
+
+The four reason settings are OPT_IN (ask before granting), OPT_OUT (grant and allow an objection), NONE (inform without asking), and SILENT (no client handover notice or prompt). The standing personal preference still changes any new eligible request to OPT_IN, including a reason configured as SILENT. A colleague offer still requires the recipient to accept.
+
+The request stores that effective decision. For SILENT the grant, temporary access and reclaim produce no client handover card, event or mail. Both the advice seeker's status lookup and the consent decision return 404 for such an ID, even after expiry. Staff notifications, access checks, ownership, Matrix membership, the expiry sweep, supervision and the audit record keep their existing behavior. The current counsellor remains visible in the conversation.
+
 ### Persisted grant event metadata
 
 `CASE_HANDOVER_GRANTED` Matrix system messages retain their existing display name and localized description. New events also carry a `handover` object with the saved positive `requestId`, `clientConsent` (`NONE`, `OPT_IN`, `OPT_OUT`), and `accessType` (`TAKEOVER`, `CO_ACCESS`). This is captured from the granted request when the server emits the event; the client never reconstructs a past policy from current tenant settings. No internal reason, explanation, or policy authority is included.

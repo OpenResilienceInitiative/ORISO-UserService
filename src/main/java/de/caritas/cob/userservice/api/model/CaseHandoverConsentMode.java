@@ -4,5 +4,8 @@ package de.caritas.cob.userservice.api.model;
 public enum CaseHandoverConsentMode {
   OPT_IN,
   OPT_OUT,
-  NONE
+  /** Inform the advice seeker without asking for a decision. */
+  NONE,
+  /** No client notification or decision. A standing ask preference still takes precedence. */
+  SILENT
 }

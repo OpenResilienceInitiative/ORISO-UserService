@@ -411,6 +411,22 @@ class MatrixSessionSystemMessageServiceTest {
   }
 
   @Test
+  void silentGrantAndHandBackNeverReachTheSharedRoom() {
+    var session = sessionWithUserMatrixId(USER_MATRIX_ID, "asker.username");
+    var metadata =
+        new MatrixSessionSystemMessageService.GrantedAccessMetadata(
+            42L,
+            de.caritas.cob.userservice.api.model.CaseHandoverConsentMode.SILENT,
+            de.caritas.cob.userservice.api.model.CaseHandoverRequest.AccessType.TAKEOVER);
+    matrixSessionSystemMessageService.postCaseHandoverGrantedMessage(
+        session, "New Advisor", "A grant.", metadata);
+    matrixSessionSystemMessageService.postCaseHandBackMessage(
+        session, "Original Advisor", "A return.", metadata);
+
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
   void grantedMessage_retainsImmutableRequestModeWithoutInternalExplanation() {
     var session = sessionWithUserMatrixId(USER_MATRIX_ID, "asker.username");
     when(matrixSynapseService.loginAsUserAccessToken(USER_MATRIX_ID)).thenReturn(ACCESS_TOKEN);
