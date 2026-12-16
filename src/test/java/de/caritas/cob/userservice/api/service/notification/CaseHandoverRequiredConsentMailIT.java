@@ -224,7 +224,9 @@ class CaseHandoverRequiredConsentMailIT {
 
   @Test
   void silentTakeoverPersistsItsOwnModeAndQueuesOnlyTheStaffMailAfterCommit() {
-    when(policies.getEffective(7L)).thenReturn(policy(CaseHandoverConsentValue.SILENT));
+    var silent = policy(CaseHandoverConsentValue.NONE);
+    silent.getReasons().values().forEach(reason -> reason.getClientConsent().silent(true));
+    when(policies.getEffective(7L)).thenReturn(silent);
     incoming.setNotificationsEnabled(true);
     incoming.setNotificationsSettings("{\"reassignmentNotificationEnabled\":true}");
     consultants.save(incoming);
@@ -589,7 +591,7 @@ class CaseHandoverRequiredConsentMailIT {
 
   private CaseHandoverPolicies policy(CaseHandoverConsentValue consent) {
     var mode =
-        consent == CaseHandoverConsentValue.SILENT || consent == CaseHandoverConsentValue.NONE
+        consent == CaseHandoverConsentValue.NONE
             ? PermissionPolicyMode.SUGGESTED
             : PermissionPolicyMode.ENFORCED;
     var enabled = new BooleanPermissionPolicy(null).value(true).mode(mode);

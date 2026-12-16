@@ -341,6 +341,51 @@ class CaseHandoverPolicyHttpContractTest {
   }
 
   @Test
+  void neutralPreviewDoesNotOverwriteAnInheritedTemplateWhenOnlyDurationChanges() {
+    var inherited =
+        STORED_POLICY
+            .replace(
+                "\"de\":\"x\"",
+                "\"de\":\"Du hast einem zeitlich begrenzten Einblick zugestimmt. {{newAdvisor}} kann diese Sitzung für {{duration}} mitlesen. Deine bisherige Berater:in bleibt für dich zuständig.\"")
+            .replace("\"mode\":\"SUGGESTED\"", "\"mode\":\"SUGGESTED\",\"inherited\":true");
+    givenAllowedSnapshot();
+    server
+        .expect(requestTo(POLICY_URL))
+        .andExpect(method(HttpMethod.GET))
+        .andRespond(withSuccess(inherited, MediaType.APPLICATION_JSON));
+    var sentBody = new java.util.concurrent.atomic.AtomicReference<String>();
+    server
+        .expect(requestTo(POLICY_URL))
+        .andExpect(method(HttpMethod.PUT))
+        .andExpect(
+            request ->
+                sentBody.set(
+                    ((org.springframework.mock.http.client.MockClientHttpRequest) request)
+                        .getBodyAsString()))
+        .andRespond(withSuccess(inherited, MediaType.APPLICATION_JSON));
+    var edit =
+        MAPPER.readValue(
+            """
+        {"code":"ADVICE_REQUESTED","label":"Rat benötigt","enabled":true,"accessAllowed":true,
+         "clientConsent":{"value":"OPT_IN","mode":"SUGGESTED"},"clientConsentRequired":true,
+         "approvalRoles":["CLIENT"],"clientNotificationTemplates":{"de":"{{newAdvisor}} kann diese Sitzung für {{duration}} mitlesen. Deine bisherige Berater:in bleibt für dich zuständig."},
+         "maxAccessDurationMinutes":75}
+        """,
+            CaseHandoverService.CaseHandoverReason.class);
+    caseHandoverService.updateReasonPolicies(7L, List.of(edit));
+    server.verify();
+    var advice =
+        MAPPER
+            .readTree(sentBody.get())
+            .path("caseHandoverPolicies")
+            .path("reasons")
+            .path("COUNSELLOR_ASKED_FOR_ADVICE");
+    assertThat(advice.path("clientNotificationTemplates").path("inherited").asBoolean(false))
+        .isTrue();
+    assertThat(advice.path("maxAccessDurationMinutes").path("value").asInt()).isEqualTo(75);
+  }
+
+  @Test
   void legacyAdminEditsOnlyOverrideChangedFieldsWithoutPinningUnrelatedPolicies() {
     var inherited =
         STORED_POLICY.replace(
@@ -393,7 +438,8 @@ class CaseHandoverPolicyHttpContractTest {
     }
     assertThat(advice.path("enabled").path("inherited").asBoolean(false)).isTrue();
     assertThat(advice.path("accessAllowed").path("inherited").asBoolean(false)).isTrue();
-    assertThat(advice.path("clientConsent").path("value").asString()).isEqualTo("SILENT");
+    assertThat(advice.path("clientConsent").path("value").asString()).isEqualTo("NONE");
+    assertThat(advice.path("clientConsent").path("silent").asBoolean(false)).isTrue();
     assertThat(advice.path("clientConsentRequired").path("value").asBoolean(true)).isFalse();
   }
 

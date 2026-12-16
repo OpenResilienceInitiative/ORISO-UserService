@@ -628,11 +628,16 @@ public class CaseHandoverService {
       }
     }
     if (policy.getClientConsent() != null
-        && policy.getClientConsent().getValue() == CaseHandoverConsentValue.SILENT
-        && policy.getApprovalRoles().getValue().contains("CLIENT")) {
+        && Boolean.TRUE.equals(policy.getClientConsent().getSilent())
+        && !policy.getApprovalRoles().getValue().isEmpty()) {
       throw new BadRequestException("Silent handover conflicts with required client approval");
     }
-    if (requested.getClientNotificationTemplates() != null) {
+    if (requested.getClientNotificationTemplates() != null
+        && !Objects.equals(
+            requested.getClientNotificationTemplates(),
+            clientTemplates(
+                CaseHandoverReasonCodes.canonical(requested.getCode()),
+                valueOf(policy.getClientNotificationTemplates())))) {
       policy.setClientNotificationTemplates(
           updateText(
               policy.getClientNotificationTemplates(), requested.getClientNotificationTemplates()));
@@ -693,25 +698,34 @@ public class CaseHandoverService {
             ? currentMode
             : parsePermissionPolicyMode(requested.getClientConsentMode());
     CaseHandoverConsentValue value;
+    boolean silent = requested.getClientConsent() == CaseHandoverConsentMode.SILENT;
     if (requested.getClientConsent() != null) {
-      value = CaseHandoverConsentValue.valueOf(requested.getClientConsent().name());
+      value =
+          silent
+              ? CaseHandoverConsentValue.NONE
+              : CaseHandoverConsentValue.valueOf(requested.getClientConsent().name());
     } else if (current != null
         && Objects.equals(mirror.getValue(), requested.isClientConsentRequired())) {
       // A boolean-only client cannot distinguish SILENT, NONE and OPT_OUT.
       value = current.getValue();
+      silent = Boolean.TRUE.equals(current.getSilent());
     } else {
       value =
           requested.isClientConsentRequired()
               ? CaseHandoverConsentValue.OPT_IN
               : CaseHandoverConsentValue.NONE;
     }
-    if (current != null && current.getValue() == value && currentMode == mode) return;
+    if (current != null
+        && current.getValue() == value
+        && silent == Boolean.TRUE.equals(current.getSilent())
+        && currentMode == mode) return;
     if (current != null) editableMode(current.getMode(), current.getInherited());
     editableMode(mirror.getMode(), mirror.getInherited());
-    if (value == CaseHandoverConsentValue.SILENT && mode != PermissionPolicyMode.SUGGESTED) {
+    if (silent && mode != PermissionPolicyMode.SUGGESTED) {
       throw new BadRequestException("Silent handover requires SUGGESTED mode");
     }
-    policy.setClientConsent(new ConsentPermissionPolicy(false).value(value).mode(mode));
+    policy.setClientConsent(
+        new ConsentPermissionPolicy(false).value(value).silent(silent).mode(mode));
     policy.setClientConsentRequired(
         new BooleanPermissionPolicy(false)
             .value(value == CaseHandoverConsentValue.OPT_IN)
@@ -2806,6 +2820,8 @@ public class CaseHandoverService {
           policy,
       Set<String> approvalRoles) {
     if (policy.getClientConsent() != null && policy.getClientConsent().getValue() != null) {
+      if (Boolean.TRUE.equals(policy.getClientConsent().getSilent()))
+        return CaseHandoverConsentMode.SILENT;
       return CaseHandoverConsentMode.valueOf(policy.getClientConsent().getValue().getValue());
     }
     return booleanValue(policy.getClientConsentRequired(), false)

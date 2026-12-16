@@ -140,10 +140,11 @@ public class CaseHandoverPolicyCacheService {
   // Validate before persisting a live response and when reusing a snapshot during an outage.
   private static boolean invalidSilentPolicy(CaseHandoverReasonPolicy reason) {
     var consent = reason.getClientConsent();
-    if (consent == null || consent.getValue() != CaseHandoverConsentValue.SILENT) return false;
+    if (consent == null || !Boolean.TRUE.equals(consent.getSilent())) return false;
     var mirror = reason.getClientConsentRequired();
     var roles = reason.getApprovalRoles();
-    return consent.getMode() != PermissionPolicyMode.SUGGESTED
+    return consent.getValue() != CaseHandoverConsentValue.NONE
+        || consent.getMode() != PermissionPolicyMode.SUGGESTED
         || mirror == null
         || mirror.getMode() != PermissionPolicyMode.SUGGESTED
         || !Boolean.FALSE.equals(mirror.getValue())

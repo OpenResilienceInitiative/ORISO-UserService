@@ -261,7 +261,8 @@ class CaseHandoverServiceTest {
     var reason = response.getCaseHandoverPolicies().getReasons().get("COUNSELLOR_IS_ILL");
     reason
         .getClientConsent()
-        .value(CaseHandoverConsentValue.SILENT)
+        .value(CaseHandoverConsentValue.NONE)
+        .silent(true)
         .mode(PermissionPolicyMode.SUGGESTED);
     reason.getClientConsentRequired().mode(PermissionPolicyMode.SUGGESTED);
     reason.setApprovalRoles(
@@ -307,6 +308,7 @@ class CaseHandoverServiceTest {
       strings = {
         "enforced",
         "missing-mode",
+        "conflicting-consent",
         "legacy-enforced",
         "missing-mirror",
         "requires-client",
@@ -314,11 +316,13 @@ class CaseHandoverServiceTest {
       })
   void silentAccessFailsClosedWhenTheAuthorityIsIncompleteOrContradictory(String invalid) {
     var client = installAuthoritativePolicies(true);
-    var policies = tenantPolicies("Rat", 45, CaseHandoverConsentValue.SILENT, Set.of());
+    var policies = tenantPolicies("Rat", 45, CaseHandoverConsentMode.SILENT, Set.of());
     var reason = policies.getReasons().get("COUNSELLOR_ASKED_FOR_ADVICE");
     switch (invalid) {
       case "enforced" -> reason.getClientConsent().setMode(PermissionPolicyMode.ENFORCED);
       case "missing-mode" -> reason.getClientConsent().setMode(null);
+      case "conflicting-consent" ->
+          reason.getClientConsent().setValue(CaseHandoverConsentValue.OPT_IN);
       case "legacy-enforced" ->
           reason.getClientConsentRequired().setMode(PermissionPolicyMode.ENFORCED);
       case "missing-mirror" -> reason.setClientConsentRequired(null);
@@ -339,9 +343,9 @@ class CaseHandoverServiceTest {
 
   @ParameterizedTest
   @EnumSource(
-      value = CaseHandoverConsentValue.class,
+      value = CaseHandoverConsentMode.class,
       names = {"NONE", "SILENT"})
-  void currentAdvicePolicyControlsDurationAndRenderedClientNotice(CaseHandoverConsentValue mode) {
+  void currentAdvicePolicyControlsDurationAndRenderedClientNotice(CaseHandoverConsentMode mode) {
     var client = installAuthoritativePolicies(true);
     var policies = tenantPolicies("Rat", 45, mode, Set.of());
     var advice = policies.getReasons().get("COUNSELLOR_ASKED_FOR_ADVICE");
@@ -358,7 +362,7 @@ class CaseHandoverServiceTest {
     assertThat(result.getExpiresAt()).isEqualTo(LocalDateTime.of(2026, 8, 16, 10, 45));
     assertThat(session.getConsultant()).isEqualTo(previous);
     verify(client).getTenantPermissionPolicies(7L);
-    if (mode == CaseHandoverConsentValue.SILENT) {
+    if (mode == CaseHandoverConsentMode.SILENT) {
       verifyNoClientHandoverNotification();
     } else {
       verify(matrixSessionSystemMessageService)
@@ -708,9 +712,9 @@ class CaseHandoverServiceTest {
 
   @ParameterizedTest
   @EnumSource(
-      value = CaseHandoverConsentValue.class,
+      value = CaseHandoverConsentMode.class,
       names = {"NONE", "OPT_OUT", "SILENT"})
-  void requestAccess_standingAskParksCoAccessWithoutMatrixGrant(CaseHandoverConsentValue baseline) {
+  void requestAccess_standingAskParksCoAccessWithoutMatrixGrant(CaseHandoverConsentMode baseline) {
     session.setAlwaysAskBeforeAdditionalAccess(true);
     session.setMatrixRoomId("!case:example.org");
     when(caseHandoverPolicyCacheService.getEffective(7L))
@@ -1764,17 +1768,21 @@ class CaseHandoverServiceTest {
     "false,SILENT,SILENT", "true,SILENT,OPT_IN"
   })
   void createOffer_freezesStandingPreferenceWithoutWeakeningReasonPolicy(
-      boolean alwaysAsk, CaseHandoverConsentValue baseline, CaseHandoverConsentMode expected) {
+      boolean alwaysAsk, CaseHandoverConsentMode baseline, CaseHandoverConsentMode expected) {
     session.setConsultant(requester);
     session.setAlwaysAskBeforeAdditionalAccess(alwaysAsk);
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
     when(consultantService.getConsultant("recipient")).thenReturn(Optional.of(recipient));
     var policies = defaultTenantPolicies();
     var reason = policies.getReasons().get("COUNSELLOR_IS_ILL");
-    reason.getClientConsent().value(baseline).mode(PermissionPolicyMode.SUGGESTED);
+    reason
+        .getClientConsent()
+        .value(wireConsent(baseline))
+        .silent(baseline == CaseHandoverConsentMode.SILENT)
+        .mode(PermissionPolicyMode.SUGGESTED);
     reason
         .getClientConsentRequired()
-        .value(baseline == CaseHandoverConsentValue.OPT_IN)
+        .value(baseline == CaseHandoverConsentMode.OPT_IN)
         .mode(PermissionPolicyMode.SUGGESTED);
     when(caseHandoverPolicyCacheService.getEffective(7L)).thenReturn(policies);
 
@@ -7314,6 +7322,23 @@ class CaseHandoverServiceTest {
         Set.of("CLIENT"));
   }
 
+  private static CaseHandoverConsentValue wireConsent(CaseHandoverConsentMode mode) {
+    return mode == CaseHandoverConsentMode.SILENT
+        ? CaseHandoverConsentValue.NONE
+        : CaseHandoverConsentValue.valueOf(mode.name());
+  }
+
+  private de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverPolicies
+      tenantPolicies(String label, int minutes, CaseHandoverConsentMode mode, Set<String> roles) {
+    var policies = tenantPolicies(label, minutes, wireConsent(mode), roles);
+    policies
+        .getReasons()
+        .get("COUNSELLOR_ASKED_FOR_ADVICE")
+        .getClientConsent()
+        .silent(mode == CaseHandoverConsentMode.SILENT);
+    return policies;
+  }
+
   private de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverPolicies
       tenantPolicies(
           String germanLabel,
@@ -7322,8 +7347,7 @@ class CaseHandoverServiceTest {
               consentValue,
           Set<String> approvalRoleValues) {
     var mode =
-        consentValue == CaseHandoverConsentValue.SILENT
-                || consentValue == CaseHandoverConsentValue.NONE
+        consentValue == CaseHandoverConsentValue.NONE
             ? PermissionPolicyMode.SUGGESTED
             : PermissionPolicyMode.ENFORCED;
     var enabled =

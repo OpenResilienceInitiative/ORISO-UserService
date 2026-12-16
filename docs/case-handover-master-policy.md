@@ -20,7 +20,7 @@ readable; decline, revocation, expiry and reclaim cleanup stay available.
 
 The compatibility Admin API reads current resolved settings, including disabled reasons. A write starts with a fresh read as the calling admin. It sends only the submitted reasons, leaves unrelated tenant toggles out of the update and marks changed fields with `inherited: false`. Unchanged inherited fields keep following the platform. The bridge rejects edits to inherited ENFORCED fields, and TenantService applies its own checks.
 
-SILENT requires an explicit SUGGESTED typed policy, a matching SUGGESTED false legacy consent flag and no approval roles. Contradictions cannot authorize access or become a new runtime snapshot. NONE continues to send information. The former built-in advice templates claimed the advice seeker had agreed even when consent was unnecessary. The service recognizes those exact translations in old snapshots and uses neutral wording. Custom text is preserved.
+The tenant API keeps the three existing consent values. The runtime maps NONE with an explicit silent flag to SILENT. NONE with a missing or false flag still informs the client. Silent handovers require a SUGGESTED typed policy, a matching SUGGESTED false legacy consent flag and no approval roles. Contradictions cannot authorize access or become a new runtime snapshot. NONE continues to send information. The former built-in advice templates claimed the advice seeker had agreed even when consent was unnecessary. The service recognizes those exact translations in old snapshots and uses neutral wording. Custom text is preserved.
 
 ## Freshness and outages
 

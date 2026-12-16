@@ -26,7 +26,8 @@ class TenantAdminCaseHandoverPolicyContractTest {
     var reasonProperties = (Map<String, Object>) reasonPolicy.get("properties");
 
     assertThat((List<String>) consentValue.get("enum"))
-        .containsExactly("OPT_IN", "OPT_OUT", "NONE", "SILENT");
+        .containsExactly("OPT_IN", "OPT_OUT", "NONE");
+    assertThat((Map<String, Object>) consentPolicy.get("properties")).containsKey("silent");
     assertThat((List<String>) consentPolicy.get("required")).containsExactly("value", "mode");
     assertThat(reasonRequired).contains("clientConsentRequired");
     assertThat(reasonRequired).doesNotContain("clientConsent");
