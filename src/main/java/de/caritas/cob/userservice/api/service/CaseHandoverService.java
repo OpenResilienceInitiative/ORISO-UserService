@@ -618,17 +618,19 @@ public class CaseHandoverService {
     applyExplanationLevel(policy, requested.getExplanationLevel());
     applyConsentUpdate(policy, requested);
     var roles = policy.getApprovalRoles();
+    // Normalize the empty value exactly as GET does, retaining the authority and lock.
+    if (roles != null && roles.getValue() == null) roles.setValue(Set.of());
     var requestedRoles = requested.getApprovalRoles();
     boolean silent =
         policy.getClientConsent() != null
             && Boolean.TRUE.equals(policy.getClientConsent().getSilent());
     // Older policies may omit the empty set. A silent write must send it explicitly.
-    if (silent && requestedRoles == null && (roles == null || roles.getValue() == null)) {
+    if (silent && requestedRoles == null && roles == null) {
       requestedRoles = Set.of();
     }
     if (requestedRoles != null) {
       validateSupportedApprovalRoles(requestedRoles);
-      if (roles == null || !requestedRoles.equals(roles.getValue())) {
+      if (roles == null || !requestedRoles.equals(approvalRolesOf(roles))) {
         var mode =
             roles == null
                 ? PermissionPolicyMode.SUGGESTED

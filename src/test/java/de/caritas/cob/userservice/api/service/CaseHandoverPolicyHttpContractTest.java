@@ -513,6 +513,58 @@ class CaseHandoverPolicyHttpContractTest {
     assertThat(advice.path("clientConsentRequired").path("value").asBoolean(true)).isFalse();
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void onlyARealChangeToLockedEmptyRolesIsRejected(boolean change) {
+    var locked =
+        STORED_POLICY.replace(
+            "\"value\":[\"CLIENT\"],\"mode\":\"SUGGESTED\"",
+            "\"value\":null,\"mode\":\"ENFORCED\",\"inherited\":true");
+    givenAllowedSnapshot();
+    server
+        .expect(requestTo(POLICY_URL))
+        .andExpect(method(HttpMethod.GET))
+        .andRespond(withSuccess(locked, MediaType.APPLICATION_JSON));
+    var edit =
+        MAPPER.readValue(
+            """
+        {"code":"ADVICE_REQUESTED","enabled":true,"accessAllowed":true,
+         "clientConsent":"OPT_IN","clientConsentRequired":true,
+         "approvalRoles":%s,"maxAccessDurationMinutes":75}
+        """
+                .formatted(change ? "[\"CLIENT\"]" : "[]"),
+            CaseHandoverService.CaseHandoverReason.class);
+    if (change) {
+      assertThatThrownBy(() -> caseHandoverService.updateReasonPolicies(7L, List.of(edit)))
+          .isInstanceOf(ForbiddenException.class);
+    } else {
+      server
+          .expect(requestTo(POLICY_URL))
+          .andExpect(method(HttpMethod.PUT))
+          .andExpect(
+              request -> {
+                var body =
+                    MAPPER.readTree(
+                        ((org.springframework.mock.http.client.MockClientHttpRequest) request)
+                            .getBodyAsString());
+                var advice =
+                    body.path("caseHandoverPolicies")
+                        .path("reasons")
+                        .path("COUNSELLOR_ASKED_FOR_ADVICE");
+                assertThat(advice.path("maxAccessDurationMinutes").path("value").asInt())
+                    .isEqualTo(75);
+                var roles = advice.path("approvalRoles");
+                assertThat(roles.path("inherited").asBoolean(false)).isTrue();
+                assertThat(roles.path("mode").asString()).isEqualTo("ENFORCED");
+                assertThat(roles.path("value").isArray()).isTrue();
+                assertThat(roles.path("value").size()).isZero();
+              })
+          .andRespond(withSuccess(STORED_POLICY, MediaType.APPLICATION_JSON));
+      caseHandoverService.updateReasonPolicies(7L, List.of(edit));
+    }
+    server.verify();
+  }
+
   @Test
   void legacyWriteCannotTurnLockedConsentIntoASilentGrant() {
     var locked =
