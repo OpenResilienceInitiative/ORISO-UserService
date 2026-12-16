@@ -33,6 +33,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -383,6 +385,74 @@ class CaseHandoverPolicyHttpContractTest {
     assertThat(advice.path("clientNotificationTemplates").path("inherited").asBoolean(false))
         .isTrue();
     assertThat(advice.path("maxAccessDurationMinutes").path("value").asInt()).isEqualTo(75);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", ",\"approvalRoles\":[]"})
+  void typedSilenceIsKeptWhenAnOlderPolicyOmitsRoles(String roles) {
+    var withoutRoles =
+        STORED_POLICY.replace(
+            "\"approvalRoles\":{\"value\":[\"CLIENT\"],\"mode\":\"SUGGESTED\"},", "");
+    givenAllowedSnapshot();
+    server
+        .expect(requestTo(POLICY_URL))
+        .andExpect(method(HttpMethod.GET))
+        .andRespond(withSuccess(withoutRoles, MediaType.APPLICATION_JSON));
+    server
+        .expect(requestTo(POLICY_URL))
+        .andExpect(method(HttpMethod.PUT))
+        .andExpect(
+            request -> {
+              var body =
+                  MAPPER.readTree(
+                      ((org.springframework.mock.http.client.MockClientHttpRequest) request)
+                          .getBodyAsString());
+              var advice =
+                  body.path("caseHandoverPolicies")
+                      .path("reasons")
+                      .path("COUNSELLOR_ASKED_FOR_ADVICE");
+              assertThat(advice.path("clientConsent").path("value").asString()).isEqualTo("NONE");
+              assertThat(advice.path("clientConsent").path("silent").asBoolean(false)).isTrue();
+              assertThat(advice.path("clientConsentRequired").path("value").asBoolean(true))
+                  .isFalse();
+              var sentRoles = advice.path("approvalRoles");
+              assertThat(sentRoles.path("mode").asString()).isEqualTo("SUGGESTED");
+              assertThat(sentRoles.path("inherited").asBoolean(true)).isFalse();
+              assertThat(sentRoles.path("value").isArray()).isTrue();
+              assertThat(sentRoles.path("value").size()).isZero();
+            })
+        .andRespond(withSuccess(STORED_POLICY, MediaType.APPLICATION_JSON));
+    var edit =
+        MAPPER.readValue(
+            """
+        {"code":"ADVICE_REQUESTED","enabled":true,"accessAllowed":true,
+         "clientConsent":{"value":"NONE","mode":"SUGGESTED","silent":true}%s}
+        """
+                .formatted(roles),
+            CaseHandoverService.CaseHandoverReason.class);
+    caseHandoverService.updateReasonPolicies(7L, List.of(edit));
+    server.verify();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "\"value\":\"OPT_IN\",\"silent\":true",
+        "\"value\":\"OPT_OUT\",\"silent\":true",
+        "\"value\":\"SILENT\",\"silent\":false",
+        "\"value\":\"NONE\",\"silent\":\"true\""
+      })
+  void rejectsConflictingOrMalformedSilentFlagsBeforeSaving(String consent) {
+    assertThatThrownBy(
+            () ->
+                MAPPER.readValue(
+                    """
+        {"clientConsent":{"mode":"SUGGESTED",%s}}
+        """
+                        .formatted(consent),
+                    CaseHandoverService.CaseHandoverReason.class))
+        .hasRootCauseInstanceOf(BadRequestException.class);
+    server.verify();
   }
 
   @Test

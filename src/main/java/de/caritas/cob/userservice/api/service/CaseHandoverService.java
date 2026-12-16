@@ -617,19 +617,27 @@ public class CaseHandoverService {
     policy.setAccessAllowed(updateFlag(policy.getAccessAllowed(), isAccessAllowed(requested)));
     applyExplanationLevel(policy, requested.getExplanationLevel());
     applyConsentUpdate(policy, requested);
-    if (requested.getApprovalRoles() != null) {
-      validateSupportedApprovalRoles(requested.getApprovalRoles());
-      var roles = policy.getApprovalRoles();
-      if (!requested.getApprovalRoles().equals(roles.getValue())) {
+    var roles = policy.getApprovalRoles();
+    var requestedRoles = requested.getApprovalRoles();
+    boolean silent =
+        policy.getClientConsent() != null
+            && Boolean.TRUE.equals(policy.getClientConsent().getSilent());
+    // Older policies may omit the empty set. A silent write must send it explicitly.
+    if (silent && requestedRoles == null && (roles == null || roles.getValue() == null)) {
+      requestedRoles = Set.of();
+    }
+    if (requestedRoles != null) {
+      validateSupportedApprovalRoles(requestedRoles);
+      if (roles == null || !requestedRoles.equals(roles.getValue())) {
+        var mode =
+            roles == null
+                ? PermissionPolicyMode.SUGGESTED
+                : editableMode(roles.getMode(), roles.getInherited());
         policy.setApprovalRoles(
-            new StringListPermissionPolicy(false)
-                .mode(editableMode(roles.getMode(), roles.getInherited()))
-                .value(Set.copyOf(requested.getApprovalRoles())));
+            new StringListPermissionPolicy(false).mode(mode).value(Set.copyOf(requestedRoles)));
       }
     }
-    if (policy.getClientConsent() != null
-        && Boolean.TRUE.equals(policy.getClientConsent().getSilent())
-        && !policy.getApprovalRoles().getValue().isEmpty()) {
+    if (silent && !approvalRolesOf(policy.getApprovalRoles()).isEmpty()) {
       throw new BadRequestException("Silent handover conflicts with required client approval");
     }
     if (requested.getClientNotificationTemplates() != null
@@ -2761,10 +2769,7 @@ public class CaseHandoverService {
         CaseHandoverReasonCodes.canonical(
             policy.getCode() == null ? null : policy.getCode().getValue());
     Map<String, String> labels = valueOf(policy.getLabels());
-    Set<String> approvalRoles =
-        policy.getApprovalRoles() == null || policy.getApprovalRoles().getValue() == null
-            ? Set.of()
-            : Set.copyOf(policy.getApprovalRoles().getValue());
+    Set<String> approvalRoles = approvalRolesOf(policy.getApprovalRoles());
     validateSupportedApprovalRoles(approvalRoles);
     CaseHandoverConsentMode clientConsent = clientConsent(policy, approvalRoles);
     Integer duration =
@@ -2828,6 +2833,10 @@ public class CaseHandoverService {
             || approvalRoles.contains("CLIENT")
         ? CaseHandoverConsentMode.OPT_IN
         : CaseHandoverConsentMode.NONE;
+  }
+
+  private static Set<String> approvalRolesOf(StringListPermissionPolicy roles) {
+    return roles == null || roles.getValue() == null ? Set.of() : Set.copyOf(roles.getValue());
   }
 
   private void validateSupportedApprovalRoles(Set<String> approvalRoles) {
@@ -4686,7 +4695,18 @@ public class CaseHandoverService {
         if (value == null || mode == null) {
           throw new BadRequestException("Handover client consent requires value and mode");
         }
-        this.clientConsent = parseConsentMode(value.toString());
+        var parsed = parseConsentMode(value.toString());
+        Object silent = policy.get("silent");
+        if (silent != null && !(silent instanceof Boolean)) {
+          throw new BadRequestException("Handover silent must be a boolean");
+        }
+        if (Boolean.TRUE.equals(silent) && parsed == CaseHandoverConsentMode.NONE) {
+          parsed = CaseHandoverConsentMode.SILENT;
+        } else if (silent != null
+            && Boolean.TRUE.equals(silent) != (parsed == CaseHandoverConsentMode.SILENT)) {
+          throw new BadRequestException("Handover silent conflicts with the consent value");
+        }
+        this.clientConsent = parsed;
         this.clientConsentMode = mode.toString();
         this.consentModeFromPolicyObject = true;
         return;
