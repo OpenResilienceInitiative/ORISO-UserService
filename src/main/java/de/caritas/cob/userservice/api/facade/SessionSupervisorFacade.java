@@ -182,7 +182,7 @@ public class SessionSupervisorFacade {
             .findById(sessionId)
             .orElseThrow(() -> new NotFoundException("Session not found: " + sessionId));
 
-    // Check membership first so outsiders learn nothing about the session, even as admins.
+    // Check membership before revealing supervision settings, even for admins.
     membersOnlyChatAccess.requireAccess(session, addedByConsultant);
 
     if (isAnonymousForSupervision(session)) {
@@ -348,8 +348,7 @@ public class SessionSupervisorFacade {
       throw new InternalServerErrorException("Failed to create consultant Matrix token");
     }
 
-    // ADR-008 keeps feedback off client devices. Create the private room before granting
-    // read-only access to the client room so a failure leaves no partial access.
+    // ADR-008 separates feedback from the client room. The client invite can be retried later.
     String sideRoomId =
         ensureSupervisionSideRoom(
             session,
@@ -1069,8 +1068,7 @@ public class SessionSupervisorFacade {
 
     String clientRoomId = session.getMatrixRoomId();
 
-    // ORISO-Frontend#2494 *6 preserves the conversation across swaps. The old row is
-    // already inactive, so the active-row lookup would miss its room.
+    // ORISO-Frontend#2494 *6 keeps the outgoing supervisor’s room across swaps.
     if (preferredSideRoomId != null
         && !preferredSideRoomId.isEmpty()
         && !preferredSideRoomId.equals(clientRoomId)) {
