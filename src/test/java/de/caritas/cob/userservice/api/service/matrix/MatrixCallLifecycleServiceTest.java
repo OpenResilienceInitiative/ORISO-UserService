@@ -6,13 +6,20 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.MatrixCallBinding;
 import de.caritas.cob.userservice.api.model.MatrixCallDevice;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.EnquiryRejectionRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
 import java.util.HashMap;
@@ -48,6 +55,8 @@ class MatrixCallLifecycleServiceTest {
   private final de.caritas.cob.userservice.api.service.lifecycle.SessionInteractionService
       sessionInteractions =
           mock(de.caritas.cob.userservice.api.service.lifecycle.SessionInteractionService.class);
+  private final ChatRepository chats = mock(ChatRepository.class);
+  private final GroupChatConsultantAccess access = mock(GroupChatConsultantAccess.class);
   private MatrixCallLifecycleService lifecycle;
   private MatrixCallBinding binding;
   private long now;
@@ -301,6 +310,90 @@ class MatrixCallLifecycleServiceTest {
 
     assertThat(binding.getEndedAt()).isNotNull();
     org.mockito.Mockito.verifyNoInteractions(sessionInteractions);
+  }
+
+  @org.junit.jupiter.api.Test
+  void endsOnlyTheVideoCircleCallSixtySecondsAfterModeratorDepartureWithParticipantsPresent() {
+    var chat = videoCircle();
+    var leave = shortening(VICTIM, VICTIM_KEY, true);
+    leave.put("origin_server_ts", now - 61_000);
+
+    lifecycle.handleRoom(MEDIA, batch(leave));
+
+    var state = participantCallState();
+    assertThat(state.state()).isEqualTo("ended");
+    assertThat(state.endedAt()).isEqualTo(now - 1_000);
+    assertThat(chat.isActive()).isTrue();
+  }
+
+  private MatrixCallStateService.CallState participantCallState() {
+    var actor = new AuthenticatedUser();
+    actor.setUserId("mallory");
+    actor.setTenantId(TENANT);
+    when(users.findByUserIdAndDeleteDateIsNull("mallory"))
+        .thenReturn(Optional.of(user("mallory", MALLORY)));
+    when(bindings.findBySourceRoomIdAndCallId(SOURCE, "call")).thenReturn(Optional.of(binding));
+    var states =
+        new MatrixCallStateService(
+            bindings,
+            conversations,
+            users,
+            consultants,
+            matrix,
+            mock(MatrixCallGuestService.class),
+            mock(MatrixCallObservationService.class),
+            mock(SessionCallRevival.class),
+            new RecordingTransactionManager());
+    return states.read(actor, SOURCE, "call").orElseThrow();
+  }
+
+  private Chat videoCircle() {
+    var start = java.time.LocalDateTime.of(2026, 12, 17, 10, 0);
+    var chat =
+        Chat.builder()
+            .id(45L)
+            .topic("circle")
+            .initialStartDate(start)
+            .startDate(start)
+            .conversationType(ConversationType.SELF_HELP)
+            .chatModality(Chat.ChatModality.VIDEO)
+            .active(true)
+            .build();
+    when(chats.findById(45L)).thenReturn(Optional.of(chat));
+    var moderator = new Consultant();
+    moderator.setId("mod");
+    moderator.setTenantId(TENANT);
+    moderator.setMatrixUserId(VICTIM);
+    chat.setChatOwner(moderator);
+    when(chats.findByMatrixRoomId(SOURCE)).thenReturn(Optional.of(chat));
+    var resolver = new MatrixCallConversationResolver(mock(SessionRepository.class), chats);
+    when(conversations.resolve(SOURCE)).thenAnswer(ignored -> resolver.resolve(SOURCE));
+    when(users.findByMatrixUserIdAndDeleteDateIsNull(VICTIM)).thenReturn(Optional.empty());
+    when(consultants.findAllByMatrixUserIdAndDeleteDateIsNull(VICTIM))
+        .thenReturn(List.of(moderator));
+    when(access.mayModerate(chat, moderator)).thenReturn(true);
+    binding =
+        MatrixCallBinding.builder()
+            .sourceRoomId(SOURCE)
+            .callId("call")
+            .mediaRoomId(MEDIA)
+            .callerMatrixId(VICTIM)
+            .chatId(45L)
+            .tenantId(TENANT)
+            .invitedAt(now - 120_000)
+            .inviteExpiresAt(now - 60_000)
+            .startedAt(now - 90_000)
+            .mediaObservedAt(now - 90_000)
+            .video(true)
+            .build();
+    when(bindings.lockByMediaRoomId(MEDIA)).thenReturn(Optional.of(binding));
+    binding
+        .getDevices()
+        .put(VICTIM_KEY, new MatrixCallDevice(VICTIM, now - 90_000, victimExpiry, true, "$v1"));
+    binding
+        .getDevices()
+        .put(MALLORY_KEY, new MatrixCallDevice(MALLORY, now - 80_000, victimExpiry, true, "$m1"));
+    return chat;
   }
 
   private void assertVictimStillPresent(String key) {
