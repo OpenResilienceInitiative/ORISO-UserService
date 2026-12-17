@@ -920,9 +920,7 @@ class AgencyInviteLinkServiceTest {
         .hasMessageContaining("status");
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-02
-  // ---------------------------------------------------------------------------
 
   @Test
   void list_Should_ReturnPage_When_ValidFiltersAndTenantSet() {

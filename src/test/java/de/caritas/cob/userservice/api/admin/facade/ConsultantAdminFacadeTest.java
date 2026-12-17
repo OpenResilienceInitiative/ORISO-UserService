@@ -405,9 +405,7 @@ class ConsultantAdminFacadeTest {
     return agency;
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-06
-  // ---------------------------------------------------------------------------
 
   @Test
   void markConsultantAgenciesForDeletion_Should_useConsultantAgencyAdminServiceCorrectly() {

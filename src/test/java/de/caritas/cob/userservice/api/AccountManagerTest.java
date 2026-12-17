@@ -173,9 +173,7 @@ class AccountManagerTest {
             Mockito.any(PageRequest.class));
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-02
-  // ---------------------------------------------------------------------------
 
   @Mock UserRepository userRepository;
   @Mock org.springframework.transaction.PlatformTransactionManager transactionManager;

@@ -381,9 +381,7 @@ public class ConsultantUpdateServiceTest {
     verify(this.consultantService, Mockito.never()).saveConsultant(any());
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1200: renaming a counsellor must not push the real name to Matrix.
-  // ---------------------------------------------------------------------------
 
   @Test
   public void updateConsultant_Should_pushThePublicDisplayNameToMatrix_When_theRealNameChanges() {

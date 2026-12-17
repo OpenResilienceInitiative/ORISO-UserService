@@ -54,9 +54,7 @@ class ConsultantAgencyAdminServiceTest {
   private de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository
       consultantTopicRepository;
 
-  // ---------------------------------------------------------------------------
   // findConsultantAgencies
-  // ---------------------------------------------------------------------------
 
   @Test
   void findConsultantAgencies_Should_ThrowBadRequest_When_ConsultantNotFound() {
@@ -83,9 +81,7 @@ class ConsultantAgencyAdminServiceTest {
     assertThat(result.getEmbedded()).isEmpty();
   }
 
-  // ---------------------------------------------------------------------------
   // appendAgenciesForConsultants
-  // ---------------------------------------------------------------------------
 
   @Test
   void appendAgenciesForConsultants_Should_SetEmptyAgencies_When_NoAgenciesExist() {
@@ -100,9 +96,7 @@ class ConsultantAgencyAdminServiceTest {
     assertThat(dto.getAgencies()).isEmpty();
   }
 
-  // ---------------------------------------------------------------------------
   // markAllAssignedConsultantsAsTeamConsultant
-  // ---------------------------------------------------------------------------
 
   @Test
   void markAllAssignedConsultantsAsTeamConsultant_Should_MarkNonTeamConsultants() {
@@ -133,9 +127,7 @@ class ConsultantAgencyAdminServiceTest {
     verify(consultantRepository, never()).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // endTeamCounsellingForNewCases
-  // ---------------------------------------------------------------------------
 
   @Test
   void endTeamCounsellingForNewCases_Should_CountOpenAndArchivedTeamCases() {
@@ -317,9 +309,7 @@ class ConsultantAgencyAdminServiceTest {
         .existsTeamCase(org.mockito.ArgumentMatchers.eq(20L), any());
   }
 
-  // ---------------------------------------------------------------------------
   // markConsultantAgencyForDeletion
-  // ---------------------------------------------------------------------------
 
   @Test
   void markConsultantAgencyForDeletion_Should_ThrowException_When_RelationNotFound() {
@@ -344,9 +334,7 @@ class ConsultantAgencyAdminServiceTest {
     assertThat(relation.getDeleteDate()).isNotNull();
   }
 
-  // ---------------------------------------------------------------------------
   // markConsultantAgenciesForDeletion
-  // ---------------------------------------------------------------------------
 
   @Test
   void markConsultantAgenciesForDeletion_Should_MarkAllRelationsAsDeleted() {
@@ -434,9 +422,7 @@ class ConsultantAgencyAdminServiceTest {
     return relation;
   }
 
-  // ---------------------------------------------------------------------------
   // findConsultantsForAgency
-  // ---------------------------------------------------------------------------
 
   @Test
   void findConsultantsForAgency_Should_ReturnResponseDTO_With_AllConsultants() {

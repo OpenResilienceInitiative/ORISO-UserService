@@ -174,33 +174,26 @@ public class SessionSupervisorFacade {
         throw new BadRequestException("A supervision justification is required");
       }
     }
-    // Consent model (grill 2026-07-13): per-reason consent state was retired in favour of the
-    // client opt-out. Every add records NOT_REQUIRED; the reason + justification are still stored.
+    // Client opt-out replaces per-reason consent. Keep the reason and justification.
     String encodedNotes = SupervisionNotes.encode(reason, notes, SupervisionConsent.NOT_REQUIRED);
 
-    // Get session
     Session session =
         sessionRepository
             .findById(sessionId)
             .orElseThrow(() -> new NotFoundException("Session not found: " + sessionId));
 
-    // A members-only chat is managed by its participants alone: neither the assigned consultant,
-    // nor a colleague of the centre, nor an agency admin who is not in it. Asked first, so that a
-    // counsellor outside the chat is told the same thing whatever else is true of the session.
+    // Check membership first so outsiders learn nothing about the session, even as admins.
     membersOnlyChatAccess.requireAccess(session, addedByConsultant);
 
     if (isAnonymousForSupervision(session)) {
       throw new BadRequestException("Anonymous sessions do not support supervision");
     }
 
-    // Client opt-out gate (grill 2026-07-13): the ratsuchende can switch supervision off for their
-    // case; while it is off no supervisor may be attached and no Matrix access is provisioned.
+    // Client opt-out blocks both supervision and Matrix access.
     if (Boolean.TRUE.equals(session.getSupervisionOptedOut())) {
       throw new BadRequestException("The client has opted out of supervision for this session");
     }
 
-    // Verify addedByConsultant has permission (must be assigned consultant or from
-    // same agency)
     log.info(
         "Checking permission for consultant {} to add supervisor to session {} (agencyId: {})",
         addedByConsultant.getId(),
@@ -219,12 +212,9 @@ public class SessionSupervisorFacade {
         addedByConsultant.getId(),
         sessionId);
 
-    // An admin who switched supervision off for the Träger or Beratungsstelle (#1564): the app
-    // hides the button, this is the server refusing it. After the permission check, so a person
-    // without access learns nothing about the settings.
+    // Check settings after permissions so unauthorized callers cannot infer them (#1564).
     conversationFeatureGate.require(ConversationFeature.SUPERVISION, session);
 
-    // Get supervisor consultant
     Consultant supervisorConsultant =
         consultantRepository
             .findById(supervisorConsultantId)
@@ -233,7 +223,6 @@ public class SessionSupervisorFacade {
                     new NotFoundException(
                         "Supervisor consultant not found: " + supervisorConsultantId));
 
-    // Verify supervisor has supervisor permission (checked via database field)
     if (!supervisorConsultant.isSupervisor()) {
       log.warn(
           "Consultant {} does not have supervisor permission (is_supervisor = false)",
@@ -242,12 +231,10 @@ public class SessionSupervisorFacade {
           "Consultant does not have permission to be a supervisor. Only consultants with supervisor permission can be added as supervisors.");
     }
 
-    // Verify supervisor is from same agency
     if (!areFromSameAgency(session, supervisorConsultant)) {
       throw new BadRequestException("Supervisor must be from the same agency as the session");
     }
 
-    // Check if already supervising
     Optional<SessionSupervisor> existing =
         sessionSupervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
             sessionId, supervisorConsultantId);
@@ -255,7 +242,6 @@ public class SessionSupervisorFacade {
       throw new BadRequestException("Consultant is already supervising this session");
     }
 
-    // Get Matrix room ID
     String matrixRoomId = session.getMatrixRoomId();
     if (matrixRoomId == null || matrixRoomId.isEmpty()) {
       throw new BadRequestException("Session does not have a Matrix room");
@@ -265,7 +251,6 @@ public class SessionSupervisorFacade {
     // who was not selected, so only one of its participants may be attached.
     membersOnlyChatAccess.requireAccess(session, supervisorConsultant);
 
-    // Get supervisor's Matrix user ID
     String supervisorMatrixUserId = supervisorConsultant.getMatrixUserId();
     if (!ConsultantChatIdentityService.hasChatIdentity(supervisorConsultant)) {
       throw new BadRequestException(
@@ -311,10 +296,7 @@ public class SessionSupervisorFacade {
             .replacesSessionSupervisorId(replacesId)
             .notes(encodedNotes);
 
-    // Consent model (grill 2026-07-13, supersedes the ADR-008 item-4 per-reason PENDING gate):
-    // supervision proceeds by default for every reason; the ratsuchende's opt-out is the only
-    // gate (checked above). So there is no PENDING park — every add provisions Matrix access
-    // immediately.
+    // Opt-out replaces ADR-008 §4 pending consent. Provision Matrix access immediately.
     // A removal queued earlier must not kick the supervisor who is authorised again from now on.
     matrixRepairService.cancelPendingRemovals(sessionId, supervisorMatrixUserId);
     ProvisionedRooms rooms =
@@ -366,11 +348,8 @@ public class SessionSupervisorFacade {
       throw new InternalServerErrorException("Failed to create consultant Matrix token");
     }
 
-    // ADR-008: provision (or reuse) a SEPARATE supervision side room that the client is NEVER
-    // invited to. Supervisor↔counsellor feedback and coordinator↔peer asides live here, so they
-    // are never delivered to the client's Matrix device. Do this BEFORE touching the client room
-    // so a failure leaves no half state. The supervisor still joins the client room read-only
-    // (below) for observation — only their feedback moves out.
+    // ADR-008 keeps feedback off client devices. Create the private room before granting
+    // read-only access to the client room so a failure leaves no partial access.
     String sideRoomId =
         ensureSupervisionSideRoom(
             session,
@@ -1090,9 +1069,8 @@ public class SessionSupervisorFacade {
 
     String clientRoomId = session.getMatrixRoomId();
 
-    // ORISO-Frontend#2494 *6: a swap keeps the case's side room, so the counsellor keeps the
-    // conversation and the new supervisor continues it (Frank, 2026-11-24). Before, the old row was
-    // deactivated first and the lookup below found no active row, so every swap created a new room.
+    // ORISO-Frontend#2494 *6 preserves the conversation across swaps. The old row is
+    // already inactive, so the active-row lookup would miss its room.
     if (preferredSideRoomId != null
         && !preferredSideRoomId.isEmpty()
         && !preferredSideRoomId.equals(clientRoomId)) {
@@ -1105,10 +1083,7 @@ public class SessionSupervisorFacade {
       return preferredSideRoomId;
     }
 
-    // Reuse an existing side room if another active supervisor already has one for
-    // this session.
-    // Old-style rows stored the CLIENT room id in matrixRoomId — never reuse that
-    // as a side room.
+    // Legacy rows may contain the client room ID. Never reuse it for private feedback.
     String sideRoomId =
         sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(session.getId()).stream()
             .map(SessionSupervisor::getMatrixRoomId)
@@ -1135,9 +1110,7 @@ public class SessionSupervisorFacade {
       }
       log.info("Created supervision side room {} for session {}", sideRoomId, session.getId());
 
-      // Ensure the assigned consultant (who handles the case) is also in the side
-      // room, in case a
-      // different same-agency consultant created it.
+      // The room creator may differ from the assigned consultant.
       Consultant assigned = session.getConsultant();
       if (assigned != null
           && assigned.getMatrixUserId() != null
@@ -1146,9 +1119,7 @@ public class SessionSupervisorFacade {
       }
     }
 
-    // Invite + join the supervisor into the side room (full member — this is their
-    // feedback
-    // back-channel, not a read-only observation room).
+    // Supervisors need full membership here to send private feedback.
     inviteAndJoin(sideRoomId, supervisorMatrixUserId, consultantToken);
     log.info(
         "Supervisor {} added to supervision side room {} for session {}",
@@ -1355,10 +1326,7 @@ public class SessionSupervisorFacade {
 
     boolean sameAgency = areFromSameAgency(session, consultant);
 
-    // ADR-008 item 4 (Frank, 2026-07-04): a Berater-Admin (agency admin) may manage supervisors for
-    // sessions of their OWN agency — this is exactly their role. It holds even when the
-    // assigned-only
-    // tightening below is on, so agency admins are never locked out of their own agency's sessions.
+    // ADR-008 §4 lets admins manage their own agency's sessions even in assigned-only mode.
     boolean isAgencyAdmin =
         authenticatedUser != null
             && (authenticatedUser.isRestrictedAgencyAdmin()
@@ -1372,9 +1340,7 @@ public class SessionSupervisorFacade {
       return true;
     }
 
-    // ADR-008 item 4 tightening — the agency-admin Admin-board policy: when enabled, only the
-    // assigned consultant and agency admins (above) may manage supervisors; a plain same-agency
-    // consultant is denied. Defaults OFF, so at runtime nothing changes until it is turned on.
+    // ADR-008 §4 (default off) restricts management to assignees and agency admins.
     if (restrictAddToAssignedConsultant) {
       log.info(
           "Consultant {} is neither the assigned consultant nor an agency admin for session {} and "
@@ -1405,10 +1371,8 @@ public class SessionSupervisorFacade {
     if (session.getAgencyId() == null) {
       return false;
     }
-    // The accepting consultant passed in by a standing assignment may be detached.
-    // Touching its uninitialised lazy
-    // collection throws (ORISO-Frontend#2386 on Dev, 22 Nov 2026). Use the collection only when it
-    // is really loaded; otherwise ask the repository.
+    // ORISO-Frontend#2386: A standing assignment may pass a detached consultant.
+    // Use the repository to avoid lazy loading.
     Set<ConsultantAgency> consultantAgencies = consultant.getConsultantAgencies();
     if (consultantAgencies == null
         || !org.hibernate.Hibernate.isInitialized(consultantAgencies)
