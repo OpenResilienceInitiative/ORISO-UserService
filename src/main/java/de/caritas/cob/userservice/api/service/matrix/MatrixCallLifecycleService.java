@@ -1,10 +1,16 @@
 package de.caritas.cob.userservice.api.service.matrix;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.facade.ChatConverter;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ConversationType;
+import de.caritas.cob.userservice.api.model.MatrixCallBinding;
 import de.caritas.cob.userservice.api.model.MatrixCallDevice;
+import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
 import de.caritas.cob.userservice.api.service.lifecycle.SessionInteractionService;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
@@ -14,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,6 +39,9 @@ public class MatrixCallLifecycleService {
   private final AccountInactivityService accountLifecycle;
   private final MatrixCallGuestService callGuests;
   private final SessionInteractionService sessionInteractions;
+  private final ChatRepository chats;
+  private final org.springframework.beans.factory.ObjectProvider<GroupChatConsultantAccess>
+      groupAccess;
 
   @org.springframework.beans.factory.annotation.Value("${matrix.calls.observation-retry-ms:30000}")
   private long observationRetryMillis = 30000;
@@ -195,7 +205,14 @@ public class MatrixCallLifecycleService {
         || roomData.get("timeline") instanceof Map<?, ?>) {
       binding.recordMediaObservation(now);
     }
-    for (var event : memberships(roomData)) {
+    var events = memberships(roomData);
+    var moderators = circleModerators(binding, members, events);
+    // Matrix may deliver a departure and a later return together, even after the
+    // reconnect window elapsed. Decide in server-time order, before overwriting a device.
+    if (!moderators.isEmpty()) {
+      events.sort(java.util.Comparator.comparingLong(MatrixRtcMembershipEvent::eventTimestamp));
+    }
+    for (var event : events) {
       if (retainedClosure && !event.departed()) continue;
       var previous = binding.getDevices().get(event.stateKey());
       // Round 11 (F2): a departure or a shorter membership of a device row the same sender holds
@@ -230,10 +247,17 @@ public class MatrixCallLifecycleService {
                   known ? event.expiresAt() : Math.min(event.expiresAt(), previous.getExpiresAt()),
                   attended,
                   event.eventId()));
+      if (moderators.contains(event.sender())
+          && (binding.getModeratorDeadline() == null
+              || event.eventTimestamp() < binding.getModeratorDeadline())) {
+        updateCircleDeadline(binding, moderators);
+      }
     }
+    var deadline = binding.getModeratorDeadline();
+    boolean moderatorExpired = deadline != null && deadline <= now;
     // Announce the observed start to the persisted invitation audience, rechecking access.
     // Reconcile each batch so an original invitee restored while the call runs is not lost.
-    if (!retainedClosure && binding.getStartedAt() != null) {
+    if (!moderatorExpired && !retainedClosure && binding.getStartedAt() != null) {
       binding.getInvitedMatrixIds().stream()
           .filter(members::contains)
           .filter(member -> !member.equals(binding.getCallerMatrixId()))
@@ -254,8 +278,10 @@ public class MatrixCallLifecycleService {
     // Apply the entire room batch before evaluating the last departure.
     if (binding.getMediaObservedAt() != null
         && (binding.getStartedAt() != null || binding.getInviteExpiresAt() <= now)
-        && binding.getDevices().values().stream()
-            .noneMatch(device -> device.getExpiresAt() > now)) {
+        && (deadline != null
+            ? moderatorExpired
+            : binding.getDevices().values().stream()
+                .noneMatch(device -> device.getExpiresAt() > now))) {
       long lastPresenceEnd =
           binding.getStartedAt() == null
               ? binding.getInviteExpiresAt()
@@ -263,7 +289,16 @@ public class MatrixCallLifecycleService {
                   .mapToLong(MatrixCallDevice::getExpiresAt)
                   .max()
                   .orElse(now);
-      binding.finishByLifecycle(lastPresenceEnd);
+      binding.finishByLifecycle(moderatorExpired ? deadline : lastPresenceEnd);
+      if (moderatorExpired) {
+        // Revocation below covers guest seats. Regular members also need their live
+        // connection removed after commit, even if they never request another token.
+        binding.getDevices().values().stream()
+            .filter(device -> device.getExpiresAt() > deadline)
+            .map(MatrixCallDevice::getSenderMatrixId)
+            .distinct()
+            .forEach(id -> callGuests.evictFromLiveKit(binding.getMediaRoomId(), id));
+      }
       if (retainedClosure) return;
       var attended = attendedRecipients(binding, members);
       announceSessionCall(binding, attended);
@@ -302,6 +337,69 @@ public class MatrixCallLifecycleService {
                       binding.getMediaRoomId(),
                       binding.isVideo()));
     }
+  }
+
+  private Set<String> circleModerators(
+      MatrixCallBinding binding, List<String> members, List<MatrixRtcMembershipEvent> events) {
+    if (binding.getChatId() == null
+        || !binding.isVideo()
+        || events.isEmpty()
+        || binding.getMediaObservedAt() == null) return Set.of();
+    var chat = chats.findById(binding.getChatId()).orElse(null);
+    if (chat == null
+        || chat.isAppointmentRoom()
+        || chat.getChatModality() != Chat.ChatModality.VIDEO
+        || ChatConverter.conversationTypeOf(chat) != ConversationType.SELF_HELP) return Set.of();
+    var ids = new java.util.HashSet<String>();
+    binding.getDevices().values().forEach(device -> ids.add(device.getSenderMatrixId()));
+    events.forEach(event -> ids.add(event.sender()));
+    ids.retainAll(members);
+    // A confirmed departure can follow removal from the source room. Only an
+    // attended device already held by this sender may lose presence in that case.
+    for (var event : events) {
+      var previous = binding.getDevices().get(event.stateKey());
+      if (event.departed()
+          && previous != null
+          && previous.isAttended()
+          && previous.getSenderMatrixId().equals(event.sender())) ids.add(event.sender());
+    }
+    return SoleCounsellor.allOf(consultants, ids, binding.getTenantId()).values().stream()
+        .filter(c -> mayModerate(binding, chat, c))
+        .map(de.caritas.cob.userservice.api.model.Consultant::getMatrixUserId)
+        .collect(java.util.stream.Collectors.toSet());
+  }
+
+  boolean canResumeAsModerator(MatrixCallBinding binding, String matrixId, String actorId) {
+    if (binding.getChatId() == null) return false;
+    return SoleCounsellor.of(consultants, matrixId, binding.getTenantId())
+        .filter(c -> actorId.equals(c.getId()))
+        .filter(
+            c ->
+                chats
+                    .findById(binding.getChatId())
+                    .filter(chat -> mayModerate(binding, chat, c))
+                    .isPresent())
+        .isPresent();
+  }
+
+  private boolean mayModerate(
+      MatrixCallBinding binding,
+      Chat chat,
+      de.caritas.cob.userservice.api.model.Consultant consultant) {
+    return consultant.getId() != null
+        && isActiveRecipient(consultant.getId())
+        && !callGuests.isSeatedGuest(binding, consultant.getMatrixUserId())
+        && groupAccess.getObject().mayModerate(chat, consultant);
+  }
+
+  /** Only confirmed attendance starts the clock. Other authorised devices extend it. */
+  private static void updateCircleDeadline(MatrixCallBinding binding, Set<String> moderators) {
+    binding.getDevices().values().stream()
+        .filter(MatrixCallDevice::isAttended)
+        .filter(device -> moderators.contains(device.getSenderMatrixId()))
+        .mapToLong(MatrixCallDevice::getExpiresAt)
+        .max()
+        .ifPresent(binding::recordModeratorPresenceEnd);
   }
 
   /**

@@ -86,6 +86,29 @@ public class MatrixCallBinding {
   @Column(name = "last_swept_at")
   private Long lastSweptAt;
 
+  /** Video circles only. Latest authorised device expiry plus the reconnect window. */
+  @Column(name = "moderator_deadline")
+  private Long moderatorDeadline;
+
+  private static final long MODERATOR_GRACE_MILLIS = 60_000L;
+
+  public Long moderatorReconnectDeadline(long now) {
+    if (endedAt != null
+        || mediaObservedAt == null
+        || moderatorDeadline == null
+        || moderatorWindowElapsed(now)
+        || now < moderatorDeadline - MODERATOR_GRACE_MILLIS) return null;
+    return moderatorDeadline;
+  }
+
+  public boolean moderatorWindowElapsed(long now) {
+    return moderatorDeadline != null && moderatorDeadline <= now;
+  }
+
+  public void recordModeratorPresenceEnd(long expiry) {
+    moderatorDeadline = expiry + MODERATOR_GRACE_MILLIS;
+  }
+
   public void recordSweep(long timestamp) {
     lastSweptAt = timestamp;
   }
@@ -140,7 +163,7 @@ public class MatrixCallBinding {
    * ask this (FE#2209).
    */
   public boolean isLive(long now) {
-    if (endedAt != null) return false;
+    if (endedAt != null || moderatorWindowElapsed(now)) return false;
     if (startedAt == null) return inviteExpiresAt > now;
     return devices.values().stream().anyMatch(device -> device.getExpiresAt() > now);
   }
@@ -192,6 +215,7 @@ public class MatrixCallBinding {
     this.invitedMatrixIds.clear();
     this.invitedMatrixIds.addAll(invitees);
     this.devices.clear();
+    this.moderatorDeadline = null;
     this.startedAt = null;
     this.endedAt = null;
     this.endCause = null;

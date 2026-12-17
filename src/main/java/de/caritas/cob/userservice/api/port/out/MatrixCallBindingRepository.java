@@ -41,9 +41,10 @@ public interface MatrixCallBindingRepository
   @org.springframework.data.jpa.repository.Query(
       "select b.mediaRoomId from MatrixCallBinding b left join b.devices d "
           + "where b.endedAt is null and b.mediaObservedAt is not null "
-          + "group by b.mediaRoomId, b.startedAt, b.inviteExpiresAt "
+          + "group by b.mediaRoomId, b.startedAt, b.inviteExpiresAt, b.moderatorDeadline "
           + "having (b.startedAt is null and b.inviteExpiresAt <= :now) "
-          + "or (b.startedAt is not null and max(d.expiresAt) <= :now) order by b.mediaRoomId")
+          + "or (b.startedAt is not null and b.moderatorDeadline is null and max(d.expiresAt) <= :now) "
+          + "or b.moderatorDeadline <= :now order by b.mediaRoomId")
   java.util.List<String> findExpiryCandidates(
       @org.springframework.data.repository.query.Param("now") long now,
       org.springframework.data.domain.Pageable page);

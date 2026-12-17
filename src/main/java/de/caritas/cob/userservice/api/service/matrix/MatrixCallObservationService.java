@@ -610,7 +610,9 @@ public class MatrixCallObservationService {
                     end.getEndedAt(),
                     end.getEndedAt(),
                     0,
-                    List.of()));
+                    List.of(),
+                    null,
+                    null));
   }
 
   private static boolean needsLivenessCheck(MatrixCallObservation row, long now) {
@@ -730,7 +732,9 @@ public class MatrixCallObservationService {
         row.getRegisteredAt(),
         ended,
         duration,
-        List.of());
+        List.of(),
+        null,
+        null);
   }
 
   private static long nonNull(Long value) {

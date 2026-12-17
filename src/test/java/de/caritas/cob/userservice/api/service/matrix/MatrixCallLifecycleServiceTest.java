@@ -17,9 +17,11 @@ import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.EnquiryRejectionRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixCallGuestRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
+import de.caritas.cob.userservice.api.service.matrixrtc.CallParticipantEviction;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
 import java.util.HashMap;
@@ -29,6 +31,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 
 /**
  * #1656 (security review of #1642): a departure or a shorter membership only removes presence, so
@@ -57,6 +60,7 @@ class MatrixCallLifecycleServiceTest {
           mock(de.caritas.cob.userservice.api.service.lifecycle.SessionInteractionService.class);
   private final ChatRepository chats = mock(ChatRepository.class);
   private final GroupChatConsultantAccess access = mock(GroupChatConsultantAccess.class);
+  private final CallParticipantEviction eviction = mock(CallParticipantEviction.class);
   private MatrixCallLifecycleService lifecycle;
   private MatrixCallBinding binding;
   private long now;
@@ -64,6 +68,19 @@ class MatrixCallLifecycleServiceTest {
 
   @BeforeEach
   void setUp() {
+    var beans = new StaticListableBeanFactory(Map.of("access", access, "eviction", eviction));
+    var guests =
+        new MatrixCallGuestService(
+            bindings,
+            mock(MatrixCallGuestRepository.class),
+            conversations,
+            users,
+            consultants,
+            matrix,
+            mock(AccountInactivityService.class),
+            mock(SessionCallAuthority.class),
+            new RecordingTransactionManager(),
+            beans.getBeanProvider(CallParticipantEviction.class));
     lifecycle =
         new MatrixCallLifecycleService(
             bindings,
@@ -74,8 +91,10 @@ class MatrixCallLifecycleServiceTest {
             consultants,
             mock(EventNotificationService.class),
             mock(AccountInactivityService.class),
-            mock(MatrixCallGuestService.class),
-            sessionInteractions);
+            guests,
+            sessionInteractions,
+            chats,
+            beans.getBeanProvider(GroupChatConsultantAccess.class));
     now = System.currentTimeMillis();
     victimExpiry = now + 3_600_000;
     binding =
@@ -326,12 +345,160 @@ class MatrixCallLifecycleServiceTest {
     assertThat(chat.isActive()).isTrue();
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void expiryDisconnectsParticipantsEvenIfModeratorReturnsLate(boolean lateReturn) {
+    videoCircle();
+    var leave = shortening(VICTIM, VICTIM_KEY, true);
+    leave.put("origin_server_ts", now - 61_000);
+
+    var events = lateReturn ? List.of(leave, reconnect(now - 500)) : List.of(leave);
+    lifecycle.handleRoom(MEDIA, Map.of("timeline", Map.of("events", events)));
+    lifecycle.handleRoom(MEDIA, Map.of());
+
+    assertThat(participantCallState().state()).isEqualTo("ended");
+    verify(eviction).evictFromCallRoom(MEDIA, MALLORY);
+  }
+
+  @org.junit.jupiter.api.Test
+  void confirmedDepartureStillCountsAfterModeratorHasLeftTheSourceRoom() {
+    videoCircle();
+    when(matrix.getCallRoomMembers(SOURCE)).thenReturn(Optional.of(List.of(MALLORY)));
+    var leave = shortening(VICTIM, VICTIM_KEY, true);
+    leave.put("origin_server_ts", now - 61_000);
+
+    lifecycle.handleRoom(MEDIA, batch(leave));
+
+    assertThat(participantCallState().state()).isEqualTo("ended");
+    verify(eviction).evictFromCallRoom(MEDIA, MALLORY);
+  }
+
+  @org.junit.jupiter.api.Test
+  void returningBeforeTheDeadlineKeepsTheSameCallEvenWhenSyncArrivesLate() {
+    videoCircle();
+    var leave = shortening(VICTIM, VICTIM_KEY, true);
+    leave.put("origin_server_ts", now - 61_000);
+    lifecycle.handleRoom(
+        MEDIA, Map.of("timeline", Map.of("events", List.of(leave, reconnect(now - 2_000)))));
+    lifecycle.handleRoom(MEDIA, Map.of());
+
+    assertThat(participantCallState().state()).isEqualTo("running");
+    org.mockito.Mockito.verifyNoInteractions(eviction);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void onlyAuthorisedCoModeratorKeepsTheCallOpen(boolean authorised) {
+    var chat = videoCircle();
+    var co = new Consultant();
+    co.setId("co");
+    co.setTenantId(TENANT);
+    co.setMatrixUserId(MALLORY);
+    when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(org.mockito.ArgumentMatchers.any()))
+        .thenReturn(List.of(chat.getChatOwner(), co));
+    when(users.findByMatrixUserIdAndDeleteDateIsNull(MALLORY)).thenReturn(Optional.empty());
+    when(consultants.findAllByMatrixUserIdAndDeleteDateIsNull(MALLORY)).thenReturn(List.of(co));
+    when(access.mayModerate(chat, co)).thenReturn(authorised);
+    var leave = shortening(VICTIM, VICTIM_KEY, true);
+    leave.put("origin_server_ts", now - 61_000);
+
+    lifecycle.handleRoom(MEDIA, batch(leave));
+
+    assertThat(participantCallState().state()).isEqualTo(authorised ? "running" : "ended");
+  }
+
+  @org.junit.jupiter.api.Test
+  void internalGroupDoesNotInheritTheCircleDeadline() {
+    videoCircle().setConversationType(ConversationType.INTERNAL_GROUP);
+    var leave = shortening(VICTIM, VICTIM_KEY, true);
+    leave.put("origin_server_ts", now - 61_000);
+    lifecycle.handleRoom(MEDIA, batch(leave));
+    assertThat(participantCallState().state()).isEqualTo("running");
+    org.mockito.Mockito.verifyNoInteractions(eviction);
+  }
+
+  @org.junit.jupiter.api.Test
+  void reconciliationEndsAnOverdueCircleWithoutAnotherMembershipEvent() {
+    videoCircle();
+    binding.recordModeratorPresenceEnd(now - 61_000);
+    binding.getDevices().remove(VICTIM_KEY);
+
+    lifecycle.handleRoom(MEDIA, Map.of());
+
+    assertThat(participantCallState().endedAt()).isEqualTo(now - 1_000);
+    verify(eviction).evictFromCallRoom(MEDIA, MALLORY);
+  }
+
+  @org.junit.jupiter.api.Test
+  void aRecentDepartureKeepsTheCallOpenThroughoutTheGracePeriod() {
+    videoCircle();
+    lifecycle.handleRoom(MEDIA, batch(shortening(VICTIM, VICTIM_KEY, true)));
+    lifecycle.handleRoom(MEDIA, Map.of());
+
+    assertThat(participantCallState().state()).isEqualTo("running");
+    org.mockito.Mockito.verifyNoInteractions(eviction);
+  }
+
+  @org.junit.jupiter.api.Test
+  void onlyTheActiveReconnectWindowIsVisibleToParticipantsAndTheDepartedModerator() {
+    var chat = videoCircle();
+    var adviser = new AuthenticatedUser();
+    adviser.setUserId("mod");
+    adviser.setTenantId(TENANT);
+    adviser.setRoles(java.util.Set.of("consultant"));
+    when(consultants.findByIdAndDeleteDateIsNull("mod"))
+        .thenReturn(Optional.of(chat.getChatOwner()));
+    var json = tools.jackson.databind.json.JsonMapper.builder().build();
+    var leave = shortening(VICTIM, VICTIM_KEY, true);
+    leave.put("origin_server_ts", now - 20_000);
+    lifecycle.handleRoom(MEDIA, batch(leave));
+
+    for (var state : List.of(participantCallState(), readState(adviser))) {
+      assertThat(json.valueToTree(state).path("moderatorReconnectDeadline").asLong())
+          .isEqualTo(now + 40_000);
+    }
+    assertThat(json.valueToTree(readState(adviser)).path("canResumeAsModerator").asBoolean())
+        .isTrue();
+    assertThat(json.valueToTree(participantCallState()).path("canResumeAsModerator").asBoolean())
+        .isFalse();
+    lifecycle.handleRoom(MEDIA, batch(reconnect(now - 1_000)));
+    assertThat(json.valueToTree(readState(adviser)).path("canResumeAsModerator").asBoolean())
+        .isFalse();
+    assertThat(json.valueToTree(participantCallState()).hasNonNull("moderatorReconnectDeadline"))
+        .isFalse();
+  }
+
+  private Map<String, Object> reconnect(long timestamp) {
+    var join = shortening(VICTIM, VICTIM_KEY, false);
+    join.put("origin_server_ts", timestamp);
+    join.put(
+        "content",
+        Map.of(
+            "application",
+            "m.call",
+            "scope",
+            "m.room",
+            "call_id",
+            "",
+            "device_id",
+            "DEVICE",
+            "focus_active",
+            Map.of("type", "livekit"),
+            "foci_preferred",
+            List.of()));
+    return join;
+  }
+
   private MatrixCallStateService.CallState participantCallState() {
     var actor = new AuthenticatedUser();
     actor.setUserId("mallory");
     actor.setTenantId(TENANT);
     when(users.findByUserIdAndDeleteDateIsNull("mallory"))
         .thenReturn(Optional.of(user("mallory", MALLORY)));
+    return readState(actor);
+  }
+
+  private MatrixCallStateService.CallState readState(AuthenticatedUser actor) {
     when(bindings.findBySourceRoomIdAndCallId(SOURCE, "call")).thenReturn(Optional.of(binding));
     var states =
         new MatrixCallStateService(
@@ -343,7 +510,8 @@ class MatrixCallLifecycleServiceTest {
             mock(MatrixCallGuestService.class),
             mock(MatrixCallObservationService.class),
             mock(SessionCallRevival.class),
-            new RecordingTransactionManager());
+            new RecordingTransactionManager(),
+            lifecycle);
     return states.read(actor, SOURCE, "call").orElseThrow();
   }
 
@@ -370,6 +538,8 @@ class MatrixCallLifecycleServiceTest {
     when(conversations.resolve(SOURCE)).thenAnswer(ignored -> resolver.resolve(SOURCE));
     when(users.findByMatrixUserIdAndDeleteDateIsNull(VICTIM)).thenReturn(Optional.empty());
     when(consultants.findAllByMatrixUserIdAndDeleteDateIsNull(VICTIM))
+        .thenReturn(List.of(moderator));
+    when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(org.mockito.ArgumentMatchers.any()))
         .thenReturn(List.of(moderator));
     when(access.mayModerate(chat, moderator)).thenReturn(true);
     binding =
