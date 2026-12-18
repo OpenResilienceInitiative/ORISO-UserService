@@ -21,6 +21,7 @@ import de.caritas.cob.userservice.api.admin.service.consultant.update.Consultant
 import de.caritas.cob.userservice.api.exception.httpresponses.DistributedTransactionException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NoContentException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
@@ -28,13 +29,13 @@ import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
@@ -67,7 +68,8 @@ public class ConsultantAdminService {
       membersOnlyRevocation;
   private final @NonNull SessionOwnershipService sessionOwnershipService;
   private final @NonNull CaseHandoverRequestRepository caseHandoverRequestRepository;
-  private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
+  private final @NonNull de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge
+      supervisionRoomPurge;
   private final @NonNull LifecycleEventPublisher lifecycleEventPublisher;
 
   private final @NonNull AuthenticatedUser authenticatedUser;
@@ -321,7 +323,16 @@ public class ConsultantAdminService {
               }
               var deletedSession = DeletedSession.of(session);
               caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
-              sessionSupervisorRepository.deleteAllBySessionId(session.getId());
+              // #1117: the supervision side room goes with the session, purged on Synapse
+              // before its rows. Not done yet: the whole request fails and rolls back, so the
+              // admin retries and no session outlives its supervision or the other way round.
+              var errors = new java.util.ArrayList<DeletionWorkflowError>();
+              if (!supervisionRoomPurge.purgeForSession(session, errors)) {
+                throw new ServiceUnavailableException(
+                    "A supervision room of session "
+                        + session.getId()
+                        + " is still being deleted, please try again shortly.");
+              }
               sessionRepository.delete(session);
               // Sent after this transaction commits, like the asker deletion paths (ADR-034).
               lifecycleEventPublisher.sessionDeleted(deletedSession);

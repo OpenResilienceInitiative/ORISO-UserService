@@ -19,6 +19,7 @@ import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import de.caritas.cob.userservice.api.workflow.delete.service.IdentityTombstoneService;
+import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
 import java.util.List;
 import java.util.regex.Pattern;
 import lombok.NonNull;
@@ -47,6 +48,7 @@ public class DeleteDatabaseConsultantAction
   private final @NonNull ConsultantRepository consultantRepository;
   private final @NonNull SessionOwnershipService sessionOwnershipService;
   private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
+  private final @NonNull SupervisionRoomPurge supervisionRoomPurge;
   private final @NonNull ConsultantMobileTokenRepository consultantMobileTokenRepository;
   private final @NonNull IdentityTombstoneService identityTombstoneService;
   private final @NonNull DeletionAuditService deletionAuditService;
@@ -76,6 +78,15 @@ public class DeleteDatabaseConsultantAction
 
     if (UserContentCleanup.failed(actionTarget.getDeletionWorkflowErrors())) {
       log.warn("Keeping consultant account row: unencrypted user content could not be deleted");
+      return;
+    }
+
+    // #1117: the supervision rows below are the only pointer to their side rooms. A side room no
+    // other supervision points at is purged on Synapse first; until that is complete the
+    // counsellor row and their supervisions stay, and the next run retries.
+    if (!supervisionRoomPurge.purgeRoomsLeftOnlyTo(
+        actionTarget.getConsultant().getId(), actionTarget.getDeletionWorkflowErrors())) {
+      log.warn("Keeping consultant account row: a supervision side room is not purged yet");
       return;
     }
 

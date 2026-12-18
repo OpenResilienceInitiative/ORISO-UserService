@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.actions.user.DeactivateKeycloakUserActionC
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Session;
@@ -17,6 +18,7 @@ import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
 import jakarta.validation.constraints.NotNull;
+import java.util.ArrayList;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -78,23 +80,33 @@ public class SessionDeleteService {
     }
 
     var user = session.getUser();
-    if (user.getSessions().size() == 1 && claims.claimIdentityDeactivation(user.getUserId())) {
-      actionsRegistry
-          .buildContainerForType(User.class)
-          .addActionToExecute(DeactivateKeycloakUserActionCommand.class)
-          .executeActions(user);
-    }
+    boolean lastSession = user.getSessions().size() == 1;
 
     // ORISO-Frontend#1159: the assigned counsellor keeps a placeholder whoever deletes the chat —
     // the advice seeker, a colleague or the counsellor themselves (product decision 29 Oct).
     // Captured now, recorded only once the deletion below has committed.
     var placeholder = DeletedAskerSessionService.Placeholder.of(session);
 
-    var deleteSession = new SessionDeletionWorkflowDTO(session, null);
+    var deleteSession = new SessionDeletionWorkflowDTO(session, new ArrayList<>());
     actionsRegistry
         .buildContainerForType(SessionDeletionWorkflowDTO.class)
         .addActionToExecute(DeleteSingleRoomAndSessionAction.class)
         .executeActions(deleteSession);
+    if (!deleteSession.getDeletionWorkflowErrors().isEmpty()) {
+      // #1117: e.g. a supervision side room Synapse has not finished purging. The session stays
+      // (this transaction rolls back) and the user can try again; the side room purge itself is
+      // idempotent. Nothing that cannot be rolled back has happened yet.
+      throw new ServiceUnavailableException(
+          "Session " + sessionId + " could not be deleted completely yet, please try again.");
+    }
+
+    // After the deletion: Keycloak is not rolled back with this transaction.
+    if (lastSession && claims.claimIdentityDeactivation(user.getUserId())) {
+      actionsRegistry
+          .buildContainerForType(User.class)
+          .addActionToExecute(DeactivateKeycloakUserActionCommand.class)
+          .executeActions(user);
+    }
 
     try {
       placeholder.ifPresent(deletedAskerSessionService::recordDeletionAfterCommit);

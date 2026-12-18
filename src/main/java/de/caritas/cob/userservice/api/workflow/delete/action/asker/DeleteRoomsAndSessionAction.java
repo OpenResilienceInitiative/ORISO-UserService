@@ -7,11 +7,11 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
 import java.util.List;
 import lombok.NonNull;
@@ -25,7 +25,7 @@ abstract class DeleteRoomsAndSessionAction {
   protected final @NonNull SessionRepository sessionRepository;
   protected final @NonNull SessionDataRepository sessionDataRepository;
   protected final @NonNull CaseHandoverRequestRepository caseHandoverRequestRepository;
-  protected final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
+  protected final @NonNull SupervisionRoomPurge supervisionRoomPurge;
   protected final @NonNull SessionTopicRepository sessionTopicRepository;
   protected final @NonNull TeamDiscussionRepository teamDiscussionRepository;
   protected final @NonNull TeamDiscussionPurgeService teamDiscussionPurgeService;
@@ -63,9 +63,16 @@ abstract class DeleteRoomsAndSessionAction {
     }
   }
 
-  void deleteSessionSupervisors(Session session, List<DeletionWorkflowError> workflowErrors) {
+  /**
+   * Deletes the session's supervision with it, side room included (#1117): the room is purged on
+   * Synapse first, the rows go only once the purge is complete.
+   *
+   * @return false while a side room is not purged yet or the rows could not be deleted; the session
+   *     must then be kept, whatever the caller's policy for other child steps
+   */
+  boolean deleteSessionSupervisors(Session session, List<DeletionWorkflowError> workflowErrors) {
     try {
-      this.sessionSupervisorRepository.deleteAllBySessionId(session.getId());
+      return this.supervisionRoomPurge.purgeForSession(session, workflowErrors);
     } catch (Exception e) {
       log.error("UserService delete workflow error: ", e);
       workflowErrors.add(
@@ -76,6 +83,7 @@ abstract class DeleteRoomsAndSessionAction {
               .reason("Unable to delete supervisors for session")
               .timestamp(nowInUtc())
               .build());
+      return false;
     }
   }
 
@@ -143,7 +151,8 @@ abstract class DeleteRoomsAndSessionAction {
 
   /**
    * @param keepSessionOnChildFailure when true, a failed child step leaves the session row in
-   *     place, so a later run can retry the cleanup
+   *     place, so a later run can retry the cleanup. A supervision that is not deleted yet always
+   *     keeps the session row.
    * @return whether the session row was deleted
    */
   boolean performSessionDeletion(
@@ -153,11 +162,14 @@ abstract class DeleteRoomsAndSessionAction {
 
     int errorsBefore = workflowErrors.size();
     deleteSessionData(session, workflowErrors);
-    deleteSessionSupervisors(session, workflowErrors);
+    boolean supervisionDeleted = deleteSessionSupervisors(session, workflowErrors);
     deleteSessionTopics(session, workflowErrors);
     deleteCaseHandoverRequests(session, workflowErrors);
     deleteTeamDiscussion(session, workflowErrors);
-    if (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore) {
+    // #1117: never a session row deleted while supervision rows, the only pointer to a side room
+    // that may still exist, are kept. The next run of the same path retries.
+    if (!supervisionDeleted
+        || (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore)) {
       return false;
     }
     return deleteSession(session, workflowErrors);

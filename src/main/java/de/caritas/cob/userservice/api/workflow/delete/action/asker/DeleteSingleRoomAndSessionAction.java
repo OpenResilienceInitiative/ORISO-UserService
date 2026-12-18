@@ -5,12 +5,12 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
+import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
 import org.springframework.stereotype.Component;
 
@@ -32,7 +32,7 @@ public class DeleteSingleRoomAndSessionAction extends DeleteRoomsAndSessionActio
       SessionRepository sessionRepository,
       SessionDataRepository sessionDataRepository,
       CaseHandoverRequestRepository caseHandoverRequestRepository,
-      SessionSupervisorRepository sessionSupervisorRepository,
+      SupervisionRoomPurge supervisionRoomPurge,
       SessionTopicRepository sessionTopicRepository,
       TeamDiscussionRepository teamDiscussionRepository,
       TeamDiscussionPurgeService teamDiscussionPurgeService,
@@ -41,7 +41,7 @@ public class DeleteSingleRoomAndSessionAction extends DeleteRoomsAndSessionActio
         sessionRepository,
         sessionDataRepository,
         caseHandoverRequestRepository,
-        sessionSupervisorRepository,
+        supervisionRoomPurge,
         sessionTopicRepository,
         teamDiscussionRepository,
         teamDiscussionPurgeService);

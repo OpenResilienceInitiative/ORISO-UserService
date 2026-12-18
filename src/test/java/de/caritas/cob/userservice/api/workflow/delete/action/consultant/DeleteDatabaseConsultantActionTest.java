@@ -9,6 +9,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -50,6 +51,10 @@ public class DeleteDatabaseConsultantActionTest {
 
   @Mock private SessionSupervisorRepository sessionSupervisorRepository;
 
+  @Mock
+  private de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge
+      supervisionRoomPurge;
+
   @Mock private ConsultantMobileTokenRepository consultantMobileTokenRepository;
 
   @Mock private SessionOwnershipService sessionOwnershipService;
@@ -66,6 +71,9 @@ public class DeleteDatabaseConsultantActionTest {
 
   @BeforeEach
   public void setup() {
+    org.mockito.Mockito.lenient()
+        .when(supervisionRoomPurge.purgeRoomsLeftOnlyTo(any(), any()))
+        .thenReturn(true);
     // The step deletes the row it loads inside its transaction; equality is by id.
     org.mockito.Mockito.lenient()
         .when(consultantRepository.findById(any()))
@@ -258,13 +266,46 @@ public class DeleteDatabaseConsultantActionTest {
 
     var inOrder =
         inOrder(
+            this.supervisionRoomPurge,
             this.sessionSupervisorRepository,
             this.consultantMobileTokenRepository,
             this.consultantRepository);
+    // #1117: a side room no other supervision points at is purged before its last rows go.
+    inOrder.verify(this.supervisionRoomPurge).purgeRoomsLeftOnlyTo(eq("consultant id"), any());
     inOrder.verify(this.sessionSupervisorRepository).deleteAllByConsultantId("consultant id");
     inOrder.verify(this.consultantMobileTokenRepository).deleteAll(List.of(mobileToken));
     inOrder.verify(this.consultantRepository).delete(consultant);
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
+  /**
+   * #1117: while Synapse has not finished purging a side room that would be left without any row,
+   * the counsellor row and their supervision rows stay, so the next deletion run retries.
+   */
+  @Test
+  public void execute_Should_keepConsultantAndSupervisions_When_aSideRoomIsNotPurgedYet() {
+    var consultant = new Consultant();
+    consultant.setId("consultant id");
+    var workflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
+    when(supervisionRoomPurge.purgeRoomsLeftOnlyTo(eq("consultant id"), any()))
+        .thenAnswer(
+            call -> {
+              List<de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError>
+                  errors = call.getArgument(1);
+              errors.add(
+                  de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
+                      .builder()
+                      .deletionSourceType(CONSULTANT)
+                      .reason("Supervision side room not purged yet")
+                      .build());
+              return false;
+            });
+
+    this.deleteDatabaseConsultantAction.execute(workflowDTO);
+
+    verify(this.sessionSupervisorRepository, never()).deleteAllByConsultantId(any());
+    verify(this.consultantRepository, never()).delete(any(Consultant.class));
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
   }
 
   @Test

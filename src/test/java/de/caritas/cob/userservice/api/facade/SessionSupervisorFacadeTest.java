@@ -1000,43 +1000,59 @@ class SessionSupervisorFacadeTest {
     assertThat(active.getIsActive()).isFalse();
   }
 
-  // --- releaseObservedRoomBeforeRetention (#1117) ---
+  // --- releaseObservedRoomBeforeDeletion (#1117) ---
 
   @Test
-  void releaseObservedRoomBeforeRetention_Should_kickFromTheClientRoomOnly() {
+  void releaseObservedRoomBeforeDeletion_Should_kickFromTheClientRoomOnly() {
     SessionSupervisor active = activeSupervisorRow(1L);
     when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(active));
     when(matrixSynapseService.removeUserFromRoom(any(), any(), any())).thenReturn(true);
 
-    facade.releaseObservedRoomBeforeRetention(1L);
+    assertThat(facade.releaseObservedRoomBeforeDeletion(1L)).isTrue();
 
     verify(matrixSynapseService).removeUserFromRoom(CLIENT_ROOM, SUPERVISOR_MXID, "tok");
-    // The side room is the retention job's to purge.
+    // The side room is purged with the session, not left.
     verify(matrixSynapseService, never()).removeUserFromRoom(eq(SIDE_ROOM), any(), any());
     verify(repairs, never()).enqueueRemovalInCurrentTransaction(any(), any(), any(), any());
   }
 
   @Test
-  void releaseObservedRoomBeforeRetention_Should_queueADurableKick_When_noKickWorksNow() {
+  void releaseObservedRoomBeforeDeletion_Should_countADurableKickAsReleased() {
     SessionSupervisor active = activeSupervisorRow(1L);
     when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(active));
     when(matrixSynapseService.removeUserFromRoom(any(), any(), any())).thenReturn(false);
     when(matrixSynapseService.leaveRoom(any(), any())).thenReturn(false);
 
-    facade.releaseObservedRoomBeforeRetention(1L);
+    assertThat(facade.releaseObservedRoomBeforeDeletion(1L)).isTrue();
 
     verify(repairs)
         .enqueueRemovalInCurrentTransaction(
             CLIENT_ROOM, SUPERVISOR_MXID, CONSULTANT_MXID, SESSION_ID);
   }
 
+  /**
+   * CodeRabbit on #1913: with no operator to queue a retry as and a failed leave, the supervisor
+   * would stay in the client room with no row left. That must be reported, not swallowed.
+   */
   @Test
-  void releaseObservedRoomBeforeRetention_Should_doNothing_When_theSupervisionHasEnded() {
+  void releaseObservedRoomBeforeDeletion_Should_reportFailure_When_neitherKickNorQueueHappens() {
+    session.setConsultant(null);
+    SessionSupervisor active = activeSupervisorRow(1L);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(active));
+    when(matrixSynapseService.leaveRoom(any(), any())).thenReturn(false);
+
+    assertThat(facade.releaseObservedRoomBeforeDeletion(1L)).isFalse();
+
+    verify(repairs, never()).enqueueRemovalInCurrentTransaction(any(), any(), any(), any());
+  }
+
+  @Test
+  void releaseObservedRoomBeforeDeletion_Should_doNothing_When_theSupervisionHasEnded() {
     SessionSupervisor removed = activeSupervisorRow(1L);
     removed.setIsActive(false);
     when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(removed));
 
-    facade.releaseObservedRoomBeforeRetention(1L);
+    assertThat(facade.releaseObservedRoomBeforeDeletion(1L)).isTrue();
 
     verify(matrixSynapseService, never()).removeUserFromRoom(any(), any(), any());
     verify(matrixSynapseService, never()).leaveRoom(any(), any());
