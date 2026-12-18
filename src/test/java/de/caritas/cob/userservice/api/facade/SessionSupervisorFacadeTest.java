@@ -1046,6 +1046,34 @@ class SessionSupervisorFacadeTest {
     verify(repairs, never()).enqueueRemovalInCurrentTransaction(any(), any(), any(), any());
   }
 
+  /**
+   * Counsellor deletion: a supervision the deleted counsellor added loses its row while the side
+   * room stays for others. Its supervisor leaves both rooms.
+   */
+  @Test
+  void releaseBeforeRowDeletion_Should_alsoLeaveTheSideRoom_When_itStays() {
+    SessionSupervisor active = activeSupervisorRow(1L);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(active));
+    when(matrixSynapseService.removeUserFromRoom(any(), any(), any())).thenReturn(true);
+
+    assertThat(facade.releaseBeforeRowDeletion(1L, true)).isTrue();
+
+    verify(matrixSynapseService).removeUserFromRoom(CLIENT_ROOM, SUPERVISOR_MXID, "tok");
+    verify(matrixSynapseService).removeUserFromRoom(SIDE_ROOM, SUPERVISOR_MXID, "tok");
+  }
+
+  @Test
+  void releaseBeforeRowDeletion_Should_reportFailure_When_theSideRoomCannotBeLeft() {
+    session.setConsultant(null);
+    SessionSupervisor active = activeSupervisorRow(1L);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(active));
+    when(matrixSynapseService.leaveRoom(CLIENT_ROOM, "tok")).thenReturn(true);
+    when(matrixSynapseService.leaveRoom(SIDE_ROOM, "tok")).thenReturn(false);
+    when(matrixSynapseService.isOutOfRoom(SIDE_ROOM, SUPERVISOR_MXID)).thenReturn(Optional.empty());
+
+    assertThat(facade.releaseBeforeRowDeletion(1L, true)).isFalse();
+  }
+
   /** A supervisor whose account can no longer act is often already out: that is enough. */
   @Test
   void releaseObservedRoomBeforeDeletion_Should_countAConfirmedAbsenceAsReleased() {

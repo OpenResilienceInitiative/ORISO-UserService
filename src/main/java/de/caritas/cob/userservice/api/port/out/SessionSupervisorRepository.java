@@ -172,6 +172,17 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
     String getMatrixRoomId();
 
     String getClientRoomId();
+
+    String getSupervisorConsultantId();
+
+    Boolean getIsActive();
+  }
+
+  /** #1117: a supervision row's id and the room it points at. */
+  interface RoomRowRef {
+    Long getId();
+
+    String getMatrixRoomId();
   }
 
   /**
@@ -179,13 +190,26 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
    * a row whose session is gone is still listed and loads no entity.
    */
   @Query(
-      "select ss.id as id, ss.matrixRoomId as matrixRoomId, s.matrixRoomId as clientRoomId"
+      "select ss.id as id, ss.matrixRoomId as matrixRoomId, s.matrixRoomId as clientRoomId,"
+          + " ss.supervisorConsultant.id as supervisorConsultantId, ss.isActive as isActive"
           + " from SessionSupervisor ss left join ss.session s"
           + " where ss.supervisorConsultant.id = :consultantId"
           + " or ss.addedByConsultant.id = :consultantId")
   List<SupervisionRoomRef> findRoomRefsByConsultantId(@Param("consultantId") String consultantId);
 
-  /** #1117: the ids of every row pointing at a room, current and removed supervisors alike. */
-  @Query("select ss.id from SessionSupervisor ss where ss.matrixRoomId = :matrixRoomId")
-  List<Long> findIdsByMatrixRoomId(@Param("matrixRoomId") String matrixRoomId);
+  /** #1117: every row pointing at one of the rooms, current and removed supervisors alike. */
+  @Query(
+      "select ss.id as id, ss.matrixRoomId as matrixRoomId from SessionSupervisor ss"
+          + " where ss.matrixRoomId in :rooms")
+  List<RoomRowRef> findRoomRowsByMatrixRoomIdIn(@Param("rooms") Collection<String> rooms);
+
+  /**
+   * #1117: the ids of a session's supervision rows as committed now, locked. Read under the session
+   * lock just before the rows are deleted with the session, so a supervision added in the meantime
+   * is seen rather than deleted unreleased.
+   */
+  @Query(
+      value = "SELECT id FROM session_supervisor WHERE session_id = :sessionId FOR UPDATE",
+      nativeQuery = true)
+  List<Number> lockIdsBySessionId(@Param("sessionId") Long sessionId);
 }

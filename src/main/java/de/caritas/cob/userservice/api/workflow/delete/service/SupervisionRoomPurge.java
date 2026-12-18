@@ -3,13 +3,16 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixIdentifierRedactor;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.RoomDeletionStatus;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.RoomPurgeOutcome;
 import de.caritas.cob.userservice.api.facade.SessionSupervisorFacade;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
+import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository.RoomRowRef;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository.SupervisionRoomRef;
 import de.caritas.cob.userservice.api.service.matrix.OrisoRoomRegistry;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType;
@@ -19,6 +22,7 @@ import java.time.Duration;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.AccessLevel;
@@ -70,6 +74,9 @@ public class SupervisionRoomPurge {
   static final String RELEASE_ERROR_REASON =
       "Unable to take an active supervisor out of the session's chat room";
 
+  static final String CHANGED_ERROR_REASON =
+      "Supervision of the session changed while it was being deleted";
+
   /** Waits between two status reads; replaced in tests. */
   @FunctionalInterface
   interface Pause {
@@ -81,6 +88,8 @@ public class SupervisionRoomPurge {
   private final @NonNull OrisoRoomRegistry roomRegistry;
   private final @NonNull SessionSupervisorFacade supervisorFacade;
   private final @NonNull PlatformTransactionManager transactionManager;
+  private final @NonNull SessionRepository sessionRepository;
+  private final @NonNull MatrixIdentifierRedactor redactor;
 
   @Setter(AccessLevel.PACKAGE)
   private Pause pause = duration -> Thread.sleep(duration.toMillis());
@@ -103,35 +112,109 @@ public class SupervisionRoomPurge {
         || !releaseFromClientRoom(session, rows, workflowErrors)) {
       return false;
     }
-    // The nightly account deletion calls this outside a transaction; the bulk delete needs one.
-    // Joins the caller's transaction where there is one.
-    new TransactionTemplate(transactionManager)
-        .executeWithoutResult(status -> repository.deleteAllBySessionId(session.getId()));
+    Set<Long> handled = rows.stream().map(SessionSupervisor::getId).collect(Collectors.toSet());
+    // The nightly account deletion calls this outside a transaction; the bulk delete needs one,
+    // and joins the caller's where there is one. Under the session lock, which every path that
+    // adds a supervisor takes as well, the rows are read again: one added while the rooms were
+    // purged (no lock is held across Synapse) keeps everything for the retry.
+    Boolean deleted =
+        new TransactionTemplate(transactionManager)
+            .execute(
+                status -> {
+                  sessionRepository.lockById(session.getId());
+                  Set<Long> current =
+                      repository.lockIdsBySessionId(session.getId()).stream()
+                          .map(Number::longValue)
+                          .collect(Collectors.toSet());
+                  if (!current.equals(handled)) {
+                    return false;
+                  }
+                  repository.deleteAllBySessionId(session.getId());
+                  return true;
+                });
+    if (!Boolean.TRUE.equals(deleted)) {
+      log.warn(
+          "UserService delete workflow: supervision of session {} changed during its deletion,"
+              + " kept for retry",
+          session.getId());
+      workflowErrors.add(
+          DeletionWorkflowError.builder()
+              .deletionSourceType(DeletionSourceType.ASKER)
+              .deletionTargetType(DeletionTargetType.DATABASE)
+              .identifier(String.valueOf(session.getId()))
+              .reason(CHANGED_ERROR_REASON)
+              .timestamp(nowInUtc())
+              .build());
+      return false;
+    }
     return true;
   }
 
   /**
    * Counsellor deletion: the rows a counsellor supervised or added cannot outlive them, while the
-   * session stays. Purges the side rooms that will have no row left once those rows are deleted, so
-   * no room is left behind that nothing points at. The rows themselves are the caller's to delete,
-   * and only if this returns true.
+   * session stays. Prepares their deletion so nothing is left behind that no row records:
+   *
+   * <ul>
+   *   <li>a side room that will have no row left is purged;
+   *   <li>another supervisor whose supervision the counsellor only added, and who still reads
+   *       along, is taken out of the client room, and out of their side room if it stays.
+   * </ul>
+   *
+   * The rows themselves are the caller's to delete, and only if this returns true.
    *
    * @param consultantId the counsellor being deleted
-   * @param workflowErrors receives one Matrix error per room that is not purged yet
-   * @return true when every such room is gone
+   * @param workflowErrors receives one error per room not purged yet or supervisor not released
+   * @return true when the rows can be deleted
    */
-  public boolean purgeRoomsLeftOnlyTo(
+  public boolean prepareConsultantDeletion(
       String consultantId, List<DeletionWorkflowError> workflowErrors) {
     var ownRows = repository.findRoomRefsByConsultantId(consultantId);
+    if (ownRows.isEmpty()) {
+      return true;
+    }
     Set<Long> ownIds = ownRows.stream().map(SupervisionRoomRef::getId).collect(Collectors.toSet());
     var rooms = new LinkedHashSet<String>();
     ownRows.forEach(row -> addSideRoom(rooms, row.getMatrixRoomId(), row.getClientRoomId()));
     rooms.removeIf(roomRegistry::isConversationRoomOutsideSupervision);
-    var orphaned =
+    Map<String, Set<Long>> rowsByRoom =
+        rooms.isEmpty()
+            ? Map.of()
+            : repository.findRoomRowsByMatrixRoomIdIn(List.copyOf(rooms)).stream()
+                .collect(
+                    Collectors.groupingBy(
+                        RoomRowRef::getMatrixRoomId,
+                        Collectors.mapping(RoomRowRef::getId, Collectors.toSet())));
+    Set<String> orphaned =
         rooms.stream()
-            .filter(room -> ownIds.containsAll(repository.findIdsByMatrixRoomId(room)))
-            .toList();
-    return purgeAll(orphaned, DeletionSourceType.CONSULTANT, workflowErrors);
+            .filter(room -> ownIds.containsAll(rowsByRoom.getOrDefault(room, Set.of())))
+            .collect(Collectors.toCollection(LinkedHashSet::new));
+    if (!purgeAll(orphaned, DeletionSourceType.CONSULTANT, workflowErrors)) {
+      return false;
+    }
+    for (SupervisionRoomRef row : ownRows) {
+      // The counsellor's own supervisions end with their Matrix account, removed by then.
+      if (!Boolean.TRUE.equals(row.getIsActive())
+          || consultantId.equals(row.getSupervisorConsultantId())) {
+        continue;
+      }
+      boolean sideRoomStays =
+          rooms.contains(row.getMatrixRoomId()) && !orphaned.contains(row.getMatrixRoomId());
+      if (!supervisorFacade.releaseBeforeRowDeletion(row.getId(), sideRoomStays)) {
+        log.error(
+            "UserService delete workflow: a supervisor added by the deleted counsellor could not"
+                + " be taken out of their rooms; counsellor kept for retry");
+        workflowErrors.add(
+            DeletionWorkflowError.builder()
+                .deletionSourceType(DeletionSourceType.CONSULTANT)
+                .deletionTargetType(DeletionTargetType.MATRIX)
+                .identifier(consultantId)
+                .reason(RELEASE_ERROR_REASON)
+                .timestamp(nowInUtc())
+                .build());
+        return false;
+      }
+    }
+    return true;
   }
 
   private boolean purgeAll(
@@ -142,7 +225,7 @@ public class SupervisionRoomPurge {
         allGone = false;
         log.warn(
             "UserService delete workflow: supervision side room {} not purged yet, kept for retry",
-            room);
+            redactor.roomPseudonym(room));
         errors.add(
             DeletionWorkflowError.builder()
                 .deletionSourceType(source)

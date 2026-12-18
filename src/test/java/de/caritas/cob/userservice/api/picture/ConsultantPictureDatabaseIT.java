@@ -119,7 +119,7 @@ class ConsultantPictureDatabaseIT {
 
   @BeforeEach
   void setup() throws Exception {
-    org.mockito.Mockito.when(supervisionRoomPurge.purgeRoomsLeftOnlyTo(any(), any()))
+    org.mockito.Mockito.when(supervisionRoomPurge.prepareConsultantDeletion(any(), any()))
         .thenReturn(true);
     id = UUID.randomUUID().toString();
     png = PictureIntakeTest.png(2, 2);

@@ -784,15 +784,31 @@ public class SessionSupervisorFacade {
    * #1117: takes a still-active supervisor out of the client room they observed, just before the
    * supervision row is deleted together with the session ({@code SupervisionRoomPurge}). The client
    * room can outlive the session; without this the supervisor would stay in it with no row that
-   * shows them or lets anyone remove them. A kick that does not happen now is queued durably, as on
-   * every other removal. The side room is purged with the session, so it is not left here.
+   * shows them or lets anyone remove them. The side room is purged with the session, so it is not
+   * left here.
    *
    * @param sessionSupervisorId the supervision row about to be deleted
-   * @return true when the supervision has ended, the supervisor is out of the room, or a durable
-   *     removal is queued; false when none of these, so the caller must keep the row
+   * @return see {@link #releaseBeforeRowDeletion}
    */
   @Transactional
   public boolean releaseObservedRoomBeforeDeletion(Long sessionSupervisorId) {
+    return releaseBeforeRowDeletion(sessionSupervisorId, false);
+  }
+
+  /**
+   * #1117: takes a still-active supervisor out of the client room, and with {@code includeSideRoom}
+   * also out of their side room, just before their row is deleted while that room stays (counsellor
+   * deletion: a supervision the deleted counsellor added). A kick that does not happen now is
+   * queued durably, as on every other removal; a room whose state already shows the supervisor gone
+   * counts as left.
+   *
+   * @param sessionSupervisorId the supervision row about to be deleted
+   * @param includeSideRoom whether the supervisor's side room stays and must be left as well
+   * @return true when the supervision has ended, or the supervisor is out of each room or a durable
+   *     removal is queued; false otherwise, so the caller must keep the row
+   */
+  @Transactional
+  public boolean releaseBeforeRowDeletion(Long sessionSupervisorId, boolean includeSideRoom) {
     SessionSupervisor supervisor =
         sessionSupervisorRepository.findById(sessionSupervisorId).orElse(null);
     if (supervisor == null || !Boolean.TRUE.equals(supervisor.getIsActive())) {
@@ -805,9 +821,29 @@ public class SessionSupervisorFacade {
       return true;
     }
     Session session = supervisor.getSession();
-    String room = observedRoomOf(session);
-    return removeFromRoomOrQueue(
-            room, supervisorMatrixUserId, kickOperatorsOf(session, null), supervisor, "client")
+    List<String> operators = kickOperatorsOf(session, null);
+    boolean released =
+        leaveOrConfirmGone(
+            observedRoomOf(session), supervisorMatrixUserId, operators, supervisor, "client");
+    if (includeSideRoom) {
+      released &=
+          leaveOrConfirmGone(
+              supervisor.getMatrixRoomId(),
+              supervisorMatrixUserId,
+              operators,
+              supervisor,
+              "supervision side");
+    }
+    return released;
+  }
+
+  private boolean leaveOrConfirmGone(
+      String room,
+      String supervisorMatrixUserId,
+      List<String> operators,
+      SessionSupervisor supervisor,
+      String roomLabel) {
+    return removeFromRoomOrQueue(room, supervisorMatrixUserId, operators, supervisor, roomLabel)
         // Nobody could act (no operator, the supervisor cannot log in), but the room state may
         // show them gone already, e.g. a deactivated account: then nothing is left to release.
         || matrixSynapseService.isOutOfRoom(room, supervisorMatrixUserId).orElse(false);

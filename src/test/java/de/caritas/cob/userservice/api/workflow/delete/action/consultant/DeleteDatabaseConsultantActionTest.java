@@ -72,7 +72,7 @@ public class DeleteDatabaseConsultantActionTest {
   @BeforeEach
   public void setup() {
     org.mockito.Mockito.lenient()
-        .when(supervisionRoomPurge.purgeRoomsLeftOnlyTo(any(), any()))
+        .when(supervisionRoomPurge.prepareConsultantDeletion(any(), any()))
         .thenReturn(true);
     // The step deletes the row it loads inside its transaction; equality is by id.
     org.mockito.Mockito.lenient()
@@ -271,7 +271,7 @@ public class DeleteDatabaseConsultantActionTest {
             this.consultantMobileTokenRepository,
             this.consultantRepository);
     // #1117: a side room no other supervision points at is purged before its last rows go.
-    inOrder.verify(this.supervisionRoomPurge).purgeRoomsLeftOnlyTo(eq("consultant id"), any());
+    inOrder.verify(this.supervisionRoomPurge).prepareConsultantDeletion(eq("consultant id"), any());
     inOrder.verify(this.sessionSupervisorRepository).deleteAllByConsultantId("consultant id");
     inOrder.verify(this.consultantMobileTokenRepository).deleteAll(List.of(mobileToken));
     inOrder.verify(this.consultantRepository).delete(consultant);
@@ -287,7 +287,7 @@ public class DeleteDatabaseConsultantActionTest {
     var consultant = new Consultant();
     consultant.setId("consultant id");
     var workflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
-    when(supervisionRoomPurge.purgeRoomsLeftOnlyTo(eq("consultant id"), any()))
+    when(supervisionRoomPurge.prepareConsultantDeletion(eq("consultant id"), any()))
         .thenAnswer(
             call -> {
               List<de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError>
@@ -314,7 +314,7 @@ public class DeleteDatabaseConsultantActionTest {
     var consultant = new Consultant();
     consultant.setId("consultant id");
     var workflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
-    when(supervisionRoomPurge.purgeRoomsLeftOnlyTo(eq("consultant id"), any()))
+    when(supervisionRoomPurge.prepareConsultantDeletion(eq("consultant id"), any()))
         .thenThrow(new RuntimeException("db hiccup"));
 
     this.deleteDatabaseConsultantAction.execute(workflowDTO);

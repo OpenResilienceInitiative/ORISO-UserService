@@ -1571,7 +1571,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     } catch (Exception ex) {
       log.warn(
           "Could not read the deletion status of Matrix room {}: {}",
-          matrixRoomId,
+          redactor.roomPseudonym(matrixRoomId),
           redactor.scrub(ex.getMessage()));
       return RoomDeletionStatus.UNKNOWN;
     }
