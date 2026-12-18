@@ -598,7 +598,7 @@ class AgencyEnquiryRevocationsTest {
     var order = inOrder(consultants, assignments, sessions);
     order.verify(consultants).lockConsultant("c-0");
     order.verify(assignments).findPublicationRevocationCandidates(any(), any(), any(), any());
-    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
   }
 
   /**
@@ -656,7 +656,7 @@ class AgencyEnquiryRevocationsTest {
     order.verify(consultants).lockConsultant(CONSULTANT_ID);
     order.verify(assignments).findPublicationRevocationCandidates(any(), any(), any(), any());
     order.verify(tasks).saveAll(any());
-    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
     order.verify(rooms).leaveRoom(ROOM, "member-token");
     assertThat(stagedTask.get().getMemberId()).isEqualTo(MEMBER_ID);
     assertThat(stagedTask.get().getConsultantAgencyId()).isEqualTo(RELATION_ID);
@@ -678,7 +678,7 @@ class AgencyEnquiryRevocationsTest {
     verify(sessions)
         .deferDirectRoomFanOutReconcile(
             SESSION_ID, now().plus(AgencyEnquiryRevocations.RETRY_DELAY));
-    verify(sessions, never()).markDirectRoomFanOutReconciled(any(), any());
+    verify(sessions, never()).markDirectRoomFanOutReconciled(any(), any(), any());
     verify(tasks, never()).saveAll(any());
   }
 
@@ -696,7 +696,7 @@ class AgencyEnquiryRevocationsTest {
 
     revocations.retryDue();
 
-    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
     verify(tasks, never()).saveAll(any());
   }
 
@@ -726,7 +726,7 @@ class AgencyEnquiryRevocationsTest {
     var order = inOrder(consultants, sessions);
     order.verify(consultants).lockConsultant(CONSULTANT_ID);
     order.verify(sessions).lockAndFindConsultantIdOf(SESSION_ID);
-    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
   }
 
   /**
@@ -746,7 +746,7 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(tasks, never()).saveAll(any());
-    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
   }
 
   /**
@@ -771,7 +771,7 @@ class AgencyEnquiryRevocationsTest {
               assertThat(task.getMemberId()).isEqualTo(MEMBER_ID);
               assertThat(task.getConsultantId()).isEqualTo(CONSULTANT_ID);
             });
-    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
   }
 
   /**
@@ -792,7 +792,7 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(tasks, never()).saveAll(any());
-    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
   }
 
   /** The case owner's Matrix account is never removed, whichever record it is reached through. */
@@ -811,7 +811,7 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(tasks, never()).saveAll(any());
-    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
   }
 
   /** Rooms checked in the request, and rooms without a fan-out, are never selected. */
@@ -822,7 +822,7 @@ class AgencyEnquiryRevocationsTest {
     verify(sessions)
         .findDirectRoomFanOutsDue(now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE));
     verify(rooms, never()).findActiveMembers(any());
-    verify(sessions, never()).markDirectRoomFanOutReconciled(any(), any());
+    verify(sessions, never()).markDirectRoomFanOutReconciled(any(), any(), any());
   }
 
   /** A failing selection of due rooms never stops the revocation tasks of the same sweep. */

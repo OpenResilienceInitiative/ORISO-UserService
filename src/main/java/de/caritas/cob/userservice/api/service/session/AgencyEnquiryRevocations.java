@@ -210,7 +210,8 @@ public class AgencyEnquiryRevocations {
   private void reconcileDirectRoomFanOut(Session session, List<InitialRoomContact> contacts) {
     lockContacts(contacts);
     stageDuringPublication(session, contacts);
-    sessions.markDirectRoomFanOutReconciled(session.getId(), session.getMatrixRoomId());
+    sessions.markDirectRoomFanOutReconciled(
+        session.getId(), session.getMatrixRoomId(), session.getAgencyId());
   }
 
   /**
@@ -241,7 +242,8 @@ public class AgencyEnquiryRevocations {
     if (!departed.isEmpty()) {
       stageRevocations(session, departed, removals);
     }
-    sessions.markDirectRoomFanOutReconciled(session.getId(), session.getMatrixRoomId());
+    sessions.markDirectRoomFanOutReconciled(
+        session.getId(), session.getMatrixRoomId(), session.getAgencyId());
   }
 
   private Optional<String> lockedOwnerMatrixUserId(Long sessionId) {

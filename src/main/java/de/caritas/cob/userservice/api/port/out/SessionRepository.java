@@ -132,16 +132,19 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   List<Long> findDirectRoomFanOutsDue(@Param("now") LocalDateTime now, Pageable page);
 
   /**
-   * #1850: the fan-out into {@code roomId} has been checked against roster departures. Leaves a
-   * newer room of the session, ownership and the optimistic version alone.
+   * #1850: the fan-out into {@code roomId} has been checked against the departures from {@code
+   * agencyId}. Leaves a newer room of the session, a case that moved to another agency meanwhile
+   * (its departures were not checked), ownership and the optimistic version alone.
    */
   @Transactional
   @Modifying(flushAutomatically = true)
   @Query(
       "UPDATE Session s SET s.departmentFanOutReconcileDueAt = NULL"
-          + " WHERE s.id = :sessionId AND s.matrixRoomId = :roomId")
+          + " WHERE s.id = :sessionId AND s.matrixRoomId = :roomId AND s.agencyId = :agencyId")
   int markDirectRoomFanOutReconciled(
-      @Param("sessionId") Long sessionId, @Param("roomId") String roomId);
+      @Param("sessionId") Long sessionId,
+      @Param("roomId") String roomId,
+      @Param("agencyId") Long agencyId);
 
   /** #1850: the check could not run now; it stays pending and is due again at {@code dueAt}. */
   @Transactional

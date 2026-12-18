@@ -55,14 +55,35 @@ class SessionRepositoryDirectRoomFanOutIT {
     var session = room("!checked:x", NOW);
     entityManager.flush();
 
-    assertThat(sessionRepository.markDirectRoomFanOutReconciled(session.getId(), "!other:x"))
+    assertThat(
+            sessionRepository.markDirectRoomFanOutReconciled(session.getId(), "!other:x", AGENCY))
         .isZero();
-    assertThat(sessionRepository.markDirectRoomFanOutReconciled(session.getId(), "!checked:x"))
+    assertThat(
+            sessionRepository.markDirectRoomFanOutReconciled(session.getId(), "!checked:x", AGENCY))
         .isOne();
     entityManager.clear();
 
     assertThat(dueAt(session)).isNull();
     assertThat(sessionRepository.findDirectRoomFanOutsDue(NOW, PageRequest.of(0, 8))).isEmpty();
+  }
+
+  /**
+   * #1850 review: the sweep checked the roster against the agency it read before the lock. If the
+   * case moved to another agency meanwhile, that check says nothing about the new agency's
+   * departures, so the marker stays due.
+   */
+  @Test
+  void markingReconciledLeavesTheCheckDueWhenTheCaseMovedToAnotherAgency() {
+    var session = room("!checked:x", NOW);
+    entityManager.flush();
+
+    assertThat(
+            sessionRepository.markDirectRoomFanOutReconciled(
+                session.getId(), "!checked:x", AGENCY + 1))
+        .isZero();
+    entityManager.clear();
+
+    assertThat(dueAt(session)).isEqualTo(NOW);
   }
 
   /**
