@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.adapters.matrix;
 import static org.mockito.Mockito.mock;
 
 import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
+import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateUserResponseDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixInviteUserRequestDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixInviteUserResponseDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixLoginRequestDTO;
@@ -57,11 +58,16 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   public static final String ADMIN_LOCALPART = "matrixadm";
 
   private static final String ADMIN_PASSWORD = "admin-secret";
+  private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+      new com.fasterxml.jackson.databind.ObjectMapper();
   private static final int POWER_LEVELS_EVENT_LEVEL = 100;
   private static final int KICK_LEVEL = 50;
   private static final int INVITE_LEVEL = 0;
 
   private final Set<String> accounts = new LinkedHashSet<>();
+  private final Map<String, String> displayNames = new HashMap<>();
+  private final Set<String> deactivatedAccounts = new LinkedHashSet<>();
+  private boolean userLookupsFail;
   private final Map<String, Room> rooms = new LinkedHashMap<>();
   private final MatrixConfig config = new MatrixConfig();
   private int roomCounter;
@@ -194,6 +200,46 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
+  /**
+   * Seeds an account registered with the given profile display name, as an earlier provisioning
+   * left it.
+   */
+  public FakeSynapseHomeserver account(String mxid, String displayName) {
+    accounts.add(mxid);
+    displayNames.put(mxid, displayName);
+    return this;
+  }
+
+  /** Deactivates an account the way {@code /_synapse/admin/v1/deactivate} with erase does. */
+  public FakeSynapseHomeserver deactivated(String mxid) {
+    accounts.add(mxid);
+    deactivatedAccounts.add(mxid);
+    displayNames.remove(mxid);
+    return this;
+  }
+
+  /** Deactivates an account without erasing it: its profile stays as it was. */
+  public FakeSynapseHomeserver deactivatedKeepingProfile(String mxid) {
+    accounts.add(mxid);
+    deactivatedAccounts.add(mxid);
+    return this;
+  }
+
+  /** The admin user lookup ({@code GET /_synapse/admin/v2/users/...}) answers 500. */
+  public FakeSynapseHomeserver userLookupsFail() {
+    userLookupsFail = true;
+    return this;
+  }
+
+  /** The profile display name of an account, as {@code /joined_members} would report it. */
+  public String displayNameOf(String mxid) {
+    return displayNames.get(mxid);
+  }
+
+  public boolean isDeactivated(String mxid) {
+    return deactivatedAccounts.contains(mxid);
+  }
+
   /** Every membership leave (own or kick) is answered with 500. */
   public FakeSynapseHomeserver leavesAreRefused() {
     leavesAreRefused = true;
@@ -251,6 +297,17 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   }
 
   @Override
+  @SuppressWarnings("unchecked")
+  public <T> ResponseEntity<T> getForEntity(
+      String url, Class<T> responseType, Object... uriVariables) {
+    var path = segments(URI.create(url));
+    if (path.equals(List.of("_synapse", "admin", "v1", "register"))) {
+      return (ResponseEntity<T>) ResponseEntity.ok("{\"nonce\":\"fake-nonce\"}");
+    }
+    throw new IllegalStateException("FakeSynapseHomeserver has no GET route for " + url);
+  }
+
+  @Override
   public void put(URI url, Object request) {
     handle(HttpMethod.PUT, url, request, Map.class);
   }
@@ -266,6 +323,9 @@ public final class FakeSynapseHomeserver extends RestTemplate {
 
     if (method == HttpMethod.POST && path.equals(List.of("_matrix", "client", "r0", "login"))) {
       return login((MatrixLoginRequestDTO) body);
+    }
+    if (method == HttpMethod.POST && path.equals(List.of("_synapse", "admin", "v1", "register"))) {
+      return register(json(body));
     }
     if (path.size() == 6
         && path.get(0).equals("_synapse")
@@ -300,6 +360,10 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private ResponseEntity<?> admin(
       HttpMethod method, List<String> path, Object body, String caller) {
     requireAdmin(caller);
+    // /_synapse/admin/v2/users/{userId}
+    if (path.size() == 5 && path.get(2).equals("v2") && path.get(3).equals("users")) {
+      return adminUser(method, path.get(4), json(body));
+    }
     // /_synapse/admin/v1/rooms/{room}/members
     if (method == HttpMethod.GET && path.get(3).equals("rooms") && path.get(5).equals("members")) {
       var members = new ArrayList<>(room(path.get(4)).joined);
@@ -332,6 +396,76 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       return makeRoomAdmin(path.get(4), (String) asMap(body).get("user_id"));
     }
     throw new IllegalStateException("FakeSynapseHomeserver has no admin route for " + path);
+  }
+
+  /**
+   * Shared-secret registration. Like Synapse it reads the JSON key {@code displayname} and defaults
+   * the profile to the localpart without one; a taken localpart, deactivated or not, is refused
+   * with {@code M_USER_IN_USE}.
+   */
+  private ResponseEntity<?> register(Map<String, Object> body) {
+    String localpart = String.valueOf(body.get("username")).toLowerCase(java.util.Locale.ROOT);
+    String mxid = mxid(localpart);
+    if (accounts.contains(mxid)) {
+      throw error(HttpStatus.BAD_REQUEST, "M_USER_IN_USE", "User ID already taken.");
+    }
+    accounts.add(mxid);
+    Object displayName = body.get("displayname");
+    displayNames.put(mxid, displayName == null ? localpart : String.valueOf(displayName));
+    var response = new MatrixCreateUserResponseDTO();
+    response.setUserId(mxid);
+    return ResponseEntity.ok(response);
+  }
+
+  /** Synapse admin API v2 user resource: read the account, or update profile and status. */
+  private ResponseEntity<?> adminUser(HttpMethod method, String mxid, Map<String, Object> body) {
+    if (userLookupsFail) {
+      throw HttpServerErrorException.create(
+          HttpStatus.INTERNAL_SERVER_ERROR, "Internal Server Error", null, new byte[0], null);
+    }
+    if (method == HttpMethod.GET) {
+      if (!accounts.contains(mxid)) {
+        throw error(HttpStatus.NOT_FOUND, "M_NOT_FOUND", "User not found");
+      }
+      var user = new HashMap<String, Object>();
+      user.put("name", mxid);
+      user.put("displayname", displayNames.get(mxid));
+      user.put("deactivated", deactivatedAccounts.contains(mxid));
+      return ResponseEntity.ok(user);
+    }
+    if (method == HttpMethod.PUT) {
+      accounts.add(mxid);
+      if (Boolean.FALSE.equals(body.get("deactivated"))
+          && deactivatedAccounts.contains(mxid)
+          && body.get("password") == null) {
+        throw error(
+            HttpStatus.BAD_REQUEST,
+            "M_UNKNOWN",
+            "Must provide a password to re-activate an account.");
+      }
+      // Synapse applies the profile before the deactivation status.
+      if (body.containsKey("displayname")) {
+        displayNames.put(mxid, (String) body.get("displayname"));
+      }
+      if (body.containsKey("deactivated")) {
+        if (Boolean.TRUE.equals(body.get("deactivated"))) {
+          deactivatedAccounts.add(mxid);
+        } else {
+          deactivatedAccounts.remove(mxid);
+        }
+      }
+      return ResponseEntity.ok(Map.of());
+    }
+    throw new IllegalStateException("FakeSynapseHomeserver has no user route for " + method);
+  }
+
+  /** The request body as the homeserver receives it: its JSON keys, not the Java field names. */
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> json(Object body) {
+    if (body == null) {
+      return Map.of();
+    }
+    return JSON.convertValue(body, Map.class);
   }
 
   private static Map<String, Object> memberEvent(String user, String membership) {

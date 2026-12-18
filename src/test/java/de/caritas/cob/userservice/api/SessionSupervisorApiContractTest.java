@@ -64,6 +64,20 @@ class SessionSupervisorApiContractTest {
     assertThat(map(properties.get("addedDate"))).containsEntry("format", "date-time");
   }
 
+  @Test
+  void pendingReturnDisplayNameIsRequiredAndNullable() throws IOException {
+    Map<String, Object> spec = new Yaml().load(Files.readString(Path.of("api/userservice.yaml")));
+    var endpoint = map(map(spec.get("paths")).get("/users/sessions/supervision/returns"));
+    var ok = map(anyMap(map(endpoint.get("get")).get("responses")).get(200));
+    var schema = map(map(map(ok.get("content")).get("application/json")).get("schema"));
+    var item = map(schema.get("items"));
+    assertThat(((List<?>) item.get("required")).stream().map(String::valueOf).toList())
+        .contains("id", "sessionId", "standInName");
+    assertThat(map(map(item.get("properties")).get("standInName")))
+        .containsEntry("type", "string")
+        .containsEntry("nullable", true);
+  }
+
   @SuppressWarnings("unchecked")
   private Map<String, Object> map(Object value) {
     assertThat(value).isInstanceOf(Map.class);

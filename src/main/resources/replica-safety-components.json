@@ -394,6 +394,30 @@
       }
     },
     {
+      "id": "matrix-displayname-reconciliation",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/consultant/MatrixDisplayNameReconciliationScheduler.java",
+      "kind": "scheduler",
+      "owner": "identity-profile",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "reconcile"
+      ],
+      "decision": "Off unless enabled, dry run unless switched off. One replica runs it per day: the ScheduledTaskClaimService claim lasts 23 h and is not released. A profile is only rewritten when it holds the real name and differs from the resolved name, so a replayed or concurrent run writes the same value or nothing.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": ["claims.tryClaimLease(TASK_NAME, claimDuration)"]
+          }
+        ]
+      }
+    },
+    {
       "id": "account-invite-dpa-reconciliation-scheduler",
       "source": "src/main/java/de/caritas/cob/userservice/api/service/accountinvite/DpaInviteReconciliation.java",
       "kind": "scheduler",

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -781,14 +782,15 @@ class AgencyInviteLinkServiceTest {
         .thenReturn(Optional.of(link));
     var createdSession =
         new CreateAnonymousEnquiryResponseDTO().sessionId(9001L).userName("enc.katze");
-    when(createAnonymousEnquiryFacade.createAnonymousEnquiry(any(), eq(true), eq("katze_sam_4821")))
+    when(createAnonymousEnquiryFacade.createAnonymousEnquiry(
+            any(), eq(true), eq("katze_sam_4821"), isNull()))
         .thenReturn(createdSession);
 
-    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821");
+    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821", null);
 
     var dtoCaptor = org.mockito.ArgumentCaptor.forClass(CreateAnonymousEnquiryDTO.class);
     verify(createAnonymousEnquiryFacade)
-        .createAnonymousEnquiry(dtoCaptor.capture(), eq(true), eq("katze_sam_4821"));
+        .createAnonymousEnquiry(dtoCaptor.capture(), eq(true), eq("katze_sam_4821"), isNull());
     assertThat(dtoCaptor.getValue().getMainTopicId()).isEqualTo(11L);
     assertThat(dtoCaptor.getValue().getConsultingType()).isEqualTo(1);
     assertThat(ctx.getSession()).isSameAs(createdSession);
@@ -819,10 +821,36 @@ class AgencyInviteLinkServiceTest {
     when(repository.findByTokenAndStatus("live", InviteLinkStatus.ACTIVE.name()))
         .thenReturn(Optional.of(link));
     var createdSession = new CreateAnonymousEnquiryResponseDTO().sessionId(9002L);
-    when(createAnonymousEnquiryFacade.createAnonymousEnquiry(any(), eq(true), eq("katze_sam_4821")))
+    when(createAnonymousEnquiryFacade.createAnonymousEnquiry(
+            any(), eq(true), eq("katze_sam_4821"), isNull()))
         .thenReturn(createdSession);
 
-    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821");
+    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821", null);
+
+    assertThat(ctx.getSession()).isSameAs(createdSession);
+  }
+
+  @Test
+  void redeem_Should_GiveTheGuestThePasswordTheyRolled_When_LinkIsLiveChat() {
+    // FE#2988: one identity, name and password, so the guest can sign in again after sign-out.
+    AgencyInviteLink link =
+        AgencyInviteLink.builder()
+            .token("live")
+            .status(InviteLinkStatus.ACTIVE.name())
+            .tenantId(83L)
+            .topicId(11L)
+            .consultingTypeId(1)
+            .chatType(InviteLinkChatType.LIVE_CHAT.name())
+            .anonymity(InviteLinkAnonymity.FULL.name())
+            .build();
+    when(repository.findByTokenAndStatus("live", InviteLinkStatus.ACTIVE.name()))
+        .thenReturn(Optional.of(link));
+    var createdSession = new CreateAnonymousEnquiryResponseDTO().sessionId(9003L);
+    when(createAnonymousEnquiryFacade.createAnonymousEnquiry(
+            any(), eq(true), eq("katze_sam_4821"), eq("Mond-Eule-7-Wald")))
+        .thenReturn(createdSession);
+
+    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821", "Mond-Eule-7-Wald");
 
     assertThat(ctx.getSession()).isSameAs(createdSession);
   }
@@ -847,7 +875,7 @@ class AgencyInviteLinkServiceTest {
     assertThat(ctx.getSession()).isNull();
     assertThat(ctx.getAgencyId()).isEqualTo(5L);
     verify(createAnonymousEnquiryFacade, org.mockito.Mockito.never())
-        .createAnonymousEnquiry(any(), org.mockito.ArgumentMatchers.anyBoolean(), any());
+        .createAnonymousEnquiry(any(), org.mockito.ArgumentMatchers.anyBoolean(), any(), any());
   }
 
   // --- list ---
@@ -949,7 +977,7 @@ class AgencyInviteLinkServiceTest {
     when(repository.findByTokenAndStatus("tok", InviteLinkStatus.ACTIVE.name()))
         .thenReturn(Optional.of(link));
 
-    var ctx = service.redeemWithContext("tok", null);
+    var ctx = service.redeemWithContext("tok", null, null);
 
     assertThat(ctx).isNotNull();
     assertThat(ctx.getAgencyId()).isEqualTo(7L);

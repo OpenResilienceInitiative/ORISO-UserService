@@ -426,7 +426,8 @@ class SupportRoomProvisioningLedgerPersistenceIT {
             mock(AdminRepository.class),
             mock(ConsultantRepository.class),
             matrix,
-            matrixConfig);
+            matrixConfig,
+            mock(SupportAdminMatrixAccount.class));
     ReflectionTestUtils.setField(service, "sweepBatchSize", 20);
     when(clock.instant()).thenReturn(sweepAt);
 
