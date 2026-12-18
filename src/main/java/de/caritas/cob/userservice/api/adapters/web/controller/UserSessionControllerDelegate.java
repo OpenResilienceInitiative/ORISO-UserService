@@ -323,7 +323,7 @@ class UserSessionControllerDelegate {
 
   private GroupSessionListResponseDTO getSessionOrChatForConsultant(Long sessionId) {
     var consultant = userAccountProvider.retrieveValidatedConsultant();
-    log.info("User is CONSULTANT: {}, id: {}", consultant.getUsername(), consultant.getId());
+    log.info("User is CONSULTANT, id: {}", consultant.getId());
 
     log.info("Step 1: Trying to find as SESSION with ID: {}", sessionId);
     var groupSessionList =
@@ -390,7 +390,7 @@ class UserSessionControllerDelegate {
 
   private GroupSessionListResponseDTO getSessionOrChatForUser(Long sessionId) {
     var user = userAccountProvider.retrieveValidatedUser();
-    log.info("User is USER/ASKER: {}, id: {}", user.getUsername(), user.getUserId());
+    log.info("User is USER/ASKER, id: {}", user.getUserId());
 
     log.info("Step 1: Trying to find as SESSION with ID: {}", sessionId);
     var groupSessionList =
