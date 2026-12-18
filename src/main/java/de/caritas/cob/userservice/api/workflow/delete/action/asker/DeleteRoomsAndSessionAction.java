@@ -127,11 +127,12 @@ abstract class DeleteRoomsAndSessionAction {
    *
    * @return whether they were deleted. Otherwise the session must stay: once its row is gone, no
    *     later run finds them by it. The failure counts as uncleared user content, so the account
-   *     row stays as well and the next run retries.
+   *     row stays as well and the next run retries. The delete runs in a transaction of its own, so
+   *     its failure does not mark the deletion's transaction rollback-only.
    */
   boolean deleteCallObservations(Session session, List<DeletionWorkflowError> workflowErrors) {
     try {
-      this.callIdentityErasure.eraseSessionCalls(List.of(session.getId()));
+      this.callIdentityErasure.eraseSessionCallsInOwnTransaction(List.of(session.getId()));
       return true;
     } catch (Exception e) {
       log.error("UserService delete workflow error: ", e);
