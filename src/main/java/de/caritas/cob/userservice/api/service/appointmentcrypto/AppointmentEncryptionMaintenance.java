@@ -1,7 +1,9 @@
 package de.caritas.cob.userservice.api.service.appointmentcrypto;
 
+import de.caritas.cob.userservice.api.model.AgencyInviteLink;
 import de.caritas.cob.userservice.api.model.CalendarBlocker;
 import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
+import de.caritas.cob.userservice.api.model.CalendarGroupAppointment;
 import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
@@ -91,6 +93,8 @@ public class AppointmentEncryptionMaintenance {
               "id",
               "(SELECT c.tenantId FROM Consultant c WHERE c.id = e.organizerId)"),
           new Target(CalendarBlocker.class, "id", "e.tenantId"),
+          new Target(CalendarGroupAppointment.class, "id", "e.tenantId"),
+          new Target(AgencyInviteLink.class, "id", "e.tenantId"),
           new Target(
               SessionAppointmentSummary.class,
               "sessionId",
@@ -205,8 +209,9 @@ public class AppointmentEncryptionMaintenance {
       return List.of();
     }
     var due = new ArrayList<Due>();
-    var plaintext =
-        " FROM " + target.entity() + " e WHERE e.keyVersion IS NULL AND " + target.hasPlaintext();
+    // Not only unsealed rows: a row sealed before a column was added to encryption (#1947) still
+    // holds that column in plaintext.
+    var plaintext = " FROM " + target.entity() + " e WHERE " + target.hasPlaintext();
     // With multitenancy a row whose tenant cannot be resolved must not default to another tenant's
     // key (review on #1884): it stays in plaintext, is left out of the batch so it cannot crowd out
     // the others, and is reported.

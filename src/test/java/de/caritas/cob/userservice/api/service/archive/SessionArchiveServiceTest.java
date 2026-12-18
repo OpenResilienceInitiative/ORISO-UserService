@@ -66,6 +66,25 @@ public class SessionArchiveServiceTest {
   @Mock
   de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService liveChatAccountClaims;
 
+  @Mock de.caritas.cob.userservice.api.port.out.UserRepository userRepository;
+
+  @Mock
+  @SuppressWarnings("unused")
+  org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+  /** The advice seeker's locked row: as stored, no account deletion; a test that cares stubs it. */
+  @org.junit.jupiter.api.BeforeEach
+  void lockedAdviceSeekerRowsExist() {
+    Mockito.lenient()
+        .when(userRepository.lockFresh(Mockito.anyString()))
+        .thenAnswer(
+            invocation -> {
+              var seeker = new User();
+              seeker.setUserId(invocation.getArgument(0));
+              return Optional.of(seeker);
+            });
+  }
+
   @Test
   public void archiveSession_Should_ThrowNotFoundException_WhenSessionIsNotFound() {
     assertThrows(
@@ -715,7 +734,51 @@ public class SessionArchiveServiceTest {
     org.mockito.Mockito.lenient()
         .when(sessionRepository.findById(41L))
         .thenReturn(java.util.Optional.of(session));
+    org.mockito.Mockito.lenient()
+        .when(userRepository.lockFresh("asker"))
+        .thenReturn(java.util.Optional.of(user));
     return session;
+  }
+
+  /** An account deletion that committed after the chat was read, seen only on the locked row. */
+  private void accountDeletedSinceTheFirstRead() {
+    var lockedSeeker = new User();
+    lockedSeeker.setUserId("asker");
+    lockedSeeker.setDeleteDate(java.time.LocalDateTime.now());
+    when(userRepository.lockFresh("asker")).thenReturn(Optional.of(lockedSeeker));
+  }
+
+  /** Review on #1936: the restore re-reads the account deletion on the advice seeker's lock. */
+  @Test
+  public void dearchiveSession_Should_RefuseTheRestore_When_TheLockedRowShowsAnAccountDeletion() {
+    var session = archivedSession(false, false);
+    accountDeletedSinceTheFirstRead();
+    when(authenticatedUser.getUserId()).thenReturn("counsellor-id");
+
+    var thrown =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> sessionArchiveService.dearchiveSession(41L));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(HttpStatusExceptionReason.ACCOUNT_DELETED.name());
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  /**
+   * Review on #1936: a renewed link does not reopen a chat whose account deletion just committed.
+   */
+  @Test
+  public void reopenBySystem_Should_LeaveTheChatInTheArchive_When_TheLockedRowShowsADeletion() {
+    var session = archivedSession(false, false);
+    accountDeletedSinceTheFirstRead();
+
+    sessionArchiveService.reopenBySystem(session);
+
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
   }
 
   @Test

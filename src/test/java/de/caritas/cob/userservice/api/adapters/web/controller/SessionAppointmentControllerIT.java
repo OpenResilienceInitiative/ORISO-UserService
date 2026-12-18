@@ -149,9 +149,13 @@ class SessionAppointmentControllerIT {
   @Test
   void create_Should_ReturnTheSameAppointment_When_TheSameTimeIsSavedAgain() throws Exception {
     actAsCounsellor(counsellor);
-    var first = createdAppointment(in(1), in(2));
+    // Read the clock once: in() moves on with every second, and a second that ends between two
+    // saves would make the repeat a different time.
+    var start = in(1);
+    var end = in(2);
+    var first = createdAppointment(start, end);
 
-    var repeat = createdAppointment(in(1), in(2));
+    var repeat = createdAppointment(start, end);
     var other = createdAppointment(in(3), in(4));
 
     assertThat(repeat).isEqualTo(first);
@@ -161,7 +165,7 @@ class SessionAppointmentControllerIT {
         .containsExactly(first, other);
 
     mockMvc.perform(cancel(session.getId(), first)).andExpect(status().isOk());
-    var afterCancel = createdAppointment(in(1), in(2));
+    var afterCancel = createdAppointment(start, end);
     assertThat(afterCancel).isNotEqualTo(first);
     assertThat(body(get("/users/appointments/upcoming")))
         .extracting(row -> row.get("id"))

@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
@@ -37,6 +38,7 @@ class PendingSessionDeletionServiceTest {
   private static final LocalDateTime NOW_UTC = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
 
   @Mock SessionRepository sessionRepository;
+  @Mock UserRepository userRepository;
   @Mock DeletionAuditService deletionAuditService;
   @Mock DeletionSettingsService deletionSettingsService;
 
@@ -47,6 +49,7 @@ class PendingSessionDeletionServiceTest {
     service =
         new PendingSessionDeletionService(
             sessionRepository,
+            userRepository,
             deletionAuditService,
             deletionSettingsService,
             Clock.fixed(NOW, ZoneOffset.UTC));
@@ -55,6 +58,15 @@ class PendingSessionDeletionServiceTest {
             deletionSettingsService.readWindowForAdviceSeekerDeletion(
                 org.mockito.ArgumentMatchers.any()))
         .thenReturn(Duration.ofDays(14));
+    // The advice seeker's locked row; a test that cares stubs its own.
+    org.mockito.Mockito.lenient()
+        .when(userRepository.lockFresh("asker-1"))
+        .thenAnswer(
+            invocation -> {
+              var seeker = new User();
+              seeker.setUserId("asker-1");
+              return java.util.Optional.of(seeker);
+            });
   }
 
   /** The undo reads the row again under a lock; here the stored row is the same object. */
@@ -62,6 +74,9 @@ class PendingSessionDeletionServiceTest {
     org.mockito.Mockito.lenient()
         .when(sessionRepository.findByIdForUpdate(session.getId()))
         .thenReturn(java.util.Optional.of(session));
+    org.mockito.Mockito.lenient()
+        .when(userRepository.lockFresh(session.getUser().getUserId()))
+        .thenReturn(java.util.Optional.of(session.getUser()));
     return session;
   }
 
@@ -167,6 +182,7 @@ class PendingSessionDeletionServiceTest {
     var later =
         new PendingSessionDeletionService(
             sessionRepository,
+            userRepository,
             deletionAuditService,
             deletionSettingsService,
             Clock.fixed(tenDaysLater, ZoneOffset.UTC));
@@ -219,6 +235,32 @@ class PendingSessionDeletionServiceTest {
         .isInstanceOf(CustomValidationHttpStatusException.class);
     verify(deletionAuditService, never())
         .recordAsCurrentActor(any(), any(), any(), eq(DeletionAuditOutcome.CANCELLED));
+  }
+
+  /**
+   * Review on #1936: the account deletion is read on the advice seeker's locked row, which is taken
+   * before the chat's. One that committed after the chat was first read still refuses the undo.
+   */
+  @Test
+  void undo_isRefused_whenTheLockedAdviceSeekerRowShowsADeletionTheFirstReadMissed() {
+    var requested = session(SessionStatus.IN_PROGRESS);
+    service.schedule(requested);
+    stored(requested);
+    var lockedSeeker = new User();
+    lockedSeeker.setUserId("asker-1");
+    lockedSeeker.setDeleteDate(NOW_UTC);
+    org.mockito.Mockito.when(userRepository.lockFresh("asker-1"))
+        .thenReturn(java.util.Optional.of(lockedSeeker));
+    org.mockito.Mockito.clearInvocations(sessionRepository, userRepository);
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(requested, "asker-1"))
+        .isInstanceOf(CustomValidationHttpStatusException.class);
+
+    var order = org.mockito.Mockito.inOrder(userRepository, sessionRepository);
+    order.verify(userRepository).lockFresh("asker-1");
+    order.verify(sessionRepository).findByIdForUpdate(7L);
+    verify(sessionRepository, never()).save(any());
+    assertThat(requested.isDeletionPending()).isTrue();
   }
 
   private static Session session(SessionStatus status) {

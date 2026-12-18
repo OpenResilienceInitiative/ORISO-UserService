@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -593,6 +594,60 @@ class MatrixMessageControllerTest {
   }
 
   @Test
+  void sendMessage_Should_notLogTheUsernameOrRoom_When_messageIsSent() {
+    // Logs are exported to SigNoz; username and room id identify people. Log the session id only.
+    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+        .thenReturn(sessionWithMatrixRoom());
+    when(authenticatedUser.getUsername()).thenReturn("max.mustermann");
+    when(authenticatedUser.getRoles()).thenReturn(Set.of("user"));
+    when(authenticatedUser.getUserId()).thenReturn(USER_ID);
+    when(userService.getUser(USER_ID)).thenReturn(Optional.of(userWithMatrixId()));
+    when(matrixSynapseService.loginAsUserAccessToken(MATRIX_USER_ID)).thenReturn("matrix-token");
+    when(matrixSynapseService.sendMessage(MATRIX_ROOM_ID, "hello", "matrix-token"))
+        .thenReturn(Map.of("event_id", "$event"));
+
+    var messages =
+        controllerLogMessagesOf(
+            () -> controller.sendMessage(SESSION_ID, Map.of("message", "hello")));
+
+    assertThat(messages).anyMatch(message -> message.contains(String.valueOf(SESSION_ID)));
+    assertThat(messages)
+        .noneMatch(
+            message -> message.contains("max.mustermann") || message.contains(MATRIX_ROOM_ID));
+  }
+
+  @Test
+  void sendMessage_Should_notLogTheUsername_When_matrixTokenIsUnavailable() {
+    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+        .thenReturn(sessionWithMatrixRoom());
+    when(authenticatedUser.getUsername()).thenReturn("max.mustermann");
+    when(authenticatedUser.getRoles()).thenReturn(Set.of("user"));
+    when(authenticatedUser.getUserId()).thenReturn(USER_ID);
+    when(userService.getUser(USER_ID)).thenReturn(Optional.of(userWithMatrixId()));
+    when(matrixSynapseService.loginAsUserAccessToken(MATRIX_USER_ID)).thenReturn(null);
+
+    var messages =
+        controllerLogMessagesOf(
+            () -> controller.sendMessage(SESSION_ID, Map.of("message", "hello")));
+
+    assertThat(messages).anyMatch(message -> message.contains("token minting failed"));
+    assertThat(messages).noneMatch(message -> message.contains("max.mustermann"));
+  }
+
+  private java.util.List<String> controllerLogMessagesOf(Runnable action) {
+    var logger = (Logger) LoggerFactory.getLogger(MatrixMessageController.class);
+    var appender = new ListAppender<ILoggingEvent>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      action.run();
+      return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+    } finally {
+      logger.detachAppender(appender);
+    }
+  }
+
+  @Test
   void sendMessage_ShouldReturnUnauthorized_WhenMatrixTokenUnavailable() {
     // Business reason: write operations must fail safely when Matrix auth token cannot be minted.
     when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
@@ -674,7 +729,6 @@ class MatrixMessageControllerTest {
     when(sessionService.getSession(SESSION_ID)).thenReturn(Optional.of(sessionWithMatrixRoom()));
     when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithMatrixRoom());
-    when(authenticatedUser.getUsername()).thenReturn(USERNAME);
     when(authenticatedUser.getUserId()).thenReturn(USER_ID);
     when(authenticatedUser.isConsultant()).thenReturn(false);
     when(userService.getUser(USER_ID)).thenReturn(Optional.of(userWithMatrixId()));
@@ -691,7 +745,6 @@ class MatrixMessageControllerTest {
   @Test
   void downloadFile_ShouldReturnOkWithBytes_WhenAdminTokenPresent() {
     // Business reason: authenticated users must be able to fetch shared media assets.
-    when(authenticatedUser.getUsername()).thenReturn(USERNAME);
     when(matrixSynapseService.getAdminToken()).thenReturn("admin-token");
     when(matrixSynapseService.downloadFile("matrix.org", "media-1", "admin-token"))
         .thenReturn("hello".getBytes());
@@ -700,6 +753,20 @@ class MatrixMessageControllerTest {
 
     assertEquals(HttpStatus.OK, response.getStatusCode());
     assertNotNull(response.getHeaders().getFirst("Content-Type"));
+  }
+
+  @Test
+  void downloadFile_Should_notLogTheUsername() {
+    lenient().when(authenticatedUser.getUsername()).thenReturn("max.mustermann");
+    when(authenticatedUser.getUserId()).thenReturn(USER_ID);
+    when(matrixSynapseService.getAdminToken()).thenReturn("admin-token");
+    when(matrixSynapseService.downloadFile("matrix.org", "media-1", "admin-token"))
+        .thenReturn("hello".getBytes());
+
+    var messages = controllerLogMessagesOf(() -> controller.downloadFile("matrix.org", "media-1"));
+
+    assertThat(messages).anyMatch(message -> message.contains(USER_ID));
+    assertThat(messages).noneMatch(message -> message.contains("max.mustermann"));
   }
 
   private Session sessionWithMatrixRoom() {

@@ -228,6 +228,23 @@ class LiveChatAccountClaimServiceTest {
   }
 
   @Test
+  void restoringAChatArchivedBeforeTheCleanupStartedBringsItBackEndedToo() {
+    var user = guest();
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(user);
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+    when(archivedBeforeStart.keeps(archived)).thenReturn(true);
+
+    claims.restoreArchivedLiveChat(7L, "guest", ignored -> {});
+
+    // Frank, 11 Dec: no chat comes back running; the deploy mark only protects it while archived.
+    assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.DONE);
+    verify(sessions).save(archived);
+    verify(archivedBeforeStart).forget(7L);
+  }
+
+  @Test
   void restoringAnArchivedLiveChatBringsItBackAsEnded() {
     var user = guest();
     var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
@@ -242,6 +259,29 @@ class LiveChatAccountClaimServiceTest {
         .save(archived); // #2856: a restored chat is an ended one from now on; its mark from the
     // deploy goes.
     verify(archivedBeforeStart).forget(7L);
+  }
+
+  /**
+   * Review on #1936: an account deletion committed after the caller's first read is seen on the
+   * locked guest row and refuses the restore; the chat stays in the archive.
+   */
+  @Test
+  void restoringAnArchivedLiveChat_isRefused_whenTheLockedGuestRowShowsAnAccountDeletion() {
+    var user = guest();
+    user.setDeleteDate(java.time.LocalDateTime.now());
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(user);
+    lenient().when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+
+    assertThatThrownBy(() -> claims.restoreArchivedLiveChat(7L, "guest", ignored -> {}))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class);
+
+    assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessions, never()).save(any());
+    verify(archivedBeforeStart, never()).forget(any());
   }
 
   /**

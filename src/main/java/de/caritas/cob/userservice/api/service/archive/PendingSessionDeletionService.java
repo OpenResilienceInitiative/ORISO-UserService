@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
@@ -34,6 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class PendingSessionDeletionService {
 
   private final SessionRepository sessionRepository;
+  private final UserRepository userRepository;
   private final DeletionAuditService deletionAuditService;
   private final Clock clock;
 
@@ -41,10 +43,12 @@ public class PendingSessionDeletionService {
 
   public PendingSessionDeletionService(
       SessionRepository sessionRepository,
+      UserRepository userRepository,
       DeletionAuditService deletionAuditService,
       DeletionSettingsService deletionSettingsService,
       Clock clock) {
     this.sessionRepository = sessionRepository;
+    this.userRepository = userRepository;
     this.deletionAuditService = deletionAuditService;
     this.deletionSettingsService = deletionSettingsService;
     this.clock = clock;
@@ -83,6 +87,12 @@ public class PendingSessionDeletionService {
    */
   @Transactional
   public void undoByAdviceSeeker(Session requested, String callerUserId) {
+    // The advice seeker's row first (user before session, as the purge does): an account deletion
+    // committed meanwhile is seen, and one that comes later waits (review on #1936).
+    var seeker =
+        requested.getUser() == null
+            ? null
+            : userRepository.lockFresh(requested.getUser().getUserId()).orElse(null);
     // Locked against the purge: whichever takes the row first decides (ADR-049).
     var session =
         sessionRepository
@@ -93,7 +103,7 @@ public class PendingSessionDeletionService {
       throw new ForbiddenException(
           "Only the advice seeker can undo the deletion of session %s.", session.getId());
     }
-    if (session.getUser().getDeleteDate() != null) {
+    if (seeker == null || seeker.getDeleteDate() != null) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.ACCOUNT_DELETED, HttpStatus.CONFLICT);
     }

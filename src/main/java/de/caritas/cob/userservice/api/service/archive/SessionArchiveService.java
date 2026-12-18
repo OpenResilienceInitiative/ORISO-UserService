@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.furthercounselling.TopicDuplicateService;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
@@ -25,8 +26,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Service for archive functionality. */
 @Service
@@ -43,6 +46,8 @@ public class SessionArchiveService {
   private final @NonNull FinishAnonymousConversationFacade finishAnonymousConversationFacade;
   private final @NonNull LiveChatAccountClaimService liveChatAccountClaims;
   private final @NonNull PendingSessionDeletionService pendingSessionDeletionService;
+  private final @NonNull UserRepository userRepository;
+  private final @NonNull PlatformTransactionManager transactionManager;
 
   /**
    * Archive a session.
@@ -221,16 +226,17 @@ public class SessionArchiveService {
    * restore is refused: so the link still renews, but the chat does not come back.
    */
   public void reopenBySystem(Session session) {
-    // As in a person's restore: once the advice seeker's account is deleted, nothing brings any
-    // of their chats back (ACCOUNT_DELETED there).
-    if (session.getUser() != null && session.getUser().getDeleteDate() != null) {
-      return;
-    }
     // ADR-049 D3: a chat the advice seeker deleted comes back only through the advice seeker.
     if (session.isDeletionPending()) {
       return;
     }
     if (session.getStatus() != SessionStatus.IN_ARCHIVE) {
+      return;
+    }
+    // As in a person's restore: once the advice seeker's account is deleted, nothing brings any
+    // of their chats back (ACCOUNT_DELETED there). Read on the locked row (review on #1936): an
+    // account deletion that commits first is seen, and one that comes later waits for this.
+    if (isAdviceSeekersAccountDeletedLocked(session)) {
       return;
     }
     session.setStatus(SessionStatus.IN_PROGRESS);
@@ -267,9 +273,38 @@ public class SessionArchiveService {
                 sessionId, session.getUser().getUserId(), this::checkPermission);
             return;
           }
-          changeSessionStatus(
-              sessionId, SessionStatus.IN_PROGRESS, sessionArchiveValidator::isValidForDearchiving);
+          // Review on #1936: the advice seeker's row is locked for the restore, so an account
+          // deletion committed since the first read refuses it, and a later one waits for it.
+          new TransactionTemplate(transactionManager)
+              .executeWithoutResult(
+                  status -> {
+                    if (isAdviceSeekersAccountDeletedLocked(session)) {
+                      checkPermission(session);
+                      throw new CustomValidationHttpStatusException(
+                          HttpStatusExceptionReason.ACCOUNT_DELETED, HttpStatus.CONFLICT);
+                    }
+                    changeSessionStatus(
+                        sessionId,
+                        SessionStatus.IN_PROGRESS,
+                        sessionArchiveValidator::isValidForDearchiving);
+                  });
         });
+  }
+
+  /**
+   * Whether the advice seeker's account is deleted, read on their locked row (the latest committed
+   * state). Must run in a transaction; it takes the user row before any session row, as every path
+   * does. A chat without an advice seeker has no account to delete; a row that is gone counts as
+   * deleted.
+   */
+  private boolean isAdviceSeekersAccountDeletedLocked(Session session) {
+    if (session.getUser() == null) {
+      return false;
+    }
+    return userRepository
+        .lockFresh(session.getUser().getUserId())
+        .map(seeker -> seeker.getDeleteDate() != null)
+        .orElse(true);
   }
 
   /**

@@ -36,7 +36,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest(classes = UserServiceApplication.class)
 @TestPropertySource(properties = "spring.profiles.active=testing")
-@TestPropertySource(properties = "feature.topics.enabled=true")
 @AutoConfigureTestDatabase(replace = Replace.NONE)
 class SessionServiceIT {
 
