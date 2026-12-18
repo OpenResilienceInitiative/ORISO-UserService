@@ -82,12 +82,6 @@ public class ConsultantAgencyAdminService {
   }
 
   /**
-   * Returns the ids of all active (not soft-deleted) agencies of the given consultant.
-   *
-   * @param consultantId id of the consultant
-   * @return list of agency ids
-   */
-  /**
    * Locks the consultant row until the surrounding transaction ends, so a caller that reads the
    * consultant's centres first reads them as no concurrent change can leave them.
    *
@@ -98,6 +92,12 @@ public class ConsultantAgencyAdminService {
     consultantRepository.lockConsultant(consultantId);
   }
 
+  /**
+   * Returns the ids of all active (not soft-deleted) agencies of the given consultant.
+   *
+   * @param consultantId id of the consultant
+   * @return list of agency ids
+   */
   public List<Long> findConsultantAgencyIds(String consultantId) {
     return consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(consultantId).stream()
         .map(ConsultantAgency::getAgencyId)

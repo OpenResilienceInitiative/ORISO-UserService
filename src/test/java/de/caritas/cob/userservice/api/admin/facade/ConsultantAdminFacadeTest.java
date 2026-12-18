@@ -178,6 +178,35 @@ class ConsultantAdminFacadeTest {
     verify(this.relationCreatorService).createNewConsultantAgency("c-1", agency);
   }
 
+  /**
+   * Two single adds for centres of different Träger must not both pass the Träger check (#1420):
+   * the counsellor's row lock comes first, before any read, so the second add waits for the first
+   * and then sees its centre.
+   */
+  @Test
+  void createNewConsultantAgency_Should_lockTheCounsellorBeforeAnyReadOrCheck() {
+    var agency = new CreateConsultantAgencyDTO().agencyId(1L);
+
+    consultantAdminFacade.createNewConsultantAgency("c-1", agency);
+
+    var inOrder =
+        org.mockito.Mockito.inOrder(
+            consultantAgencyAdminService, adminScope, relationCreatorService);
+    inOrder.verify(consultantAgencyAdminService).lockConsultant("c-1");
+    inOrder.verify(adminScope).assertMay(AdminScope.Target.counsellor("c-1"));
+    inOrder.verify(relationCreatorService).createNewConsultantAgency("c-1", agency);
+  }
+
+  @Test
+  void createNewConsultantAgency_Should_beTransactional_SoTheLockHoldsUntilTheCentreIsSaved()
+      throws Exception {
+    var method =
+        ConsultantAdminFacade.class.getMethod(
+            "createNewConsultantAgency", String.class, CreateConsultantAgencyDTO.class);
+
+    assertThat(method.getAnnotation(Transactional.class), notNullValue());
+  }
+
   @Test
   void createNewConsultantAgency_Should_notCreate_When_counsellorIsOutOfScope() {
     doThrow(new ForbiddenException("out of scope"))
@@ -591,6 +620,23 @@ class ConsultantAdminFacadeTest {
     var inOrder = org.mockito.Mockito.inOrder(consultantAgencyAdminService);
     inOrder.verify(consultantAgencyAdminService).lockConsultant("consultantId");
     inOrder.verify(consultantAgencyAdminService).findConsultantAgencyIds("consultantId");
+  }
+
+  /**
+   * Under REPEATABLE READ the first plain read fixes the snapshot; a scope check that read before
+   * the lock would leave the held centres stale (#1420). The lock therefore comes first.
+   */
+  @Test
+  void setConsultantAgencies_Should_lockTheCounsellorBeforeAnyScopeCheck() {
+    when(consultantAgencyAdminService.findConsultantAgencyIds("consultantId"))
+        .thenReturn(Lists.newArrayList(1L));
+
+    consultantAdminFacade.setConsultantAgencies(
+        "consultantId", Lists.newArrayList(new CreateConsultantAgencyDTO().agencyId(1L)));
+
+    var inOrder = org.mockito.Mockito.inOrder(consultantAgencyAdminService, adminScope);
+    inOrder.verify(consultantAgencyAdminService).lockConsultant("consultantId");
+    inOrder.verify(adminScope).assertMay(AdminScope.Target.counsellor("consultantId"));
   }
 
   @Test

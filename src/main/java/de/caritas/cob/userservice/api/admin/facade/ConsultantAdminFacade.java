@@ -206,8 +206,13 @@ public class ConsultantAdminFacade {
    * @param consultantId the consultant to use
    * @param createConsultantAgencyDTO the agencyId and role {@link CreateConsultantAgencyDTO}
    */
+  @Transactional
   public void createNewConsultantAgency(
       String consultantId, CreateConsultantAgencyDTO createConsultantAgencyDTO) {
+    // Same lock as the PUT (#1420): two concurrent adds for centres of different Träger would
+    // otherwise both pass the Träger check. Taken before any read, so under REPEATABLE READ the
+    // snapshot that check reads starts after a competing add has committed.
+    consultantAgencyAdminService.lockConsultant(consultantId);
     adminScope.assertMay(Target.counsellor(consultantId));
     adminScope.assertMay(Target.agencies(List.of(createConsultantAgencyDTO.getAgencyId())));
     consultantAgencyRelationCreatorService.createNewConsultantAgency(
@@ -232,10 +237,11 @@ public class ConsultantAdminFacade {
   @Transactional
   public void setConsultantAgencies(
       String consultantId, List<CreateConsultantAgencyDTO> agencyList) {
-    adminScope.assertMay(Target.counsellor(consultantId));
     // The held centres decide which Träger a counsellor without Träger keeps (#1420): read them
-    // under the counsellor's row lock so a concurrent change cannot make them stale.
+    // under the counsellor's row lock so a concurrent change cannot make them stale. The lock
+    // comes before the scope check: under REPEATABLE READ the first plain read fixes the snapshot.
     consultantAgencyAdminService.lockConsultant(consultantId);
+    adminScope.assertMay(Target.counsellor(consultantId));
     var persistedAgencyIds =
         consultantAgencyAdminService.findConsultantAgencyIds(consultantId).stream()
             .collect(Collectors.toSet());
