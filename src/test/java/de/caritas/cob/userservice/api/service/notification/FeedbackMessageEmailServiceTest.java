@@ -61,6 +61,16 @@ import org.springframework.test.util.ReflectionTestUtils;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class FeedbackMessageEmailServiceTest {
+
+  private static final java.util.Map<OrisoEmailRenderer.Tone, String> FEEDBACK_SUBJECTS =
+      java.util.Map.of(
+          OrisoEmailRenderer.Tone.DE_FORMAL, "Neue Nachricht bei Träger Sieben",
+          OrisoEmailRenderer.Tone.DE_INFORMAL, "Neue Nachricht bei Träger Sieben",
+          OrisoEmailRenderer.Tone.EN, "New message at Träger Sieben",
+          OrisoEmailRenderer.Tone.FR, "Nouveau message chez Träger Sieben",
+          OrisoEmailRenderer.Tone.RU, "Новое сообщение в Träger Sieben",
+          OrisoEmailRenderer.Tone.TI, "ሓድሽ መልእኽቲ ኣብ Träger Sieben",
+          OrisoEmailRenderer.Tone.TR, "Träger Sieben bünyesinde yeni mesaj");
   private static final String ROOM = "!feedback:matrix.example";
   private static final String PRIMARY = "!primary:matrix.example";
   private static final String EVENT = "$feedback-event";
@@ -439,13 +449,9 @@ class FeedbackMessageEmailServiceTest {
         String plain = parts.getBodyPart(0).getContent().toString();
         String html = parts.getBodyPart(1).getContent().toString();
         String all = mime.getSubject() + plain + html;
-        assertThat(mime.getSubject())
-            .isEqualTo(
-                new OrisoEmailRenderer(true)
-                    .subjectOf("rueckmeldung", tone)
-                    .replace("{{platformName}}", "Träger Sieben"))
-            // Frank, 11 Dec (ORISO-Frontend#2926, decision B): the Träger's name.
-            .contains("Träger Sieben");
+        // Frank, 11 Dec/12 Dec (ORISO-Frontend#2926, decision B): the Träger's name, with "bei" and
+        // its equivalents. Literal, so a catalogue regression fails here (review on #1934).
+        assertThat(mime.getSubject()).isEqualTo(FEEDBACK_SUBJECTS.get(tone));
         assertThat(html).contains(new OrisoEmailRenderer(true).preheaderOf("rueckmeldung", tone));
         assertThat(all)
             .contains("https://tenant.example.net/tenant-logo.png")
