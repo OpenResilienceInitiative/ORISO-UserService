@@ -81,7 +81,6 @@ import tools.jackson.databind.json.JsonMapper;
       "matrix.encryptionEnabled=true",
       "multitenancy.enabled=true",
       "feature.multitenancy.with.single.domain.enabled=true",
-      "feature.topics.enabled=false",
       "feature.demographics.enabled=false",
       "logging.level.root=WARN",
       "logging.level.org.springframework.web=WARN",

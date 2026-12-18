@@ -168,6 +168,47 @@ class AdminDtoMapperTest {
         .contains("page=3");
   }
 
+  /**
+   * #1481: the agency-admin delete now removes only agency admins. Each row's links must name the
+   * endpoint of its own kind, or a client following the delete link of a Träger admin or a
+   * statistics reader gets 404.
+   */
+  @Test
+  void adminSearchResultOf_Should_LinkEachRow_To_TheEndpointsOfItsOwnKind() {
+    AdminDtoMapper adminDtoMapper = new AdminDtoMapper(tenantService, accountLoginStatusService);
+
+    assertThat(rowLinks(adminDtoMapper, Admin.AdminType.TENANT))
+        .containsExactly(
+            "/useradmin/tenantadmins/admin-id",
+            "/useradmin/tenantadmins/admin-id",
+            "/useradmin/tenantadmins/admin-id");
+    assertThat(rowLinks(adminDtoMapper, Admin.AdminType.STATISTICS))
+        .containsExactly(
+            "/useradmin/statisticsreaders/admin-id",
+            "/useradmin/statisticsreaders/admin-id",
+            "/useradmin/statisticsreaders/admin-id");
+    assertThat(rowLinks(adminDtoMapper, Admin.AdminType.AGENCY))
+        .containsExactly(
+            "/useradmin/agencyadmins/admin-id",
+            "/useradmin/agencyadmins/admin-id",
+            "/useradmin/agencyadmins/admin-id");
+  }
+
+  @SuppressWarnings("unchecked")
+  private List<String> rowLinks(AdminDtoMapper adminDtoMapper, Admin.AdminType type) {
+    var resultMap = resultMap();
+    ((List<Map<String, Object>>) resultMap.get("admins")).get(0).put("type", type);
+    var links =
+        adminDtoMapper
+            .adminSearchResultOf(resultMap, "*", 1, 10, "FIRSTNAME", "ASC")
+            .getEmbedded()
+            .get(0)
+            .getLinks();
+    return List.of(links.getSelf(), links.getUpdate(), links.getDelete()).stream()
+        .map(link -> java.net.URI.create(link.getHref()).getPath())
+        .toList();
+  }
+
   private Map<String, Object> resultMap() {
     Map<String, Object> adminMap = new HashMap<>();
     adminMap.put("id", "admin-id");

@@ -44,7 +44,8 @@ public class TenantEmailBrandValues {
    */
   public Map<String, String> values(EmailBranding branding, Long senderTenantId) {
     Map<String, String> values =
-        new LinkedHashMap<>(orisoEmailBrand.valuesForResolvedBrand(applicationBaseUrl, branding));
+        new LinkedHashMap<>(
+            orisoEmailBrand.valuesForResolvedBrandOnItsDomain(applicationBaseUrl, branding));
 
     // Header wordmark only: the offered-by line keeps offeringName, the platform's own name, so
     // it never reads "<Träger> ist ein Angebot von <operator>". brandName falls back to the

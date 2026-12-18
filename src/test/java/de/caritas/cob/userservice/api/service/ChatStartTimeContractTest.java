@@ -54,6 +54,11 @@ class ChatStartTimeContractTest {
 
   @InjectMocks private ChatService chatService;
 
+  @org.mockito.Spy
+  private de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver
+      consultantDisplayNameResolver =
+          new de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver();
+
   @Mock
   private de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyChatAccess;
 

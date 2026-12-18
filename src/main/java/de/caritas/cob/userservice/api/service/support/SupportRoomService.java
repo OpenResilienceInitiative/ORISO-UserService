@@ -7,7 +7,6 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
-import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.HandshakeSession;
 import de.caritas.cob.userservice.api.model.SupportRoom;
 import de.caritas.cob.userservice.api.model.SupportRoom.SupportRoomStatus;
@@ -20,7 +19,6 @@ import java.time.LocalDateTime;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -51,6 +49,7 @@ public class SupportRoomService {
   private final @NonNull ConsultantRepository consultantRepository;
   private final @NonNull MatrixSynapseService matrixSynapseService;
   private final @NonNull MatrixConfig matrixConfig;
+  private final @NonNull SupportAdminMatrixAccount supportAdminMatrixAccount;
 
   @Value("${support.room-ttl-hours:4}")
   private long roomTtlHours;
@@ -85,7 +84,7 @@ public class SupportRoomService {
     }
 
     try {
-      var supportAdminMatrixId = resolveSupportAdminMatrixId(supportAdmin);
+      var supportAdminMatrixId = supportAdminMatrixAccount.ensure(supportAdmin);
       var supportAdminToken = matrixSynapseService.loginAsUserAccessToken(supportAdminMatrixId);
       if (isBlank(supportAdminToken) || supportAdminMatrixId.equals(consultantMatrixId)) {
         throw new IllegalStateException("Support room requires two distinct Matrix identities");
@@ -297,21 +296,6 @@ public class SupportRoomService {
           work.roomId(),
           failure.getClass().getSimpleName());
     }
-  }
-
-  private String resolveSupportAdminMatrixId(Admin supportAdmin) throws Exception {
-    var localpart = supportAdmin.getUsername().toLowerCase();
-    if (!matrixSynapseService.userExists(localpart)) {
-      var response =
-          matrixSynapseService.createUser(
-              supportAdmin.getUsername(),
-              UUID.randomUUID().toString(),
-              supportAdmin.getFirstName() + " " + supportAdmin.getLastName());
-      if (response.getBody() != null && response.getBody().getUserId() != null) {
-        return response.getBody().getUserId();
-      }
-    }
-    return "@" + localpart + ":" + matrixConfig.getServerName();
   }
 
   @Getter
