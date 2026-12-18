@@ -349,5 +349,6 @@
   <include file="db/changelog/changeset/20261209_live_chat_archive_kept_2856/changeSet.xml"/>
   <include file="db/changelog/changeset/20261210_personal_reminder_claims_1844/changeSet.xml"/>
   <include file="db/changelog/changeset/20261210_supervision_active_notice_1315/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261213_appointment_free_text_encryption_1947/changeSet.xml"/>
   <include file="db/changelog/changeset/20261211_user_first_message_date_1605/changeSet.xml"/>
 </databaseChangeLog>

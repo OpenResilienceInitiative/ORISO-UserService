@@ -32,6 +32,15 @@ public interface MatrixUserClient {
   boolean updateUserDisplayName(String matrixUserId, String displayName);
 
   /**
+   * The profile display name of a Matrix account.
+   *
+   * @param matrixUserId the full Matrix user id
+   * @return the display name, or {@code null} when there is no such account or no display name
+   * @throws IllegalStateException when the homeserver could not answer
+   */
+  String readDisplayName(String matrixUserId);
+
+  /**
    * The Matrix user id already held by the given localpart, if the homeserver has a usable account
    * for it. The homeserver refuses to mint the same user twice, so a repair that created the
    * account and failed to store the id can only finish by adopting it.

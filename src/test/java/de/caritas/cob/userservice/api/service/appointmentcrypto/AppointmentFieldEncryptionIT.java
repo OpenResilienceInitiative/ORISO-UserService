@@ -3,8 +3,10 @@ package de.caritas.cob.userservice.api.service.appointmentcrypto;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import de.caritas.cob.userservice.api.model.AgencyInviteLink;
 import de.caritas.cob.userservice.api.model.CalendarBlocker;
 import de.caritas.cob.userservice.api.model.CalendarColleagueAppointment;
+import de.caritas.cob.userservice.api.model.CalendarGroupAppointment;
 import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
@@ -12,10 +14,12 @@ import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.model.SessionAppointmentSummary;
 import de.caritas.cob.userservice.api.port.out.CalendarBlockerRepository;
+import de.caritas.cob.userservice.api.port.out.CalendarGroupRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import jakarta.persistence.EntityManager;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
@@ -59,6 +63,7 @@ class AppointmentFieldEncryptionIT {
   @Autowired private EntityManager entityManager;
   @Autowired private SessionAppointmentRepository appointments;
   @Autowired private CalendarBlockerRepository blockers;
+  @Autowired private CalendarGroupRepository groups;
 
   @Test
   void anAppointmentShouldBeStoredSealedAndReadBackUnchanged() {
@@ -233,6 +238,114 @@ class AppointmentFieldEncryptionIT {
         .isEqualTo(Kind.ONSITE);
     assertThat(entityManager.find(SessionAppointmentSummary.class, session.getId()).getLastDate())
         .isEqualTo("2026-07-02");
+  }
+
+  /** UserService#1947: the free texts next to the appointment values are sealed like them. */
+  @Test
+  void moveReasonGroupTitleAndLinkNameAndNotesShouldBeSealed() {
+    var proposal = proposal(appointment(session(), START, END, Status.SCHEDULED, Kind.VIDEO));
+    proposal.setReason("Bin krank");
+    entityManager.persist(proposal);
+    var group = new CalendarGroupAppointment();
+    group.setOwnerId("group-owner");
+    group.setTenantId(7L);
+    group.setStart(START);
+    group.setEnd(END);
+    group.setKind(Kind.VIDEO);
+    group.setTitle("Trauergruppe");
+    entityManager.persist(group);
+    var link = link("Flyer Schule", "für Frau M.");
+    entityManager.persist(link);
+    entityManager.flush();
+
+    assertThat(row("calendar_move_proposal", "reason", proposal.getId())).containsOnlyNulls();
+    assertThat(row("calendar_move_proposal", "reason_enc", proposal.getId())).doesNotContainNull();
+    assertThat(
+            row("calendar_group_appointment", "start_time, end_time, kind, title", group.getId()))
+        .containsOnlyNulls();
+    assertThat(
+            row(
+                "calendar_group_appointment",
+                "start_time_enc, end_time_enc, kind_enc, title_enc, key_tenant_id",
+                group.getId()))
+        .doesNotContainNull()
+        .contains(7L);
+    assertThat(linkRow("name, notes", link.getId())).containsOnlyNulls();
+    assertThat(linkRow("name_enc, notes_enc, crypto_row_id, key_tenant_id", link.getId()))
+        .doesNotContainNull()
+        .contains(7L);
+
+    entityManager.clear();
+    assertThat(entityManager.find(CalendarMoveProposal.class, proposal.getId()).getReason())
+        .isEqualTo("Bin krank");
+    var loadedGroup = entityManager.find(CalendarGroupAppointment.class, group.getId());
+    assertThat(loadedGroup.getTitle()).isEqualTo("Trauergruppe");
+    assertThat(loadedGroup.getStart()).isEqualTo(START);
+    assertThat(loadedGroup.getKind()).isEqualTo(Kind.VIDEO);
+    assertThat(groups.owned("group-owner", START, END, 7L)).hasSize(1);
+    assertThat(groups.owned("group-owner", END, END.plusSeconds(3600), 7L)).isEmpty();
+    var loaded = entityManager.find(AgencyInviteLink.class, link.getId());
+    assertThat(loaded.getName()).isEqualTo("Flyer Schule");
+    assertThat(loaded.getNotes()).isEqualTo("für Frau M.");
+  }
+
+  /**
+   * A sealed row keeps its plaintext column empty, so clearing a value must not depend on that
+   * column changing.
+   */
+  @Test
+  void clearingASealedTextShouldReachTheDatabase() {
+    var link = link("Flyer Schule", "für Frau M.");
+    entityManager.persist(link);
+    entityManager.flush();
+    entityManager.clear();
+
+    entityManager.find(AgencyInviteLink.class, link.getId()).setNotes(null);
+    entityManager.flush();
+    entityManager.clear();
+
+    assertThat(linkRow("notes, notes_enc", link.getId())).containsOnlyNulls();
+    var loaded = entityManager.find(AgencyInviteLink.class, link.getId());
+    assertThat(loaded.getNotes()).isNull();
+    assertThat(loaded.getName()).isEqualTo("Flyer Schule");
+  }
+
+  private CalendarMoveProposal proposal(SessionAppointment appointment) {
+    var proposal = new CalendarMoveProposal();
+    proposal.setAppointment(appointment);
+    proposal.setProposerId("a");
+    proposal.setApproverId("b");
+    proposal.setProposedStart(START.plusSeconds(3600));
+    proposal.setProposedEnd(END.plusSeconds(3600));
+    proposal.setEntryStart(START);
+    proposal.setEntryEnd(END);
+    proposal.setStatus(CalendarMoveProposal.Status.OPEN);
+    proposal.setCreatedAt(START);
+    return proposal;
+  }
+
+  private static AgencyInviteLink link(String name, String notes) {
+    return AgencyInviteLink.builder()
+        .token("field-encryption-it-" + UUID.randomUUID())
+        .tenantId(7L)
+        .linkKind("COUNSELLOR")
+        .chatType("VIDEO")
+        .anonymity("FULL")
+        .createdByUserId("counsellor")
+        .createDate(LocalDateTime.parse("2026-12-01T10:00:00"))
+        .status("ACTIVE")
+        .name(name)
+        .notes(notes)
+        .build();
+  }
+
+  private Object[] linkRow(String columns, Long id) {
+    var result =
+        entityManager
+            .createNativeQuery("SELECT " + columns + " FROM agency_invite_link WHERE id = :id")
+            .setParameter("id", id)
+            .getSingleResult();
+    return result instanceof Object[] values ? values : new Object[] {result};
   }
 
   private Session session() {

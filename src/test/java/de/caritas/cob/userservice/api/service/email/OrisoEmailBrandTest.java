@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
+import de.caritas.cob.userservice.api.service.email.layout.EmailBranding;
 import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
 import de.caritas.cob.userservice.api.service.email.layout.EmailColors;
 import de.caritas.cob.userservice.api.service.email.sender.SenderOrganisationFixture;
@@ -223,6 +224,34 @@ class OrisoEmailBrandTest {
         .isEqualTo("https://app.example.org/profile/einstellungen/sicherheit");
     assertThat(values.get("unsubscribeUrl"))
         .isEqualTo("https://app.example.org/profile/einstellungen/email");
+  }
+
+  // ORISO-Frontend#2926: a Träger's mail links to the Träger's own domain everywhere, like its
+  // footer already did; the caller's platform URL is only the fallback.
+  @Test
+  void linksATenantMailToTheTenantDomain() {
+    var tenantBranding =
+        new EmailBranding(
+            "Träger Nord",
+            null,
+            "#a5000a",
+            "https://nord.app.example.org/impressum",
+            "https://nord.app.example.org/datenschutz",
+            null,
+            null,
+            "https://nord.app.example.org");
+
+    var values = brand.valuesForResolvedBrandOnItsDomain("https://app.example.org", tenantBranding);
+
+    assertThat(values.get("appUrl")).isEqualTo("https://nord.app.example.org");
+    assertThat(values.get("settingsUrl"))
+        .isEqualTo("https://nord.app.example.org/profile/einstellungen/sicherheit");
+    assertThat(values.get("unsubscribeUrl"))
+        .isEqualTo("https://nord.app.example.org/profile/einstellungen/email");
+    // A caller with a deliberate frontend URL (password reset, magic link) keeps it.
+    assertThat(
+            brand.valuesForResolvedBrand("https://admin.example.org", tenantBranding).get("appUrl"))
+        .isEqualTo("https://admin.example.org");
   }
 
   @Test
