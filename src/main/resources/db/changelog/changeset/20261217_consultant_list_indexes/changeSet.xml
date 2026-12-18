@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <changeSet id="20261217-idx-chat-agency-agency-chat" author="oriso">
+    <sql>CREATE INDEX idx_chat_agency_agency_chat
+      ON chat_agency (agency_id, chat_id)</sql>
+    <rollback>
+      <dropIndex tableName="chat_agency" indexName="idx_chat_agency_agency_chat"/>
+    </rollback>
+  </changeSet>
+  <changeSet id="20261217-idx-group-participant-consultant-series-case" author="oriso">
+    <sql>CREATE INDEX idx_group_participant_consultant_series_case
+      ON group_chat_participant (consultant_id, series_id, chat_id)</sql>
+    <rollback>
+      <dropIndex tableName="group_chat_participant" indexName="idx_group_participant_consultant_series_case"/>
+    </rollback>
+  </changeSet>
+  <changeSet id="20261217-idx-chat-room-members" author="oriso">
+    <sql>CREATE INDEX idx_chat_room_members
+      ON chat (matrix_room_id, members_only)</sql>
+    <rollback>
+      <dropIndex tableName="chat" indexName="idx_chat_room_members"/>
+    </rollback>
+  </changeSet>
+  <changeSet id="20261217-idx-supervisor-active-sessions" author="oriso">
+    <sql>CREATE INDEX idx_supervisor_active_sessions
+      ON session_supervisor (supervisor_consultant_id, is_active, session_id)</sql>
+    <rollback>
+      <dropIndex tableName="session_supervisor" indexName="idx_supervisor_active_sessions"/>
+    </rollback>
+  </changeSet>
+  <changeSet id="20261217-idx-consultant-agency-active-members" author="oriso">
+    <sql>CREATE INDEX idx_consultant_agency_active_members
+      ON consultant_agency (agency_id, delete_date, consultant_id)</sql>
+    <rollback>
+      <dropIndex tableName="consultant_agency" indexName="idx_consultant_agency_active_members"/>
+    </rollback>
+  </changeSet>
+  <changeSet id="20261217-idx-session-active-supervisors" author="oriso">
+    <sql>CREATE INDEX idx_session_active_supervisors
+      ON session_supervisor (session_id, is_active)</sql>
+    <rollback>
+      <dropIndex tableName="session_supervisor" indexName="idx_session_active_supervisors"/>
+    </rollback>
+  </changeSet>
+  <changeSet id="20261217-idx-group-appointment-chat" author="oriso">
+    <sql>CREATE INDEX idx_group_appointment_chat ON calendar_group_appointment (chat_id)</sql>
+    <rollback>
+      <dropIndex tableName="calendar_group_appointment" indexName="idx_group_appointment_chat"/>
+    </rollback>
+  </changeSet>
+  <changeSet id="20261217-idx-session-topic-status-consultant" author="oriso">
+    <sql>CREATE INDEX idx_session_topic_status_consultant
+      ON session (main_topic_id, status, consultant_id)</sql>
+    <rollback>
+      <dropIndex tableName="session" indexName="idx_session_topic_status_consultant"/>
+    </rollback>
+  </changeSet>
+  <!-- Old departure readers can lock this index before the session row. Enable it only
+       after upgrading every writer. Keep it last for a targeted rollback. -->
+  <changeSet id="20261217-idx-session-matrix-room" author="oriso"
+             context="@session-room-index">
+    <sql>CREATE INDEX idx_session_matrix_room ON session (matrix_room_id)</sql>
+    <rollback>
+      <dropIndex tableName="session" indexName="idx_session_matrix_room"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

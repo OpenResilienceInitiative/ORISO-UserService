@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.port.out;
 
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Consultant.ConsultantBase;
+import de.caritas.cob.userservice.api.model.ConsultantPublicName;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -94,6 +95,8 @@ public interface ConsultantRepository
   /** Active selection only; scalar identity fields suffice, so no association fetch graph. */
   List<Consultant> findByIdInAndDeleteDateIsNull(Collection<String> ids);
 
+  List<ConsultantPublicName> findPublicNamesByIdInAndDeleteDateIsNull(Collection<String> ids);
+
   Optional<Consultant> findByEmailAndDeleteDateIsNull(String email);
 
   List<Consultant> findAllByEmailAndDeleteDateIsNull(String email);
@@ -178,6 +181,15 @@ public interface ConsultantRepository
   List<Consultant> findByConsultantAgenciesAgencyIdInAndDeleteDateIsNull(List<Long> agencyIds);
 
   List<Consultant> findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(Long agencyId);
+
+  @Query(
+      """
+      select new de.caritas.cob.userservice.api.port.out.ChatModeratorRow(a.agencyId, c.matrixUserId)
+      from Consultant c join c.consultantAgencies a
+      where c.deleteDate is null and a.agencyId in :agencyIds
+      order by a.agencyId, c.id
+      """)
+  List<ChatModeratorRow> findChatModerators(@Param("agencyIds") Collection<Long> agencyIds);
 
   List<Consultant> findAllByDeleteDateNotNull();
 

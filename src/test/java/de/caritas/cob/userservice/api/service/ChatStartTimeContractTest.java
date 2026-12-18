@@ -4,34 +4,41 @@ import static de.caritas.cob.userservice.api.testHelper.TestConstants.AUTHENTICA
 import static de.caritas.cob.userservice.api.testHelper.TestConstants.CONSULTANT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.actions.chat.MatrixChatShutdownService;
 import de.caritas.cob.userservice.api.adapters.web.dto.ChatDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserChatDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.facade.ChatConverter;
+import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Chat.ChatInterval;
 import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ChatOccurrenceExceptionRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.port.out.UserChatLink;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
 import de.caritas.cob.userservice.api.service.chat.GroupChatInviteTokenService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatParticipantReconciliationService;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyRevocation;
+import de.caritas.cob.userservice.api.service.matrixgroup.GroupMatrixLifecycleCleanup;
 import de.caritas.cob.userservice.api.service.notification.GroupAppointmentSeriesEventProducer;
+import de.caritas.cob.userservice.api.service.sessionlist.ChatListService;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -53,27 +60,24 @@ class ChatStartTimeContractTest {
   private static final LocalDateTime LONG_AGO = LocalDateTime.of(2020, 1, 1, 0, 0);
 
   @InjectMocks private ChatService chatService;
+  @InjectMocks private ChatListService chatLists;
+  @Mock private ConsultantRepository consultants;
 
   @org.mockito.Spy
-  private de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver
-      consultantDisplayNameResolver =
-          new de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver();
+  private ConsultantDisplayNameResolver consultantDisplayNameResolver =
+      new ConsultantDisplayNameResolver();
 
-  @Mock
-  private de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyChatAccess;
+  @Mock private MembersOnlyChatAccess membersOnlyChatAccess;
 
-  @Mock private de.caritas.cob.userservice.api.service.chat.MembersOnlyRevocation revocation;
+  @Mock private MembersOnlyRevocation revocation;
 
-  @Mock private de.caritas.cob.userservice.api.actions.chat.MatrixChatShutdownService shutdown;
+  @Mock private MatrixChatShutdownService shutdown;
   @Mock private ChatRepository chatRepository;
 
-  @Mock
-  private de.caritas.cob.userservice.api.service.matrixgroup.GroupMatrixLifecycleCleanup
-      participationHistory;
+  @Mock private GroupMatrixLifecycleCleanup participationHistory;
 
   @Mock private ChatAgencyRepository chatAgencyRepository;
   @Mock private UserChatRepository chatUserRepository;
-  @Mock private ConsultantService consultantService;
   @Mock private GroupChatParticipantRepository groupChatParticipantRepository;
   @Mock private GroupChatParticipantReconciliationService participantReconciliationService;
   @Mock private GroupAppointmentSeriesEventProducer appointmentEvents;
@@ -81,17 +85,9 @@ class ChatStartTimeContractTest {
   @Mock private GroupChatInviteTokenService groupChatInviteTokenService;
   @Mock private AgencyService agencyService;
 
-  @Mock
-  private de.caritas.cob.userservice.api.port.out.ChatOccurrenceExceptionRepository
-      chatOccurrenceExceptionRepository;
+  @Mock private ChatOccurrenceExceptionRepository chatOccurrenceExceptionRepository;
 
   private final ChatConverter chatConverter = new ChatConverter();
-
-  @BeforeEach
-  void noAgencies() {
-    lenient().when(chatAgencyRepository.findByChat_IdIn(Mockito.anySet())).thenReturn(List.of());
-    lenient().when(chatAgencyRepository.findByChat_Id(Mockito.anyLong())).thenReturn(List.of());
-  }
 
   @Test
   void createThenRead_Should_ReturnTheWallClockTimeTheCounsellorEntered() {
@@ -230,8 +226,11 @@ class ChatStartTimeContractTest {
   }
 
   private UserChatDTO read(Chat chat) {
-    when(chatRepository.findAllById(Set.of(chat.getId()))).thenReturn(List.of(chat));
-    return chatService.getChatSessionsByIds(Set.of(chat.getId())).get(0).getChat();
+    when(chatRepository.findUserChatLinks("viewer"))
+        .thenReturn(List.of(new UserChatLink(chat.getId(), chat.getMatrixRoomId(), true)));
+    when(chatRepository.findVisibleUserPage("viewer", List.of(chat.getId())))
+        .thenReturn(List.of(chat));
+    return chatLists.getChatsForUserByIds("viewer", Set.of(chat.getId())).get(0).getChat();
   }
 
   private Chat savedChat() {

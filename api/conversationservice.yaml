@@ -4,6 +4,34 @@ info:
   description: This information will be replaced by the SpringFox config information
   version: 0.0.1
 paths:
+  /conversations/consultants/enquiries/counts:
+    get:
+      tags:
+        - conversation-controller
+      summary: Return the two open enquiry totals for the current consultant
+      description: >-
+        Counts each feed with its own visibility rules. A legacy invitation may belong to both.
+        Use uniqueCount for the combined badge, and the separate feed counts for pagination.
+        A feed that could not be counted has available=false and no usable count.
+        No enquiry details, personal information or optional catalogue data are returned.
+      operationId: getEnquiryCounts
+      responses:
+        200:
+          description: At least one feed was counted. Check each availability flag before using it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnquiryCountsDTO'
+        401:
+          description: Sign-in required
+        403:
+          description: Consultant access required
+        503:
+          description: Enquiry counts are temporarily unavailable
+        500:
+          description: An unexpected error prevented the request
+      security:
+        - Bearer: [ ]
   /conversations/consultants/enquiries/registered:
     get:
       tags:
@@ -21,9 +49,10 @@ paths:
             type: integer
         - name: count
           in: query
-          description: Number of items which are being returned
+          description: Number of items to return, at most 1000. Larger requests return HTTP 400.
           required: true
           schema:
+            maximum: 1000
             minimum: 1
             type: integer
       responses:
@@ -60,9 +89,10 @@ paths:
             type: integer
         - name: count
           in: query
-          description: Number of items which are being returned
+          description: Number of items to return, at most 1000. Larger requests return HTTP 400.
           required: true
           schema:
+            maximum: 1000
             minimum: 1
             type: integer
       responses:
@@ -99,9 +129,10 @@ paths:
             type: integer
         - name: count
           in: query
-          description: Number of items which are being returned
+          description: Number of items to return, at most 1000. Larger requests return HTTP 400.
           required: true
           schema:
+            maximum: 1000
             minimum: 1
             type: integer
       responses:
@@ -138,9 +169,10 @@ paths:
             type: integer
         - name: count
           in: query
-          description: Number of items which are being returned
+          description: Number of items to return, at most 1000. Larger requests return HTTP 400.
           required: true
           schema:
+            maximum: 1000
             minimum: 1
             type: integer
       responses:
@@ -263,6 +295,33 @@ paths:
 
 components:
   schemas:
+    EnquiryCountsDTO:
+      type: object
+      required: [registered, anonymous]
+      properties:
+        registered:
+          $ref: '#/components/schemas/EnquiryCountDTO'
+        anonymous:
+          $ref: '#/components/schemas/EnquiryCountDTO'
+        uniqueCount:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+          description: Number of distinct enquiries across both feeds, available only when both counts are known.
+    EnquiryCountDTO:
+      type: object
+      required: [available]
+      properties:
+        available:
+          type: boolean
+          description: True only when the count for this feed is known, including zero.
+        count:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+          description: The feed total when available, otherwise absent or null.
 
     CreateAnonymousEnquiryDTO:
       type: object

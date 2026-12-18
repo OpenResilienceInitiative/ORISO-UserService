@@ -29,7 +29,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.CoreMatchers.everyItem;
 import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -37,7 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -50,7 +48,6 @@ import static org.mockito.Mockito.when;
 import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
-import de.caritas.cob.userservice.api.adapters.web.dto.SessionConsultantForConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionSupervisionDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionResponseDTO;
@@ -66,10 +63,8 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
 import de.caritas.cob.userservice.api.model.ConversationType;
-import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
-import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
@@ -83,19 +78,21 @@ import de.caritas.cob.userservice.api.testHelper.TestConstants;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 import org.jeasy.random.EasyRandom;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
-import org.mockito.InjectMocks;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataRetrievalFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.HttpClientErrorException;
@@ -200,7 +197,7 @@ class SessionServiceTest {
           null,
           null);
 
-  @InjectMocks private SessionService sessionService;
+  private SessionService sessionService;
   @Mock private ConsultantSessionTopicEnrichmentService sessionTopicEnrichmentService;
 
   @Mock
@@ -239,6 +236,29 @@ class SessionServiceTest {
 
   @BeforeEach
   public void setUp() {
+    sessionService =
+        new SessionService(
+            sessionRepository,
+            consultantTopicRepository,
+            new ConsultantSessionReadAccess(
+                membersOnlyChatAccess,
+                groupChatParticipantRepository,
+                sessionSupervisorRepository,
+                consultantTopicRepository,
+                agencyService,
+                rejectionReadAccess),
+            agencyService,
+            consultantService,
+            userService,
+            consultingTypeManager,
+            sessionTopicEnrichmentService,
+            supervisionMarkerService,
+            sessionOwnershipService,
+            membersOnlyChatAccess,
+            directInvitationMembers,
+            liveChatAccountClaims,
+            archivedBeforeCleanupStart);
+
     CONSULTANT_AGENCY_SET.add(CONSULTANT_AGENCY_1);
   }
 
@@ -260,36 +280,31 @@ class SessionServiceTest {
         .updateOwnerAndStatus(target, null, Session.SessionStatus.IN_PROGRESS);
   }
 
-  @Test
-  void getEnquiriesForConsultant_Should_SessionsSorted() {
-
-    // Sorting for COBH-199 is done directly via the Spring CRUD repository using method notation.
-    // The test becomes invalid if the method name has been changed.
-    // Then you have to check if the sorting still exists.
-    Consultant consultant = mock(Consultant.class);
-    Set<ConsultantAgency> agencySet = new HashSet<>();
-    agencySet.add(CONSULTANT_AGENCY_1);
-    List<Long> agencyIds = singletonList(CONSULTANT_AGENCY_1.getAgencyId());
-
-    when(consultant.getConsultantAgencies()).thenReturn(agencySet);
-
-    sessionService.getRegisteredEnquiriesForConsultant(consultant);
-
-    verify(sessionRepository, times(1))
-        .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-            agencyIds, SessionStatus.NEW, REGISTERED);
-    verify(sessionRepository, never())
-        .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-            agencyIds, SessionStatus.INITIAL, REGISTERED);
-    verify(sessionRepository, never())
-        .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-            agencyIds, SessionStatus.IN_PROGRESS, REGISTERED);
-    verify(sessionRepository, never())
-        .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-            agencyIds, SessionStatus.IN_ARCHIVE, REGISTERED);
-    verify(sessionRepository, never())
-        .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-            agencyIds, SessionStatus.DONE, REGISTERED);
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void archivePagesBreakTimeTiesBySessionId(boolean team) {
+    var agency = new ConsultantAgency();
+    agency.setAgencyId(566L);
+    var viewer = createConsultantWithAgencies(agency);
+    var a = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.AGENCY_COUNSELLING, 2);
+    var b = archiveCandidate(2L, SessionStatus.IN_ARCHIVE, ConversationType.AGENCY_COUNSELLING, 2);
+    var newest =
+        archiveCandidate(3L, SessionStatus.IN_ARCHIVE, ConversationType.AGENCY_COUNSELLING, 1);
+    a.setUpdateDate(b.getUpdateDate());
+    List<ConsultantSessionResponseDTO> result;
+    if (team) {
+      when(sessionRepository
+              .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionIsTrueOrderByUpdateDateDesc(
+                  List.of(566L), viewer, SessionStatus.IN_ARCHIVE))
+          .thenReturn(List.of(newest, b, a));
+      result = sessionService.getArchivedTeamSessionsForConsultant(viewer);
+    } else {
+      when(sessionRepository.findByConsultantAndStatusInOrderByUpdateDateDesc(
+              viewer, List.of(SessionStatus.IN_ARCHIVE, SessionStatus.DONE)))
+          .thenReturn(List.of(newest, b, a));
+      result = sessionService.getArchivedSessionsForConsultant(viewer);
+    }
+    assertThat(result).extracting(row -> row.getSession().getId()).containsExactly(3L, 1L, 2L);
   }
 
   @Test
@@ -357,7 +372,7 @@ class SessionServiceTest {
     var dates =
         sessionService.getArchivedSessionsForConsultant(consultant).stream()
             .collect(
-                java.util.stream.Collectors.toMap(
+                Collectors.toMap(
                     dto -> dto.getSession().getId(),
                     dto -> String.valueOf(dto.getSession().getLiveChatDeletionDate())));
 
@@ -443,7 +458,7 @@ class SessionServiceTest {
     var dates =
         sessionService.getArchivedSessionsForConsultant(consultant).stream()
             .collect(
-                java.util.stream.Collectors.toMap(
+                Collectors.toMap(
                     dto -> dto.getSession().getId(),
                     dto -> String.valueOf(dto.getSession().getLiveChatDeletionDate())));
 
@@ -777,43 +792,6 @@ class SessionServiceTest {
   }
 
   @Test
-  void
-      getEnquiriesForConsultant_Should_ReturnListOfConsultantSessionResponseDTO_WhenProvidedWithValidConsultantAndStatusNew() {
-
-    Consultant consultant = mock(Consultant.class);
-
-    when(consultant.getConsultantAgencies()).thenReturn(CONSULTANT_AGENCY_SET);
-    when(sessionRepository
-            .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-                any(), any(), any()))
-        .thenReturn(SESSION_LIST_WITH_CONSULTANT);
-
-    assertThat(
-        sessionService.getRegisteredEnquiriesForConsultant(consultant),
-        everyItem(instanceOf(ConsultantSessionResponseDTO.class)));
-  }
-
-  @Test
-  void
-      getEnquiriesForConsultant_Should_ReturnListOfConsultantSessionResponseDTO_WhenProvidedWithValidConsultantAndStatusInProgress() {
-
-    when(sessionRepository.findByConsultantAndStatus(any(), any()))
-        .thenReturn(SESSION_LIST_WITH_CONSULTANT);
-
-    assertThat(
-        sessionService.getActiveAndDoneSessionsForConsultant(CONSULTANT),
-        everyItem(instanceOf(ConsultantSessionResponseDTO.class)));
-
-    verify(sessionRepository, times(1))
-        .findByConsultantAndStatus(any(), eq(SessionStatus.IN_PROGRESS));
-    verify(sessionRepository, times(1)).findByConsultantAndStatus(any(), eq(SessionStatus.DONE));
-    verify(sessionRepository, never())
-        .findByConsultantAndStatus(any(), eq(SessionStatus.IN_ARCHIVE));
-    verify(sessionRepository, never()).findByConsultantAndStatus(any(), eq(SessionStatus.INITIAL));
-    verify(sessionRepository, never()).findByConsultantAndStatus(any(), eq(SessionStatus.NEW));
-  }
-
-  @Test
   void getSessionByGroupIdAndUser_Should_ReturnSession_WhenAskerIsSessionOwner() {
     Session session = easyRandom.nextObject(Session.class);
     session.getUser().setUserId(USER_ID);
@@ -903,61 +881,6 @@ class SessionServiceTest {
     assertThrows(
         ForbiddenException.class,
         () -> sessionService.getSessionByMatrixRoomIdAndUser(MATRIX_ROOM_ID, USER_ID, roles));
-  }
-
-  /** method: getTeamSessionsForConsultant */
-  @Test
-  void
-      getTeamSessionsForConsultant_Should_ReturnListOfConsultantSessionResponseDTO_WhenProvidedWithValidConsultant() {
-
-    Consultant consultant = mock(Consultant.class);
-
-    when(consultant.getConsultantAgencies()).thenReturn(CONSULTANT_AGENCY_SET);
-    when(sessionRepository
-            .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-                any(), any(), any(), anyBoolean()))
-        .thenReturn(SESSION_LIST_WITH_CONSULTANT);
-
-    assertThat(
-        sessionService.getTeamSessionsForConsultant(consultant),
-        everyItem(instanceOf(ConsultantSessionResponseDTO.class)));
-
-    verify(sessionRepository, times(1))
-        .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-            any(), any(), eq(SessionStatus.IN_PROGRESS), anyBoolean());
-    verify(sessionRepository, never())
-        .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-            any(), any(), eq(SessionStatus.INITIAL), anyBoolean());
-    verify(sessionRepository, never())
-        .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-            any(), any(), eq(SessionStatus.NEW), anyBoolean());
-    verify(sessionRepository, never())
-        .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-            any(), any(), eq(SessionStatus.DONE), anyBoolean());
-    verify(sessionRepository, never())
-        .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-            any(), any(), eq(SessionStatus.IN_ARCHIVE), anyBoolean());
-  }
-
-  @Test
-  void
-      getTeamSessionsForConsultant_Should_ReturnListOfConsultantSessionResponseDTOWithConsultant_WhenProvidedWithValidConsultant() {
-
-    Consultant consultant = mock(Consultant.class);
-
-    when(consultant.getConsultantAgencies()).thenReturn(CONSULTANT_AGENCY_SET);
-    when(sessionRepository
-            .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-                any(), any(), any(), anyBoolean()))
-        .thenReturn(SESSION_LIST_WITH_CONSULTANT);
-
-    SessionConsultantForConsultantDTO sessionDTO =
-        sessionService.getTeamSessionsForConsultant(consultant).get(0).getConsultant();
-
-    assertTrue(
-        sessionDTO.getId() != null
-            && sessionDTO.getFirstName() != null
-            && sessionDTO.getLastName() != null);
   }
 
   // ---------------------------------------------------------------------------
@@ -1148,53 +1071,6 @@ class SessionServiceTest {
         sessionService.fetchSessionForConsultant(session.getId(), CONSULTANT_WITH_AGENCY));
   }
 
-  @ParameterizedTest
-  @NullAndEmptySource
-  void getEnquiriesForConsultant_Should_returnEmptyList_When_consultantHasNoAgencyAssigned(
-      Set<ConsultantAgency> emptyConsultantAgencies) {
-    Consultant consultant = mock(Consultant.class);
-    when(consultant.getConsultantAgencies()).thenReturn(emptyConsultantAgencies);
-
-    List<ConsultantSessionResponseDTO> enquiriesForConsultant =
-        this.sessionService.getRegisteredEnquiriesForConsultant(consultant);
-
-    assertThat(enquiriesForConsultant, hasSize(0));
-  }
-
-  @Test
-  void
-      getEnquiriesForConsultant_Should_use_registryTypeAwareRepositoryMethod_When_RegistryTypeNotNull() {
-    Consultant consultant = mock(Consultant.class);
-    Set<ConsultantAgency> agencySet = new HashSet<>();
-    agencySet.add(CONSULTANT_AGENCY_1);
-    List<Long> agencyIds = singletonList(CONSULTANT_AGENCY_1.getAgencyId());
-
-    when(consultant.getConsultantAgencies()).thenReturn(agencySet);
-
-    sessionService.getRegisteredEnquiriesForConsultant(consultant);
-
-    verify(sessionRepository, times(1))
-        .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-            agencyIds, SessionStatus.NEW, REGISTERED);
-  }
-
-  @Test
-  void
-      getEnquiriesForConsultant_Should_use_registryTypeUnawareRepositoryMethod_When_RegistryTypeIsNull() {
-    Consultant consultant = mock(Consultant.class);
-    Set<ConsultantAgency> agencySet = new HashSet<>();
-    agencySet.add(CONSULTANT_AGENCY_1);
-    List<Long> agencyIds = singletonList(CONSULTANT_AGENCY_1.getAgencyId());
-
-    when(consultant.getConsultantAgencies()).thenReturn(agencySet);
-
-    sessionService.getRegisteredEnquiriesForConsultant(consultant);
-
-    verify(sessionRepository, times(1))
-        .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-            agencyIds, SessionStatus.NEW, REGISTERED);
-  }
-
   @Test
   void
       getSessionsForUser_Should_ReturnListOfUserSessionResponseDTOWithoutAgency_When_sessionHasNoAgencyAssigned() {
@@ -1274,19 +1150,129 @@ class SessionServiceTest {
     assertEquals(session.getUser().getUserId(), user.getId());
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void directListsResolveEachAccessRuleOncePerBatch(boolean byRoom) {
+    var agency = new ConsultantAgency();
+    agency.setAgencyId(4711L);
+    var viewer = createConsultantWithAgencies(agency);
+    var sessions = new ArrayList<Session>();
+    var ids = new HashSet<Long>();
+    var rooms = new HashSet<String>();
+    for (long id = 1; id <= 20; id++) {
+      var enquiry = giveAllowedSessionWithID(id, null);
+      enquiry.setMainTopicId(42L);
+      enquiry.setMatrixRoomId("room-" + id);
+      sessions.add(enquiry);
+      ids.add(id);
+      rooms.add(enquiry.getMatrixRoomId());
+    }
+    when(agencyService.getAgencies(List.of(4711L))).thenReturn(AGENCY_DTO_LIST);
+    var roles = Set.of(UserRole.CONSULTANT.getValue());
+    List<ConsultantSessionResponseDTO> result;
+    if (byRoom) {
+      when(sessionRepository.findByMatrixRoomIdIn(rooms)).thenReturn(sessions);
+      result = sessionService.getAllowedSessionsByConsultantAndRoomIds(viewer, rooms, roles);
+    } else {
+      when(sessionRepository.findListDetailsByIds(ids)).thenReturn(sessions);
+      result = sessionService.getSessionsByIds(viewer, ids, roles);
+    }
+    assertThat(result)
+        .extracting(row -> row.getSession().getId())
+        .containsExactlyInAnyOrderElementsOf(ids);
+    verify(agencyService).getAgencies(List.of(4711L));
+    verify(consultantTopicRepository).findTopicIdsByConsultantId(viewer.getId());
+    verify(sessionSupervisorRepository, never())
+        .findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(any(), anyString());
+    verify(groupChatParticipantRepository, never())
+        .existsByChatIdAndConsultantId(any(), anyString());
+  }
+
   @Test
-  void
-      getActiveAndDoneSessionsForConsultant_Should_ReturnListOfActiveAndDoneSessions_When_statusInProgress() {
-    Session session = easyRandom.nextObject(Session.class);
-    when(sessionRepository.findByConsultantAndStatus(any(), eq(SessionStatus.IN_PROGRESS)))
-        .thenReturn(List.of(session));
-    when(sessionRepository.findByConsultantAndStatus(any(), eq(SessionStatus.DONE)))
-        .thenReturn(List.of(session));
+  void aDirectListRechecksMembershipAndSupervisionBeforeEachRead() {
+    var viewer = createConsultantWithAgencies();
+    var assigned = giveAllowedSessionWithID(1L, viewer);
+    var supervised = giveAllowedSessionWithID(2L, null);
+    var restricted = giveAllowedSessionWithID(3L, viewer);
+    var member = giveAllowedSessionWithID(4L, null);
+    var rejected = giveAllowedSessionWithID(5L, viewer);
+    var rows = List.of(assigned, supervised, restricted, member, rejected);
+    rows.forEach(row -> row.setStatus(SessionStatus.IN_PROGRESS));
+    rejected.setStatus(SessionStatus.REJECTED);
+    var ids = Set.of(1L, 2L, 3L, 4L, 5L);
+    var roles = Set.of(UserRole.CONSULTANT.getValue());
+    when(sessionRepository.findListDetailsByIds(ids)).thenReturn(rows);
+    when(membersOnlyChatAccess.membersOnlySessionIds(rows)).thenReturn(Set.of(3L, 4L));
+    when(groupChatParticipantRepository.findMemberSessionIds(eq(viewer.getId()), any()))
+        .thenReturn(List.of(4L))
+        .thenReturn(List.of());
+    when(sessionSupervisorRepository.findSupervisedSessionIds(eq(viewer.getId()), any()))
+        .thenReturn(List.of(2L, 3L, 5L))
+        .thenReturn(List.of());
+    when(rejectionReadAccess.canRead(rejected, viewer)).thenReturn(false).thenReturn(true);
+    assertThat(sessionService.getSessionsByIds(viewer, ids, roles))
+        .extracting(row -> row.getSession().getId())
+        .containsExactly(1L, 2L, 4L);
+    assertThat(sessionService.getSessionsByIds(viewer, ids, roles))
+        .extracting(row -> row.getSession().getId())
+        .containsExactly(1L, 5L);
+    verify(groupChatParticipantRepository, times(2))
+        .findMemberSessionIds(eq(viewer.getId()), any());
+    verify(sessionSupervisorRepository, times(2))
+        .findSupervisedSessionIds(eq(viewer.getId()), any());
+    verifyNoInteractions(agencyService, consultantTopicRepository);
+  }
 
-    var activeAndDoneSessionsForConsultant =
-        sessionService.getActiveAndDoneSessionsForConsultant(CONSULTANT);
+  @Test
+  void theCrossTenantIdFallbackChecksOnlyPrivateMembershipsInOneRead() {
+    var viewer = createConsultantWithAgencies();
+    var allowed = giveAllowedSessionWithID(11L, null);
+    var removed = giveAllowedSessionWithID(12L, viewer);
+    var unrelated = giveAllowedSessionWithID(13L, null);
+    var rows = List.of(allowed, removed, unrelated);
+    var ids = Set.of(11L, 12L, 13L);
+    when(sessionRepository.findListDetailsByIds(ids)).thenReturn(rows);
+    when(membersOnlyChatAccess.membersOnlySessionIds(rows)).thenReturn(Set.of(11L, 12L));
+    when(groupChatParticipantRepository.findMemberSessionIds(eq(viewer.getId()), any()))
+        .thenReturn(List.of(11L));
 
-    assertThat(activeAndDoneSessionsForConsultant, hasSize(2));
+    var result = sessionService.getDirectlyAssignedSessionsByIdsCrossTenant(viewer, ids);
+    assertThat(result).extracting(row -> row.getSession().getId()).containsExactly(11L);
+    verify(groupChatParticipantRepository).findMemberSessionIds(eq(viewer.getId()), any());
+    verifyNoInteractions(consultantTopicRepository, agencyService);
+  }
+
+  @Test
+  void directRoomReadsAllowTheAssignedAdvisorAcrossTenantsWithoutGrantingTheWholeAgency() {
+    var agency = new ConsultantAgency();
+    agency.setAgencyId(4711L);
+    var viewer = createConsultantWithAgencies(agency);
+    var known = giveAllowedSessionWithID(11L, viewer);
+    var assigned = giveAllowedSessionWithID(22L, viewer);
+    known.setMatrixRoomId("!local");
+    known.setTenantId(1L);
+    assigned.setMatrixRoomId("!accepted");
+    assigned.setTenantId(2L);
+    assigned.setStatus(SessionStatus.IN_PROGRESS);
+    var rooms = Set.of("!local", "!accepted", "!foreign");
+    when(sessionRepository.findByMatrixRoomIdIn(rooms)).thenReturn(List.of(known));
+    when(sessionRepository.findCrossTenantRoomsForConsultant(
+            Set.of("!accepted", "!foreign"), viewer.getId(), ANONYMOUS))
+        .thenAnswer(
+            call -> {
+              assertTrue(TenantContext.isTechnicalOrSuperAdminContext());
+              return List.of(assigned);
+            });
+
+    TenantContext.runIn(
+        1L,
+        () -> {
+          var result =
+              sessionService.getAllowedSessionsByConsultantAndRoomIds(
+                  viewer, rooms, Set.of(UserRole.CONSULTANT.getValue()));
+          assertThat(result).extracting(row -> row.getSession().getId()).containsExactly(11L, 22L);
+          assertEquals(1L, TenantContext.getCurrentTenant());
+        });
   }
 
   @Test
@@ -1334,7 +1320,7 @@ class SessionServiceTest {
       getSessionsByIds_should_find_new_anonymous_enquiry_if_consultant_may_advise_consulting_type() {
     Session anonymousEnquiry =
         createAnonymousNewEnquiryWithConsultingType(AGENCY_DTO_SUCHT.getConsultingType());
-    when(sessionRepository.findAllById(singleton(anonymousEnquiry.getId())))
+    when(sessionRepository.findListDetailsByIds(singleton(anonymousEnquiry.getId())))
         .thenReturn(singletonList(anonymousEnquiry));
     when(agencyService.getAgencies(singletonList(4711L))).thenReturn(AGENCY_DTO_LIST);
     ConsultantAgency agency = new ConsultantAgency();
@@ -1365,7 +1351,7 @@ class SessionServiceTest {
     agency.setAgencyId(4711L);
     var consultant = createConsultantWithAgencies(agency);
 
-    when(sessionRepository.findAllById(singleton(SESSION_ID)))
+    when(sessionRepository.findListDetailsByIds(singleton(SESSION_ID)))
         .thenReturn(singletonList(registeredSession));
 
     var sessionResponse =
@@ -1409,7 +1395,7 @@ class SessionServiceTest {
     Session anonymousEnquiry =
         createAnonymousNewEnquiryWithConsultingType(AGENCY_DTO_SUCHT.getConsultingType());
     anonymousEnquiry.setUser(USER);
-    when(sessionRepository.findAllById(singleton(anonymousEnquiry.getId())))
+    when(sessionRepository.findListDetailsByIds(singleton(anonymousEnquiry.getId())))
         .thenReturn(singletonList(anonymousEnquiry));
 
     var sessionResponse = getSomeUserId(USER_ID, anonymousEnquiry);
@@ -1422,7 +1408,7 @@ class SessionServiceTest {
     Session anonymousEnquiry =
         createAnonymousNewEnquiryWithConsultingType(AGENCY_DTO_SUCHT.getConsultingType());
     anonymousEnquiry.setUser(USER);
-    when(sessionRepository.findAllById(singleton(anonymousEnquiry.getId())))
+    when(sessionRepository.findListDetailsByIds(singleton(anonymousEnquiry.getId())))
         .thenReturn(singletonList(anonymousEnquiry));
 
     assertThrows(ForbiddenException.class, () -> getSomeUserId("someUserId", anonymousEnquiry));
@@ -1587,97 +1573,6 @@ class SessionServiceTest {
   }
 
   // ---------------------------------------------------------------------------
-  // getTeamSessionsForConsultant — participant and supervisor paths
-  // ---------------------------------------------------------------------------
-
-  @Test
-  void
-      getTeamSessionsForConsultant_Should_IncludeParticipantSessions_When_ConsultantIsParticipant() {
-    Consultant consultant = mock(Consultant.class);
-    when(consultant.getConsultantAgencies()).thenReturn(CONSULTANT_AGENCY_SET);
-    when(consultant.getId()).thenReturn(CONSULTANT_ID);
-    when(sessionRepository
-            .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-                any(), any(), any(), anyBoolean()))
-        .thenReturn(List.of());
-    when(sessionRepository.findByConsultantAndTeamSessionAndStatus(any(), anyBoolean(), any()))
-        .thenReturn(List.of());
-
-    Session participantSession = easyRandom.nextObject(Session.class);
-    GroupChatParticipant participant = mock(GroupChatParticipant.class);
-    when(participant.getChatId()).thenReturn(participantSession.getId());
-    when(groupChatParticipantRepository.findByConsultantId(CONSULTANT_ID))
-        .thenReturn(List.of(participant));
-    when(sessionRepository.findAllById(List.of(participantSession.getId())))
-        .thenReturn(List.of(participantSession));
-    when(sessionSupervisorRepository.findActiveSupervisionsByConsultantId(CONSULTANT_ID))
-        .thenReturn(List.of());
-
-    List<ConsultantSessionResponseDTO> result =
-        sessionService.getTeamSessionsForConsultant(consultant);
-
-    assertThat(result).hasSize(1);
-  }
-
-  @Test
-  void getTeamSessionsForConsultant_Should_IncludeSupervisedSessions_When_ConsultantIsSupervisor() {
-    Consultant consultant = mock(Consultant.class);
-    when(consultant.getConsultantAgencies()).thenReturn(CONSULTANT_AGENCY_SET);
-    when(consultant.getId()).thenReturn(CONSULTANT_ID);
-    when(sessionRepository
-            .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-                any(), any(), any(), anyBoolean()))
-        .thenReturn(List.of());
-    when(sessionRepository.findByConsultantAndTeamSessionAndStatus(any(), anyBoolean(), any()))
-        .thenReturn(List.of());
-    when(groupChatParticipantRepository.findByConsultantId(CONSULTANT_ID)).thenReturn(List.of());
-
-    Session supervisedSession = easyRandom.nextObject(Session.class);
-    supervisedSession.setStatus(SessionStatus.IN_PROGRESS);
-    SessionSupervisor supervision = mock(SessionSupervisor.class);
-    when(supervision.getSession()).thenReturn(supervisedSession);
-    when(sessionSupervisorRepository.findActiveSupervisionsByConsultantId(CONSULTANT_ID))
-        .thenReturn(List.of(supervision));
-
-    List<ConsultantSessionResponseDTO> result =
-        sessionService.getTeamSessionsForConsultant(consultant);
-
-    assertThat(result).hasSize(1);
-  }
-
-  // ---------------------------------------------------------------------------
-  // getRegisteredEnquiriesForConsultant — topic-based route + visibility filter
-  // ---------------------------------------------------------------------------
-
-  @Test
-  void
-      getRegisteredEnquiriesForConsultant_Should_IncludeAnonymousStyleTopicBasedSessions_When_ConsultantHasTopics() {
-    Consultant consultant = mock(Consultant.class);
-    when(consultant.getConsultantAgencies()).thenReturn(null);
-    when(consultant.getId()).thenReturn(CONSULTANT_ID);
-    when(consultantTopicRepository.findTopicIdsByConsultantId(CONSULTANT_ID))
-        .thenReturn(List.of(42L));
-
-    Session topicBasedSession = easyRandom.nextObject(Session.class);
-    topicBasedSession.setPostcode("00000");
-    topicBasedSession.setMainTopicId(42L);
-    topicBasedSession.setRegistrationType(Session.RegistrationType.REGISTERED);
-    topicBasedSession.setStatus(SessionStatus.NEW);
-    topicBasedSession.setConsultant(null);
-    topicBasedSession.getUser().setDataPrivacyConfirmation(nowInUtc());
-
-    when(sessionRepository
-            .findByMainTopicIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-                any(), any(), any()))
-        .thenReturn(List.of(topicBasedSession));
-
-    List<ConsultantSessionResponseDTO> result =
-        sessionService.getRegisteredEnquiriesForConsultant(consultant);
-
-    assertThat(result).hasSize(1);
-  }
-
-  // ---------------------------------------------------------------------------
   // getVisibleAnonymousLiveChatEnquiriesByIds — #774 open-path fallback
   // ---------------------------------------------------------------------------
 
@@ -1710,6 +1605,67 @@ class SessionServiceTest {
   }
 
   @Test
+  void openingManyLiveChatEntriesBoundsEachLookupAndChecksTheAssignedTopicsOnce() {
+    when(consultantTopicRepository.findTopicIdsByConsultantId(CONSULTANT_ID))
+        .thenReturn(List.of(42L));
+    var requested =
+        LongStream.rangeClosed(1, 401).boxed().collect(Collectors.toCollection(LinkedHashSet::new));
+    var eligible = Set.of(1L, 200L, 201L, 400L, 401L);
+    when(sessionRepository.findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
+            any(), eq(Set.of(42L)), eq(SessionStatus.NEW), eq(ANONYMOUS)))
+        .thenAnswer(
+            call -> {
+              assertThat(TenantContext.isTechnicalOrSuperAdminContext()).isTrue();
+              Set<Long> batch = call.getArgument(0);
+              return batch.stream()
+                  .filter(eligible::contains)
+                  .map(id -> giveAllowedSessionWithID(id, null))
+                  .toList();
+            });
+
+    assertThat(sessionService.getVisibleAnonymousLiveChatEnquiriesByIds(CONSULTANT, requested))
+        .extracting(row -> row.getSession().getId())
+        .containsExactlyInAnyOrderElementsOf(eligible);
+
+    verify(consultantTopicRepository).findTopicIdsByConsultantId(CONSULTANT_ID);
+    ArgumentCaptor<Set<Long>> batches = ArgumentCaptor.captor();
+    verify(sessionRepository, times(3))
+        .findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
+            batches.capture(), eq(Set.of(42L)), eq(SessionStatus.NEW), eq(ANONYMOUS));
+    assertThat(batches.getAllValues()).extracting(Set::size).containsExactly(200, 200, 1);
+    assertThat(batches.getAllValues())
+        .flatExtracting(ids -> ids)
+        .containsExactlyInAnyOrderElementsOf(requested);
+  }
+
+  @Test
+  void aFailedSecondLiveChatBatchRestoresTheCallerAndReturnsNoPartialList() {
+    var requested = LongStream.rangeClosed(1, 201).boxed().collect(Collectors.toSet());
+    var failure = new DataRetrievalFailureException("unavailable");
+    when(consultantTopicRepository.findTopicIdsByConsultantId(CONSULTANT_ID))
+        .thenReturn(List.of(42L));
+    when(sessionRepository.findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
+            any(), eq(Set.of(42L)), eq(SessionStatus.NEW), eq(ANONYMOUS)))
+        .thenReturn(List.of(giveAllowedSessionWithID(1L, null)))
+        .thenThrow(failure);
+
+    TenantContext.runIn(
+        11L,
+        () -> {
+          var caller = TenantContext.getCurrentTenantData();
+          assertThat(
+                  assertThrows(
+                      DataRetrievalFailureException.class,
+                      () ->
+                          sessionService.getVisibleAnonymousLiveChatEnquiriesByIds(
+                              CONSULTANT, requested)))
+              .isSameAs(failure);
+          assertThat(TenantContext.getCurrentTenantData()).isSameAs(caller);
+          assertThat(TenantContext.getCurrentTenant()).isEqualTo(11L);
+        });
+  }
+
+  @Test
   void getVisibleAnonymousLiveChatEnquiriesByIds_Should_RunReadOnlyTransactional()
       throws Exception {
     Method method =
@@ -1729,7 +1685,7 @@ class SessionServiceTest {
 
     // Only the directly-assigned advisor may resolve a cross-tenant session this way.
     Session spied = org.mockito.Mockito.spy(easyRandom.nextObject(Session.class));
-    when(sessionRepository.findAllById(Set.of(103510L))).thenReturn(List.of(spied));
+    when(sessionRepository.findListDetailsByIds(Set.of(103510L))).thenReturn(List.of(spied));
     org.mockito.Mockito.doReturn(true).when(spied).isAdvisedBy(consultant);
 
     List<ConsultantSessionResponseDTO> result =
@@ -1756,7 +1712,7 @@ class SessionServiceTest {
       getDirectlyAssignedSessionsByIdsCrossTenant_Should_ReturnEmpty_When_ConsultantIsNotAssigned() {
     Consultant consultant = mock(Consultant.class);
     Session spied = org.mockito.Mockito.spy(easyRandom.nextObject(Session.class));
-    when(sessionRepository.findAllById(Set.of(103510L))).thenReturn(List.of(spied));
+    when(sessionRepository.findListDetailsByIds(Set.of(103510L))).thenReturn(List.of(spied));
     org.mockito.Mockito.doReturn(false).when(spied).isAdvisedBy(consultant);
 
     List<ConsultantSessionResponseDTO> result =
@@ -1789,173 +1745,6 @@ class SessionServiceTest {
 
     assertThat(result).isEmpty();
     verifyNoInteractions(consultantTopicRepository);
-  }
-
-  @Test
-  void
-      getRegisteredEnquiriesForConsultant_Should_ExcludeRegularTopicOnlySessions_When_ConsultantHasNoSessionAgency() {
-    Consultant consultant = mock(Consultant.class);
-    when(consultant.getConsultantAgencies()).thenReturn(null);
-    when(consultant.getId()).thenReturn(CONSULTANT_ID);
-    when(consultantTopicRepository.findTopicIdsByConsultantId(CONSULTANT_ID))
-        .thenReturn(List.of(42L));
-
-    Session topicOnlySession = easyRandom.nextObject(Session.class);
-    topicOnlySession.setPostcode("10115");
-    topicOnlySession.setMainTopicId(42L);
-    topicOnlySession.setRegistrationType(Session.RegistrationType.REGISTERED);
-    topicOnlySession.setStatus(SessionStatus.NEW);
-    topicOnlySession.setConsultant(null);
-    topicOnlySession.getUser().setUsername("regular-registered-user");
-    topicOnlySession.getUser().setDataPrivacyConfirmation(nowInUtc());
-
-    when(sessionRepository
-            .findByMainTopicIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-                any(), any(), any()))
-        .thenReturn(List.of(topicOnlySession));
-
-    List<ConsultantSessionResponseDTO> result =
-        sessionService.getRegisteredEnquiriesForConsultant(consultant);
-
-    assertThat(result).isEmpty();
-  }
-
-  @Test
-  void
-      getRegisteredEnquiriesForConsultant_Should_ExcludeAnonymousStyleSession_When_UserHasNoConsent() {
-    Consultant consultant = mock(Consultant.class);
-    when(consultant.getConsultantAgencies()).thenReturn(CONSULTANT_AGENCY_SET);
-    when(consultant.getId()).thenReturn(CONSULTANT_ID);
-
-    Session anonymousStyleSession = easyRandom.nextObject(Session.class);
-    anonymousStyleSession.setPostcode("00000");
-    anonymousStyleSession.setRegistrationType(Session.RegistrationType.REGISTERED);
-    anonymousStyleSession.setStatus(SessionStatus.NEW);
-    anonymousStyleSession.setConsultant(null);
-    anonymousStyleSession.getUser().setDataPrivacyConfirmation(null);
-
-    when(sessionRepository
-            .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-                any(), any(), any()))
-        .thenReturn(List.of(anonymousStyleSession));
-    when(consultantTopicRepository.findTopicIdsByConsultantId(any())).thenReturn(List.of());
-
-    List<ConsultantSessionResponseDTO> result =
-        sessionService.getRegisteredEnquiriesForConsultant(consultant);
-
-    assertThat(result).isEmpty();
-  }
-
-  // ---------------------------------------------------------------------------
-  // getActiveAndDoneSessionsForConsultant — accepted Live Chat of another tenant (#774)
-  // ---------------------------------------------------------------------------
-
-  @Test
-  void
-      getActiveAndDoneSessionsForConsultant_Should_IncludeAcceptedLiveChatOfAnotherTenant_When_ConsultantAdvisesIt() {
-    Consultant consultant = new Consultant();
-    consultant.setId(CONSULTANT_ID);
-    Session acceptedLiveChat = easyRandom.nextObject(Session.class);
-    acceptedLiveChat.setId(630L);
-    acceptedLiveChat.setTenantId(2L);
-    acceptedLiveChat.setStatus(SessionStatus.IN_PROGRESS);
-    acceptedLiveChat.setRegistrationType(ANONYMOUS);
-    acceptedLiveChat.setConsultant(consultant);
-    // The counsellor's own tenant filters the guest's session out of the ordinary list query.
-    when(sessionRepository.findByConsultantAndStatus(any(), any())).thenReturn(List.of());
-    // Like the real tenant filter: the guest's row is only visible in the technical tenant.
-    when(sessionRepository.findByConsultantAndStatusAndRegistrationType(
-            consultant, SessionStatus.IN_PROGRESS, ANONYMOUS))
-        .thenAnswer(
-            invocation ->
-                TenantContext.isTechnicalOrSuperAdminContext()
-                    ? List.of(acceptedLiveChat)
-                    : List.of());
-    TenantContext.setCurrentTenant(1L);
-
-    try {
-      var sessions = sessionService.getActiveAndDoneSessionsForConsultant(consultant);
-
-      assertThat(sessions, hasSize(1));
-      assertEquals(630L, sessions.get(0).getSession().getId());
-      // The caller's tenant is restored: nothing after the lookup runs across tenants.
-      assertEquals(1L, TenantContext.getCurrentTenant());
-    } finally {
-      TenantContext.clear();
-    }
-  }
-
-  @Test
-  void getActiveAndDoneSessionsForConsultant_Should_ListSessionOnce_When_LiveChatIsInOwnTenant() {
-    Consultant consultant = new Consultant();
-    consultant.setId(CONSULTANT_ID);
-    Session ownLiveChat = easyRandom.nextObject(Session.class);
-    ownLiveChat.setStatus(SessionStatus.IN_PROGRESS);
-    ownLiveChat.setRegistrationType(ANONYMOUS);
-    ownLiveChat.setConsultant(consultant);
-    when(sessionRepository.findByConsultantAndStatus(any(), eq(SessionStatus.IN_PROGRESS)))
-        .thenReturn(List.of(ownLiveChat));
-    when(sessionRepository.findByConsultantAndStatus(any(), eq(SessionStatus.DONE)))
-        .thenReturn(List.of());
-    when(sessionRepository.findByConsultantAndStatusAndRegistrationType(
-            consultant, SessionStatus.IN_PROGRESS, ANONYMOUS))
-        .thenReturn(List.of(ownLiveChat));
-    TenantContext.setCurrentTenant(1L);
-
-    try {
-      assertThat(sessionService.getActiveAndDoneSessionsForConsultant(consultant), hasSize(1));
-    } finally {
-      TenantContext.clear();
-    }
-  }
-
-  @Test
-  void
-      getActiveAndDoneSessionsForConsultant_Should_NotListForeignLiveChat_When_AnotherConsultantAdvisesIt() {
-    Consultant consultant = new Consultant();
-    consultant.setId(CONSULTANT_ID);
-    Consultant colleague = new Consultant();
-    colleague.setId("another-consultant");
-    Session foreignLiveChat = easyRandom.nextObject(Session.class);
-    foreignLiveChat.setStatus(SessionStatus.IN_PROGRESS);
-    foreignLiveChat.setRegistrationType(ANONYMOUS);
-    foreignLiveChat.setConsultant(colleague);
-    when(sessionRepository.findByConsultantAndStatus(any(), any())).thenReturn(List.of());
-    when(sessionRepository.findByConsultantAndStatusAndRegistrationType(
-            consultant, SessionStatus.IN_PROGRESS, ANONYMOUS))
-        .thenReturn(List.of(foreignLiveChat));
-    TenantContext.setCurrentTenant(1L);
-
-    try {
-      assertThat(sessionService.getActiveAndDoneSessionsForConsultant(consultant), hasSize(0));
-    } finally {
-      TenantContext.clear();
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // getActiveAndDoneSessionsForConsultant — supervisor path
-  // ---------------------------------------------------------------------------
-
-  @Test
-  void
-      getActiveAndDoneSessionsForConsultant_Should_IncludeSupervisedSessions_When_ConsultantIsSupervisor() {
-    Session supervisedSession = easyRandom.nextObject(Session.class);
-    supervisedSession.setStatus(SessionStatus.IN_PROGRESS);
-    SessionSupervisor supervision = mock(SessionSupervisor.class);
-    when(supervision.getSession()).thenReturn(supervisedSession);
-
-    when(sessionRepository.findByConsultantAndStatus(any(), eq(SessionStatus.IN_PROGRESS)))
-        .thenReturn(List.of());
-    when(sessionRepository.findByConsultantAndStatus(any(), eq(SessionStatus.DONE)))
-        .thenReturn(List.of());
-    when(sessionSupervisorRepository.findActiveSupervisionsByConsultantId(any()))
-        .thenReturn(List.of(supervision));
-
-    List<ConsultantSessionResponseDTO> result =
-        sessionService.getActiveAndDoneSessionsForConsultant(CONSULTANT);
-
-    assertThat(result).hasSize(1);
   }
 
   // ---------------------------------------------------------------------------

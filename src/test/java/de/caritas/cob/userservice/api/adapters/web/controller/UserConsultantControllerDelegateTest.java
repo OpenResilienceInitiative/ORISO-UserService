@@ -371,4 +371,12 @@ class UserConsultantControllerDelegateTest {
     assertThatThrownBy(() -> delegate.getConsultantPublicData(CONSULTANT_ID))
         .isInstanceOf(NotFoundException.class);
   }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"1,10001", "1,2147483647", "1073741825,4"})
+  void oversizedConsultantSearchPagesAreClientErrors(int page, int size) {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class,
+        () -> delegate.searchConsultants("term", page, size, "LASTNAME", "asc", SearchFilter.NONE));
+  }
 }

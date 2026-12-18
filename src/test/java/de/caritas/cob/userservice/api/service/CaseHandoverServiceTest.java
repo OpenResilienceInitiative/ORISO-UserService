@@ -28,6 +28,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.adapters.matrix.FakeSynapseHomeserver;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
@@ -98,14 +101,21 @@ import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.slf4j.LoggerFactory;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.UnexpectedRollbackException;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -1654,11 +1664,13 @@ class CaseHandoverServiceTest {
   }
 
   @ParameterizedTest
-  @EnumSource(
-      value = CaseHandoverConsentMode.class,
-      names = {"NONE", "OPT_IN"})
+  @CsvSource({
+    "NONE, GRANTED, ACCESS_GRANTED",
+    "OPT_IN, PENDING_CLIENT_CONSENT, PENDING_CLIENT_CONSENT",
+    "OPT_OUT, GRANTED_PENDING_CLIENT_OPTOUT, ACCESS_GRANTED_PENDING_CLIENT_OPTOUT"
+  })
   void resolveRecipientDecision_preservesFrozenConsentAfterPreferenceAndPolicyChange(
-      CaseHandoverConsentMode frozen) {
+      CaseHandoverConsentMode frozen, String status, String audit) {
     Consultant recipient = eligibleConsultant("recipient", "Recipient");
     CaseHandoverRequest request = pushRequest(recipient, UUID.randomUUID());
     request.setClientConsent(frozen);
@@ -1684,9 +1696,12 @@ class CaseHandoverServiceTest {
 
     var result = caseHandoverService.resolveRecipientDecision(123L, 501L, true);
     assertEquals(frozen, result.getClientConsent());
+    assertEquals(status, result.getStatus());
+    assertEquals(audit, result.getAuditOutcome());
+    assertEquals(LocalDateTime.now(clock), request.getRecipientDecisionAt());
     assertEquals(
-        frozen == CaseHandoverConsentMode.OPT_IN ? "PENDING_CLIENT_CONSENT" : "GRANTED",
-        result.getStatus());
+        frozen == CaseHandoverConsentMode.OPT_IN ? null : LocalDateTime.now(clock),
+        request.getResolvedAt());
     caseHandoverService.resolveRecipientDecision(123L, 501L, true);
     if (frozen == CaseHandoverConsentMode.OPT_IN) {
       verify(sessionOwnershipService, never()).updateOwner(any(), any(), any(), any());
@@ -2039,6 +2054,70 @@ class CaseHandoverServiceTest {
     session.setConsultant(requester);
     when(caseHandoverRequestRepository.findByIdAndSessionIdForUpdate(501L, 123L))
         .thenReturn(Optional.of(request));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"PUSH, PENDING", "PULL, PENDING_RECIPIENT_ACCEPTANCE"})
+  void withdrawOffer_rejectsStatesForTheOppositeDirection(
+      CaseHandoverRequest.Direction direction, CaseHandoverRequest.Status status) {
+    CaseHandoverRequest request;
+    if (direction == CaseHandoverRequest.Direction.PUSH) {
+      request = pushRequest(eligibleConsultant("recipient", "Recipient"), UUID.randomUUID());
+      request.setStatus(status);
+      offerWithdrawSetup(request);
+    } else {
+      request = pullWithdrawSetup(status);
+    }
+    assertThrows(
+        ConflictException.class, () -> caseHandoverService.withdrawOffer(123L, request.getId()));
+    assertEquals(status, request.getStatus());
+    verify(caseHandoverRequestRepository, never()).save(any());
+    verifyNoInteractions(eventNotificationService);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void withdrawOffer_deliversBothTimelineEntriesOnlyAfterCommit(boolean commit) {
+    var manager =
+        new DataSourceTransactionManager(new DriverManagerDataSource("jdbc:h2:mem:withdraw"));
+    var handovers = transactionalHandovers(manager);
+    var offer = pushRequest(eligibleConsultant("recipient", "Recipient"), UUID.randomUUID());
+    offerWithdrawSetup(offer);
+    List<String> deliveries = new ArrayList<>();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              deliveries.add(invocation.getArgument(0) + " -> " + invocation.getArgument(1));
+              return null;
+            })
+        .when(eventNotificationService)
+        .createEventOnce(
+            any(),
+            any(),
+            eq("case.handover.offer.withdrawn"),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            eq(123L),
+            eq(7L));
+
+    new TransactionTemplate(manager)
+        .executeWithoutResult(
+            tx -> {
+              assertEquals("WITHDRAWN", handovers.withdrawOffer(123L, 501L).getStatus());
+              assertThat(deliveries).isEmpty();
+              if (!commit) tx.setRollbackOnly();
+            });
+
+    if (commit) {
+      assertThat(deliveries)
+          .containsExactly(
+              "case-handover-offer-withdrawn:501:recipient -> recipient",
+              "case-handover-offer-withdrawn:501:requester -> requester");
+    } else {
+      assertThat(deliveries).isEmpty();
+    }
   }
 
   @Test
@@ -4247,7 +4326,20 @@ class CaseHandoverServiceTest {
         .when(eventNotificationService)
         .createEvent(any(), any(), any(), any(), any(), any(), any(), any(), any());
 
-    assertDoesNotThrow(() -> caseHandoverService.notifyClientOfReassignment(session, requester));
+    var logs = new ListAppender<ILoggingEvent>();
+    var logger = (Logger) LoggerFactory.getLogger(CaseHandoverService.class);
+    logs.start();
+    logger.addAppender(logs);
+    try {
+      assertDoesNotThrow(() -> caseHandoverService.notifyClientOfReassignment(session, requester));
+      assertThat(logs.list)
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .anyMatch(line -> line.contains("IllegalStateException"))
+          .noneMatch(line -> line.contains("123") || line.contains("event store down"));
+    } finally {
+      logger.detachAppender(logs);
+      logs.stop();
+    }
   }
 
   @ParameterizedTest
@@ -4981,6 +5073,187 @@ class CaseHandoverServiceTest {
     assertEquals(successor, session.getConsultant());
     verify(caseHandoverRequestRepository, never()).save(any());
     verify(sessionRepository, never()).save(any());
+  }
+
+  private CaseHandoverService transactionalHandovers(PlatformTransactionManager manager) {
+    ReflectionTestUtils.setField(caseHandoverService, "transactionManager", manager);
+    var factory = new ProxyFactory(caseHandoverService);
+    factory.setProxyTargetClass(true);
+    var transactions = new TransactionInterceptor();
+    transactions.setTransactionManager(manager);
+    transactions.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+    factory.addAdvice(transactions);
+    return (CaseHandoverService) factory.getProxy();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void searchCandidates_commitsOneReadSnapshotBeforeMembershipAndAgencyLookups(
+      boolean ambientTransaction) {
+    var dataSource = new DriverManagerDataSource("jdbc:h2:mem:handover_scope");
+    var manager = new DataSourceTransactionManager(dataSource);
+    var handovers = transactionalHandovers(manager);
+    givenTeamRoomMember();
+    givenCandidates(session);
+    List<Object> snapshots = new ArrayList<>();
+    List<String> stages = new ArrayList<>();
+    when(userAccountService.retrieveValidatedConsultant())
+        .thenAnswer(
+            call -> {
+              assertTrue(TransactionSynchronizationManager.isActualTransactionActive());
+              assertTrue(TransactionSynchronizationManager.isCurrentTransactionReadOnly());
+              assertEquals(
+                  TransactionDefinition.ISOLATION_REPEATABLE_READ,
+                  TransactionSynchronizationManager.getCurrentTransactionIsolationLevel());
+              snapshots.add(TransactionSynchronizationManager.getResource(dataSource));
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                      stages.add("commit");
+                    }
+                  });
+              return requester;
+            });
+    when(membersOnlyChatAccess.membersOnlySessionIds(any()))
+        .thenAnswer(
+            call -> {
+              snapshots.add(TransactionSynchronizationManager.getResource(dataSource));
+              return Set.of();
+            });
+    when(sessionRepository.findListDetailsByIds(List.of(123L)))
+        .thenAnswer(
+            call -> {
+              snapshots.add(TransactionSynchronizationManager.getResource(dataSource));
+              return List.of(session);
+            });
+    when(caseHandoverRequestRepository.findLatestCandidateStatusRequests(
+            List.of(123L), "requester"))
+        .thenAnswer(
+            call -> {
+              snapshots.add(TransactionSynchronizationManager.getResource(dataSource));
+              return List.of();
+            });
+    when(matrixRoomMembershipLookup.findJoinedRoomsForMatrixUser("@requester:matrix"))
+        .thenAnswer(
+            call -> {
+              assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+              assertFalse(TransactionSynchronizationManager.hasResource(dataSource));
+              stages.add("membership");
+              return Optional.of(List.of(TEAM_ROOM));
+            });
+    when(agencyService.getAgencies(List.of(10L)))
+        .thenAnswer(
+            call -> {
+              assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+              assertFalse(TransactionSynchronizationManager.hasResource(dataSource));
+              stages.add("agency");
+              // No mutable entity from the read transaction may still feed the response.
+              asker.setUsername("changed");
+              return List.of(new AgencyDTO().id(10L).name("North").postcode("12345"));
+            });
+
+    var page =
+        ambientTransaction
+            ? new TransactionTemplate(manager)
+                .execute(
+                    tx -> {
+                      var outer = TransactionSynchronizationManager.getResource(dataSource);
+                      var result = handovers.searchCandidates("", 0, 15, false);
+                      assertThat(TransactionSynchronizationManager.getResource(dataSource))
+                          .isSameAs(outer);
+                      return result;
+                    })
+            : handovers.searchCandidates("", 0, 15, false);
+
+    assertThat(snapshots).hasSize(4).doesNotContainNull().containsOnly(snapshots.getFirst());
+    assertThat(stages).containsExactly("commit", "membership", "agency");
+    var candidate = page.getSessions().getFirst();
+    assertTrue(candidate.getCaseHandoverStatus().getCanViewContent());
+    assertEquals("asker", candidate.getUser().getUsername());
+    assertEquals("North", candidate.getAgency().getName());
+    assertNull(candidate.getAgency().getPostcode());
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "false, 29, GRANTED, true",
+    "false, 30, EXPIRED, false",
+    "false, 31, EXPIRED, false",
+    "true, 31, GRANTED, true"
+  })
+  void searchCandidates_checksExpiryAfterTheDirectoryReturns(
+      boolean team, int elapsedSeconds, String status, boolean readable) {
+    if (team) givenTeamRoomMember();
+    givenCandidates(session);
+    var started = clock.instant();
+    var current = new java.util.concurrent.atomic.AtomicReference<>(started);
+    org.mockito.Mockito.doAnswer(call -> current.get()).when(clock).instant();
+    var request =
+        org.mockito.Mockito.mock(CaseHandoverRequestRepository.CandidateStatusRequest.class);
+    when(request.getSessionId()).thenReturn(123L);
+    when(request.getStatus()).thenReturn(CaseHandoverRequest.Status.GRANTED);
+    when(request.getAccessType()).thenReturn(CaseHandoverRequest.AccessType.CO_ACCESS);
+    when(request.getExpiresAt())
+        .thenReturn(LocalDateTime.ofInstant(started, ZoneOffset.UTC).plusSeconds(30));
+    when(caseHandoverRequestRepository.findLatestCandidateStatusRequests(
+            List.of(123L), "requester"))
+        .thenReturn(List.of(request));
+    when(agencyService.getAgencies(List.of(10L)))
+        .thenAnswer(
+            call -> {
+              current.set(started.plusSeconds(elapsedSeconds));
+              return List.of(new AgencyDTO().id(10L).name("North"));
+            });
+
+    var row = caseHandoverService.searchCandidates("", 0, 15, false).getSessions().getFirst();
+
+    assertEquals("North", row.getAgency().getName());
+    assertEquals(status, row.getCaseHandoverStatus().getStatus());
+    assertEquals(readable, row.getCaseHandoverStatus().getCanViewContent());
+    assertEquals(!team, row.getCaseHandoverStatus().getHasRequest());
+  }
+
+  @Test
+  void searchCandidates_aFailedMembershipCheckAbortsBeforeAgencyLookup() {
+    givenTeamRoomMember();
+    givenCandidates(session);
+    when(matrixRoomMembershipLookup.findJoinedRoomsForMatrixUser("@requester:matrix"))
+        .thenThrow(new IllegalStateException("Matrix unavailable"));
+
+    assertThrows(
+        IllegalStateException.class, () -> caseHandoverService.searchCandidates("", 0, 15, false));
+    verifyNoInteractions(agencyService);
+  }
+
+  @Test
+  void searchCandidates_noTeamReadOnAbsentOrUnconfirmedMembership() {
+    givenTeamRoomMember();
+    Session other = candidateSession(124L, 10L, DEFAULT_TOPIC_ID, true);
+    other.setMatrixRoomId("!other:example.org");
+    givenCandidates(session, other);
+    when(matrixRoomMembershipLookup.findJoinedRoomsForMatrixUser("@requester:matrix"))
+        .thenReturn(Optional.empty())
+        .thenReturn(Optional.of(List.of(TEAM_ROOM)));
+
+    var unavailable = caseHandoverService.searchCandidates("", 0, 15, false);
+    var recovered = caseHandoverService.searchCandidates("", 0, 15, false);
+
+    assertThat(unavailable.getSessions())
+        .extracting(row -> row.getCaseHandoverStatus().getCanViewContent())
+        .containsExactly(false, false);
+    assertThat(recovered.getSessions())
+        .extracting(row -> row.getCaseHandoverStatus().getCanViewContent())
+        .containsExactly(true, false);
+    verify(matrixRoomMembershipLookup, times(2)).findJoinedRoomsForMatrixUser("@requester:matrix");
+  }
+
+  @Test
+  void searchCandidates_deniedConsultantNeverTriggersANetworkCall() {
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(null);
+    assertThrows(
+        ForbiddenException.class, () -> caseHandoverService.searchCandidates("", 0, 15, false));
+    verifyNoInteractions(matrixRoomMembershipLookup, agencyService);
   }
 
   @Test
@@ -5760,7 +6033,7 @@ class CaseHandoverServiceTest {
     when(sessionRepository.findHandoverCandidates(any(), eq(requester), eq(statuses), anyBoolean()))
         .thenReturn(candidates);
     lenient()
-        .when(sessionRepository.findHandoverCandidatePage(anyCollection()))
+        .when(sessionRepository.findListDetailsByIds(anyCollection()))
         .thenAnswer(
             invocation -> {
               Collection<Long> ids = invocation.getArgument(0);
@@ -6015,8 +6288,7 @@ class CaseHandoverServiceTest {
             eq(true));
     verify(membersOnlyChatAccess, times(requests)).membersOnlySessionIds(candidateRows);
     verify(sessionRepository, times(pages))
-        .findHandoverCandidatePage(
-            argThat(ids -> ids.size() <= pageSize && expected.containsAll(ids)));
+        .findListDetailsByIds(argThat(ids -> ids.size() <= pageSize && expected.containsAll(ids)));
     verify(agencyService, times(pages)).getAgencies(any());
     verify(consultantAgencyRepository, times(requests))
         .findByConsultantIdAndDeleteDateIsNull(requester.getId());
@@ -6034,7 +6306,7 @@ class CaseHandoverServiceTest {
     assertEquals(0, response.getCount());
     assertTrue(response.getSessions().isEmpty());
     verify(agencyService, never()).getAgencies(any());
-    verify(sessionRepository, never()).findHandoverCandidatePage(any());
+    verify(sessionRepository, never()).findListDetailsByIds(any());
     verifyNoInteractions(caseHandoverRequestRepository);
     verify(sessionRepository)
         .findHandoverCandidates(
@@ -6149,30 +6421,9 @@ class CaseHandoverServiceTest {
 
   // --- FE#1262: the picker may only offer colleagues the offer itself would accept ---
 
-  private Consultant departmentColleague(String id, String displayName, Long... topicIds) {
-    Consultant colleague = eligibleConsultant(id, displayName);
-    Set<ConsultantTopic> topics = new HashSet<>();
-    for (Long topicId : topicIds) {
-      ConsultantTopic topic = new ConsultantTopic();
-      topic.setConsultant(colleague);
-      topic.setTopicId(topicId);
-      topics.add(topic);
-    }
-    colleague.setConsultantTopics(topics);
-    return colleague;
-  }
-
   private void givenAgencyRoster(Consultant... consultants) {
-    List<ConsultantAgency> rows = new ArrayList<>();
-    for (Consultant colleague : consultants) {
-      ConsultantAgency row = new ConsultantAgency();
-      row.setAgencyId(10L);
-      row.setConsultant(colleague);
-      rows.add(row);
-    }
-    when(consultantAgencyRepository.findByAgencyIdAndDeleteDateIsNullOrderByConsultantFirstNameAsc(
-            10L))
-        .thenReturn(rows);
+    when(consultantAgencyRepository.findActiveHandoverRoster(eq(10L), any()))
+        .thenReturn(List.of(consultants));
   }
 
   private static Map<String, String> usernamesByConsultantId(
@@ -6188,18 +6439,60 @@ class CaseHandoverServiceTest {
     session.setMainTopicId(5L);
   }
 
-  @Test
-  void listEligibleRecipients_keepsOnlyColleaguesWhoShareTheSessionTopic() {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void listEligibleRecipients_releasesTheReadBeforeTheDirectoryLookup(boolean ambient) {
+    var dataSource = new DriverManagerDataSource("jdbc:h2:mem:handover_recipients");
+    var manager = new DataSourceTransactionManager(dataSource);
+    var handovers = transactionalHandovers(manager);
     givenOwnerAsksForRecipients();
-    givenAgencyRoster(
-        requester,
-        departmentColleague("same-topic", "Jonas Lehmann", 5L),
-        departmentColleague("other-topic", "Ayse Demir", 9L),
-        departmentColleague("no-topic", "Topicless Colleague"));
+    var recipient = eligibleConsultant("colleague", "Test colleague");
+    givenAgencyRoster(recipient);
+    List<String> stages = new ArrayList<>();
+    when(userAccountService.retrieveValidatedConsultant())
+        .thenAnswer(
+            call -> {
+              assertTrue(TransactionSynchronizationManager.isActualTransactionActive());
+              assertTrue(TransactionSynchronizationManager.isCurrentTransactionReadOnly());
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                      stages.add("commit");
+                    }
+                  });
+              return requester;
+            });
+    when(agencyService.getAgencies(List.of(10L)))
+        .thenAnswer(
+            call -> {
+              assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+              assertFalse(TransactionSynchronizationManager.hasResource(dataSource));
+              stages.add("directory");
+              recipient.setDisplayName("edited after commit");
+              return List.of(new AgencyDTO().id(10L).name("Test agency"));
+            });
+
+    var result =
+        ambient
+            ? new TransactionTemplate(manager).execute(tx -> handovers.listEligibleRecipients(123L))
+            : handovers.listEligibleRecipients(123L);
+
+    assertThat(stages).containsExactly("commit", "directory");
+    assertThat(result).hasSize(1);
+    assertEquals("Test colleague", result.getFirst().getDisplayName());
+    assertEquals("Test agency", result.getFirst().getAgencyName());
+  }
+
+  @Test
+  void listEligibleRecipients_requestsOnlyColleaguesMatchingTheSessionTopicAndExcludesTheOwner() {
+    givenOwnerAsksForRecipients();
+    givenAgencyRoster(requester, eligibleConsultant("same-topic", "Jonas Lehmann"));
 
     List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
 
     assertEquals(1, recipients.size());
+    verify(consultantAgencyRepository).findActiveHandoverRoster(10L, Set.of(5L));
     assertEquals("same-topic", recipients.get(0).getConsultantId());
     assertEquals("Jonas Lehmann", recipients.get(0).getDisplayName());
   }
@@ -6207,10 +6500,10 @@ class CaseHandoverServiceTest {
   @Test
   void listEligibleRecipients_namesColleaguesWithoutDisplayNameByFullNameThenUsername() {
     givenOwnerAsksForRecipients();
-    Consultant fullNameOnly = departmentColleague("full-name-only", null, 5L);
+    Consultant fullNameOnly = eligibleConsultant("full-name-only", null);
     fullNameOnly.setFirstName("Patty");
     fullNameOnly.setLastName("Bouvier");
-    Consultant usernameOnly = departmentColleague("username-only", null, 5L);
+    Consultant usernameOnly = eligibleConsultant("username-only", null);
     usernameOnly.setFirstName("");
     usernameOnly.setLastName("");
     usernameOnly.setUsername("colleague.without.name");
@@ -6225,9 +6518,9 @@ class CaseHandoverServiceTest {
   @Test
   void listEligibleRecipients_carriesUsernameAndAgencySoSameNamedColleaguesDiffer() {
     givenOwnerAsksForRecipients();
-    Consultant hugo = departmentColleague("hugo-1", "Hugo Simpson", 5L);
+    Consultant hugo = eligibleConsultant("hugo-1", "Hugo Simpson");
     hugo.setUsername("hugo.simpson");
-    Consultant otherHugo = departmentColleague("hugo-2", "Hugo Simpson", 5L);
+    Consultant otherHugo = eligibleConsultant("hugo-2", "Hugo Simpson");
     otherHugo.setUsername("hugo.simpson.trail");
     givenAgencyRoster(requester, hugo, otherHugo);
     when(agencyService.getAgencies(List.of(10L)))
@@ -6246,9 +6539,9 @@ class CaseHandoverServiceTest {
   @Test
   void listEligibleRecipients_decodesAnEncodedUsernameAndPassesAPlainOneThrough() {
     givenOwnerAsksForRecipients();
-    Consultant encoded = departmentColleague("encoded", "Hugo Simpson", 5L);
+    Consultant encoded = eligibleConsultant("encoded", "Hugo Simpson");
     encoded.setUsername(new UsernameTranscoder().encodeUsername("hugo.simpson.trail"));
-    Consultant plain = departmentColleague("plain", "Hugo Simpson", 5L);
+    Consultant plain = eligibleConsultant("plain", "Hugo Simpson");
     plain.setUsername("hugo.simpson");
     givenAgencyRoster(requester, encoded, plain);
 
@@ -6263,9 +6556,9 @@ class CaseHandoverServiceTest {
   void listEligibleRecipients_sendsNoUsernameForABlankOne() {
     // Consultant.username is @NonNull, so blank is the only way a username can be missing.
     givenOwnerAsksForRecipients();
-    Consultant empty = departmentColleague("empty", "Empty Username", 5L);
+    Consultant empty = eligibleConsultant("empty", "Empty Username");
     empty.setUsername("");
-    Consultant whitespace = departmentColleague("whitespace", "Whitespace Username", 5L);
+    Consultant whitespace = eligibleConsultant("whitespace", "Whitespace Username");
     whitespace.setUsername("   ");
     givenAgencyRoster(requester, empty, whitespace);
 
@@ -6278,7 +6571,7 @@ class CaseHandoverServiceTest {
   @Test
   void listEligibleRecipients_stillListsColleaguesWhenTheAgencyLookupFails() {
     givenOwnerAsksForRecipients();
-    Consultant colleague = departmentColleague("same-topic", "Jonas Lehmann", 5L);
+    Consultant colleague = eligibleConsultant("same-topic", "Jonas Lehmann");
     colleague.setUsername("jonas.lehmann");
     givenAgencyRoster(requester, colleague);
     when(agencyService.getAgencies(List.of(10L))).thenThrow(new IllegalStateException("down"));
@@ -6305,20 +6598,21 @@ class CaseHandoverServiceTest {
     SessionTopic secondary = new SessionTopic();
     secondary.setTopicId(9L);
     session.setSessionTopics(List.of(secondary));
-    givenAgencyRoster(requester, departmentColleague("secondary", "Ayse Demir", 9L));
+    givenAgencyRoster(requester, eligibleConsultant("secondary", "Ayse Demir"));
 
     List<CaseHandoverRecipient> recipients = caseHandoverService.listEligibleRecipients(123L);
 
     assertEquals(1, recipients.size());
+    verify(consultantAgencyRepository).findActiveHandoverRoster(10L, Set.of(5L, 9L));
     assertEquals("secondary", recipients.get(0).getConsultantId());
   }
 
   @Test
   void listEligibleRecipients_leavesOutAbsentColleaguesAndForeignTenants() {
     givenOwnerAsksForRecipients();
-    Consultant absent = departmentColleague("absent", "Absent Colleague", 5L);
+    Consultant absent = eligibleConsultant("absent", "Absent Colleague");
     absent.setAbsent(true);
-    Consultant foreign = departmentColleague("foreign", "Foreign Tenant", 5L);
+    Consultant foreign = eligibleConsultant("foreign", "Foreign Tenant");
     foreign.setTenantId(8L);
     givenAgencyRoster(requester, absent, foreign);
 
@@ -6328,7 +6622,7 @@ class CaseHandoverServiceTest {
   @Test
   void listEligibleRecipients_listsAPreviousOwnerSoTheCaseCanBeHandedBack() {
     givenOwnerAsksForRecipients();
-    Consultant returning = departmentColleague("returning", "Returning Colleague", 5L);
+    Consultant returning = eligibleConsultant("returning", "Returning Colleague");
     givenAgencyRoster(requester, returning);
     givenAnEarlierTakeoverFrom(returning);
 

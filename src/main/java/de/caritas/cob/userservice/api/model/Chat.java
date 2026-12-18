@@ -191,7 +191,9 @@ public class Chat {
   /** Secret part of the invite link (#1237); never serialised. */
   @JsonIgnore
   @Exclude
-  @Column(name = "invite_token", length = 64)
+  // Only @PrePersist and the guarded legacy backfill issue tokens. A stale topic edit must
+  // never clear a link that another transaction already returned to a counsellor.
+  @Column(name = "invite_token", length = 64, updatable = false)
   private String inviteToken;
 
   /**

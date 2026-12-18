@@ -113,6 +113,55 @@ class LoadSmokeContractTest(unittest.TestCase):
         self.assertEqual(str(java_21_home), result.stdout.strip())
         self.assertIn('openjdk version "21.0.11"', result.stderr)
 
+    def test_java_runtime_uses_the_version_line_and_keeps_vm_options_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "java"
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
+                       JAVA_21_HOME_RESOLVER=str(Path(directory) / "absent"))
+            for version, expected in [("21.0.11", 0), ("25.0.3", 1)]:
+                with self.subTest(version=version):
+                    binary.write_text(
+                        "#!/usr/bin/env bash\n"
+                        "echo 'Picked up JAVA_TOOL_OPTIONS: -Dmarker=local-private-value' >&2\n"
+                        f"echo 'openjdk version \"{version}\"' >&2\n",
+                        encoding="utf-8",
+                    )
+                    binary.chmod(0o755)
+                    result = subprocess.run(
+                        ["bash", "-euo", "pipefail", "-c", 'source "$1"; ensure_java_21',
+                         "_", str(JAVA_21_RUNTIME)],
+                        capture_output=True, check=False, env=env, text=True,
+                    )
+                    self.assertEqual(expected, result.returncode)
+                    self.assertNotIn("local-private-value", result.stderr)
+                    if expected:
+                        self.assertIn(version, result.stderr)
+
+    def test_failed_home_resolver_cannot_select_a_jdk_even_if_it_prints_a_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "java"
+            fallback = root / "bin" / "java"
+            fallback.parent.mkdir()
+            resolver = root / "resolver"
+            for java, version in [(binary, "25"), (fallback, "21")]:
+                java.write_text(
+                    f"#!/usr/bin/env bash\necho 'openjdk version \"{version}\"' >&2\n",
+                    encoding="utf-8",
+                )
+                java.chmod(0o755)
+            resolver.write_text('#!/usr/bin/env bash\ndirname "$0"\nexit 1\n', encoding="utf-8")
+            resolver.chmod(0o755)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
+                       JAVA_21_HOME_RESOLVER=str(resolver))
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", 'source "$1"; ensure_java_21',
+                 "_", str(JAVA_21_RUNTIME)],
+                capture_output=True, check=False, env=env, text=True,
+            )
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("UserService requires Java 21", result.stderr)
+
     def test_java_runtime_rejects_an_unsupported_jdk_before_work_starts(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary_path = Path(temporary_directory)

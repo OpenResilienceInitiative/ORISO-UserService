@@ -350,4 +350,5 @@
   <include file="db/changelog/changeset/20261210_personal_reminder_claims_1844/changeSet.xml"/>
   <include file="db/changelog/changeset/20261210_supervision_active_notice_1315/changeSet.xml"/>
   <include file="db/changelog/changeset/20261213_appointment_free_text_encryption_1947/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261217_consultant_list_indexes/changeSet.xml"/>
 </databaseChangeLog>
