@@ -56,6 +56,24 @@ class InviteMailRetentionServiceTest {
     verify(deliveries, times(2)).deleteByIdIn(any());
   }
 
+  /** The run stops after max-batches even though more work is waiting; the next night goes on. */
+  @Test
+  void theRowStage_Should_StopAfterMaxBatches_When_MoreBatchesAreWaiting() {
+    ReflectionTestUtils.setField(retention, "maxBatches", 1);
+    when(deliveries.findIdsPastRowRetention(any(), any(), any(), any()))
+        .thenReturn(List.of(1L, 2L))
+        .thenReturn(List.of(3L, 4L));
+    when(deliveries.deleteByIdIn(any())).thenReturn(2);
+    when(deliveries.findIdsWithMailTextCreatedBefore(any(), any())).thenReturn(List.of());
+
+    var result = retention.purge();
+
+    assertThat(result.deleted()).isEqualTo(2);
+    verify(deliveries, times(1)).findIdsPastRowRetention(any(), any(), any(), any());
+    verify(deliveries).deleteByIdIn(List.of(1L, 2L));
+    verify(deliveries, never()).deleteByIdIn(List.of(3L, 4L));
+  }
+
   @Test
   void aFailingLookup_Should_StopItsStageAtOnce() {
     when(deliveries.findIdsPastRowRetention(any(), any(), any(), any()))

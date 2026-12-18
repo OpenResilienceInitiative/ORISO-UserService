@@ -79,6 +79,32 @@ class InviteMailRetentionServiceIT {
     assertThat(storedFailed.getFailureReason()).isEqualTo("smtp refused");
   }
 
+  /**
+   * A row that still holds only its subject or only its body is emptied too; a row that is already
+   * empty is not counted again.
+   */
+  @Test
+  void mailTextWithOnlyOneSnapshotLeft_Should_BeBlanked_AndAnEmptiedRowNotCountedAgain() {
+    AccountInvite open = invite(AccountInviteStatus.EMAIL_SENT);
+    InviteEmailDelivery subjectOnly =
+        delivery(open, InviteEmailDeliveryStatus.SENT, daysAgo(40), "Invitation for Ada", null);
+    InviteEmailDelivery bodyOnly =
+        delivery(open, InviteEmailDeliveryStatus.SENT, daysAgo(40), null, "Hello Ada, welcome");
+    InviteEmailDelivery alreadyEmptied =
+        delivery(open, InviteEmailDeliveryStatus.SENT, daysAgo(40), null, null);
+
+    var result = retention.purge();
+
+    assertThat(result.blanked()).isEqualTo(2);
+    InviteEmailDelivery storedSubjectOnly = deliveries.findById(subjectOnly.getId()).orElseThrow();
+    assertThat(storedSubjectOnly.getSubjectSnapshot()).isNull();
+    assertThat(storedSubjectOnly.getBodySnapshot()).isNull();
+    InviteEmailDelivery storedBodyOnly = deliveries.findById(bodyOnly.getId()).orElseThrow();
+    assertThat(storedBodyOnly.getSubjectSnapshot()).isNull();
+    assertThat(storedBodyOnly.getBodySnapshot()).isNull();
+    assertThat(deliveries.findById(alreadyEmptied.getId())).isPresent();
+  }
+
   @Test
   void mailTextWithinTheBodyPeriod_Should_BeKept() {
     InviteEmailDelivery recent =
@@ -290,14 +316,23 @@ class InviteMailRetentionServiceIT {
 
   private InviteEmailDelivery delivery(
       AccountInvite invite, InviteEmailDeliveryStatus status, LocalDateTime created) {
+    return delivery(invite, status, created, "Invitation for Ada Lovelace", "Hello Ada, welcome");
+  }
+
+  private InviteEmailDelivery delivery(
+      AccountInvite invite,
+      InviteEmailDeliveryStatus status,
+      LocalDateTime created,
+      String subject,
+      String body) {
     boolean sent = status == InviteEmailDeliveryStatus.SENT;
     return deliveries.save(
         InviteEmailDelivery.builder()
             .accountInviteId(invite.getId())
             .templateId(4L)
             .templateKind(InviteEmailTemplateKind.COUNSELLOR_INVITE)
-            .subjectSnapshot("Invitation for Ada Lovelace")
-            .bodySnapshot("Hello Ada, welcome")
+            .subjectSnapshot(subject)
+            .bodySnapshot(body)
             .recipientSnapshot(invite.getRecipientEmail())
             .status(status)
             .sentAt(sent ? created : null)
