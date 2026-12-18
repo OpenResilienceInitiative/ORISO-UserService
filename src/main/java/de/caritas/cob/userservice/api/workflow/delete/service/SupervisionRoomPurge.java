@@ -111,20 +111,6 @@ public class SupervisionRoomPurge {
   }
 
   /**
-   * Purges the session's side rooms only, without touching any row or membership. Lets a caller
-   * that deletes several sessions in one transaction make sure every room is gone before it changes
-   * anything it could not roll back; {@link #purgeForSession} then finds them purged.
-   *
-   * @return true when every side room of the session is gone
-   */
-  public boolean purgeSideRooms(Session session, List<DeletionWorkflowError> workflowErrors) {
-    return purgeAll(
-        sideRoomsOf(repository.findBySessionId(session.getId())),
-        DeletionSourceType.ASKER,
-        workflowErrors);
-  }
-
-  /**
    * Counsellor deletion: the rows a counsellor supervised or added cannot outlive them, while the
    * session stays. Purges the side rooms that will have no row left once those rows are deleted, so
    * no room is left behind that nothing points at. The rows themselves are the caller's to delete,

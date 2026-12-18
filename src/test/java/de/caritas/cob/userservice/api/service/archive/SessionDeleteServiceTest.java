@@ -108,6 +108,7 @@ class SessionDeleteServiceTest {
     org.mockito.Mockito.doAnswer(
             invocation -> {
               SessionDeletionWorkflowDTO dto = invocation.getArgument(0);
+              dto.setSessionKept(true);
               dto.getDeletionWorkflowErrors()
                   .add(
                       de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError

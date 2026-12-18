@@ -342,18 +342,6 @@ class SupervisionRoomPurgeTest {
     verify(matrixSynapseService, never()).purgeRoomOrConfirmGone(anyString());
   }
 
-  /** Lets a caller deleting many sessions in one transaction purge every room before any row. */
-  @Test
-  void purgeSideRooms_Should_purgeWithoutTouchingRows() {
-    when(repository.findBySessionId(SESSION_ID)).thenReturn(List.of(row(1, SIDE_ROOM)));
-    when(matrixSynapseService.roomDeletionStatus(SIDE_ROOM)).thenReturn(COMPLETE);
-
-    assertThat(purge.purgeSideRooms(session, errors)).isTrue();
-
-    verify(repository, never()).deleteAllBySessionId(anyLong());
-    verify(supervisorFacade, never()).releaseObservedRoomBeforeDeletion(anyLong());
-  }
-
   /** Right after the delete the task may not be listed yet: keep asking while the room exists. */
   @Test
   void purgeForSession_Should_keepPolling_When_noTaskIsListedYetAndTheRoomStillExists() {

@@ -62,6 +62,8 @@ public class DeleteSingleRoomAndSessionAction extends DeleteRoomsAndSessionActio
         actionTarget.getDeletionWorkflowErrors(),
         actionTarget.isKeepSessionOnChildFailure())) {
       lifecycleEventPublisher.sessionDeleted(deletedSession);
+    } else {
+      actionTarget.setSessionKept(true);
     }
   }
 }

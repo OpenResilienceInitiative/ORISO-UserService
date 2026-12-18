@@ -194,6 +194,7 @@ class DeleteSingleRoomAndSessionActionTest {
 
     verify(this.sessionRepository, never()).delete(any());
     verify(this.lifecycleEventPublisher, never()).sessionDeleted(any());
+    assertThat(workflowDTO.isSessionKept()).isTrue();
     // Nothing else of the session is touched until its supervision is gone.
     verify(this.sessionDataRepository, never()).deleteAll(any());
     verify(this.teamDiscussionRepository, never()).findBySessionId(any());

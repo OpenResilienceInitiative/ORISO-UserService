@@ -355,7 +355,6 @@ public class ConsultantAdminServiceTest {
     when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any(List.class)))
         .thenReturn(List.of(session))
         .thenReturn(List.of());
-    when(supervisionRoomPurge.purgeSideRooms(eq(session), any())).thenReturn(true);
     when(supervisionRoomPurge.purgeForSession(eq(session), any())).thenReturn(true);
 
     consultantAdminService.markConsultantForDeletion("c-1", true);
@@ -366,8 +365,9 @@ public class ConsultantAdminServiceTest {
             supervisionRoomPurge,
             sessionRepository,
             lifecycleEventPublisher);
-    deletionOrder.verify(caseHandoverRequestRepository).deleteAllBySessionId(session.getId());
+    // #1117: supervision first; until it is done the session is not touched.
     deletionOrder.verify(supervisionRoomPurge).purgeForSession(eq(session), any());
+    deletionOrder.verify(caseHandoverRequestRepository).deleteAllBySessionId(session.getId());
     deletionOrder.verify(sessionRepository).delete(session);
     deletionOrder
         .verify(lifecycleEventPublisher)
@@ -400,35 +400,32 @@ public class ConsultantAdminServiceTest {
   }
 
   /**
-   * #1117: the supervision side room goes with the session. While Synapse has not finished purging
-   * one, the forced deletion fails as a whole before any session is touched (no row deleted, no
-   * supervisor taken out of a chat), so the admin can retry.
+   * #1117: the supervision side room goes with the session. A session whose side room Synapse has
+   * not finished purging is kept (with its supervision), as Matrix changes cannot be rolled back;
+   * the other sessions are deleted and the counsellor is marked as usual.
    */
   @Test
   @SuppressWarnings("unchecked")
-  void markConsultantForDeletion_Should_Fail_When_ASupervisionRoomIsNotPurgedYet() {
+  void markConsultantForDeletion_Should_KeepASession_When_ItsSupervisionRoomIsNotPurgedYet() {
     var consultant = new Consultant();
     consultant.setId("c-1");
     var first = new de.caritas.cob.userservice.api.model.Session();
     first.setId(76L);
-    var session = new de.caritas.cob.userservice.api.model.Session();
-    session.setId(77L);
+    var kept = new de.caritas.cob.userservice.api.model.Session();
+    kept.setId(77L);
     when(pictureStore.lockActiveConsultant("c-1")).thenReturn(consultant);
     when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any(List.class)))
-        .thenReturn(List.of(first, session));
-    when(supervisionRoomPurge.purgeSideRooms(eq(first), any())).thenReturn(true);
-    when(supervisionRoomPurge.purgeSideRooms(eq(session), any())).thenReturn(false);
+        .thenReturn(List.of(first, kept))
+        .thenReturn(List.of());
+    when(supervisionRoomPurge.purgeForSession(eq(first), any())).thenReturn(true);
+    when(supervisionRoomPurge.purgeForSession(eq(kept), any())).thenReturn(false);
 
-    org.junit.jupiter.api.Assertions.assertThrows(
-        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
-        () -> consultantAdminService.markConsultantForDeletion("c-1", true));
+    consultantAdminService.markConsultantForDeletion("c-1", true);
 
-    verify(sessionRepository, org.mockito.Mockito.never()).delete(session);
-    verify(lifecycleEventPublisher, org.mockito.Mockito.never()).sessionDeleted(any());
-    verify(sessionRepository, org.mockito.Mockito.never()).delete(first);
-    verify(supervisionRoomPurge, org.mockito.Mockito.never()).purgeForSession(any(), any());
-    verify(deletionLifecycleService, org.mockito.Mockito.never())
-        .beginConsultantDeletion(any(), any());
+    verify(sessionRepository).delete(first);
+    verify(sessionRepository, never()).delete(kept);
+    verify(caseHandoverRequestRepository, never()).deleteAllBySessionId(77L);
+    verify(deletionLifecycleService).beginConsultantDeletion(any(), any());
   }
 
   @Test

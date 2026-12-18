@@ -1046,6 +1046,19 @@ class SessionSupervisorFacadeTest {
     verify(repairs, never()).enqueueRemovalInCurrentTransaction(any(), any(), any(), any());
   }
 
+  /** A supervisor whose account can no longer act is often already out: that is enough. */
+  @Test
+  void releaseObservedRoomBeforeDeletion_Should_countAConfirmedAbsenceAsReleased() {
+    session.setConsultant(null);
+    SessionSupervisor active = activeSupervisorRow(1L);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(active));
+    when(matrixSynapseService.leaveRoom(any(), any())).thenReturn(false);
+    when(matrixSynapseService.isOutOfRoom(CLIENT_ROOM, SUPERVISOR_MXID))
+        .thenReturn(Optional.of(true));
+
+    assertThat(facade.releaseObservedRoomBeforeDeletion(1L)).isTrue();
+  }
+
   @Test
   void releaseObservedRoomBeforeDeletion_Should_doNothing_When_theSupervisionHasEnded() {
     SessionSupervisor removed = activeSupervisorRow(1L);

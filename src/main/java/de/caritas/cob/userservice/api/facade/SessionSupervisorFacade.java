@@ -805,12 +805,12 @@ public class SessionSupervisorFacade {
       return true;
     }
     Session session = supervisor.getSession();
+    String room = observedRoomOf(session);
     return removeFromRoomOrQueue(
-        observedRoomOf(session),
-        supervisorMatrixUserId,
-        kickOperatorsOf(session, null),
-        supervisor,
-        "client");
+            room, supervisorMatrixUserId, kickOperatorsOf(session, null), supervisor, "client")
+        // Nobody could act (no operator, the supervisor cannot log in), but the room state may
+        // show them gone already, e.g. a deactivated account: then nothing is left to release.
+        || matrixSynapseService.isOutOfRoom(room, supervisorMatrixUserId).orElse(false);
   }
 
   /**

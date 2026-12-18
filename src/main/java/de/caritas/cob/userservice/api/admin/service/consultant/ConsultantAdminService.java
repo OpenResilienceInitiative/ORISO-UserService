@@ -21,7 +21,6 @@ import de.caritas.cob.userservice.api.admin.service.consultant.update.Consultant
 import de.caritas.cob.userservice.api.exception.httpresponses.DistributedTransactionException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NoContentException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
-import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
@@ -35,10 +34,10 @@ import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
-import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -311,42 +310,33 @@ public class ConsultantAdminService {
   }
 
   private void deleteSessionsInProgressOrArchived(Consultant consultant) {
-    // The case of a members-only chat lives with the chat: it goes to a remaining participant, or
-    // is retired, never deleted under a chat that still exists.
-    var sessions =
-        sessionRepository
-            .findByConsultantAndStatusIn(consultant, Lists.newArrayList(IN_PROGRESS, IN_ARCHIVE))
-            .stream()
-            .filter(
-                session ->
-                    !(membersOnlyChatAccess.concerns(session)
-                        && membersOnlyRevocation.keepCaseOnDeletionOf(session, consultant)))
-            .toList();
-    // #1117: the supervision side rooms go with their sessions, purged on Synapse before their
-    // rows. All of them first: while one is not done, the request fails before any session is
-    // touched (this transaction rolls back) and the admin retries.
-    var errors = new java.util.ArrayList<DeletionWorkflowError>();
-    for (var session : sessions) {
-      if (!supervisionRoomPurge.purgeSideRooms(session, errors)) {
-        throw new ServiceUnavailableException(
-            "A supervision room of session "
-                + session.getId()
-                + " is still being deleted, please try again shortly.");
-      }
-    }
-    sessions.forEach(
-        session -> {
-          var deletedSession = DeletedSession.of(session);
-          caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
-          if (!supervisionRoomPurge.purgeForSession(session, errors)) {
-            throw new ServiceUnavailableException(
-                "The supervision of session "
-                    + session.getId()
-                    + " could not be deleted yet, please try again shortly.");
-          }
-          sessionRepository.delete(session);
-          // Sent after this transaction commits, like the asker deletion paths (ADR-034).
-          lifecycleEventPublisher.sessionDeleted(deletedSession);
-        });
+    sessionRepository
+        .findByConsultantAndStatusIn(consultant, Lists.newArrayList(IN_PROGRESS, IN_ARCHIVE))
+        .forEach(
+            session -> {
+              // The case of a members-only chat lives with the chat: it goes to a remaining
+              // participant, or is retired, never deleted under a chat that still exists.
+              if (membersOnlyChatAccess.concerns(session)
+                  && membersOnlyRevocation.keepCaseOnDeletionOf(session, consultant)) {
+                return;
+              }
+              // #1117: the supervision side room goes with the session, purged on Synapse
+              // before its rows. A session whose supervision is not done yet is kept, like the
+              // sessions this deletion does not force: Matrix changes cannot be rolled back, so
+              // failing the whole request would leave the other sessions half-deleted.
+              if (!supervisionRoomPurge.purgeForSession(session, new ArrayList<>())) {
+                log.warn(
+                    "Session {} kept on deletion of consultant {}: its supervision side room is"
+                        + " not purged yet",
+                    session.getId(),
+                    consultant.getId());
+                return;
+              }
+              var deletedSession = DeletedSession.of(session);
+              caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
+              sessionRepository.delete(session);
+              // Sent after this transaction commits, like the asker deletion paths (ADR-034).
+              lifecycleEventPublisher.sessionDeleted(deletedSession);
+            });
   }
 }

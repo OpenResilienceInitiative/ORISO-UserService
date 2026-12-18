@@ -82,7 +82,7 @@ public class SessionDeleteService {
         .buildContainerForType(SessionDeletionWorkflowDTO.class)
         .addActionToExecute(DeleteSingleRoomAndSessionAction.class)
         .executeActions(deleteSession);
-    if (!deleteSession.getDeletionWorkflowErrors().isEmpty()) {
+    if (deleteSession.isSessionKept()) {
       // #1117: e.g. a supervision side room Synapse has not finished purging. The session stays
       // (this transaction rolls back) and the user can try again. A side room already purged is
       // found gone on the retry. The identity, the placeholder and the room's "left" message

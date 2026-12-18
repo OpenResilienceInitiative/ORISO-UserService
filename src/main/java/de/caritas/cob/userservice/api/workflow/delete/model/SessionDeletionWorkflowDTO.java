@@ -2,11 +2,9 @@ package de.caritas.cob.userservice.api.workflow.delete.model;
 
 import de.caritas.cob.userservice.api.model.Session;
 import java.util.List;
-import lombok.AllArgsConstructor;
 import lombok.Data;
 
 @Data
-@AllArgsConstructor
 public class SessionDeletionWorkflowDTO {
 
   private Session session;
@@ -17,6 +15,21 @@ public class SessionDeletionWorkflowDTO {
    * session again can retry (marked sessions of a deleted Beratungsstelle, ORISO-Admin#1524).
    */
   private boolean keepSessionOnChildFailure;
+
+  /**
+   * Set by the deletion when the session row was kept, e.g. while a supervision side room is still
+   * being purged (#1117), so a caller can tell a kept session from one deleted with minor errors.
+   */
+  private boolean sessionKept;
+
+  public SessionDeletionWorkflowDTO(
+      Session session,
+      List<DeletionWorkflowError> deletionWorkflowErrors,
+      boolean keepSessionOnChildFailure) {
+    this.session = session;
+    this.deletionWorkflowErrors = deletionWorkflowErrors;
+    this.keepSessionOnChildFailure = keepSessionOnChildFailure;
+  }
 
   public SessionDeletionWorkflowDTO(
       Session session, List<DeletionWorkflowError> deletionWorkflowErrors) {
