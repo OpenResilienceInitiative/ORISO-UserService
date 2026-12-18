@@ -4,7 +4,6 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailable
 import de.caritas.cob.userservice.api.model.AgencyInviteLink;
 import de.caritas.cob.userservice.api.model.DirectInvitationMember;
 import de.caritas.cob.userservice.api.model.Session;
-import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository;
 import de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository;
@@ -100,11 +99,10 @@ public class DirectInvitationExpiryService {
     if (link.getAppointmentId() == null) {
       return;
     }
-    var session =
-        appointments
-            .findById(link.getAppointmentId())
-            .map(SessionAppointment::getSession)
-            .orElse(null);
+    // Only the conversation: a move locks and changes the appointment after this in the same
+    // transaction (CounsellorDirectLinkService.update), and a copy loaded here would hand it a
+    // statistics flag the recorder may have changed meanwhile (CodeRabbit on #1884).
+    var session = appointments.findSessionOf(link.getAppointmentId()).orElse(null);
     if (session == null) {
       return;
     }

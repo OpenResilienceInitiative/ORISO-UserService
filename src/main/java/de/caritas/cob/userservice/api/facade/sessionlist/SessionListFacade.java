@@ -21,12 +21,11 @@ import de.caritas.cob.userservice.api.service.sessionlist.UserSessionListService
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /** Facade to load and sort database-backed user and consultant session lists. */
@@ -36,18 +35,15 @@ public class SessionListFacade {
 
   private final UserSessionListService userSessionListService;
   private final ConsultantSessionListService consultantSessionListService;
-
-  @Value("${feature.topics.enabled}")
-  private boolean topicsFeatureEnabled;
-
-  @Autowired(required = false)
-  SessionTopicEnrichmentService sessionTopicEnrichmentService;
+  private final SessionTopicEnrichmentService sessionTopicEnrichmentService;
 
   public SessionListFacade(
       UserSessionListService userSessionListService,
-      ConsultantSessionListService consultantSessionListService) {
+      ConsultantSessionListService consultantSessionListService,
+      SessionTopicEnrichmentService sessionTopicEnrichmentService) {
     this.userSessionListService = requireNonNull(userSessionListService);
     this.consultantSessionListService = requireNonNull(consultantSessionListService);
+    this.sessionTopicEnrichmentService = requireNonNull(sessionTopicEnrichmentService);
   }
 
   /**
@@ -280,8 +276,10 @@ public class SessionListFacade {
 
   private void enrichWithTopicData(List<ConsultantSessionResponseDTO> consultantSessionsSublist) {
     if (consultantSessionsSublist != null) {
+      // A chat entry carries no session; only sessions have topics.
       consultantSessionsSublist.stream()
           .map(ConsultantSessionResponseDTO::getSession)
+          .filter(Objects::nonNull)
           .forEach(sessionTopicEnrichmentService::enrichSessionWithTopicData);
     }
   }
@@ -335,9 +333,7 @@ public class SessionListFacade {
           retrieveConsultantSessionsSublist(sessionListQueryParameter, teamSessions);
     }
 
-    if (topicsFeatureEnabled) {
-      enrichWithTopicData(teamSessionsSublist);
-    }
+    enrichWithTopicData(teamSessionsSublist);
     consultantSessionListService.enrichWithSupervision(teamSessionsSublist, consultant);
 
     return new ConsultantSessionListResponseDTO()

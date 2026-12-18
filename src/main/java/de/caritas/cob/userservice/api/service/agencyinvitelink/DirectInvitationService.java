@@ -43,6 +43,7 @@ import org.hibernate.Hibernate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -167,7 +168,9 @@ public class DirectInvitationService {
    * moves the expiry of every invitation that meets at it, each with its own validity. Lock order:
    * the invitations (in id order), then the appointment, as when a person opens one.
    */
-  @Transactional
+  // READ COMMITTED: a moved appointment is retracted from the statistics, see
+  // SessionAppointmentService#reschedule.
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public void change(
       AgencyInviteLink link, LocalDateTime start, LocalDateTime end, Integer validity) {
     if (link.getAppointmentId() == null) {

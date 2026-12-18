@@ -124,7 +124,7 @@ import org.springframework.web.client.RestTemplate;
 @AutoConfigureMockMvc
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@TestPropertySource(properties = {"feature.topics.enabled=true", "multitenancy.enabled=false"})
+@TestPropertySource(properties = "multitenancy.enabled=false")
 @Transactional
 class UserAdminControllerE2EIT extends AccountInactivityPolicyHttpFixture {
   @org.junit.jupiter.api.BeforeEach

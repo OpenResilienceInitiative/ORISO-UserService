@@ -66,6 +66,18 @@ class JpaDataKeyStoreIT {
         .isFalse();
   }
 
+  /**
+   * CodeRabbit on #1884: the key cleanup asks for a version outside any transaction, and one that
+   * another replica has just removed reaches the locking fallback. It answers "not there" instead
+   * of failing for want of a transaction.
+   */
+  @Test
+  void aMissingVersionShouldBeAbsentAlsoOutsideATransaction() {
+    var store = new JpaDataKeyStore(repository, entityManager, transactionManager);
+
+    assertThat(store.find(4242L, 7)).isEmpty();
+  }
+
   @Test
   void aVersionAnotherInstanceStoredBetweenCheckAndInsertShouldLoseQuietly() {
     // The losing replica's own check saw nothing; the primary key then refuses its insert.
@@ -74,6 +86,12 @@ class JpaDataKeyStoreIT {
           @Override
           public java.util.Optional<de.caritas.cob.userservice.api.model.AppointmentDataKey> find(
               Long tenantId, Integer version) {
+            return java.util.Optional.empty();
+          }
+
+          @Override
+          public java.util.Optional<de.caritas.cob.userservice.api.model.AppointmentDataKey>
+              findCommitted(Long tenantId, Integer version) {
             return java.util.Optional.empty();
           }
 
@@ -97,6 +115,16 @@ class JpaDataKeyStoreIT {
           public java.util.List<de.caritas.cob.userservice.api.model.AppointmentDataKey>
               wrappedByOtherThan(String masterKeyId) {
             return repository.wrappedByOtherThan(masterKeyId);
+          }
+
+          @Override
+          public java.util.List<Integer> versions(Long tenantId) {
+            return repository.versions(tenantId);
+          }
+
+          @Override
+          public int delete(Long tenantId, Integer version) {
+            return repository.delete(tenantId, version);
           }
 
           @Override

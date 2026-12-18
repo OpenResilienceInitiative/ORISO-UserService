@@ -47,6 +47,7 @@ import de.caritas.cob.userservice.api.helper.ChatPermissionVerifier;
 import de.caritas.cob.userservice.api.helper.Helper;
 import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
+import de.caritas.cob.userservice.api.identity.IdentityOtpCredential;
 import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
 import de.caritas.cob.userservice.api.manager.consultingtype.registration.mandatoryfields.MandatoryFields;
 import de.caritas.cob.userservice.api.model.*;
@@ -141,7 +142,6 @@ import org.springframework.test.web.servlet.MockMvc;
 @TestPropertySource(
     properties = {
       "spring.profiles.active=testing",
-      "feature.topics.enabled=false",
       "user.username.invalid.length=Please provide a username with at least 5 and at most 20 characters"
     })
 class UserControllerIT {
@@ -698,6 +698,7 @@ class UserControllerIT {
     when(identityPolicy.isTwoFactorAuthenticationAllowed(anySet())).thenReturn(true);
     when(identityManager.setUpOneTimePassword(anyString(), anyString(), anyString()))
         .thenReturn(true);
+    when(identityManager.getOtpCredential(anyString())).thenReturn(IdentityOtpCredential.empty());
 
     mvc.perform(
             put(PATH_ACTIVATE_2FA)

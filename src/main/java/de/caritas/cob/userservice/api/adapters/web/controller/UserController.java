@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionListResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CreateChatResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CreateEnquiryMessageResponseDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.DeleteTwoFactorAuthDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.DeleteUserAccountDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.EmailDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.EnquiryMessageDTO;
@@ -41,6 +42,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.ReassignmentNotificationD
 import de.caritas.cob.userservice.api.adapters.web.dto.RoleRequest;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionConsentDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionDataDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.TanDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.TransferOwnershipRequest;
 import de.caritas.cob.userservice.api.adapters.web.dto.UpdateChatResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UpdateConsultantDTO;
@@ -92,7 +94,6 @@ import java.util.UUID;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -213,9 +214,6 @@ public class UserController implements UsersApi {
   private final @NonNull ConsultantAgencyService consultantAgencyService;
 
   private final @NotNull AdminUserFacade adminUserFacade;
-
-  @Value("${feature.topics.enabled}")
-  private boolean featureTopicsEnabled;
 
   private final @NonNull SessionDeleteService sessionDeleteService;
   private final @NonNull EventNotificationService eventNotificationService;
@@ -1139,8 +1137,14 @@ public class UserController implements UsersApi {
   }
 
   @Override
+  @SuppressWarnings("deprecation") // kept for clients that still send the code in the path
   public ResponseEntity<Void> finishTwoFactorAuthByEmailSetup(String tan) {
     return userTwoFactorAuthControllerDelegate.finishTwoFactorAuthByEmailSetup(tan);
+  }
+
+  @Override
+  public ResponseEntity<Void> finishTwoFactorAuthByEmailSetupWithBody(TanDTO tanDTO) {
+    return userTwoFactorAuthControllerDelegate.finishTwoFactorAuthByEmailSetup(tanDTO.getTan());
   }
 
   /**
@@ -1155,13 +1159,15 @@ public class UserController implements UsersApi {
   }
 
   /**
-   * Deactivates 2FA by mobile app for the calling user.
+   * Deactivates 2FA (app or e-mail) for the calling user after password and current code check.
    *
+   * @param deleteTwoFactorAuthDTO (required) password and code of the active factor
    * @return {@link ResponseEntity} containing {@link HttpStatus}
    */
   @Override
-  public ResponseEntity<Void> deactivateTwoFactorAuthByApp() {
-    return userTwoFactorAuthControllerDelegate.deactivateTwoFactorAuthByApp();
+  public ResponseEntity<Void> deactivateTwoFactorAuthByApp(
+      DeleteTwoFactorAuthDTO deleteTwoFactorAuthDTO) {
+    return userTwoFactorAuthControllerDelegate.deactivateTwoFactorAuthByApp(deleteTwoFactorAuthDTO);
   }
 
   /**

@@ -6,7 +6,6 @@ import de.caritas.cob.userservice.api.model.*;
 import de.caritas.cob.userservice.api.service.mobilepushmessage.FirebasePushMessageService;
 import de.caritas.cob.userservice.api.service.notification.AskerNotificationChannelPolicy;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
-import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
@@ -28,6 +27,7 @@ public class ReminderDispatch {
   private final FirebasePushMessageService firebase;
   private final EventNotificationService events;
   private final ReminderOccurrenceKey occurrenceKey;
+  private final ReminderScan scan;
   private final ReminderMail mail;
   private final AccountInactivityService lifecycle;
 
@@ -38,56 +38,23 @@ public class ReminderDispatch {
 
   public void publish(Instant now) {
     var tx = new TransactionTemplate(transactions);
-    long cursor = 0;
-    while (true) {
-      final long after = cursor;
-      var rows =
-          TenantContext.supplyAcrossTenants(
-              () ->
-                  tx.execute(
-                      status ->
-                          db.createQuery(
-                                  """
- select r.id,a.id,s.tenantId from PersonalReminder r join r.appointment a join a.session s
- where r.id > :after and (a.status <> 'SCHEDULED' or a.startTime <= :now or
- (((r.push = true and (r.pushStart is null or r.pushStart <> a.startTime))
- or (r.email = true and (r.mailStart is null or r.mailStart <> a.startTime)))
- and timestampadd(minute,-r.leadMinutes,a.startTime) <= :now))
- order by r.id
- """,
-                                  Object[].class)
-                              .setParameter("after", after)
-                              .setParameter("now", now)
-                              .setMaxResults(500)
-                              .getResultList()));
-      if (rows.isEmpty()) return;
-      for (var row : rows) {
-        long id = (Long) row[0];
-        cursor = id;
-        UUID appointment = (UUID) row[1];
-        long tenant = row[2] == null ? 1L : (Long) row[2];
-        for (var channel : Channel.values()) {
-          try {
-            TenantContext.runIn(
-                tenant,
-                () -> {
-                  // Policy lookup failures roll back only this channel. Commit the claim
-                  // before handing off. A crash or ambiguous transport result cannot be
-                  // safely retried without provider idempotency.
-                  var preflight =
-                      channel == Channel.MAIL ? tx.execute(status -> preflight(id, tenant)) : null;
-                  if (channel == Channel.MAIL && preflight == null) return;
-                  var claim =
-                      tx.execute(status -> claim(id, appointment, now, tenant, channel, preflight));
-                  if (claim != null) deliver(tx, id, appointment, claim, tenant);
-                });
-          } catch (RuntimeException failure) {
-            log.warn(
-                "Personal {} reminder failed ({})", channel, failure.getClass().getSimpleName());
-          }
-        }
+    scan.visit(tx, now, (candidate, tenant) -> dispatch(tx, candidate, tenant, now));
+  }
+
+  private void dispatch(
+      TransactionTemplate tx, ReminderScan.Candidate candidate, long tenant, Instant now) {
+    long id = candidate.id();
+    UUID appointment = candidate.appointment();
+    for (var channel : Channel.values()) {
+      try {
+        var preflight =
+            channel == Channel.MAIL ? tx.execute(status -> preflight(id, tenant, now)) : null;
+        if (channel == Channel.MAIL && preflight == null) continue;
+        var claim = tx.execute(status -> claim(id, appointment, now, tenant, channel, preflight));
+        if (claim != null) deliver(tx, id, appointment, claim, tenant);
+      } catch (RuntimeException failure) {
+        log.warn("Personal {} reminder failed ({})", channel, failure.getClass().getSimpleName());
       }
-      if (rows.size() < 500) return;
     }
   }
 
@@ -96,19 +63,23 @@ public class ReminderDispatch {
     MAIL
   }
 
-  private record Claim(Instant start, String address) {}
+  private record Claim(Instant start, String key, String address) {}
 
   // Tenant policy and routing require network calls. Do them outside both row locks.
-  private Claim preflight(long id, long tenant) {
+  private Claim preflight(long id, long tenant, Instant now) {
     var r = db.find(PersonalReminder.class, id);
     if (r == null || !r.isEmail() || !PersonalReminders.active(r.getAppointment())) return null;
     var start = r.getAppointment().getStartTime();
-    if (start.equals(r.getMailStart())) return null;
+    var key = occurrenceKey.forClaim(r.getAppointment().getId(), start);
+    if (!start.isAfter(now)
+        || start.minusSeconds(60L * r.getLeadMinutes()).isAfter(now)
+        || key.equals(r.getMailClaim())
+        || start.equals(r.getMailStart())) return null;
     var recipient = recipient(r, tenant);
     if (recipient == null) return null;
     var prepared =
         mail.prepare(r, tenant, recipient.consultant(), recipient.path(), recipient.title());
-    return prepared == null ? null : new Claim(start, prepared.address());
+    return prepared == null ? null : new Claim(start, key, prepared.address());
   }
 
   private PersonalReminder locked(long id, UUID appointment) {
@@ -129,14 +100,17 @@ public class ReminderDispatch {
     }
     var due = start.minusSeconds(60L * r.getLeadMinutes());
     if (due.isAfter(now)) return null;
+    var key = occurrenceKey.forClaim(appointment, start);
     if (channel == Channel.PUSH
-        ? (!r.isPush() || start.equals(r.getPushStart()))
-        : (!r.isEmail() || start.equals(r.getMailStart()))) return null;
+        ? (!r.isPush() || key.equals(r.getPushClaim()) || start.equals(r.getPushStart()))
+        : (!r.isEmail() || key.equals(r.getMailClaim()) || start.equals(r.getMailStart())))
+      return null;
     var recipient = recipient(r, tenant);
     if (recipient == null) return null;
     if (channel == Channel.MAIL) {
       if (!start.equals(preflight.start())) return null;
-      r.setMailStart(start);
+      r.setMailStart(occurrenceKey.opaqueClaimsEnabled() ? null : start);
+      r.setMailClaim(key);
       return preflight;
     }
     // The inbox reminder is due even while the device transport is starting.
@@ -148,8 +122,9 @@ public class ReminderDispatch {
         a.getSession().getId(),
         tenant);
     if (firebase.isAwaitingInitialization()) return null;
-    r.setPushStart(start);
-    return new Claim(start, null);
+    r.setPushStart(occurrenceKey.opaqueClaimsEnabled() ? null : start);
+    r.setPushClaim(key);
+    return new Claim(start, key, null);
   }
 
   private record Recipient(boolean consultant, String path, String title) {}
@@ -203,7 +178,7 @@ public class ReminderDispatch {
   private boolean confirmMailHandoff(
       long id, UUID appointment, Claim claim, long tenant, MailTarget prepared) {
     var r = locked(id, appointment);
-    if (r == null || !claim.start().equals(r.getMailStart())) return false;
+    if (r == null || !claim.key().equals(r.getMailClaim())) return false;
     var a = r.getAppointment();
     if (prepared != null
         && r.isEmail()
@@ -214,8 +189,13 @@ public class ReminderDispatch {
     }
     // No provider has seen this attempt. A later scan can prepare the same occurrence
     // again using the new address, language and policy. The current scan has passed this ID.
-    r.setMailStart(null);
+    releaseMailClaim(r, claim);
     return false;
+  }
+
+  private void releaseMailClaim(PersonalReminder r, Claim claim) {
+    r.setMailClaim(null);
+    if (claim.start().equals(r.getMailStart())) r.setMailStart(null);
   }
 
   private record Handoff(Runnable send, MailTarget mailTarget) {}
@@ -243,7 +223,7 @@ public class ReminderDispatch {
         tx.executeWithoutResult(
             status -> {
               var r = locked(id, appointment);
-              if (r != null && claim.start().equals(r.getMailStart())) r.setMailStart(null);
+              if (r != null && claim.key().equals(r.getMailClaim())) releaseMailClaim(r, claim);
             });
       throw failure;
     }
@@ -264,14 +244,14 @@ public class ReminderDispatch {
     var path = recipient.path();
     var title = recipient.title();
     if (claim.address() != null) {
-      if (!r.isEmail() || !start.equals(r.getMailStart())) return null;
+      if (!r.isEmail() || !claim.key().equals(r.getMailClaim())) return null;
       var target = mailTarget(r, recipient);
       var fresh = mail.prepare(r, tenant, consultant, path, title);
       if (fresh != null && claim.address().equals(fresh.address()) && start.isAfter(Instant.now()))
         return new Handoff(mail.prepareHandoff(tenant, fresh), target);
       return null;
     }
-    if (r.isPush() && start.equals(r.getPushStart())) {
+    if (r.isPush() && claim.key().equals(r.getPushClaim())) {
       var tokens = new HashSet<String>();
       if (consultant) {
         s.getConsultant()

@@ -20,7 +20,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * ORISO-Frontend#2500: a counsellor's absence cancels their one-to-one appointments in it. An
@@ -104,7 +106,7 @@ public class AbsenceAppointmentCancellation {
     int cancelled = 0;
     for (UUID id :
         appointments.findOwnActiveStartingBetween(consultant.getId(), window.from(), window.to())) {
-      if (inOwnTransaction(() -> cancelOne(id, consultant, window))) {
+      if (inOwnTransaction(readCommitted(), () -> cancelOne(id, consultant, window))) {
         cancelled++;
       }
     }
@@ -148,10 +150,28 @@ public class AbsenceAppointmentCancellation {
     return true;
   }
 
+  /**
+   * READ COMMITTED for a cancellation, as every path that retracts a counted appointment: the
+   * summary's last date is read again under the summary's lock and must see what the recorder
+   * committed meanwhile (CodeRabbit on #1884).
+   */
+  private TransactionOperations readCommitted() {
+    if (transactions instanceof TransactionTemplate template) {
+      var readCommitted = new TransactionTemplate(template.getTransactionManager(), template);
+      readCommitted.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+      return readCommitted;
+    }
+    return transactions;
+  }
+
   /** One step per transaction: a failure is logged, the others still commit, the sweep retries. */
   private boolean inOwnTransaction(Supplier<Boolean> step) {
+    return inOwnTransaction(transactions, step);
+  }
+
+  private boolean inOwnTransaction(TransactionOperations transaction, Supplier<Boolean> step) {
     try {
-      return Boolean.TRUE.equals(transactions.execute(status -> step.get()));
+      return Boolean.TRUE.equals(transaction.execute(status -> step.get()));
     } catch (RuntimeException failure) {
       log.warn(
           "An absence cancellation step failed; the next sweep retries ({})",

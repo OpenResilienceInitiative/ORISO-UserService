@@ -59,6 +59,17 @@ public final class MasterKey {
     return id;
   }
 
+  /** A key for another purpose, derived from this one (HMAC-SHA-256 of the purpose). */
+  byte[] derive(String purpose) {
+    try {
+      var mac = javax.crypto.Mac.getInstance("HmacSHA256");
+      mac.init(new SecretKeySpec(key.getEncoded(), "HmacSHA256"));
+      return mac.doFinal(purpose.getBytes(StandardCharsets.UTF_8));
+    } catch (GeneralSecurityException e) {
+      throw new AppointmentCryptoException("Could not derive a key", e);
+    }
+  }
+
   byte[] wrap(long tenantId, int version, byte[] dataKey) {
     var nonce = new byte[NONCE_BYTES];
     RANDOM.nextBytes(nonce);

@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class PersonalReminders {
   private final EntityManager db;
   private final AuthenticatedUser caller;
+  private final ReminderOccurrenceKey occurrenceKey;
 
   private SessionAppointment authorized(Long sessionId, UUID id, boolean lock) {
     // Reject outsiders before looking up the appointment, including unknown IDs.
@@ -97,7 +98,12 @@ public class PersonalReminders {
     if (!a.getStartTime().minusSeconds(value.getLeadMinutes() * 60L).isAfter(Instant.now()))
       throw new ConflictException("The reminder time must be in the future");
     var r = find(a).orElseGet(PersonalReminder::new);
-    if (a.getStartTime().equals(r.getMailStart()) || a.getStartTime().equals(r.getPushStart()))
+    var start = a.getStartTime();
+    var key = occurrenceKey.forClaim(id, start);
+    if (key.equals(r.getMailClaim())
+        || key.equals(r.getPushClaim())
+        || start.equals(r.getMailStart())
+        || start.equals(r.getPushStart()))
       throw new ConflictException("Reminder already processed for this time");
     r.setAppointment(a);
     r.setPersonId(caller.getUserId());

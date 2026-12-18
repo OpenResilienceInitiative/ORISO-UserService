@@ -172,6 +172,7 @@ public class CreateUserFacade {
         requireGuestRegistration(userDTO);
       } else {
         userVerifier.checkIfAllRequiredAttributesAreCorrectlyFilled(userDTO);
+        userVerifier.checkIfRegistrationDataCanBeStored(userDTO);
         userVerifier.checkIfUsernameIsAvailable(userDTO);
         agencyVerifier.checkIfConsultingTypeMatchesToAgency(userDTO);
       }

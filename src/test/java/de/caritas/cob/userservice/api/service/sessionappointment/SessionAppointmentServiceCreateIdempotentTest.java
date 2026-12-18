@@ -156,6 +156,28 @@ class SessionAppointmentServiceCreateIdempotentTest {
         .isEqualTo(Kind.PHONE);
   }
 
+  /**
+   * CodeRabbit on #1884: the time columns keep microseconds ({@code DATETIME(6)}). A repeat of a
+   * request time with finer digits must still find what the first create stored, as the table gives
+   * it back.
+   */
+  @Test
+  void create_ShouldReturnTheStoredAppointment_WhenTheTimeHasDigitsBeyondMicroseconds() {
+    var fineStart = start.plusNanos(123_456_789);
+    var fineEnd = end.plusNanos(987_654_321);
+    var first = service.create(SESSION_ID, time(fineStart, fineEnd));
+    // Read back from the table: at the column's precision.
+    var row = stored.get(0);
+    row.setStartTime(row.getStartTime().truncatedTo(ChronoUnit.MICROS));
+    row.setEndTime(row.getEndTime().truncatedTo(ChronoUnit.MICROS));
+
+    var repeat = service.create(SESSION_ID, time(fineStart, fineEnd));
+
+    assertThat(repeat.getId()).isEqualTo(first.getId());
+    assertThat(stored).hasSize(1);
+    assertThat(row.getStartTime()).isEqualTo(fineStart.truncatedTo(ChronoUnit.MICROS));
+  }
+
   /** Two creates at once: the second waits at the conversation's row and then finds the first. */
   @Test
   void create_ShouldLockTheConversation_BeforeItLooksForTheStoredAppointment() {
