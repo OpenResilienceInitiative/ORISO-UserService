@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
@@ -38,8 +39,10 @@ class PendingSessionDeletionPurgeServiceTest {
 
   private static final Instant NOW = Instant.parse("2026-12-25T10:00:00Z");
   private static final LocalDateTime NOW_UTC = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+  private static final String SEEKER_ID = "seeker";
 
   @Mock SessionRepository sessionRepository;
+  @Mock UserRepository userRepository;
   @Mock SessionDeleteService sessionDeleteService;
   @Mock DeletionAuditService deletionAuditService;
   @Mock PlatformTransactionManager transactionManager;
@@ -54,6 +57,7 @@ class PendingSessionDeletionPurgeServiceTest {
     service =
         new PendingSessionDeletionPurgeService(
             sessionRepository,
+            userRepository,
             sessionDeleteService,
             deletionAuditService,
             transactionManager,
@@ -174,7 +178,71 @@ class PendingSessionDeletionPurgeServiceTest {
     verify(sessionDeleteService, never()).purgeArchivedChat(any());
   }
 
+  /**
+   * Review on #1936: the advice seeker's row is locked before the chat's (user before session, as
+   * everywhere), so an admin pause cannot commit between the check and the purge.
+   */
+  @Test
+  void purge_locksTheAdviceSeekersRowBeforeTheChat_andOnlyThenPurges() {
+    var session = givenLocked(due(1L));
+    when(sessionDeleteService.purgeArchivedChat(session)).thenReturn(List.of());
+
+    assertThat(service.purge(1L)).isTrue();
+
+    var order = inOrder(sessionRepository, userRepository, sessionDeleteService);
+    order.verify(sessionRepository).findUserIdBySessionId(1L);
+    order.verify(userRepository).findByUserIdForUpdate(SEEKER_ID);
+    order.verify(sessionRepository).findByIdForUpdate(1L);
+    order.verify(sessionDeleteService).purgeArchivedChat(session);
+  }
+
+  /** The pause is read from the locked row, so one committed just before the lock is honoured. */
+  @Test
+  void purge_waits_whenTheLockedAdviceSeekerRowCarriesAPause() {
+    var session = due(1L);
+    var lockedSeeker = new User();
+    lockedSeeker.setUserId(SEEKER_ID);
+    lockedSeeker.setDeletionPausedUntil(NOW_UTC.plusMonths(3));
+    when(sessionRepository.findUserIdBySessionId(1L)).thenReturn(Optional.of(SEEKER_ID));
+    when(userRepository.findByUserIdForUpdate(SEEKER_ID)).thenReturn(Optional.of(lockedSeeker));
+    when(sessionRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(session));
+
+    assertThat(service.purge(1L)).isFalse();
+
+    verify(sessionDeleteService, never()).purgeArchivedChat(any());
+    verifyNoInteractions(deletionAuditService);
+  }
+
+  /** A pause that has run out no longer holds the chat. */
+  @Test
+  void purge_deletes_whenThePauseOnTheLockedRowHasRunOut() {
+    var session = due(1L);
+    session.getUser().setDeletionPausedUntil(NOW_UTC.minusMinutes(1));
+    givenLocked(session);
+    when(sessionDeleteService.purgeArchivedChat(session)).thenReturn(List.of());
+
+    assertThat(service.purge(1L)).isTrue();
+  }
+
+  /** A chat without an advice seeker has no row to lock and is still deleted. */
+  @Test
+  void purge_deletesAChatWithoutAnAdviceSeeker_withoutLockingAUser() {
+    var session = due(1L);
+    session.setUser(null);
+    when(sessionRepository.findUserIdBySessionId(1L)).thenReturn(Optional.empty());
+    when(sessionRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(session));
+    when(sessionDeleteService.purgeArchivedChat(session)).thenReturn(List.of());
+
+    assertThat(service.purge(1L)).isTrue();
+
+    verifyNoInteractions(userRepository);
+  }
+
   private Session givenLocked(Session session) {
+    when(sessionRepository.findUserIdBySessionId(session.getId()))
+        .thenReturn(Optional.of(session.getUser().getUserId()));
+    when(userRepository.findByUserIdForUpdate(session.getUser().getUserId()))
+        .thenReturn(Optional.of(session.getUser()));
     when(sessionRepository.findByIdForUpdate(session.getId())).thenReturn(Optional.of(session));
     return session;
   }
@@ -183,7 +251,9 @@ class PendingSessionDeletionPurgeServiceTest {
     var session = new Session();
     session.setId(id);
     session.setTenantId(3L);
-    session.setUser(new User());
+    var seeker = new User();
+    seeker.setUserId(SEEKER_ID);
+    session.setUser(seeker);
     session.setStatus(SessionStatus.IN_ARCHIVE);
     session.setDeletionDueAt(NOW_UTC.minusMinutes(1));
     return session;

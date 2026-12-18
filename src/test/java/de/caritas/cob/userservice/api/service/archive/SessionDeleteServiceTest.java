@@ -350,14 +350,23 @@ class SessionDeleteServiceTest {
     org.mockito.Mockito.verifyNoInteractions(pendingSessionDeletionService);
   }
 
-  /** The purge of a chat the advice seeker deleted leaves the counsellor the same placeholder. */
+  /**
+   * The purge of a chat the advice seeker deleted leaves the counsellor the same placeholder, and
+   * the advice seeker keeps their account (review on #1936: through the purge's own entry point).
+   */
   @Test
-  void executeDeletion_Should_leaveThePlaceholder_When_thePurgeDeletesTheAskersChat() {
-    var sessionId = givenAPresentSession(false);
+  void purgeArchivedChat_Should_leaveThePlaceholder_andKeepTheAccount_When_theRoomIsPurged() {
+    var sessionId = givenAPresentSession(true);
     var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId("!room:oriso");
+    when(matrixSynapseService.purgeRoom("!room:oriso")).thenReturn(true);
     var delete = givenActionRegistryDeletesSession();
 
-    sessionDeleteService.executeDeletion(session, false, true);
+    var errors = sessionDeleteService.purgeArchivedChat(session);
+
+    org.assertj.core.api.Assertions.assertThat(errors).isEmpty();
+    verify(claims, org.mockito.Mockito.never()).claimIdentityDeactivation(any());
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
 
     verify(delete).executeActions(any(SessionDeletionWorkflowDTO.class));
     verify(deletedAskerSessionService)

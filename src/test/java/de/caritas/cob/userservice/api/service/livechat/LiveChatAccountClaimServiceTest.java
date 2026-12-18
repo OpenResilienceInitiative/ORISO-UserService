@@ -245,6 +245,29 @@ class LiveChatAccountClaimServiceTest {
   }
 
   /**
+   * Review on #1936: an account deletion committed after the caller's first read is seen on the
+   * locked guest row and refuses the restore; the chat stays in the archive.
+   */
+  @Test
+  void restoringAnArchivedLiveChat_isRefused_whenTheLockedGuestRowShowsAnAccountDeletion() {
+    var user = guest();
+    user.setDeleteDate(java.time.LocalDateTime.now());
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(user);
+    lenient().when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+
+    assertThatThrownBy(() -> claims.restoreArchivedLiveChat(7L, "guest", ignored -> {}))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class);
+
+    assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessions, never()).save(any());
+    verify(archivedBeforeStart, never()).forget(any());
+  }
+
+  /**
    * CodeRabbit on #1879: the clean-up claim must be read with a current, locking read. A plain read
    * sees the snapshot of the first read and misses a claim committed just before the guest lock.
    */

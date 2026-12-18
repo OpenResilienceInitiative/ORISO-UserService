@@ -1,7 +1,8 @@
 package de.caritas.cob.userservice.api.workflow.delete.service;
 
-import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.archive.SessionDeleteService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
@@ -21,9 +22,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * by the advice seeker and the purge never both win: whichever locks the row first decides, and the
  * purge skips a chat that is no longer pending or not yet due. The deletion date alone decides: a
  * chat the advice seeker deleted is deleted even if something moved it out of the archive. A chat
- * whose advice seeker an admin has put on a deletion pause waits, as the account deletion does. A
- * failed cleanup step keeps the chat for the next run; the deletion log gets EXECUTED only for a
- * chat that is gone.
+ * whose advice seeker an admin has put on a deletion pause waits, as the account deletion does: the
+ * advice seeker's row is locked before the chat's (user before session, as everywhere), and the
+ * pause is read from that locked row, so a pause committed before the lock is honoured and one
+ * saved while the purge runs waits for it. A pause that arrives after the purge has committed is
+ * accepted but has no effect on a chat that is already deleted. A failed cleanup step keeps the
+ * chat for the next run; the deletion log gets EXECUTED only for a chat that is gone.
  *
  * <p>EXECUTED is written after the deletion has committed, outside its transaction, as every entry
  * of the deletion log is ({@link DeletionAuditService}: best effort). This is deliberate: the log
@@ -37,6 +41,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class PendingSessionDeletionPurgeService {
 
   private final SessionRepository sessionRepository;
+  private final UserRepository userRepository;
   private final SessionDeleteService sessionDeleteService;
   private final DeletionAuditService deletionAuditService;
   private final TransactionTemplate ownTransaction;
@@ -44,11 +49,13 @@ public class PendingSessionDeletionPurgeService {
 
   public PendingSessionDeletionPurgeService(
       SessionRepository sessionRepository,
+      UserRepository userRepository,
       SessionDeleteService sessionDeleteService,
       DeletionAuditService deletionAuditService,
       PlatformTransactionManager transactionManager,
       Clock clock) {
     this.sessionRepository = sessionRepository;
+    this.userRepository = userRepository;
     this.sessionDeleteService = sessionDeleteService;
     this.deletionAuditService = deletionAuditService;
     this.ownTransaction = new TransactionTemplate(transactionManager);
@@ -90,11 +97,17 @@ public class PendingSessionDeletionPurgeService {
    * @return the tenant of the deleted chat (possibly empty), or null when nothing was deleted
    */
   private java.util.Optional<Long> purgeIfStillDue(Long sessionId) {
+    // User row first, then the chat's: the order every other path takes, so no deadlock.
+    var seeker =
+        sessionRepository
+            .findUserIdBySessionId(sessionId)
+            .flatMap(userRepository::findByUserIdForUpdate)
+            .orElse(null);
     var session = sessionRepository.findByIdForUpdate(sessionId).orElse(null);
     if (session == null
         || !session.isDeletionPending()
         || session.getDeletionDueAt().isAfter(now())
-        || isDeletionPaused(session)) {
+        || isDeletionPaused(seeker)) {
       return null;
     }
     var tenantId = java.util.Optional.ofNullable(session.getTenantId());
@@ -109,8 +122,8 @@ public class PendingSessionDeletionPurgeService {
     return tenantId;
   }
 
-  private boolean isDeletionPaused(Session session) {
-    var pausedUntil = session.getUser() == null ? null : session.getUser().getDeletionPausedUntil();
+  private boolean isDeletionPaused(User lockedSeeker) {
+    var pausedUntil = lockedSeeker == null ? null : lockedSeeker.getDeletionPausedUntil();
     return pausedUntil != null && pausedUntil.isAfter(now());
   }
 
