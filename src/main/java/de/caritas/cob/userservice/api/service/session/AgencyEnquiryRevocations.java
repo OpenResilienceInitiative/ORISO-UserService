@@ -242,8 +242,13 @@ public class AgencyEnquiryRevocations {
     if (!departed.isEmpty()) {
       stageRevocations(session, departed, removals);
     }
-    sessions.markDirectRoomFanOutReconciled(
-        session.getId(), session.getMatrixRoomId(), session.getAgencyId());
+    // The session, its marker included, was read before the members: a marker restored since then
+    // by a failed in-request check stays due (#1850 review).
+    sessions.completeSweptDirectRoomFanOutCheck(
+        session.getId(),
+        session.getMatrixRoomId(),
+        session.getAgencyId(),
+        session.getDepartmentFanOutReconcileDueAt());
   }
 
   private Optional<String> lockedOwnerMatrixUserId(Long sessionId) {

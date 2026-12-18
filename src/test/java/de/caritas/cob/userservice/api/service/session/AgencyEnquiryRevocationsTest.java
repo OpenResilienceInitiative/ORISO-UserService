@@ -656,7 +656,9 @@ class AgencyEnquiryRevocationsTest {
     order.verify(consultants).lockConsultant(CONSULTANT_ID);
     order.verify(assignments).findPublicationRevocationCandidates(any(), any(), any(), any());
     order.verify(tasks).saveAll(any());
-    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
+    order
+        .verify(sessions)
+        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
     order.verify(rooms).leaveRoom(ROOM, "member-token");
     assertThat(stagedTask.get().getMemberId()).isEqualTo(MEMBER_ID);
     assertThat(stagedTask.get().getConsultantAgencyId()).isEqualTo(RELATION_ID);
@@ -668,7 +670,8 @@ class AgencyEnquiryRevocationsTest {
     when(sessions.findDirectRoomFanOutsDue(
             now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
         .thenReturn(List.of(SESSION_ID));
-    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(directRoom()));
+    var session = directRoom();
+    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(session));
     when(rooms.findActiveMembers(ROOM)).thenReturn(Optional.empty());
     when(transactionManager.getTransaction(any()))
         .thenAnswer(ignored -> new SimpleTransactionStatus());
@@ -678,7 +681,7 @@ class AgencyEnquiryRevocationsTest {
     verify(sessions)
         .deferDirectRoomFanOutReconcile(
             SESSION_ID, now().plus(AgencyEnquiryRevocations.RETRY_DELAY));
-    verify(sessions, never()).markDirectRoomFanOutReconciled(any(), any(), any());
+    verify(sessions, never()).completeSweptDirectRoomFanOutCheck(any(), any(), any(), any());
     verify(tasks, never()).saveAll(any());
   }
 
@@ -687,7 +690,8 @@ class AgencyEnquiryRevocationsTest {
     when(sessions.findDirectRoomFanOutsDue(
             now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
         .thenReturn(List.of(SESSION_ID));
-    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(directRoom()));
+    var session = directRoom();
+    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(session));
     when(rooms.findActiveMembers(ROOM)).thenReturn(Optional.of(java.util.Set.of("@stays:x")));
     when(consultants.findByMatrixUserIdIn(any()))
         .thenReturn(List.of(consultant("c-0", "@stays:x")));
@@ -696,7 +700,7 @@ class AgencyEnquiryRevocationsTest {
 
     revocations.retryDue();
 
-    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
+    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
     verify(tasks, never()).saveAll(any());
   }
 
@@ -726,7 +730,9 @@ class AgencyEnquiryRevocationsTest {
     var order = inOrder(consultants, sessions);
     order.verify(consultants).lockConsultant(CONSULTANT_ID);
     order.verify(sessions).lockAndFindConsultantIdOf(SESSION_ID);
-    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
+    order
+        .verify(sessions)
+        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
   }
 
   /**
@@ -735,7 +741,8 @@ class AgencyEnquiryRevocationsTest {
    */
   @Test
   void theSweepKeepsTheAccountOfAnOwnerOnlyTheLockedReadSees() {
-    dueDirectRoom(directRoom(), Set.of(MEMBER_ID));
+    var session = directRoom();
+    dueDirectRoom(session, Set.of(MEMBER_ID));
     when(consultants.findByMatrixUserIdIn(any()))
         .thenReturn(List.of(consultant(CONSULTANT_ID, MEMBER_ID)));
     when(sessions.lockAndFindConsultantIdOf(SESSION_ID)).thenReturn(Optional.of("new-owner"));
@@ -746,7 +753,7 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(tasks, never()).saveAll(any());
-    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
+    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
   }
 
   /**
@@ -755,7 +762,8 @@ class AgencyEnquiryRevocationsTest {
    */
   @Test
   void theSweepRemovesASharedAccountWhoseOtherRecordNeverBelongedToTheAgency() {
-    dueDirectRoom(directRoom(), Set.of(MEMBER_ID));
+    var session = directRoom();
+    dueDirectRoom(session, Set.of(MEMBER_ID));
     when(consultants.findByMatrixUserIdIn(any()))
         .thenReturn(
             List.of(consultant(CONSULTANT_ID, MEMBER_ID), consultant("c-elsewhere", MEMBER_ID)));
@@ -771,7 +779,7 @@ class AgencyEnquiryRevocationsTest {
               assertThat(task.getMemberId()).isEqualTo(MEMBER_ID);
               assertThat(task.getConsultantId()).isEqualTo(CONSULTANT_ID);
             });
-    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
+    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
   }
 
   /**
@@ -780,7 +788,8 @@ class AgencyEnquiryRevocationsTest {
    */
   @Test
   void theSweepKeepsAMatrixAccountAnotherRecordStillHoldsInTheAgency() {
-    dueDirectRoom(directRoom(), Set.of(MEMBER_ID));
+    var session = directRoom();
+    dueDirectRoom(session, Set.of(MEMBER_ID));
     when(consultants.findByMatrixUserIdIn(any()))
         .thenReturn(
             List.of(consultant(CONSULTANT_ID, MEMBER_ID), consultant("c-stays", MEMBER_ID)));
@@ -792,7 +801,7 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(tasks, never()).saveAll(any());
-    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
+    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
   }
 
   /** The case owner's Matrix account is never removed, whichever record it is reached through. */
@@ -811,10 +820,31 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(tasks, never()).saveAll(any());
-    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM, AGENCY_ID);
+    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
   }
 
   /** Rooms checked in the request, and rooms without a fan-out, are never selected. */
+  /**
+   * #1850 review: a due room without an agency has no department to check. The sweep completes it
+   * without reading Matrix, so it is not retried every minute.
+   */
+  @Test
+  void theSweepCompletesTheCheckOfADueRoomWithoutAnAgency() {
+    var session = directRoom();
+    session.setAgencyId(null);
+    when(sessions.findDirectRoomFanOutsDue(
+            now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
+        .thenReturn(List.of(SESSION_ID));
+    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(transactionManager.getTransaction(any()))
+        .thenAnswer(ignored -> new SimpleTransactionStatus());
+
+    revocations.retryDue();
+
+    verify(rooms, never()).findActiveMembers(any());
+    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, null, seenDueAt());
+  }
+
   @Test
   void aSweepWithoutUncheckedDirectRoomsReadsNoRoom() {
     revocations.retryDue();
@@ -822,7 +852,7 @@ class AgencyEnquiryRevocationsTest {
     verify(sessions)
         .findDirectRoomFanOutsDue(now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE));
     verify(rooms, never()).findActiveMembers(any());
-    verify(sessions, never()).markDirectRoomFanOutReconciled(any(), any(), any());
+    verify(sessions, never()).completeSweptDirectRoomFanOutCheck(any(), any(), any(), any());
   }
 
   /** A failing selection of due rooms never stops the revocation tasks of the same sweep. */
@@ -862,7 +892,13 @@ class AgencyEnquiryRevocationsTest {
   private Session directRoom() {
     var session = enquiry(SESSION_ID, SessionStatus.IN_PROGRESS);
     session.setIsConsultantDirectlySet(true);
+    session.setDepartmentFanOutReconcileDueAt(seenDueAt());
     return session;
+  }
+
+  /** The marker of a due room as the sweep reads it, before it reads the room's members. */
+  private LocalDateTime seenDueAt() {
+    return now().minusSeconds(30);
   }
 
   private static Consultant consultant(String id, String matrixUserId) {

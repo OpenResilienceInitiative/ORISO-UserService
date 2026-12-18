@@ -50,6 +50,20 @@ class SessionRepositoryDirectRoomFanOutIT {
     assertThat(due).containsExactly(older.getId(), later.getId());
   }
 
+  /** A marker due exactly now is due; equal due times come in id order, page by page. */
+  @Test
+  void selectsARoomDueExactlyNowAndPagesEqualDueTimesInIdOrder() {
+    var first = room("!first:x", NOW);
+    var second = room("!second:x", NOW);
+    var third = room("!third:x", NOW);
+    entityManager.flush();
+
+    assertThat(sessionRepository.findDirectRoomFanOutsDue(NOW, PageRequest.of(0, 2)))
+        .containsExactly(first.getId(), second.getId());
+    assertThat(sessionRepository.findDirectRoomFanOutsDue(NOW, PageRequest.of(1, 2)))
+        .containsExactly(third.getId());
+  }
+
   @Test
   void markingReconciledClearsOnlyTheCheckedRoom() {
     var session = room("!checked:x", NOW);
@@ -65,6 +79,56 @@ class SessionRepositoryDirectRoomFanOutIT {
 
     assertThat(dueAt(session)).isNull();
     assertThat(sessionRepository.findDirectRoomFanOutsDue(NOW, PageRequest.of(0, 8))).isEmpty();
+  }
+
+  /**
+   * #1850 review: the sweep reads the members before its transaction. If a failed in-request check
+   * restored the marker after that read, the sweep's check is stale and must leave the marker due.
+   */
+  @Test
+  void completingASweptCheckLeavesAMarkerRestoredAfterTheSweepReadIt() {
+    var session = room("!checked:x", NOW);
+    entityManager.flush();
+    sessionRepository.restoreDirectRoomFanOutReconcile(
+        session.getId(), "!checked:x", NOW.plusMinutes(1));
+
+    assertThat(
+            sessionRepository.completeSweptDirectRoomFanOutCheck(
+                session.getId(), "!checked:x", AGENCY, NOW))
+        .isZero();
+    entityManager.clear();
+
+    assertThat(dueAt(session)).isEqualTo(NOW.plusMinutes(1));
+  }
+
+  @Test
+  void completingASweptCheckClearsTheMarkerTheSweepSaw() {
+    var session = room("!checked:x", NOW);
+    entityManager.flush();
+
+    assertThat(
+            sessionRepository.completeSweptDirectRoomFanOutCheck(
+                session.getId(), "!checked:x", AGENCY, NOW))
+        .isOne();
+    entityManager.clear();
+
+    assertThat(dueAt(session)).isNull();
+  }
+
+  /** #1850 review: a due room without an agency is checked with an empty roster and completed. */
+  @Test
+  void completingASweptCheckClearsTheMarkerOfARoomWithoutAnAgency() {
+    var session = room("!checked:x", NOW);
+    session.setAgencyId(null);
+    entityManager.flush();
+
+    assertThat(
+            sessionRepository.completeSweptDirectRoomFanOutCheck(
+                session.getId(), "!checked:x", null, NOW))
+        .isOne();
+    entityManager.clear();
+
+    assertThat(dueAt(session)).isNull();
   }
 
   /**

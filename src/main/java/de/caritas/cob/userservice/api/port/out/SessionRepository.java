@@ -132,19 +132,39 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   List<Long> findDirectRoomFanOutsDue(@Param("now") LocalDateTime now, Pageable page);
 
   /**
-   * #1850: the fan-out into {@code roomId} has been checked against the departures from {@code
-   * agencyId}. Leaves a newer room of the session, a case that moved to another agency meanwhile
-   * (its departures were not checked), ownership and the optimistic version alone.
+   * #1850: the in-request fan-out into {@code roomId} has been checked against the departures from
+   * {@code agencyId}. Leaves a newer room of the session, a case that moved to another agency
+   * meanwhile (its departures were not checked), ownership and the optimistic version alone.
    */
   @Transactional
   @Modifying(flushAutomatically = true)
   @Query(
       "UPDATE Session s SET s.departmentFanOutReconcileDueAt = NULL"
-          + " WHERE s.id = :sessionId AND s.matrixRoomId = :roomId AND s.agencyId = :agencyId")
+          + " WHERE s.id = :sessionId AND s.matrixRoomId = :roomId"
+          + " AND (s.agencyId = :agencyId OR (s.agencyId IS NULL AND :agencyId IS NULL))")
   int markDirectRoomFanOutReconciled(
       @Param("sessionId") Long sessionId,
       @Param("roomId") String roomId,
       @Param("agencyId") Long agencyId);
+
+  /**
+   * #1850: the sweep's form of {@link #markDirectRoomFanOutReconciled}. The sweep reads the room's
+   * members before its transaction, so it completes the check only while the marker still holds
+   * {@code seenDueAt}, the value it read before the members. A marker that a failed in-request
+   * check restored after that read stays due: the sweep's roster may predate a later join.
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "UPDATE Session s SET s.departmentFanOutReconcileDueAt = NULL"
+          + " WHERE s.id = :sessionId AND s.matrixRoomId = :roomId"
+          + " AND (s.agencyId = :agencyId OR (s.agencyId IS NULL AND :agencyId IS NULL))"
+          + " AND s.departmentFanOutReconcileDueAt = :seenDueAt")
+  int completeSweptDirectRoomFanOutCheck(
+      @Param("sessionId") Long sessionId,
+      @Param("roomId") String roomId,
+      @Param("agencyId") Long agencyId,
+      @Param("seenDueAt") LocalDateTime seenDueAt);
 
   /** #1850: the check could not run now; it stays pending and is due again at {@code dueAt}. */
   @Transactional
