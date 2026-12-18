@@ -193,6 +193,41 @@ class CallIdentityErasureTest {
   }
 
   @Test
+  void aCompletedTemporaryAccountWithTheSameMatrixIdDoesNotKeepTheCallIdentities() {
+    // CodeRabbit 4913123311: the direct-link cleanup keeps a completed temporary account's row
+    // (no delete date, its snapshot marked deleted); it is no live account of the Matrix id.
+    when(users.findAllByMatrixUserIdInAndDeleteDateIsNull(anyCollection()))
+        .thenReturn(List.of(temporaryAccount("completed", java.time.LocalDateTime.now())));
+    when(bindings.findIdsNamingMatrixUser(GONE)).thenReturn(List.of());
+
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.ASKER);
+
+    verify(observations).deleteFinishedByCreatorMatrixId(eq(GONE), anyLong());
+    verify(ends).deleteByActorMatrixId(GONE);
+  }
+
+  @Test
+  void aLiveTemporaryAccountWithTheSameMatrixIdStillKeepsTheCallIdentities() {
+    when(users.findAllByMatrixUserIdInAndDeleteDateIsNull(anyCollection()))
+        .thenReturn(List.of(temporaryAccount("live", null)));
+
+    erasure.eraseMatrixUser(GONE, "account", CallIdentityErasure.Account.ASKER);
+
+    verifyNoInteractions(bindings, guests, observations, ends);
+  }
+
+  private static User temporaryAccount(String id, java.time.LocalDateTime deletedAt) {
+    var user = new User();
+    user.setUserId(id);
+    user.setTemporaryAccount(true);
+    user.setTemporaryAccountSnapshot(
+        de.caritas.cob.userservice.api.model.TemporaryAccountSnapshot.builder()
+            .deletedAt(deletedAt)
+            .build());
+    return user;
+  }
+
+  @Test
   void theDeletedAccountItselfDoesNotCountAsAnotherUserOfTheMatrixId() {
     var self = new User();
     self.setUserId("account");

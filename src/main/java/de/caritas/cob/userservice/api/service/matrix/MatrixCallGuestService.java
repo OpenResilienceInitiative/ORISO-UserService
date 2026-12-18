@@ -290,7 +290,16 @@ public class MatrixCallGuestService {
     // deletion and stop, department joins) can meet an admission the other way round; MariaDB
     // then rolls one of the two back and nothing is half written. Taking the lock earlier would
     // hold it across the Matrix calls above.
-    if (consultants.lockActiveCallAdmitter(consultantId).isEmpty()) {
+    boolean admitterGone;
+    try {
+      admitterGone = consultants.lockActiveCallAdmitter(consultantId).isEmpty();
+    } catch (RuntimeException lockFailed) {
+      // A lock failure (deadlock) rolls the new seat back; the invite already sent would then be
+      // left with no seat leading the cleanup to it (CodeRabbit 4913123326).
+      if (reserved != null) withdrawInvite(binding.getMediaRoomId(), guest.matrixId(), token);
+      throw lockFailed;
+    }
+    if (admitterGone) {
       if (reserved != null) {
         guests.delete(reserved);
         withdrawInvite(binding.getMediaRoomId(), guest.matrixId(), token);
@@ -306,10 +315,10 @@ public class MatrixCallGuestService {
 
   /**
    * Takes back the invitation of an admission that was refused after it was sent (#1627). Best
-   * effort, and made under the admitter's row lock, on this rare path alone: without a seat the
-   * media gate refuses the guest anyway. The token is the one the invitation was sent with; the
-   * account was only marked during this admission, so its Matrix login still works unless the hard
-   * deletion followed within the same seconds.
+   * effort, and made under the admitter's row lock (or after that lock failed), on these rare paths
+   * alone: without a seat the media gate refuses the guest anyway. The token is the one the
+   * invitation was sent with; the account was only marked during this admission, so its Matrix
+   * login still works unless the hard deletion followed within the same seconds.
    */
   private void withdrawInvite(String room, String guestMatrixId, String token) {
     try {

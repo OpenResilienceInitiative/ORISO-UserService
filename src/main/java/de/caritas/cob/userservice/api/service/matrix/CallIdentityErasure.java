@@ -167,12 +167,21 @@ public class CallIdentityErasure {
     // deleted kind is the deleted account itself.
     var otherAsker =
         users.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(matrixId)).stream()
+            // A completed temporary account keeps its row without a delete date; its Matrix
+            // account is gone, so it is no live account of the id (CodeRabbit 4913123311).
+            .filter(user -> !isCompletedTemporaryAccount(user))
             .map(User::getUserId)
             .anyMatch(id -> account != Account.ASKER || !Objects.equals(id, accountId));
     return otherAsker
         || consultants.findAllByMatrixUserIdAndDeleteDateIsNull(matrixId).stream()
             .map(Consultant::getId)
             .anyMatch(id -> account != Account.COUNSELLOR || !Objects.equals(id, accountId));
+  }
+
+  private static boolean isCompletedTemporaryAccount(User user) {
+    return user.isTemporaryAccount()
+        && user.getTemporaryAccountSnapshot() != null
+        && user.getTemporaryAccountSnapshot().getDeletedAt() != null;
   }
 
   /** The kind of account whose Matrix id is erased. */

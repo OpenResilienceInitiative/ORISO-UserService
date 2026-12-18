@@ -896,6 +896,21 @@ class MatrixCallGuestServiceTest {
   }
 
   @Test
+  void anAdmitterLockThatFailsWithdrawsTheInviteAndRethrowsForTheSeatRollback() throws Exception {
+    // CodeRabbit 4913123326: a deadlock on the admitter's row rolls the new seat back; the invite
+    // already sent is withdrawn too, or no seat would lead the cleanup to it.
+    var deadlock = new org.springframework.dao.CannotAcquireLockException("deadlock");
+    when(consultants.lockActiveCallAdmitter("counsellor")).thenThrow(deadlock);
+    when(matrix.kickUserFromRoom(MEDIA, GUEST, "counsellor-token")).thenReturn(true);
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> service.admit(counsellor, SOURCE, "call", "guest"))
+        .isSameAs(deadlock);
+
+    verify(matrix).kickUserFromRoom(MEDIA, GUEST, "counsellor-token");
+  }
+
+  @Test
   void anAdmitterMarkedForDeletionAlsoDropsASeatKeptForAnUnreadableInvite() throws Exception {
     failInvite();
     when(matrix.getRoomMembership(MEDIA, GUEST, "counsellor-token")).thenReturn(Optional.empty());

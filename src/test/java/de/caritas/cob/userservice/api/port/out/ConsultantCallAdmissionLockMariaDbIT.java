@@ -63,6 +63,9 @@ class ConsultantCallAdmissionLockMariaDbIT {
   @BeforeEach
   void insertAnActiveCounsellor() {
     transaction = new TransactionTemplate(transactionManager);
+    // The snapshot case needs REPEATABLE READ: under READ COMMITTED a plain second read would see
+    // the mark too, and the test would pass without the lock (CodeRabbit review, 14 Dec).
+    transaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
     ownTransaction = new TransactionTemplate(transactionManager);
     ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     transaction.executeWithoutResult(
