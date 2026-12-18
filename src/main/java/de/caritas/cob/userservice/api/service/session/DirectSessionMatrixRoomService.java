@@ -309,6 +309,8 @@ public class DirectSessionMatrixRoomService {
                 session.getMatrixRoomId(),
                 session.getId(),
                 ex.getClass().getSimpleName());
+            // The sweep may have cleared the marker before this fan-out finished (review C).
+            revocations.restoreDirectRoomFanOutCheck(session);
           }
         };
     if (!TransactionSynchronizationManager.isSynchronizationActive()) {

@@ -182,6 +182,28 @@ public class AgencyEnquiryRevocations {
   }
 
   /**
+   * #1850: the in-request roster check failed. The sweep may have checked the room before the
+   * request finished its fan-out and cleared the marker, so it is made due again whatever it holds
+   * now, in a transaction of its own (this runs after a surrounding commit). Best effort: a failure
+   * here never costs the advice seeker their room.
+   */
+  public void restoreDirectRoomFanOutCheck(Session session) {
+    var dueAt = LocalDateTime.now(clock).plus(RETRY_DELAY);
+    try {
+      inNewTransaction(
+          () ->
+              sessions.restoreDirectRoomFanOutReconcile(
+                  session.getId(), session.getMatrixRoomId(), dueAt));
+      session.setDepartmentFanOutReconcileDueAt(dueAt);
+    } catch (RuntimeException failure) {
+      log.error(
+          "Could not make the department fan-out check of session {} due again ({})",
+          session.getId(),
+          failure.getClass().getSimpleName());
+    }
+  }
+
+  /**
    * Stages a revocation for every contact who has left the agency and marks the room's fan-out
    * checked, in one transaction: either both commit or the check stays due.
    */

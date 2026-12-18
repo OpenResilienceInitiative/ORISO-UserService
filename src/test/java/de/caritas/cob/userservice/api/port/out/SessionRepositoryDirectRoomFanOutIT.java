@@ -65,6 +65,30 @@ class SessionRepositoryDirectRoomFanOutIT {
     assertThat(sessionRepository.findDirectRoomFanOutsDue(NOW, PageRequest.of(0, 8))).isEmpty();
   }
 
+  /**
+   * #1850 review C: a failed in-request check restores the marker even when the sweep has cleared
+   * it meanwhile, so the sweep repeats the check. Only for the room the check was about.
+   */
+  @Test
+  void restoringRevivesTheCheckOfTheSameRoomEvenAfterItWasCleared() {
+    var checked = room("!checked:x", null);
+    var newer = room("!newer:x", null);
+    entityManager.flush();
+
+    assertThat(
+            sessionRepository.restoreDirectRoomFanOutReconcile(
+                checked.getId(), "!checked:x", NOW.plusMinutes(1)))
+        .isOne();
+    assertThat(
+            sessionRepository.restoreDirectRoomFanOutReconcile(
+                newer.getId(), "!older:x", NOW.plusMinutes(1)))
+        .isZero();
+    entityManager.clear();
+
+    assertThat(dueAt(checked)).isEqualTo(NOW.plusMinutes(1));
+    assertThat(dueAt(newer)).isNull();
+  }
+
   @Test
   void deferringMovesAPendingCheckButNeverRevivesACompletedOne() {
     var pending = room("!pending:x", NOW);

@@ -552,6 +552,41 @@ class AgencyEnquiryRevocationsTest {
         .isEqualTo(now().plus(AgencyEnquiryRevocations.RETRY_DELAY));
   }
 
+  /**
+   * #1850 review C: the sweep may have checked the room before the request finished its fan-out and
+   * cleared the marker. A failed in-request check makes it due again in a transaction of its own,
+   * so the sweep repeats it from the room's members.
+   */
+  @Test
+  void aFailedInRequestCheckIsDueAgainEvenAfterTheSweepClearedIt() {
+    var session = directRoom();
+    when(transactionManager.getTransaction(any()))
+        .thenAnswer(ignored -> new SimpleTransactionStatus());
+
+    revocations.restoreDirectRoomFanOutCheck(session);
+
+    var order = inOrder(transactionManager, sessions);
+    order.verify(transactionManager).getTransaction(any());
+    order
+        .verify(sessions)
+        .restoreDirectRoomFanOutReconcile(
+            SESSION_ID, ROOM, now().plus(AgencyEnquiryRevocations.RETRY_DELAY));
+    order.verify(transactionManager).commit(any());
+    assertThat(session.getDepartmentFanOutReconcileDueAt())
+        .isEqualTo(now().plus(AgencyEnquiryRevocations.RETRY_DELAY));
+  }
+
+  /** Best effort: a failing restore never reaches the request that provisions the room. */
+  @Test
+  void aFailingRestoreOfTheFanOutCheckIsOnlyLogged() {
+    when(transactionManager.getTransaction(any()))
+        .thenThrow(new IllegalStateException("database unavailable"));
+
+    revocations.restoreDirectRoomFanOutCheck(directRoom());
+
+    verify(sessions, never()).restoreDirectRoomFanOutReconcile(any(), any(), any());
+  }
+
   @Test
   void aSuccessfulInRequestCheckMarksTheDirectRoomFanOutReconciled() {
     var session = directRoom();

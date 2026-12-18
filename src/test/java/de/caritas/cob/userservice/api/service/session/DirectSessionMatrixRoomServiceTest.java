@@ -533,6 +533,26 @@ class DirectSessionMatrixRoomServiceTest {
 
     verify(sessionRoomGateway).inviteUser(ROOM_ID, USER_MXID, "con-tok");
     verify(sessionRoomGateway).joinRoom(ROOM_ID, "user-tok");
+    // #1850 review C: the sweep may have cleared the marker meanwhile; the check is due again.
+    verify(revocations).restoreDirectRoomFanOutCheck(session);
+  }
+
+  @Test
+  void aSuccessfulRosterReconciliationLeavesTheMarkerToTheCheck() throws Exception {
+    when(agencySilentMembershipService.joinAgencyConsultantsWithoutWaiting(
+            any(), any(), any(), any(), any()))
+        .thenReturn(
+            new AgencySilentMembershipService.DepartmentFanOut(
+                1,
+                java.util.List.of(),
+                0,
+                java.util.List.of(
+                    new AgencySilentMembershipService.InitialRoomContact(
+                        "con-2", "@con-2:oriso"))));
+
+    service.provisionRoomForDirectSession(session, consultant);
+
+    verify(revocations, never()).restoreDirectRoomFanOutCheck(any());
   }
 
   @Test

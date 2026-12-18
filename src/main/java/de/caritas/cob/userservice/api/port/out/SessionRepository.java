@@ -153,6 +153,20 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("sessionId") Long sessionId, @Param("dueAt") LocalDateTime dueAt);
 
   /**
+   * #1850: the in-request check of the fan-out into {@code roomId} failed. Makes it due at {@code
+   * dueAt} even when the sweep has cleared the marker meanwhile, but never for a newer room.
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "UPDATE Session s SET s.departmentFanOutReconcileDueAt = :dueAt"
+          + " WHERE s.id = :sessionId AND s.matrixRoomId = :roomId")
+  int restoreDirectRoomFanOutReconcile(
+      @Param("sessionId") Long sessionId,
+      @Param("roomId") String roomId,
+      @Param("dueAt") LocalDateTime dueAt);
+
+  /**
    * ORISO-Frontend#1315: claim the one "a supervisor reads along" notice of a session. First claim
    * wins; a re-assignment or handover that attaches another standing supervisor gets zero. Runs in
    * a transaction of its own, so the claim holds whatever the caller's transaction does, and leaves
