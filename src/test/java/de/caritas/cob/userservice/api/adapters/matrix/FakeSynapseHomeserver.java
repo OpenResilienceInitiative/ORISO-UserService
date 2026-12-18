@@ -67,7 +67,9 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private final Set<String> accounts = new LinkedHashSet<>();
   private final Map<String, String> displayNames = new HashMap<>();
   private final Set<String> deactivatedAccounts = new LinkedHashSet<>();
+  private final Set<String> erasedAccounts = new LinkedHashSet<>();
   private boolean userLookupsFail;
+  private boolean displayNameUpdatesFail;
   private final Map<String, Room> rooms = new LinkedHashMap<>();
   private final MatrixConfig config = new MatrixConfig();
   private int roomCounter;
@@ -214,6 +216,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   public FakeSynapseHomeserver deactivated(String mxid) {
     accounts.add(mxid);
     deactivatedAccounts.add(mxid);
+    erasedAccounts.add(mxid);
     displayNames.remove(mxid);
     return this;
   }
@@ -222,6 +225,12 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   public FakeSynapseHomeserver deactivatedKeepingProfile(String mxid) {
     accounts.add(mxid);
     deactivatedAccounts.add(mxid);
+    return this;
+  }
+
+  /** A display-name-only admin PUT (no reactivation in it) answers 500. */
+  public FakeSynapseHomeserver displayNameUpdatesFail() {
+    displayNameUpdatesFail = true;
     return this;
   }
 
@@ -446,12 +455,17 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       // Like Synapse v1.158.0: an erased account has no profile row, and the admin PUT applies the
       // display name before the reactivation, so a name in the reactivation request fails.
       if (Boolean.FALSE.equals(body.get("deactivated"))
-          && deactivatedAccounts.contains(mxid)
+          && erasedAccounts.contains(mxid)
           && body.containsKey("displayname")) {
         throw error(
             HttpStatus.INTERNAL_SERVER_ERROR,
             "M_UNKNOWN",
             "Internal server error (profile row missing for an erased account)");
+      }
+      if (displayNameUpdatesFail
+          && body.containsKey("displayname")
+          && !body.containsKey("deactivated")) {
+        throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
       }
       // Synapse applies the profile before the deactivation status.
       if (body.containsKey("displayname")) {
@@ -462,6 +476,8 @@ public final class FakeSynapseHomeserver extends RestTemplate {
           deactivatedAccounts.add(mxid);
         } else {
           deactivatedAccounts.remove(mxid);
+          // Synapse v1.158.0 recreates the profile row of an erased account on reactivation.
+          erasedAccounts.remove(mxid);
         }
       }
       return ResponseEntity.ok(Map.of());

@@ -446,8 +446,8 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    * Brings a deactivated account back under the given password and display name. Deactivation with
    * erase clears the profile, and an account deactivated without erase keeps whatever name it was
    * registered under, possibly the real name of an earlier provisioning (ORISO-UserService#1203).
-   * So the display name is part of the reactivation request itself: when it cannot be set, the
-   * account stays deactivated and is not handed out.
+   * So the account is reactivated first and renamed right after; when the name cannot be set, the
+   * account is deactivated again (without erase) and not handed out.
    */
   private ResponseEntity<MatrixCreateUserResponseDTO> reactivateDeletedUser(
       String username, String password, String displayName) throws MatrixCreateUserException {
@@ -490,17 +490,25 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           new HttpEntity<>(reactivateRequest, headers),
           java.util.Map.class);
 
-      // Reactivation recreated the profile row: now publish the resolved name, never a real name
-      // (#1203). A refusal must not orphan the reactivated account; it keeps its new holder and
-      // only the alias is missing until the next identity update.
+      // Reactivation recreated the profile row (Synapse v1.158.0 activate_account: "The profile
+      // row is deleted on erasure, so recreate it if missing"): now publish the resolved name,
+      // never a real name (#1203). An account deactivated without erase still shows its earlier
+      // holder's name, so when the rename fails it goes back to deactivated and is not handed out.
       var resolvedName =
           displayName == null || displayName.isBlank()
               ? username.toLowerCase(java.util.Locale.ROOT)
               : displayName;
       if (!updateUserDisplayName(matrixUserId, resolvedName)) {
-        log.warn(
-            "Reactivated Matrix user {} but could not set the display name",
-            redactor.pseudonym(matrixUserId));
+        restTemplate.exchange(
+            userUri,
+            org.springframework.http.HttpMethod.PUT,
+            new HttpEntity<>(java.util.Map.of("deactivated", true), headers),
+            java.util.Map.class);
+        throw new MatrixCreateUserException(
+            String.format(
+                "Could not set the display name of reactivated Matrix user (%s); deactivated it"
+                    + " again",
+                redactor.pseudonym(username)));
       }
 
       var body = new MatrixCreateUserResponseDTO();

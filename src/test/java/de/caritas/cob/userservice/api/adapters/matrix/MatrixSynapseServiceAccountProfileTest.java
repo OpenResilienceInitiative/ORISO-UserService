@@ -29,6 +29,29 @@ class MatrixSynapseServiceAccountProfileTest {
   }
 
   @Test
+  void aReactivatedAccountWhoseNameCannotBeSetIsDeactivatedAgainAndNotHandedOut() {
+    synapse.account(mxid("alex.counsellor"), "Alex Example");
+    synapse.deactivatedKeepingProfile(mxid("alex.counsellor"));
+    synapse.displayNameUpdatesFail();
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException.class);
+    assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isTrue();
+  }
+
+  @Test
+  void anAccountDeactivatedWithoutEraseIsReactivatedUnderTheNameItWasAskedFor() throws Exception {
+    synapse.account(mxid("alex.counsellor"), "Alex Example");
+    synapse.deactivatedKeepingProfile(mxid("alex.counsellor"));
+
+    var matrixUserId = gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym");
+
+    assertThat(synapse.isDeactivated(matrixUserId)).isFalse();
+    assertThat(synapse.displayNameOf(matrixUserId)).isEqualTo("Alex Pseudonym");
+  }
+
+  @Test
   void anActiveAccountUnderTheLocalpartIsNeitherReactivatedNorRenamed() {
     synapse.account(mxid("alex.counsellor"), "Alex Example");
 

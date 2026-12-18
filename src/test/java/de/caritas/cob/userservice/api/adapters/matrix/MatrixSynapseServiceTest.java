@@ -970,6 +970,14 @@ class MatrixSynapseServiceTest {
             nameCaptor.capture(),
             eq(String.class));
     assertThat(nameCaptor.getValue().getBody()).isEqualTo(Map.of("displayname", "New User"));
+    // The order is the point: before the reactivation an erased account has no profile row.
+    var order = org.mockito.Mockito.inOrder(restTemplate);
+    order
+        .verify(restTemplate)
+        .exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class));
+    order
+        .verify(restTemplate)
+        .exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(String.class));
   }
 
   @Test
