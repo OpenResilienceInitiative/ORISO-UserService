@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.facade.SessionSupervisorFacade;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
+import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository.SupervisionRoomRef;
 import de.caritas.cob.userservice.api.service.matrix.OrisoRoomRegistry;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
@@ -26,6 +27,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Deletes the supervision of a case together with the advice seeker's chat it belongs to (#1117,
@@ -52,8 +55,12 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class SupervisionRoomPurge {
 
-  /** How often the purge status is read after queuing the delete, before the step gives up. */
-  static final int POLL_ATTEMPTS = 10;
+  /**
+   * How often the purge status is read after the delete, before the step gives up for this run.
+   * Short on purpose: callers may hold a request or a transaction open meanwhile. A side room holds
+   * little, so Synapse normally finishes well within it; otherwise the caller's retry picks it up.
+   */
+  static final int POLL_ATTEMPTS = 6;
 
   static final Duration POLL_INTERVAL = Duration.ofMillis(500);
 
@@ -73,6 +80,7 @@ public class SupervisionRoomPurge {
   private final @NonNull MatrixSynapseService matrixSynapseService;
   private final @NonNull OrisoRoomRegistry roomRegistry;
   private final @NonNull SessionSupervisorFacade supervisorFacade;
+  private final @NonNull PlatformTransactionManager transactionManager;
 
   @Setter(AccessLevel.PACKAGE)
   private Pause pause = duration -> Thread.sleep(duration.toMillis());
@@ -82,7 +90,8 @@ public class SupervisionRoomPurge {
    * room, then deletes all its supervision rows.
    *
    * @param session the advice seeker's session about to be deleted
-   * @param workflowErrors receives one Matrix error per room that is not purged yet
+   * @param workflowErrors receives one Matrix error per room that is not purged yet, or for a
+   *     supervisor who could not be taken out of the client room
    * @return true once the rooms are gone and the rows deleted; false when a room is not purged yet
    *     or a supervisor could not be taken out of the client room, in which case no row was deleted
    *     and the session must be kept
@@ -94,41 +103,25 @@ public class SupervisionRoomPurge {
         || !releaseFromClientRoom(session, rows, workflowErrors)) {
       return false;
     }
-    repository.deleteAllBySessionId(session.getId());
+    // The nightly account deletion calls this outside a transaction; the bulk delete needs one.
+    // Joins the caller's transaction where there is one.
+    new TransactionTemplate(transactionManager)
+        .executeWithoutResult(status -> repository.deleteAllBySessionId(session.getId()));
     return true;
   }
 
   /**
-   * The client room can outlive the session. An active supervisor is taken out of it (or a durable
-   * removal queued) before the row that shows them goes; a room Synapse no longer has needs
-   * nothing.
+   * Purges the session's side rooms only, without touching any row or membership. Lets a caller
+   * that deletes several sessions in one transaction make sure every room is gone before it changes
+   * anything it could not roll back; {@link #purgeForSession} then finds them purged.
+   *
+   * @return true when every side room of the session is gone
    */
-  private boolean releaseFromClientRoom(
-      Session session, List<SessionSupervisor> rows, List<DeletionWorkflowError> workflowErrors) {
-    var active = rows.stream().filter(row -> Boolean.TRUE.equals(row.getIsActive())).toList();
-    if (active.isEmpty()
-        || isBlank(session.getMatrixRoomId())
-        || matrixSynapseService.isRoomConfirmedGone(session.getMatrixRoomId())) {
-      return true;
-    }
-    for (SessionSupervisor row : active) {
-      if (!supervisorFacade.releaseObservedRoomBeforeDeletion(row.getId())) {
-        log.warn(
-            "UserService delete workflow: supervisor of session {} still in the chat room,"
-                + " supervision kept for retry",
-            session.getId());
-        workflowErrors.add(
-            DeletionWorkflowError.builder()
-                .deletionSourceType(DeletionSourceType.ASKER)
-                .deletionTargetType(DeletionTargetType.MATRIX)
-                .identifier(String.valueOf(session.getId()))
-                .reason(RELEASE_ERROR_REASON)
-                .timestamp(nowInUtc())
-                .build());
-        return false;
-      }
-    }
-    return true;
+  public boolean purgeSideRooms(Session session, List<DeletionWorkflowError> workflowErrors) {
+    return purgeAll(
+        sideRoomsOf(repository.findBySessionId(session.getId())),
+        DeletionSourceType.ASKER,
+        workflowErrors);
   }
 
   /**
@@ -143,14 +136,14 @@ public class SupervisionRoomPurge {
    */
   public boolean purgeRoomsLeftOnlyTo(
       String consultantId, List<DeletionWorkflowError> workflowErrors) {
-    var ownRows = repository.findAllByConsultantId(consultantId);
-    Set<Long> ownIds = ownRows.stream().map(SessionSupervisor::getId).collect(Collectors.toSet());
+    var ownRows = repository.findRoomRefsByConsultantId(consultantId);
+    Set<Long> ownIds = ownRows.stream().map(SupervisionRoomRef::getId).collect(Collectors.toSet());
+    var rooms = new LinkedHashSet<String>();
+    ownRows.forEach(row -> addSideRoom(rooms, row.getMatrixRoomId(), row.getClientRoomId()));
+    rooms.removeIf(roomRegistry::isConversationRoomOutsideSupervision);
     var orphaned =
-        sideRoomsOf(ownRows).stream()
-            .filter(
-                room ->
-                    repository.findAllByMatrixRoomId(room).stream()
-                        .allMatch(row -> ownIds.contains(row.getId())))
+        rooms.stream()
+            .filter(room -> ownIds.containsAll(repository.findIdsByMatrixRoomId(room)))
             .toList();
     return purgeAll(orphaned, DeletionSourceType.CONSULTANT, workflowErrors);
   }
@@ -177,18 +170,57 @@ public class SupervisionRoomPurge {
     return allGone;
   }
 
+  /**
+   * The client room can outlive the session. An active supervisor is taken out of it (or a durable
+   * removal queued) before the row that shows them goes; a room Synapse no longer has needs
+   * nothing. When neither works the rows stay and the failure is reported, so nobody is left in the
+   * chat without a record. An admin removing the supervision clears it, as the admin can kick.
+   */
+  private boolean releaseFromClientRoom(
+      Session session, List<SessionSupervisor> rows, List<DeletionWorkflowError> workflowErrors) {
+    var active = rows.stream().filter(row -> Boolean.TRUE.equals(row.getIsActive())).toList();
+    if (active.isEmpty()
+        || isBlank(session.getMatrixRoomId())
+        || matrixSynapseService.isRoomConfirmedGone(session.getMatrixRoomId())) {
+      return true;
+    }
+    for (SessionSupervisor row : active) {
+      if (!supervisorFacade.releaseObservedRoomBeforeDeletion(row.getId())) {
+        log.error(
+            "UserService delete workflow: supervisor of session {} could not be taken out of the"
+                + " chat room and no removal could be queued; supervision kept for retry",
+            session.getId());
+        workflowErrors.add(
+            DeletionWorkflowError.builder()
+                .deletionSourceType(DeletionSourceType.ASKER)
+                .deletionTargetType(DeletionTargetType.MATRIX)
+                .identifier(String.valueOf(session.getId()))
+                .reason(RELEASE_ERROR_REASON)
+                .timestamp(nowInUtc())
+                .build());
+        return false;
+      }
+    }
+    return true;
+  }
+
   /** The distinct side rooms the rows point at that this class may purge. */
   private Set<String> sideRoomsOf(List<SessionSupervisor> rows) {
     var rooms = new LinkedHashSet<String>();
     for (SessionSupervisor row : rows) {
-      String room = row.getMatrixRoomId();
-      String clientRoom = row.getSession() == null ? null : row.getSession().getMatrixRoomId();
-      if (!isBlank(room) && !room.equals(clientRoom)) {
-        rooms.add(room);
-      }
+      addSideRoom(
+          rooms,
+          row.getMatrixRoomId(),
+          row.getSession() == null ? null : row.getSession().getMatrixRoomId());
     }
     rooms.removeIf(roomRegistry::isConversationRoomOutsideSupervision);
     return rooms;
+  }
+
+  private static void addSideRoom(Set<String> rooms, String room, String clientRoom) {
+    if (!isBlank(room) && !room.equals(clientRoom)) {
+      rooms.add(room);
+    }
   }
 
   /** True once the room is gone: purge complete, or unknown to Synapse. */
@@ -223,8 +255,11 @@ public class SupervisionRoomPurge {
         case FAILED:
           return false;
         case NO_TASK:
-          // Synapse forgot the task (e.g. a restart): only a room it no longer has counts.
-          return matrixSynapseService.isRoomConfirmedGone(room);
+          // Synapse forgot the task (e.g. a restart): a room it no longer has is gone.
+          if (matrixSynapseService.isRoomConfirmedGone(room)) {
+            return true;
+          }
+          break;
         default:
           // RUNNING, or the status could not be read: ask again.
       }

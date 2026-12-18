@@ -308,6 +308,24 @@ public class DeleteDatabaseConsultantActionTest {
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
   }
 
+  /** One counsellor's failing side-room lookup must not end the whole nightly run. */
+  @Test
+  public void execute_Should_reportAndKeepTheRow_When_theSideRoomStepThrows() {
+    var consultant = new Consultant();
+    consultant.setId("consultant id");
+    var workflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
+    when(supervisionRoomPurge.purgeRoomsLeftOnlyTo(eq("consultant id"), any()))
+        .thenThrow(new RuntimeException("db hiccup"));
+
+    this.deleteDatabaseConsultantAction.execute(workflowDTO);
+
+    verify(this.consultantRepository, never()).delete(any(Consultant.class));
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+    assertThat(
+        workflowDTO.getDeletionWorkflowErrors().get(0).getReason(),
+        is("Unable to purge the counsellor's supervision side rooms"));
+  }
+
   @Test
   public void execute_Should_reportWorkflowError_When_supervisionDeletionFails() {
     var consultant = new Consultant();

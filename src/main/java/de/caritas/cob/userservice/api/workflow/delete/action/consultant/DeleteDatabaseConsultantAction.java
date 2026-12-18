@@ -84,9 +84,15 @@ public class DeleteDatabaseConsultantAction
     // #1117: the supervision rows below are the only pointer to their side rooms. A side room no
     // other supervision points at is purged on Synapse first; until that is complete the
     // counsellor row and their supervisions stay, and the next run retries.
-    if (!supervisionRoomPurge.purgeRoomsLeftOnlyTo(
-        actionTarget.getConsultant().getId(), actionTarget.getDeletionWorkflowErrors())) {
-      log.warn("Keeping consultant account row: a supervision side room is not purged yet");
+    try {
+      if (!supervisionRoomPurge.purgeRoomsLeftOnlyTo(
+          actionTarget.getConsultant().getId(), actionTarget.getDeletionWorkflowErrors())) {
+        log.warn("Keeping consultant account row: a supervision side room is not purged yet");
+        return;
+      }
+    } catch (Exception e) {
+      handleExceptionWithMessage(
+          actionTarget, e, "Unable to purge the counsellor's supervision side rooms");
       return;
     }
 

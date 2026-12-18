@@ -48,9 +48,19 @@ import org.springframework.transaction.annotation.Transactional;
   SessionOwnershipService.class,
   InquiryAcceptanceNoticeStore.class,
   IdentityTombstoneService.class,
-  de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver.class
+  de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver.class,
+  // #1117: real, so its projection queries run against the schema; Matrix is mocked.
+  de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge.class
 })
 class DeleteDatabaseConsultantActionIT {
+  @MockitoBean
+  private de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService matrixSynapseService;
+
+  @MockitoBean private de.caritas.cob.userservice.api.service.matrix.OrisoRoomRegistry roomRegistry;
+
+  @MockitoBean
+  private de.caritas.cob.userservice.api.facade.SessionSupervisorFacade supervisorFacade;
+
   @org.springframework.test.context.bean.override.mockito.MockitoBean
   private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
       teamSessionReadOnly;

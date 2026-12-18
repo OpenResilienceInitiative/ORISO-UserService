@@ -355,6 +355,7 @@ public class ConsultantAdminServiceTest {
     when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any(List.class)))
         .thenReturn(List.of(session))
         .thenReturn(List.of());
+    when(supervisionRoomPurge.purgeSideRooms(eq(session), any())).thenReturn(true);
     when(supervisionRoomPurge.purgeForSession(eq(session), any())).thenReturn(true);
 
     consultantAdminService.markConsultantForDeletion("c-1", true);
@@ -400,20 +401,23 @@ public class ConsultantAdminServiceTest {
 
   /**
    * #1117: the supervision side room goes with the session. While Synapse has not finished purging
-   * it, the forced deletion fails as a whole (this transaction rolls back), so the admin can retry
-   * and no session is left without its supervision or the other way round.
+   * one, the forced deletion fails as a whole before any session is touched (no row deleted, no
+   * supervisor taken out of a chat), so the admin can retry.
    */
   @Test
   @SuppressWarnings("unchecked")
   void markConsultantForDeletion_Should_Fail_When_ASupervisionRoomIsNotPurgedYet() {
     var consultant = new Consultant();
     consultant.setId("c-1");
+    var first = new de.caritas.cob.userservice.api.model.Session();
+    first.setId(76L);
     var session = new de.caritas.cob.userservice.api.model.Session();
     session.setId(77L);
     when(pictureStore.lockActiveConsultant("c-1")).thenReturn(consultant);
     when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any(List.class)))
-        .thenReturn(List.of(session));
-    when(supervisionRoomPurge.purgeForSession(eq(session), any())).thenReturn(false);
+        .thenReturn(List.of(first, session));
+    when(supervisionRoomPurge.purgeSideRooms(eq(first), any())).thenReturn(true);
+    when(supervisionRoomPurge.purgeSideRooms(eq(session), any())).thenReturn(false);
 
     org.junit.jupiter.api.Assertions.assertThrows(
         de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
@@ -421,6 +425,8 @@ public class ConsultantAdminServiceTest {
 
     verify(sessionRepository, org.mockito.Mockito.never()).delete(session);
     verify(lifecycleEventPublisher, org.mockito.Mockito.never()).sessionDeleted(any());
+    verify(sessionRepository, org.mockito.Mockito.never()).delete(first);
+    verify(supervisionRoomPurge, org.mockito.Mockito.never()).purgeForSession(any(), any());
     verify(deletionLifecycleService, org.mockito.Mockito.never())
         .beginConsultantDeletion(any(), any());
   }

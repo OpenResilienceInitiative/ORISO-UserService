@@ -165,17 +165,27 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
   /** FE#2209: a known ORISO room is never accepted as a call room. */
   boolean existsByMatrixRoomId(String matrixRoomId);
 
-  /** #1117: every row pointing at a side room, current and removed supervisors alike. */
-  @EntityGraph(attributePaths = {"session"})
-  List<SessionSupervisor> findAllByMatrixRoomId(String matrixRoomId);
+  /** #1117: a supervision row's id, its room and the client room of its session (if any). */
+  interface SupervisionRoomRef {
+    Long getId();
+
+    String getMatrixRoomId();
+
+    String getClientRoomId();
+  }
 
   /**
-   * #1117: the rows {@link #deleteAllByConsultantId} deletes, read first so side rooms left without
-   * any row can be purged rather than left behind.
+   * #1117: the rows {@link #deleteAllByConsultantId} deletes, read as a projection: a left join, so
+   * a row whose session is gone is still listed and loads no entity.
    */
-  @EntityGraph(attributePaths = {"session"})
   @Query(
-      "select supervisor from SessionSupervisor supervisor where supervisor.supervisorConsultant.id"
-          + " = :consultantId or supervisor.addedByConsultant.id = :consultantId")
-  List<SessionSupervisor> findAllByConsultantId(@Param("consultantId") String consultantId);
+      "select ss.id as id, ss.matrixRoomId as matrixRoomId, s.matrixRoomId as clientRoomId"
+          + " from SessionSupervisor ss left join ss.session s"
+          + " where ss.supervisorConsultant.id = :consultantId"
+          + " or ss.addedByConsultant.id = :consultantId")
+  List<SupervisionRoomRef> findRoomRefsByConsultantId(@Param("consultantId") String consultantId);
+
+  /** #1117: the ids of every row pointing at a room, current and removed supervisors alike. */
+  @Query("select ss.id from SessionSupervisor ss where ss.matrixRoomId = :matrixRoomId")
+  List<Long> findIdsByMatrixRoomId(@Param("matrixRoomId") String matrixRoomId);
 }

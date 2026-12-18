@@ -69,16 +69,6 @@ public class SessionDeleteService {
     // ORISO-Frontend#2252: the room outlives the deletion; whoever came in by invitation leaves it.
     invitationEnd.requireInvitedOutBeforeDeletion(session);
 
-    try {
-      var endedBy =
-          authenticatedUser.isConsultant()
-              ? MatrixSessionSystemMessageService.EndedBy.CONSULTANT
-              : MatrixSessionSystemMessageService.EndedBy.ADVICE_SEEKER;
-      matrixSessionSystemMessageService.postUserLeftChatMessage(session, endedBy);
-    } catch (Exception e) {
-      log.warn("Could not post Matrix user-left message before deleting session {}", sessionId, e);
-    }
-
     var user = session.getUser();
     boolean lastSession = user.getSessions().size() == 1;
 
@@ -94,10 +84,22 @@ public class SessionDeleteService {
         .executeActions(deleteSession);
     if (!deleteSession.getDeletionWorkflowErrors().isEmpty()) {
       // #1117: e.g. a supervision side room Synapse has not finished purging. The session stays
-      // (this transaction rolls back) and the user can try again; the side room purge itself is
-      // idempotent. Nothing that cannot be rolled back has happened yet.
+      // (this transaction rolls back) and the user can try again. A side room already purged is
+      // found gone on the retry. The identity, the placeholder and the room's "left" message
+      // only follow a deletion that went through.
       throw new ServiceUnavailableException(
           "Session " + sessionId + " could not be deleted completely yet, please try again.");
+    }
+
+    // Only once the session is really going: a retry must not tell the room twice.
+    try {
+      var endedBy =
+          authenticatedUser.isConsultant()
+              ? MatrixSessionSystemMessageService.EndedBy.CONSULTANT
+              : MatrixSessionSystemMessageService.EndedBy.ADVICE_SEEKER;
+      matrixSessionSystemMessageService.postUserLeftChatMessage(session, endedBy);
+    } catch (Exception e) {
+      log.warn("Could not post Matrix user-left message while deleting session {}", sessionId, e);
     }
 
     // After the deletion: Keycloak is not rolled back with this transaction.

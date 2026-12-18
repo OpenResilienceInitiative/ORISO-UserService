@@ -1558,7 +1558,11 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       if (states.contains("complete")) {
         return RoomDeletionStatus.COMPLETE;
       }
-      if (states.contains("purging") || states.contains("shutting_down")) {
+      // Synapse's task scheduler reports scheduled/active; older releases shutting_down/purging.
+      if (states.contains("scheduled")
+          || states.contains("active")
+          || states.contains("purging")
+          || states.contains("shutting_down")) {
         return RoomDeletionStatus.RUNNING;
       }
       return states.contains("failed") ? RoomDeletionStatus.FAILED : RoomDeletionStatus.NO_TASK;

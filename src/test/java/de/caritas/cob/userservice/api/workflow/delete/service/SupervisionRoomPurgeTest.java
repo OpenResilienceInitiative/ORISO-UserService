@@ -48,6 +48,7 @@ class SupervisionRoomPurgeTest {
   @Mock private MatrixSynapseService matrixSynapseService;
   @Mock private OrisoRoomRegistry roomRegistry;
   @Mock private SessionSupervisorFacade supervisorFacade;
+  @Mock private org.springframework.transaction.PlatformTransactionManager transactionManager;
 
   @InjectMocks private SupervisionRoomPurge purge;
 
@@ -69,6 +70,26 @@ class SupervisionRoomPurgeTest {
     row.setSession(session);
     row.setMatrixRoomId(room);
     return row;
+  }
+
+  private static SessionSupervisorRepository.SupervisionRoomRef ref(
+      Long id, String room, String clientRoom) {
+    return new SessionSupervisorRepository.SupervisionRoomRef() {
+      @Override
+      public Long getId() {
+        return id;
+      }
+
+      @Override
+      public String getMatrixRoomId() {
+        return room;
+      }
+
+      @Override
+      public String getClientRoomId() {
+        return clientRoom;
+      }
+    };
   }
 
   @Test
@@ -281,9 +302,9 @@ class SupervisionRoomPurgeTest {
    */
   @Test
   void purgeRoomsLeftOnlyTo_Should_purgeARoomNoOtherRowPointsAt() {
-    var own = row(1, SIDE_ROOM);
-    when(repository.findAllByConsultantId("c1")).thenReturn(List.of(own));
-    when(repository.findAllByMatrixRoomId(SIDE_ROOM)).thenReturn(List.of(own));
+    when(repository.findRoomRefsByConsultantId("c1"))
+        .thenReturn(List.of(ref(1L, SIDE_ROOM, CLIENT_ROOM)));
+    when(repository.findIdsByMatrixRoomId(SIDE_ROOM)).thenReturn(List.of(1L));
     when(matrixSynapseService.roomDeletionStatus(SIDE_ROOM)).thenReturn(NO_TASK, COMPLETE);
     when(matrixSynapseService.purgeRoomOrConfirmGone(SIDE_ROOM))
         .thenReturn(RoomPurgeOutcome.PURGED);
@@ -295,11 +316,15 @@ class SupervisionRoomPurgeTest {
     verify(repository, never()).deleteAllBySessionId(anyLong());
   }
 
+  /**
+   * Another supervision of the case still uses the room, e.g. a temporary stand-in whose original
+   * was the deleted counsellor: the room stays with the remaining row.
+   */
   @Test
   void purgeRoomsLeftOnlyTo_Should_keepARoomAnotherSupervisionStillUses() {
-    var own = row(1, SIDE_ROOM);
-    when(repository.findAllByConsultantId("c1")).thenReturn(List.of(own));
-    when(repository.findAllByMatrixRoomId(SIDE_ROOM)).thenReturn(List.of(own, row(2, SIDE_ROOM)));
+    when(repository.findRoomRefsByConsultantId("c1"))
+        .thenReturn(List.of(ref(1L, SIDE_ROOM, CLIENT_ROOM)));
+    when(repository.findIdsByMatrixRoomId(SIDE_ROOM)).thenReturn(List.of(1L, 2L));
 
     assertThat(purge.purgeRoomsLeftOnlyTo("c1", errors)).isTrue();
 
@@ -307,10 +332,47 @@ class SupervisionRoomPurgeTest {
   }
 
   @Test
+  void purgeRoomsLeftOnlyTo_Should_neverPurgeTheClientRoomOfALegacyRow() {
+    when(repository.findRoomRefsByConsultantId("c1"))
+        .thenReturn(List.of(ref(1L, CLIENT_ROOM, CLIENT_ROOM), ref(2L, null, CLIENT_ROOM)));
+
+    assertThat(purge.purgeRoomsLeftOnlyTo("c1", errors)).isTrue();
+
+    verify(matrixSynapseService, never()).roomDeletionStatus(anyString());
+    verify(matrixSynapseService, never()).purgeRoomOrConfirmGone(anyString());
+  }
+
+  /** Lets a caller deleting many sessions in one transaction purge every room before any row. */
+  @Test
+  void purgeSideRooms_Should_purgeWithoutTouchingRows() {
+    when(repository.findBySessionId(SESSION_ID)).thenReturn(List.of(row(1, SIDE_ROOM)));
+    when(matrixSynapseService.roomDeletionStatus(SIDE_ROOM)).thenReturn(COMPLETE);
+
+    assertThat(purge.purgeSideRooms(session, errors)).isTrue();
+
+    verify(repository, never()).deleteAllBySessionId(anyLong());
+    verify(supervisorFacade, never()).releaseObservedRoomBeforeDeletion(anyLong());
+  }
+
+  /** Right after the delete the task may not be listed yet: keep asking while the room exists. */
+  @Test
+  void purgeForSession_Should_keepPolling_When_noTaskIsListedYetAndTheRoomStillExists() {
+    when(repository.findBySessionId(SESSION_ID)).thenReturn(List.of(row(1, SIDE_ROOM)));
+    when(matrixSynapseService.roomDeletionStatus(SIDE_ROOM)).thenReturn(NO_TASK, NO_TASK, COMPLETE);
+    when(matrixSynapseService.purgeRoomOrConfirmGone(SIDE_ROOM))
+        .thenReturn(RoomPurgeOutcome.PURGED);
+    when(matrixSynapseService.isRoomConfirmedGone(SIDE_ROOM)).thenReturn(false);
+
+    assertThat(purge.purgeForSession(session, errors)).isTrue();
+
+    verify(repository).deleteAllBySessionId(SESSION_ID);
+  }
+
+  @Test
   void purgeRoomsLeftOnlyTo_Should_reportACounsellorFailure_When_thePurgeIsNotDone() {
-    var own = row(1, SIDE_ROOM);
-    when(repository.findAllByConsultantId("c1")).thenReturn(List.of(own));
-    when(repository.findAllByMatrixRoomId(SIDE_ROOM)).thenReturn(List.of(own));
+    when(repository.findRoomRefsByConsultantId("c1"))
+        .thenReturn(List.of(ref(1L, SIDE_ROOM, CLIENT_ROOM)));
+    when(repository.findIdsByMatrixRoomId(SIDE_ROOM)).thenReturn(List.of(1L));
     when(matrixSynapseService.roomDeletionStatus(SIDE_ROOM)).thenReturn(NO_TASK);
     when(matrixSynapseService.purgeRoomOrConfirmGone(SIDE_ROOM))
         .thenReturn(RoomPurgeOutcome.FAILED);

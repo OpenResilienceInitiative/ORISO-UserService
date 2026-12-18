@@ -161,15 +161,17 @@ abstract class DeleteRoomsAndSessionAction {
       boolean keepSessionOnChildFailure) {
 
     int errorsBefore = workflowErrors.size();
+    // #1117: first, as the step most likely to need a retry (Synapse still purging a side room).
+    // Until it is done nothing else of the session is touched, and the session row is never
+    // deleted while supervision rows, the only pointer to a side room, are kept.
+    if (!deleteSessionSupervisors(session, workflowErrors)) {
+      return false;
+    }
     deleteSessionData(session, workflowErrors);
-    boolean supervisionDeleted = deleteSessionSupervisors(session, workflowErrors);
     deleteSessionTopics(session, workflowErrors);
     deleteCaseHandoverRequests(session, workflowErrors);
     deleteTeamDiscussion(session, workflowErrors);
-    // #1117: never a session row deleted while supervision rows, the only pointer to a side room
-    // that may still exist, are kept. The next run of the same path retries.
-    if (!supervisionDeleted
-        || (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore)) {
+    if (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore) {
       return false;
     }
     return deleteSession(session, workflowErrors);

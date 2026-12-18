@@ -125,6 +125,8 @@ class SessionDeleteServiceTest {
 
     verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
     org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+    // The counsellor is not told the advice seeker left a chat that still exists.
+    org.mockito.Mockito.verifyNoInteractions(matrixSessionSystemMessageService);
   }
 
   @Test
