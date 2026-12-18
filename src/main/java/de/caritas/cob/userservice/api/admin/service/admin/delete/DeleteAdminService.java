@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.admin.service.admin.delete;
 
+import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
@@ -19,6 +20,10 @@ import org.springframework.transaction.annotation.Transactional;
  * contact-person cleanup share one transaction; the identity-provider call cannot be rolled back.
  * The log entry is best effort and written only after that transaction commits (see {@link
  * DeletionAuditService}).
+ *
+ * <p>Only an existing admin of the addressed kind is deleted (#1481). The identity-provider account
+ * is removed by id, and a counsellor, an advice seeker or an admin of the other kind has an id too:
+ * for any of them the call answers 404 and touches nothing.
  */
 @Service
 @RequiredArgsConstructor
@@ -32,7 +37,7 @@ public class DeleteAdminService {
 
   @Transactional
   public void deleteAgencyAdmin(String adminId) {
-    var tenantId = tenantIdOf(adminId);
+    var tenantId = existingAdmin(adminId, Admin.AdminType.AGENCY).getTenantId();
     this.adminAgencyRepository.deleteByAdminId(adminId);
     this.identityAccountRemover.deleteUser(adminId);
     this.adminRepository.deleteById(adminId);
@@ -42,7 +47,7 @@ public class DeleteAdminService {
 
   @Transactional
   public void deleteTenantAdmin(String adminId) {
-    var tenantId = tenantIdOf(adminId);
+    var tenantId = existingAdmin(adminId, Admin.AdminType.TENANT).getTenantId();
     this.identityAccountRemover.deleteUser(adminId);
     this.adminRepository.deleteById(adminId);
     this.contactPersonReferences.forgetAdmin(adminId);
@@ -67,9 +72,12 @@ public class DeleteAdminService {
     logExecuted(DeletionAuditTargetType.STATISTICS_READER, adminId, admin.getTenantId());
   }
 
-  /** Read before the row is gone; only the tenant id is kept, no personal data. */
-  private Long tenantIdOf(String adminId) {
-    return this.adminRepository.findById(adminId).map(Admin::getTenantId).orElse(null);
+  /** Read before the row is gone; only the tenant id is kept from it, no personal data. */
+  private Admin existingAdmin(String adminId, Admin.AdminType type) {
+    return this.adminRepository
+        .findByIdAndType(adminId, type)
+        .orElseThrow(
+            () -> new NotFoundException(String.format("No %s admin with id %s", type, adminId)));
   }
 
   private void logExecuted(DeletionAuditTargetType type, String adminId, Long tenantId) {

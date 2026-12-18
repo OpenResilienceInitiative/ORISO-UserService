@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <changeSet id="20261213-appointment-free-text-encryption-1947" author="oriso">
+    <sqlFile path="migrate.sql" relativeToChangelogFile="true"/>
+    <!-- No destructive rollback, as for 20261207-appointment-field-encryption-1880: once
+         encryption is on, the *_enc columns hold the only copy of these texts, and crypto_row_id
+         is needed to open them. The previous release ignores the extra columns. -->
+    <rollback><sql>SELECT 1;</sql></rollback>
+  </changeSet>
+</databaseChangeLog>

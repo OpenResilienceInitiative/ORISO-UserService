@@ -126,10 +126,10 @@ public class SessionSupervisorController {
   private void fireSupervisorActivatedNotifications(SessionSupervisor supervisor) {
     String accessToken = authenticatedUser.getAccessToken();
     // ADR-002 §2 / #1201: the added/removed entry below is addressed to the advice seeker, so the
-    // colleague's real name is not a legal fallback here. The e-mail service takes the same value
-    // but never renders it.
+    // colleague's real name is not a legal fallback here. ORISO-Frontend#2934 (Frank, 11 Dec): nor
+    // is the login; without a public display name the entry carries no name.
     String supervisorDisplayName =
-        consultantDisplayNameResolver.resolveMatrixDisplayName(
+        consultantDisplayNameResolver.resolveClientDisplayName(
             supervisor.getSupervisorConsultant());
 
     if (supervisor.getSession() != null
@@ -186,8 +186,8 @@ public class SessionSupervisorController {
               String supervisorDisplayName =
                   supervisorToRemove
                       .map(SessionSupervisor::getSupervisorConsultant)
-                      .map(consultantDisplayNameResolver::resolveMatrixDisplayName)
-                      .orElse("A supervisor");
+                      .map(consultantDisplayNameResolver::resolveClientDisplayName)
+                      .orElse(null);
               if (session.getUser() != null && session.getUser().getUserId() != null) {
                 eventNotificationService.createSupervisorRemovedNotification(
                     session, session.getUser().getUserId(), supervisorDisplayName);
@@ -287,12 +287,13 @@ public class SessionSupervisorController {
     TenantData tenant = TenantContext.getCurrentTenantData();
 
     if (notifyClient && client != null && client.getUserId() != null) {
-      // ADR-002 §2 / #1201: addressed to the advice seeker, so Matrix display names only.
+      // ADR-002 §2 / #1201: addressed to the advice seeker, so public display names only, never
+      // the login (ORISO-Frontend#2934).
       eventNotificationService.createSupervisorReplacedNotification(
           session,
           client.getUserId(),
-          consultantDisplayNameResolver.resolveMatrixDisplayName(old.getSupervisorConsultant()),
-          consultantDisplayNameResolver.resolveMatrixDisplayName(added.getSupervisorConsultant()));
+          consultantDisplayNameResolver.resolveClientDisplayName(old.getSupervisorConsultant()),
+          consultantDisplayNameResolver.resolveClientDisplayName(added.getSupervisorConsultant()));
     }
     Long sessionId = session != null ? session.getId() : null;
     // The supervisors are always told; the advice seeker gets at most the one "joined" mail.

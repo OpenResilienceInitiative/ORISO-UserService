@@ -1,12 +1,20 @@
 package de.caritas.cob.userservice.api.service;
 
-import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
+import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPaging;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogScope;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogSql;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NonNull;
@@ -21,23 +29,34 @@ import org.springframework.stereotype.Service;
 public class CaseHandoverLogsService {
 
   private final @NonNull NamedParameterJdbcTemplate namedParameterJdbcTemplate;
-  private final @NonNull AdminScope adminScope;
+  private final @NonNull AdminLogReach adminScope;
+  private final @NonNull AdminLogPlaceNames placeNames;
+
+  /** The request statuses a log may be filtered by. */
+  public static final Set<String> TYPES =
+      Arrays.stream(CaseHandoverRequest.Status.values())
+          .map(Enum::name)
+          .collect(Collectors.toUnmodifiableSet());
+
+  /** A login is no name to show (ORISO-Admin#1368); the field goes in a follow-up. */
+  static final String DEPRECATED_LOGIN =
+      "Deprecated: a login, not a name to show. Use the matching *Name field.";
 
   public CaseHandoverLogsResult listCaseHandoverLogs(int page, int perPage) {
-    int safePerPage = Math.min(Math.max(perPage, 1), 200);
-    int safePage = Math.max(page, 1);
-    int offset = (safePage - 1) * safePerPage;
-    // One reach for both filters: the platform reads every Träger, everyone else their own.
-    AdminScope.Reach reach = adminScope.current();
-    Long tenantId = reach.tenantId();
-    Optional<Set<Long>> agencyIds =
-        reach instanceof AdminScope.Agencies agencies
-            ? Optional.of(agencies.ids())
-            : Optional.empty();
+    return listCaseHandoverLogs(page, perPage, AdminLogFilter.none());
+  }
 
-    // Fail closed: a Beratungsstellen-Admin without a single agency assignment reads nothing —
-    // never the whole tenant, and never an `IN ()` that the database would reject.
-    if (agencyIds.isPresent() && agencyIds.get().isEmpty()) {
+  public CaseHandoverLogsResult listCaseHandoverLogs(int page, int perPage, AdminLogFilter filter) {
+    final AdminLogPaging paging = AdminLogPaging.of(page, perPage);
+    final int safePerPage = paging.perPage();
+    final int safePage = paging.page();
+    final long offset = paging.offset();
+    // One reach for every filter: the platform reads every Träger, everyone else their own. A
+    // requested Träger or Beratungsstelle only narrows it (ORISO-Admin#1368).
+    AdminLogScope scope =
+        AdminLogScope.narrow(adminScope.current(), filter.tenantId(), filter.agencyId());
+    if (!(scope instanceof AdminLogScope.Rows rows)) {
+      // Fail closed: no agency assignment, or a foreign Träger/Beratungsstelle, reads nothing.
       return CaseHandoverLogsResult.builder()
           .data(List.of())
           .total(0L)
@@ -46,24 +65,19 @@ public class CaseHandoverLogsService {
           .build();
     }
 
-    // Empty for tenant-wide admins, an agency filter for Beratungsstellen-Admins. Appended rather
-    // than parameterised because a NULL collection cannot be expanded into an `IN` list.
-    String agencyFilter = agencyIds.isPresent() ? "\nAND s.agency_id IN (:agencyIds)" : "";
-
     MapSqlParameterSource params =
-        new MapSqlParameterSource()
-            .addValue("tenantId", tenantId)
-            .addValue("limit", safePerPage)
-            .addValue("offset", offset);
-    agencyIds.ifPresent(ids -> params.addValue("agencyIds", ids));
+        new MapSqlParameterSource().addValue("limit", safePerPage).addValue("offset", offset);
+    String where =
+        "WHERE 1 = 1"
+            + AdminLogSql.scopeFilter(rows, "s", adminScope.legacyRowsBelongToTenantOne(), params)
+            + AdminLogSql.eventFilter(filter, "chr.created_at", "chr.status", params);
 
     Long total =
         namedParameterJdbcTemplate.queryForObject(
             "SELECT COUNT(*)\n"
                 + "FROM case_handover_request chr\n"
                 + "JOIN session s ON s.id = chr.session_id\n"
-                + "WHERE (:tenantId IS NULL OR s.tenant_id = :tenantId OR (:tenantId = 1 AND s.tenant_id IS NULL))"
-                + agencyFilter,
+                + where,
             params,
             Long.class);
 
@@ -72,6 +86,8 @@ public class CaseHandoverLogsService {
             "SELECT\n"
                 + "  chr.id AS requestId,\n"
                 + "  chr.session_id AS sessionId,\n"
+                + "  s.tenant_id AS tenantId,\n"
+                + "  s.agency_id AS agencyId,\n"
                 + "  chr.status AS status,\n"
                 + "  chr.audit_outcome AS auditOutcome,\n"
                 + "  chr.reason_code AS reasonCode,\n"
@@ -92,12 +108,25 @@ public class CaseHandoverLogsService {
                 + "JOIN session s ON s.id = chr.session_id\n"
                 + "JOIN consultant req ON req.consultant_id = chr.requester_consultant_id\n"
                 + "LEFT JOIN consultant prev ON prev.consultant_id = chr.previous_consultant_id\n"
-                + "WHERE (:tenantId IS NULL OR s.tenant_id = :tenantId OR (:tenantId = 1 AND s.tenant_id IS NULL))"
-                + agencyFilter
-                + "\nORDER BY chr.created_at DESC\n"
+                + where
+                + "\nORDER BY chr.created_at DESC, chr.id DESC\n"
                 + "LIMIT :limit OFFSET :offset",
             params,
             new CaseHandoverLogEntryRowMapper());
+
+    if (!data.isEmpty()) {
+      AdminLogPlaceNames.Names names =
+          placeNames.resolve(
+              data.stream().map(CaseHandoverLogEntry::getTenantId).collect(Collectors.toSet()),
+              data.stream().map(CaseHandoverLogEntry::getAgencyId).collect(Collectors.toSet()));
+      data.forEach(
+          entry -> {
+            // A row without tenant is shown under the Träger the tenant filter counts it to.
+            entry.setTenantId(names.tenantIdOf(entry.getTenantId()));
+            entry.setTenantName(names.tenantName(entry.getTenantId()));
+            entry.setAgencyName(names.agencyName(entry.getAgencyId()));
+          });
+    }
 
     return CaseHandoverLogsResult.builder()
         .data(data)
@@ -113,6 +142,8 @@ public class CaseHandoverLogsService {
       return CaseHandoverLogEntry.builder()
           .requestId(rs.getLong("requestId"))
           .sessionId(rs.getLong("sessionId"))
+          .tenantId(rs.getObject("tenantId", Long.class))
+          .agencyId(rs.getObject("agencyId", Long.class))
           .status(rs.getString("status"))
           .auditOutcome(rs.getString("auditOutcome"))
           .reasonCode(rs.getString("reasonCode"))
@@ -140,6 +171,11 @@ public class CaseHandoverLogsService {
   public static class CaseHandoverLogEntry {
     private Long requestId;
     private Long sessionId;
+    // ORISO-Admin#1368: where the request happened; names resolved once per page.
+    private Long tenantId;
+    private String tenantName;
+    private Long agencyId;
+    private String agencyName;
     private String status;
     private String auditOutcome;
     private String reasonCode;
@@ -151,10 +187,16 @@ public class CaseHandoverLogsService {
     private LocalDateTime resolvedAt;
     private LocalDateTime extendedAt;
     private String requesterConsultantId;
+
+    @Schema(deprecated = true, description = DEPRECATED_LOGIN)
     private String requesterUsername;
+
     private String requesterName;
     private String previousConsultantId;
+
+    @Schema(deprecated = true, description = DEPRECATED_LOGIN)
     private String previousUsername;
+
     private String previousName;
   }
 

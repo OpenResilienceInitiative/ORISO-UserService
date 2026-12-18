@@ -933,7 +933,7 @@ class MatrixSynapseServiceTest {
     var response = matrixSynapseService().createUser("newuser", "new-secret", "New User");
 
     assertThat(response.getBody().getUserId()).isEqualTo("@newuser:matrix.example.com");
-    verify(restTemplate, times(2))
+    verify(restTemplate, times(1))
         .exchange(
             eq(
                 URI.create(
@@ -942,19 +942,102 @@ class MatrixSynapseServiceTest {
             eq(HttpMethod.PUT),
             updateCaptor.capture(),
             eq(Map.class));
-    assertThat(updateCaptor.getAllValues().get(0).getHeaders().getFirst("Authorization"))
+    assertThat(updateCaptor.getValue().getHeaders().getFirst("Authorization"))
         .isEqualTo("Bearer " + ADMIN_TOKEN);
-    assertThat(updateCaptor.getAllValues().get(0).getBody())
-        .usingRecursiveComparison()
+    // One request: Synapse refuses to reactivate a password account without a password, and the
+    // display name must not trail the reactivation (ORISO-UserService#1203).
+    assertThat(updateCaptor.getValue().getBody())
         .isEqualTo(
-            new de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixReactivateUserRequestDTO(
-                false));
-    assertThat(updateCaptor.getAllValues().get(1).getBody())
-        .isInstanceOf(MatrixPasswordUpdateRequestDTO.class);
-    var passwordUpdate =
-        (MatrixPasswordUpdateRequestDTO) updateCaptor.getAllValues().get(1).getBody();
-    assertThat(passwordUpdate.getPassword()).isEqualTo("new-secret");
-    assertThat(passwordUpdate.isLogoutDevices()).isFalse();
+            Map.of(
+                "deactivated",
+                false,
+                "password",
+                "new-secret",
+                "logout_devices",
+                false,
+                "displayname",
+                "New User"));
+  }
+
+  @Test
+  void readDisplayName_returnsTheProfileNameAndNullForAnUnknownAccount() {
+    // ORISO-UserService#1203: the reconciliation reads the profile before it rewrites anything.
+    matrixConfig.setServerName("matrix.example.com");
+    stubAdminLogin();
+    var known =
+        URI.create(
+            "https://matrix.example.com/_synapse/admin/v2/users/%40known%3Amatrix.example.com");
+    var unknown =
+        URI.create(
+            "https://matrix.example.com/_synapse/admin/v2/users/%40unknown%3Amatrix.example.com");
+    when(restTemplate.exchange(eq(known), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenReturn(ResponseEntity.ok(Map.of("displayname", "known.user")));
+    when(restTemplate.exchange(
+            eq(unknown), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(
+            HttpClientErrorException.create(
+                HttpStatus.NOT_FOUND,
+                "Not Found",
+                null,
+                "{\"errcode\":\"M_NOT_FOUND\"}".getBytes(StandardCharsets.UTF_8),
+                StandardCharsets.UTF_8));
+
+    assertThat(matrixSynapseService().readDisplayName("@known:matrix.example.com"))
+        .isEqualTo("known.user");
+    assertThat(matrixSynapseService().readDisplayName("@unknown:matrix.example.com")).isNull();
+  }
+
+  @Test
+  void readDisplayName_failsInsteadOfAnsweringNoName_whenTheHomeserverCannotAnswer() {
+    matrixConfig.setServerName("matrix.example.com");
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(
+            HttpServerErrorException.create(
+                HttpStatus.BAD_GATEWAY, "Bad Gateway", null, new byte[0], StandardCharsets.UTF_8));
+
+    assertThatThrownBy(() -> matrixSynapseService().readDisplayName("@known:matrix.example.com"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageNotContaining("known");
+  }
+
+  @Test
+  void readDisplayName_failsOnA404ThatIsNotSynapsesUnknownUser() {
+    // A wrong API path or a proxy route also answers 404. Reading that as "no such account" would
+    // let the reconciliation report every legacy real-name profile as clean.
+    matrixConfig.setServerName("matrix.example.com");
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(
+            HttpClientErrorException.create(
+                HttpStatus.NOT_FOUND, "Not Found", null, new byte[0], StandardCharsets.UTF_8));
+
+    assertThatThrownBy(() -> matrixSynapseService().readDisplayName("@known:matrix.example.com"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageNotContaining("known");
+  }
+
+  @Test
+  void readDisplayName_dropsARejectedAdminToken_soTheNextReadLogsInAgain() {
+    matrixConfig.setServerName("matrix.example.com");
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(new HttpClientErrorException(HttpStatus.UNAUTHORIZED))
+        .thenReturn(ResponseEntity.ok(Map.of("displayname", "known.user")));
+    var service = matrixSynapseService();
+
+    assertThatThrownBy(() -> service.readDisplayName("@known:matrix.example.com"))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(service.readDisplayName("@known:matrix.example.com")).isEqualTo("known.user");
+
+    verify(restTemplate, times(2))
+        .postForEntity(
+            eq("https://matrix.example.com/_matrix/client/r0/login"),
+            any(HttpEntity.class),
+            eq(Map.class));
   }
 
   @Test

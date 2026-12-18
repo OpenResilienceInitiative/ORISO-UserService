@@ -96,7 +96,6 @@ import org.springframework.web.util.UriTemplateHandler;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(
     properties = {
-      "feature.topics.enabled=true",
       "keycloak.realm=test",
       "identity.openid-connect-url=http://localhost:8080/auth/realms/test/protocol/openid-connect"
     })
@@ -193,9 +192,10 @@ class DeleteTemporaryAccountsSchedulerIT {
     givenTheConsultingTypeService();
     when(topicServiceApiControllerFactory.createControllerApi()).thenReturn(topicControllerApi);
     when(topicControllerApi.getApiClient()).thenReturn(new ApiClient());
-    when(topicControllerApi.getAllTopics())
-        .thenReturn(
-            List.of(new TopicDTO().id(1L).name("topic").status("ACTIVE").internalIdentifier("t1")));
+    var topics =
+        List.of(new TopicDTO().id(1L).name("topic").status("ACTIVE").internalIdentifier("t1"));
+    when(topicControllerApi.getAllTopics()).thenReturn(topics);
+    when(topicControllerApi.getAllActiveTopics()).thenReturn(topics);
     when(mailServiceApiControllerFactory.createControllerApi()).thenReturn(mailsControllerApi);
   }
 
