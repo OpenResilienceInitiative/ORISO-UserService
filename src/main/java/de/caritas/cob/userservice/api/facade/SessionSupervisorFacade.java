@@ -822,9 +822,15 @@ public class SessionSupervisorFacade {
     }
     Session session = supervisor.getSession();
     List<String> operators = kickOperatorsOf(session, null);
+    // A supervisor who now owns the case keeps their own conversation.
+    boolean ownsTheCase =
+        session.getConsultant() != null
+            && supervisorConsultant.getId() != null
+            && supervisorConsultant.getId().equals(session.getConsultant().getId());
     boolean released =
-        leaveOrConfirmGone(
-            observedRoomOf(session), supervisorMatrixUserId, operators, supervisor, "client");
+        ownsTheCase
+            || leaveOrConfirmGone(
+                observedRoomOf(session), supervisorMatrixUserId, operators, supervisor, "client");
     if (includeSideRoom) {
       released &=
           leaveOrConfirmGone(
@@ -833,6 +839,13 @@ public class SessionSupervisorFacade {
               operators,
               supervisor,
               "supervision side");
+    }
+    if (released) {
+      // Ended at once, with the kick or the queued removal: the removal worker skips a supervisor
+      // whose row is still active, and a row kept after all must not claim a working supervision.
+      supervisor.setIsActive(false);
+      supervisor.setRemovedDate(LocalDateTime.now());
+      sessionSupervisorRepository.save(supervisor);
     }
     return released;
   }

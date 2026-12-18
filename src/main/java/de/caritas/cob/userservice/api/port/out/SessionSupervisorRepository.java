@@ -169,6 +169,9 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
   interface SupervisionRoomRef {
     Long getId();
 
+    /** Null when the row's session no longer exists. */
+    Long getSessionId();
+
     String getMatrixRoomId();
 
     String getClientRoomId();
@@ -190,7 +193,8 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
    * a row whose session is gone is still listed and loads no entity.
    */
   @Query(
-      "select ss.id as id, ss.matrixRoomId as matrixRoomId, s.matrixRoomId as clientRoomId,"
+      "select ss.id as id, s.id as sessionId, ss.matrixRoomId as matrixRoomId,"
+          + " s.matrixRoomId as clientRoomId,"
           + " ss.supervisorConsultant.id as supervisorConsultantId, ss.isActive as isActive"
           + " from SessionSupervisor ss left join ss.session s"
           + " where ss.supervisorConsultant.id = :consultantId"

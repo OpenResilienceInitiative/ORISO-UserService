@@ -105,7 +105,22 @@ class SupervisionRoomPurgeTest {
 
   private static SessionSupervisorRepository.SupervisionRoomRef ref(
       Long id, String room, String clientRoom, String supervisorId, boolean active) {
+    return ref(id, room, clientRoom, supervisorId, active, SESSION_ID);
+  }
+
+  private static SessionSupervisorRepository.SupervisionRoomRef ref(
+      Long id,
+      String room,
+      String clientRoom,
+      String supervisorId,
+      boolean active,
+      Long sessionId) {
     return new SessionSupervisorRepository.SupervisionRoomRef() {
+      @Override
+      public Long getSessionId() {
+        return sessionId;
+      }
+
       @Override
       public String getSupervisorConsultantId() {
         return supervisorId;
@@ -474,6 +489,19 @@ class SupervisionRoomPurgeTest {
 
     assertThat(errors).hasSize(1);
     assertThat(errors.get(0).getDeletionSourceType()).isEqualTo(DeletionSourceType.CONSULTANT);
+  }
+
+  /** A row whose session no longer exists has no chat to leave; it must not block the deletion. */
+  @Test
+  void prepareConsultantDeletion_Should_skipTheRelease_When_theSessionIsGone() {
+    when(repository.findRoomRefsByConsultantId("c1"))
+        .thenReturn(List.of(ref(5L, SIDE_ROOM, null, "other", true, null)));
+    when(repository.findRoomRowsByMatrixRoomIdIn(List.of(SIDE_ROOM)))
+        .thenReturn(List.of(roomRow(5L, SIDE_ROOM), roomRow(6L, SIDE_ROOM)));
+
+    assertThat(purge.prepareConsultantDeletion("c1", errors)).isTrue();
+
+    verify(supervisorFacade, never()).releaseBeforeRowDeletion(anyLong(), anyBoolean());
   }
 
   /** The deleted counsellor's own supervisions: their Matrix account is removed with them. */

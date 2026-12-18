@@ -192,9 +192,11 @@ public class SupervisionRoomPurge {
       return false;
     }
     for (SupervisionRoomRef row : ownRows) {
-      // The counsellor's own supervisions end with their Matrix account, removed by then.
+      // The counsellor's own supervisions end with their Matrix account, removed by then; a row
+      // whose session is gone has no chat left to leave.
       if (!Boolean.TRUE.equals(row.getIsActive())
-          || consultantId.equals(row.getSupervisorConsultantId())) {
+          || consultantId.equals(row.getSupervisorConsultantId())
+          || row.getSessionId() == null) {
         continue;
       }
       boolean sideRoomStays =

@@ -1074,6 +1074,37 @@ class SessionSupervisorFacadeTest {
     assertThat(facade.releaseBeforeRowDeletion(1L, true)).isFalse();
   }
 
+  /**
+   * A released supervision is recorded as ended at once, in the same transaction as the kick or the
+   * queued removal: the removal worker skips a supervisor whose row is still active, and a row that
+   * is kept after all must not claim a supervision that no longer works.
+   */
+  @Test
+  void releaseBeforeRowDeletion_Should_endTheSupervision() {
+    SessionSupervisor active = activeSupervisorRow(1L);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(active));
+    when(matrixSynapseService.removeUserFromRoom(any(), any(), any())).thenReturn(true);
+
+    assertThat(facade.releaseBeforeRowDeletion(1L, false)).isTrue();
+
+    assertThat(active.getIsActive()).isFalse();
+    assertThat(active.getRemovedDate()).isNotNull();
+    verify(sessionSupervisorRepository).save(active);
+  }
+
+  /** A supervisor who now owns the case keeps their own conversation. */
+  @Test
+  void releaseBeforeRowDeletion_Should_notKickTheSessionOwnerFromTheChat() {
+    session.setConsultant(supervisor);
+    SessionSupervisor active = activeSupervisorRow(1L);
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(active));
+
+    assertThat(facade.releaseBeforeRowDeletion(1L, false)).isTrue();
+
+    verify(matrixSynapseService, never()).removeUserFromRoom(eq(CLIENT_ROOM), any(), any());
+    verify(matrixSynapseService, never()).leaveRoom(eq(CLIENT_ROOM), any());
+  }
+
   /** A supervisor whose account can no longer act is often already out: that is enough. */
   @Test
   void releaseObservedRoomBeforeDeletion_Should_countAConfirmedAbsenceAsReleased() {
