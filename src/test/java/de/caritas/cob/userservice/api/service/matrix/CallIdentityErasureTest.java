@@ -311,44 +311,6 @@ class CallIdentityErasureTest {
   }
 
   @Test
-  void theDeletionWorkflowErasesSessionCallsInATransactionOfItsOwn() {
-    // #1627 review: a failed delete must not mark the deletion's transaction rollback-only (it
-    // would end in an UnexpectedRollbackException instead of keeping the session for a retry).
-    erasure.eraseSessionCallsInOwnTransaction(List.of(4L));
-
-    var definition = ArgumentCaptor.forClass(TransactionDefinition.class);
-    verify(transactions).getTransaction(definition.capture());
-    assertThat(definition.getValue().getPropagationBehavior())
-        .isEqualTo(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-    verify(observations).deleteBySessionIdIn(List.of(4L));
-    verify(ends).deleteBySessionIdIn(List.of(4L));
-    verify(transactions).commit(any());
-  }
-
-  @Test
-  void aFailedSessionErasureInItsOwnTransactionRollsItBackAndReportsTheFailure() {
-    var own = mock(TransactionStatus.class);
-    when(transactions.getTransaction(any())).thenReturn(own);
-    org.mockito.Mockito.doThrow(new IllegalStateException("db"))
-        .when(observations)
-        .deleteBySessionIdIn(anyCollection());
-
-    org.assertj.core.api.Assertions.assertThatThrownBy(
-            () -> erasure.eraseSessionCallsInOwnTransaction(List.of(4L)))
-        .isInstanceOf(IllegalStateException.class);
-
-    verify(transactions).rollback(own);
-    verify(transactions, never()).commit(any());
-  }
-
-  @Test
-  void noSessionsMeansNoOwnTransaction() {
-    erasure.eraseSessionCallsInOwnTransaction(List.of());
-
-    verifyNoInteractions(transactions, observations, ends);
-  }
-
-  @Test
   void noSessionsMeansNothingToErase() {
     erasure.eraseSessionCalls(List.of());
     erasure.eraseChatCalls(null);

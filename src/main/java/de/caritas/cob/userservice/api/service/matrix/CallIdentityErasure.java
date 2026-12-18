@@ -138,20 +138,6 @@ public class CallIdentityErasure {
     ends.deleteBySessionIdIn(sessionIds);
   }
 
-  /**
-   * The deletion workflow's variant of {@link #eraseSessionCalls}: runs in a transaction of its
-   * own, so a failed delete is reported to the workflow, which records it and keeps the session for
-   * a retry, instead of marking the workflow's transaction rollback-only (#1627 review).
-   */
-  public void eraseSessionCallsInOwnTransaction(Collection<Long> sessionIds) {
-    if (sessionIds == null || sessionIds.isEmpty()) {
-      return;
-    }
-    var ownTransaction = new TransactionTemplate(transactionManager);
-    ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-    ownTransaction.executeWithoutResult(status -> eraseSessionCalls(sessionIds));
-  }
-
   /** Deletes the call observations and ends of a chat that is being deleted; joins as above. */
   @Transactional
   public void eraseChatCalls(Long chatId) {

@@ -412,7 +412,7 @@ class DeleteAskerRoomsAndSessionsActionTest {
     this.deleteAskerRoomsAndSessionsAction.execute(workflowDTO);
 
     var order = org.mockito.Mockito.inOrder(callIdentityErasure, sessionRepository);
-    order.verify(callIdentityErasure).eraseSessionCallsInOwnTransaction(List.of(session.getId()));
+    order.verify(callIdentityErasure).eraseSessionCalls(List.of(session.getId()));
     order.verify(sessionRepository).delete(session);
   }
 
@@ -422,7 +422,7 @@ class DeleteAskerRoomsAndSessionsActionTest {
     when(this.sessionRepository.findByUser(any())).thenReturn(singletonList(session));
     org.mockito.Mockito.doThrow(new IllegalStateException("db"))
         .when(callIdentityErasure)
-        .eraseSessionCallsInOwnTransaction(any());
+        .eraseSessionCalls(any());
     AskerDeletionWorkflowDTO workflowDTO =
         new AskerDeletionWorkflowDTO(new User(), new java.util.ArrayList<>());
 
@@ -442,7 +442,7 @@ class DeleteAskerRoomsAndSessionsActionTest {
     when(this.sessionRepository.findByUser(any())).thenReturn(singletonList(session));
     org.mockito.Mockito.doThrow(new IllegalStateException("db"))
         .when(callIdentityErasure)
-        .eraseSessionCallsInOwnTransaction(any());
+        .eraseSessionCalls(any());
     AskerDeletionWorkflowDTO workflowDTO =
         new AskerDeletionWorkflowDTO(new User(), new java.util.ArrayList<>());
 

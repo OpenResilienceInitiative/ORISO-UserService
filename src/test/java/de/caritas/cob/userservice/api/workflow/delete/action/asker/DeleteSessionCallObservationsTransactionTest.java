@@ -2,9 +2,10 @@ package de.caritas.cob.userservice.api.workflow.delete.action.asker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -31,6 +32,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import org.jeasy.random.EasyRandom;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
@@ -39,9 +41,11 @@ import org.springframework.transaction.support.SmartTransactionObject;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * #1627 review: a failed deletion of a session's call observations runs in a transaction of its
- * own, so it does not mark the deletion's transaction rollback-only. The deletion records the error
- * and keeps the session for a retry instead of ending in an UnexpectedRollbackException.
+ * #1627 review: the delete of a session's call observations joins the deletion's transaction, as a
+ * {@code @Transactional} proxy does, and a failure there marks that transaction rollback-only.
+ * Inside a transaction the failure is rethrown, so the deletion rolls back as a whole (session and
+ * observations stay for the next run) instead of failing at commit with an
+ * UnexpectedRollbackException; without one it is recorded and the session stays.
  */
 class DeleteSessionCallObservationsTransactionTest {
 
@@ -51,6 +55,7 @@ class DeleteSessionCallObservationsTransactionTest {
   private final SessionRepository sessionRepository = mock(SessionRepository.class);
   private final LifecycleEventPublisher lifecycleEventPublisher =
       mock(LifecycleEventPublisher.class);
+  private final IllegalStateException failure = new IllegalStateException("db");
 
   private final DeleteSingleRoomAndSessionAction action =
       new DeleteSingleRoomAndSessionAction(
@@ -71,17 +76,44 @@ class DeleteSessionCallObservationsTransactionTest {
               transactions),
           lifecycleEventPublisher);
 
-  @Test
-  void aFailedObservationDeleteIsRecordedAndKeepsTheSessionWithoutRollingBackTheCaller() {
-    Session session = new EasyRandom().nextObject(Session.class);
-    doThrow(new IllegalStateException("db"))
+  private final Session session = new EasyRandom().nextObject(Session.class);
+  private final SessionDeletionWorkflowDTO workflow =
+      new SessionDeletionWorkflowDTO(session, new ArrayList<>(), true);
+
+  @BeforeEach
+  void failTheObservationDeleteLikeAJoinedTransactionalCall() {
+    // A failing participant marks the joined transaction rollback-only, as the proxy of
+    // CallIdentityErasure#eraseSessionCalls and of the repository does.
+    doAnswer(
+            call -> {
+              new TransactionTemplate(transactions)
+                  .executeWithoutResult(
+                      status -> {
+                        throw failure;
+                      });
+              return null;
+            })
         .when(observations)
         .deleteBySessionIdIn(anyCollection());
-    var workflow = new SessionDeletionWorkflowDTO(session, new ArrayList<>(), true);
+  }
+
+  @Test
+  void insideATransactionTheFailureRollsTheWholeDeletionBackWithoutAnUnexpectedRollback() {
     var outer = new TransactionTemplate(transactions);
 
-    assertThatCode(() -> outer.executeWithoutResult(status -> action.execute(workflow)))
-        .doesNotThrowAnyException();
+    assertThatThrownBy(() -> outer.executeWithoutResult(status -> action.execute(workflow)))
+        .isSameAs(failure);
+
+    // The session (and its observations) stay with the rolled-back transaction.
+    assertThat(transactions.commits).isZero();
+    assertThat(transactions.rollbacks).isEqualTo(1);
+    verify(sessionRepository, never()).delete(any(Session.class));
+    verify(lifecycleEventPublisher, never()).sessionDeleted(any());
+  }
+
+  @Test
+  void withoutATransactionTheFailureIsRecordedAndTheSessionKept() {
+    assertThatCode(() -> action.execute(workflow)).doesNotThrowAnyException();
 
     assertThat(workflow.getDeletionWorkflowErrors())
         .singleElement()
@@ -93,9 +125,6 @@ class DeleteSessionCallObservationsTransactionTest {
             });
     verify(sessionRepository, never()).delete(any(Session.class));
     verify(lifecycleEventPublisher, never()).sessionDeleted(any());
-    // The erasure's own transaction rolled back; the caller's committed.
-    assertThat(transactions.rollbacks).isEqualTo(1);
-    assertThat(transactions.commits).isEqualTo(1);
   }
 
   /** Nested and suspended transactions in memory, with rollback-only marks like a real manager. */

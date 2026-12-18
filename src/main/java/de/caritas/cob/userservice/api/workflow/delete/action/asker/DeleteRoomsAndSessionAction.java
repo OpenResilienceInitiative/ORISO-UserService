@@ -18,6 +18,7 @@ import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -125,16 +126,25 @@ abstract class DeleteRoomsAndSessionAction {
    * #1627: the call observations and ends of the session have no foreign key on it and would
    * otherwise stay until the call retention; its call bindings go with the session row.
    *
+   * <p>The delete joins the caller's transaction, so the observations go with the session or stay
+   * with it. A failed delete marks that transaction rollback-only: inside one, the failure is
+   * rethrown, so the caller's transaction rolls back as a whole (session and observations stay for
+   * the next run) and its own error handling applies, instead of the commit failing later with an
+   * UnexpectedRollbackException. Without a transaction, the failure is recorded and the session
+   * stays.
+   *
    * @return whether they were deleted. Otherwise the session must stay: once its row is gone, no
    *     later run finds them by it. The failure counts as uncleared user content, so the account
-   *     row stays as well and the next run retries. The delete runs in a transaction of its own, so
-   *     its failure does not mark the deletion's transaction rollback-only.
+   *     row stays as well and the next run retries.
    */
   boolean deleteCallObservations(Session session, List<DeletionWorkflowError> workflowErrors) {
     try {
-      this.callIdentityErasure.eraseSessionCallsInOwnTransaction(List.of(session.getId()));
+      this.callIdentityErasure.eraseSessionCalls(List.of(session.getId()));
       return true;
-    } catch (Exception e) {
+    } catch (RuntimeException e) {
+      if (TransactionSynchronizationManager.isActualTransactionActive()) {
+        throw e;
+      }
       log.error("UserService delete workflow error: ", e);
       workflowErrors.add(
           DeletionWorkflowError.builder()
