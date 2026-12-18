@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -18,6 +19,7 @@ import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.AgencyEnquiryRevocationTaskRepository;
 import de.caritas.cob.userservice.api.port.out.AgencyEnquiryRevocationTaskRepository.PendingRoomBinding;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository.PublicationRevocationCandidate;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
@@ -29,6 +31,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -663,27 +666,93 @@ class AgencyEnquiryRevocationsTest {
   }
 
   /**
+   * #1850 review A: the members are read outside the transaction, so the case may change hands
+   * meanwhile. The sweep reads the owner under the session row lock: a former owner who has left
+   * the agency loses the room, even though the session read first still named them.
+   */
+  @Test
+  void theSweepReadsTheOwnerUnderTheSessionLockAndRemovesADepartedFormerOwner() {
+    var session = directRoom();
+    session.setConsultant(consultant(CONSULTANT_ID, MEMBER_ID));
+    dueDirectRoom(session, Set.of(MEMBER_ID));
+    when(consultants.findByMatrixUserIdIn(any()))
+        .thenReturn(List.of(consultant(CONSULTANT_ID, MEMBER_ID)));
+    when(sessions.lockAndFindConsultantIdOf(SESSION_ID)).thenReturn(Optional.of("new-owner"));
+    when(consultants.findById("new-owner"))
+        .thenReturn(Optional.of(consultant("new-owner", "@new-owner:example.org")));
+    departed(CONSULTANT_ID);
+
+    revocations.retryDue();
+
+    verify(tasks).saveAll(staged.capture());
+    assertThat(staged.getValue())
+        .singleElement()
+        .satisfies(task -> assertThat(task.getMemberId()).isEqualTo(MEMBER_ID));
+    var order = inOrder(consultants, sessions);
+    order.verify(consultants).lockConsultant(CONSULTANT_ID);
+    order.verify(sessions).lockAndFindConsultantIdOf(SESSION_ID);
+    order.verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+  }
+
+  /**
+   * #1850 review A, the other way round: the case was handed to the departed record's Matrix
+   * account after the session was read. The owner read under the lock keeps that account.
+   */
+  @Test
+  void theSweepKeepsTheAccountOfAnOwnerOnlyTheLockedReadSees() {
+    dueDirectRoom(directRoom(), Set.of(MEMBER_ID));
+    when(consultants.findByMatrixUserIdIn(any()))
+        .thenReturn(List.of(consultant(CONSULTANT_ID, MEMBER_ID)));
+    when(sessions.lockAndFindConsultantIdOf(SESSION_ID)).thenReturn(Optional.of("new-owner"));
+    when(consultants.findById("new-owner"))
+        .thenReturn(Optional.of(consultant("new-owner", MEMBER_ID)));
+    departed(CONSULTANT_ID);
+
+    revocations.retryDue();
+
+    verify(tasks, never()).saveAll(any());
+    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+  }
+
+  /**
+   * #1850 review B: a record that shares the Matrix account but never belonged to the agency is no
+   * reason to keep it. Only a confirmed active relation to the agency protects a shared account.
+   */
+  @Test
+  void theSweepRemovesASharedAccountWhoseOtherRecordNeverBelongedToTheAgency() {
+    dueDirectRoom(directRoom(), Set.of(MEMBER_ID));
+    when(consultants.findByMatrixUserIdIn(any()))
+        .thenReturn(
+            List.of(consultant(CONSULTANT_ID, MEMBER_ID), consultant("c-elsewhere", MEMBER_ID)));
+    departed(CONSULTANT_ID);
+
+    revocations.retryDue();
+
+    verify(tasks).saveAll(staged.capture());
+    assertThat(staged.getValue())
+        .singleElement()
+        .satisfies(
+            task -> {
+              assertThat(task.getMemberId()).isEqualTo(MEMBER_ID);
+              assertThat(task.getConsultantId()).isEqualTo(CONSULTANT_ID);
+            });
+    verify(sessions).markDirectRoomFanOutReconciled(SESSION_ID, ROOM);
+  }
+
+  /**
    * consultant.matrix_user_id is not unique (FE#2209 round 10): a departed record that shares its
    * Matrix id with a record still in the agency must not remove that shared account from the room.
    */
   @Test
   void theSweepKeepsAMatrixAccountAnotherRecordStillHoldsInTheAgency() {
-    when(sessions.findDirectRoomFanOutsDue(
-            now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
-        .thenReturn(List.of(SESSION_ID));
-    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(directRoom()));
-    when(rooms.findActiveMembers(ROOM)).thenReturn(Optional.of(java.util.Set.of(MEMBER_ID)));
+    dueDirectRoom(directRoom(), Set.of(MEMBER_ID));
     when(consultants.findByMatrixUserIdIn(any()))
         .thenReturn(
             List.of(consultant(CONSULTANT_ID, MEMBER_ID), consultant("c-stays", MEMBER_ID)));
-    var departed =
-        org.mockito.Mockito.mock(ConsultantAgencyRepository.PublicationRevocationCandidate.class);
-    when(departed.getConsultantId()).thenReturn(CONSULTANT_ID);
-    when(departed.getRelationId()).thenReturn(RELATION_ID);
-    when(assignments.findPublicationRevocationCandidates(any(), any(), any(), any()))
-        .thenReturn(List.of(departed));
-    when(transactionManager.getTransaction(any()))
-        .thenAnswer(ignored -> new SimpleTransactionStatus());
+    when(assignments.existsByConsultantMatrixUserIdAndAgencyIdAndDeleteDateIsNull(
+            MEMBER_ID, AGENCY_ID))
+        .thenReturn(true);
+    departed(CONSULTANT_ID);
 
     revocations.retryDue();
 
@@ -695,23 +764,14 @@ class AgencyEnquiryRevocationsTest {
   @Test
   void theSweepNeverRemovesTheOwnersMatrixAccountThroughAnotherRecord() {
     var session = directRoom();
-    var owner = consultant("direct-owner", MEMBER_ID);
-    session.setConsultant(owner);
-    when(sessions.findDirectRoomFanOutsDue(
-            now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
-        .thenReturn(List.of(SESSION_ID));
-    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(session));
-    when(rooms.findActiveMembers(ROOM)).thenReturn(Optional.of(java.util.Set.of(MEMBER_ID)));
+    session.setConsultant(consultant("direct-owner", MEMBER_ID));
+    dueDirectRoom(session, Set.of(MEMBER_ID));
     when(consultants.findByMatrixUserIdIn(any()))
         .thenReturn(List.of(consultant(CONSULTANT_ID, MEMBER_ID)));
-    var departed =
-        org.mockito.Mockito.mock(ConsultantAgencyRepository.PublicationRevocationCandidate.class);
-    when(departed.getConsultantId()).thenReturn(CONSULTANT_ID);
-    when(departed.getRelationId()).thenReturn(RELATION_ID);
-    when(assignments.findPublicationRevocationCandidates(any(), any(), any(), any()))
-        .thenReturn(List.of(departed));
-    when(transactionManager.getTransaction(any()))
-        .thenAnswer(ignored -> new SimpleTransactionStatus());
+    when(sessions.lockAndFindConsultantIdOf(SESSION_ID)).thenReturn(Optional.of("direct-owner"));
+    when(consultants.findById("direct-owner"))
+        .thenReturn(Optional.of(consultant("direct-owner", MEMBER_ID)));
+    departed(CONSULTANT_ID);
 
     revocations.retryDue();
 
@@ -744,6 +804,24 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(tasks).delete(task);
+  }
+
+  private void dueDirectRoom(Session session, Set<String> members) {
+    when(sessions.findDirectRoomFanOutsDue(
+            now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE)))
+        .thenReturn(List.of(SESSION_ID));
+    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(rooms.findActiveMembers(ROOM)).thenReturn(Optional.of(members));
+    when(transactionManager.getTransaction(any()))
+        .thenAnswer(ignored -> new SimpleTransactionStatus());
+  }
+
+  private void departed(String consultantId) {
+    var departed = mock(PublicationRevocationCandidate.class);
+    when(departed.getConsultantId()).thenReturn(consultantId);
+    when(departed.getRelationId()).thenReturn(RELATION_ID);
+    when(assignments.findPublicationRevocationCandidates(any(), any(), any(), any()))
+        .thenReturn(List.of(departed));
   }
 
   private Session directRoom() {

@@ -193,21 +193,26 @@ public class AgencyEnquiryRevocations {
 
   /**
    * The sweep's form of {@link #reconcileDirectRoomFanOut}: its contacts come from Matrix ids, and
-   * consultant.matrix_user_id is not unique (FE#2209 round 10). A Matrix account is removed only
-   * when every record holding it has left the agency and it is not the case owner's account, so a
-   * departed record never takes a shared account out of the room of a record that stays.
+   * consultant.matrix_user_id is not unique (FE#2209 round 10). A Matrix account stays only when a
+   * record holding it has a confirmed active relation to the agency or it is the account of the
+   * case owner read under the session lock; every other contact who has left the agency loses the
+   * room. A record that merely shares the account, without a relation to the agency, keeps nothing.
    */
   private void reconcileSweptDirectRoomFanOut(Session session, List<InitialRoomContact> contacts) {
     lockContacts(contacts);
-    var removals = revocationCandidates(session, contacts);
     var kept = new HashSet<String>();
-    var owner = session.getConsultant();
-    if (owner != null && owner.getMatrixUserId() != null) {
-      kept.add(owner.getMatrixUserId());
-    }
+    // The members were read outside this transaction, and so was the session: the owner is read
+    // under the session row lock, taken after the roster locks as a departure and a task do.
+    lockedOwnerMatrixUserId(session.getId()).ifPresent(kept::add);
+    var removals = revocationCandidates(session, contacts);
     contacts.stream()
-        .filter(contact -> !removals.containsKey(contact.consultantId()))
         .map(InitialRoomContact::matrixUserId)
+        .filter(Objects::nonNull)
+        .distinct()
+        .filter(
+            matrixUserId ->
+                assignments.existsByConsultantMatrixUserIdAndAgencyIdAndDeleteDateIsNull(
+                    matrixUserId, session.getAgencyId()))
         .forEach(kept::add);
     var departed =
         contacts.stream().filter(contact -> !kept.contains(contact.matrixUserId())).toList();
@@ -215,6 +220,14 @@ public class AgencyEnquiryRevocations {
       stageRevocations(session, departed, removals);
     }
     sessions.markDirectRoomFanOutReconciled(session.getId(), session.getMatrixRoomId());
+  }
+
+  private Optional<String> lockedOwnerMatrixUserId(Long sessionId) {
+    return sessions
+        .lockAndFindConsultantIdOf(sessionId)
+        .flatMap(consultants::findById)
+        .map(Consultant::getMatrixUserId)
+        .filter(matrixUserId -> !isBlank(matrixUserId));
   }
 
   private void lockContacts(List<InitialRoomContact> contacts) {
