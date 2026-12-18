@@ -204,7 +204,7 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
   }
 
   @Test
-  void delete_namesTheBlockingReference_When_TheCommitFails() {
+  void delete_namesTheBlockingReference_When_TheDeletionTransactionFails() {
     givenLifecycleStatus("ACTIVE");
     when(users.findByUserIdForUpdate(USER_ID))
         .thenThrow(
@@ -220,6 +220,35 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
         .isEqualTo(
             "Unable to delete registration without first message: still referenced by session_x"
                 + " (fk_x)");
+  }
+
+  /**
+   * The deletion itself completes, but the commit fails (a foreign key checked at commit): the
+   * failure stays with this account, is recorded and names the blocking reference.
+   */
+  @Test
+  void delete_reportsAndRecordsTheFailure_When_OnlyTheCommitFails() {
+    var user = givenADueAccount();
+    when(deletion.performUserDeletion(user)).thenReturn(List.of());
+    org.mockito.Mockito.doThrow(
+            new org.springframework.dao.DataIntegrityViolationException(
+                "Cannot delete or update a parent row: a foreign key constraint fails"
+                    + " (`userservice`.`session_x`, CONSTRAINT `fk_x` FOREIGN KEY (`user_id`)"
+                    + " REFERENCES `user` (`user_id`))"))
+        .when(transactions)
+        .commit(any());
+
+    var result = service(24).delete(USER_ID, CUTOFF);
+
+    verify(deletion).performUserDeletion(user);
+    assertThat(result.outcome()).isEqualTo(Outcome.FAILED);
+    assertThat(result.errors()).hasSize(1);
+    assertThat(result.errors().getFirst().getIdentifier()).isEqualTo(USER_ID);
+    assertThat(result.errors().getFirst().getReason())
+        .isEqualTo(
+            "Unable to delete registration without first message: still referenced by session_x"
+                + " (fk_x)");
+    verify(failures).recordFailure(eq(USER_ID), anyString());
   }
 
   @Test

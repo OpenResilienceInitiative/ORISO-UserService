@@ -130,6 +130,20 @@ class RegistrationWithoutFirstMessageQueryTest {
     assertThat(dueIds()).doesNotContain(anonymous.getUserId(), liveChat.getUserId());
   }
 
+  /**
+   * A legacy live chat stored as REGISTERED with the live-chat postcode and no conversation type
+   * counts as live chat ({@code SessionRepository.LIVE_CHAT_MODALITY}), so it keeps the account.
+   */
+  @Test
+  void keepsALegacyLiveChatWithoutConversationType() {
+    var legacy = registered("fe1605-legacy-live-chat", cutoff.minusDays(2));
+    session(legacy, session -> session.setPostcode("00000"));
+    flush();
+
+    assertThat(dueIds()).doesNotContain(legacy.getUserId());
+    assertThat(qualifies(legacy.getUserId(), NO_FLOOR)).isFalse();
+  }
+
   @Test
   void keepsTemporaryGuestAccounts() {
     var guest = registered("fe1605-guest", cutoff.minusDays(2));

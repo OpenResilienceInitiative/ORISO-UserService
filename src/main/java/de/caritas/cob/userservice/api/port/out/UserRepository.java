@@ -187,6 +187,9 @@ public interface UserRepository extends CrudRepository<User, String> {
           + "     <> de.caritas.cob.userservice.api.model.Session.RegistrationType.REGISTERED"
           + "   OR (s.conversationType IS NOT NULL AND s.conversationType"
           + "     <> de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING)"
+          // A legacy live chat without modality, as SessionRepository.LIVE_CHAT_MODALITY reads
+          // it. The postcode alone is no proof: invite-link askers are stored with it too.
+          + "   OR (s.conversationType IS NULL AND s.postcode = '00000')"
           + "   OR s.consultant IS NOT NULL"
           + "   OR s.directInvitationConversation = true"
           + "   OR s.directLinkMedium IS NOT NULL"
