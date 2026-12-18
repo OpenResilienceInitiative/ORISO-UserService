@@ -15,8 +15,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
@@ -32,11 +30,7 @@ public class UserSessionListService {
   private final @NonNull ChatService chatService;
   private final @NonNull MatrixRoomMembershipProvider matrixRoomMembershipProvider;
 
-  @Value("${feature.topics.enabled}")
-  private boolean featureTopicsEnabled;
-
-  @Autowired(required = false)
-  private SessionTopicEnrichmentService sessionTopicEnrichmentService;
+  private final @NonNull SessionTopicEnrichmentService sessionTopicEnrichmentService;
 
   public List<UserSessionResponseDTO> retrieveSessionsForAuthenticatedUser(String userId) {
     var sessions = new ArrayList<>(sessionService.getSessionsForUserId(userId));
@@ -54,9 +48,7 @@ public class UserSessionListService {
     var chats = chatService.getChatsForUserId(userId);
 
     var mergedSessions = mergeUserSessionsAndChats(userId, sessions, chats);
-    if (featureTopicsEnabled) {
-      enrichSessionsWithTopics(mergedSessions);
-    }
+    enrichSessionsWithTopics(mergedSessions);
     return mergedSessions;
   }
 
@@ -164,10 +156,5 @@ public class UserSessionListService {
           }
         });
     return chats;
-  }
-
-  void setSessionTopicEnrichmentService(
-      SessionTopicEnrichmentService sessionTopicEnrichmentService) {
-    this.sessionTopicEnrichmentService = sessionTopicEnrichmentService;
   }
 }

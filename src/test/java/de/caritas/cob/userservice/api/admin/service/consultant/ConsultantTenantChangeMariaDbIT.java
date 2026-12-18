@@ -155,6 +155,8 @@ class ConsultantTenantChangeMariaDbIT {
   private static final long OLD_AGENCY = 700L;
   private static final long NEW_AGENCY = 800L;
   private static final long TOPIC_ID = 5L;
+  // Topics are always on: the old centre's cases and the colleague share one department.
+  private static final long OLD_CASE_TOPIC_ID = 1L;
   private static final String USER_ID = "tenant-change-user";
   private static final String MOVER_ID = "tenant-change-mover";
   private static final String COLLEAGUE_ID = "tenant-change-colleague";
@@ -188,6 +190,11 @@ class ConsultantTenantChangeMariaDbIT {
   @Autowired private EventNotificationRepository eventNotificationRepository;
   @Autowired private CaseHandoverReasonPolicyRepository caseHandoverReasonPolicyRepository;
   @Autowired private ConsultantAgencyRepository consultantAgencyRepository;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository
+      consultantTopicRepository;
+
   @Autowired private CaseHandoverMatrixRepairTaskRepository repairTaskRepository;
   @Autowired private ConsultantTenantChangeAuditRepository auditRepository;
   @Autowired private SessionSupervisorRepository sessionSupervisorRepository;
@@ -328,6 +335,14 @@ class ConsultantTenantChangeMariaDbIT {
           Consultant colleague = consultantRepository.save(consultant(COLLEAGUE_ID, now));
           consultantAgencyRepository.save(relation(mover, now));
           consultantAgencyRepository.save(relation(colleague, now));
+          consultantTopicRepository.save(
+              de.caritas.cob.userservice.api.model.ConsultantTopic.builder()
+                  .consultant(colleague)
+                  .topicId(OLD_CASE_TOPIC_ID)
+                  .agencyId(OLD_AGENCY)
+                  .createDate(now)
+                  .updateDate(now)
+                  .build());
           sessionId = sessionRepository.save(session(user, mover, ROOM_ID, now)).getId();
           secondSessionId =
               sessionRepository.save(session(user, mover, SECOND_ROOM_ID, now)).getId();
@@ -398,6 +413,7 @@ class ConsultantTenantChangeMariaDbIT {
           for (String id : List.of(MOVER_ID, COLLEAGUE_ID)) {
             consultantAgencyRepository.deleteAll(consultantAgencyRepository.findByConsultantId(id));
           }
+          consultantTopicRepository.deleteByConsultantIdAndAgencyId(COLLEAGUE_ID, OLD_AGENCY);
           consultantRepository.deleteAllById(List.of(MOVER_ID, COLLEAGUE_ID));
           userRepository.deleteById(USER_ID);
         });
@@ -965,6 +981,7 @@ class ConsultantTenantChangeMariaDbIT {
         .consultant(owner)
         .tenantId(OLD_TRAEGER)
         .agencyId(OLD_AGENCY)
+        .mainTopicId(OLD_CASE_TOPIC_ID)
         .consultingTypeId(0)
         .registrationType(REGISTERED)
         .conversationType(ConversationType.AGENCY_COUNSELLING)
@@ -1014,7 +1031,13 @@ class ConsultantTenantChangeMariaDbIT {
         .thenAnswer(
             ignored ->
                 transactions.execute(
-                    tx -> consultantRepository.findById(COLLEAGUE_ID).orElseThrow()));
+                    tx -> {
+                      Consultant colleague =
+                          consultantRepository.findById(COLLEAGUE_ID).orElseThrow();
+                      // The department check reads the topics, possibly after this transaction.
+                      org.hibernate.Hibernate.initialize(colleague.getConsultantTopics());
+                      return colleague;
+                    }));
     AuthenticatedUser caller = mock(AuthenticatedUser.class);
     when(caller.getUserId()).thenReturn(COLLEAGUE_ID);
     when(caller.isConsultant()).thenReturn(true);

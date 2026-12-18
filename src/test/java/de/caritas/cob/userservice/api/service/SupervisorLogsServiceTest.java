@@ -10,6 +10,8 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.service.SupervisorLogsService.SupervisorLogEntry;
 import de.caritas.cob.userservice.api.service.SupervisorLogsService.SupervisorLogsResult;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -33,13 +35,16 @@ import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 class SupervisorLogsServiceTest {
 
   @Mock private NamedParameterJdbcTemplate namedParameterJdbcTemplate;
-  @Mock private AdminScope adminScope;
+  @Mock private AdminLogReach adminScope;
+  @Mock private AdminLogPlaceNames placeNames;
 
   @InjectMocks private SupervisorLogsService service;
 
   @BeforeEach
   void tenantWideByDefault() {
     when(adminScope.current()).thenReturn(new AdminScope.Tenant(1L));
+    when(placeNames.resolve(any(), any()))
+        .thenReturn(new AdminLogPlaceNames.Names(java.util.Map.of(), java.util.Map.of()));
   }
 
   @AfterEach
@@ -146,8 +151,8 @@ class SupervisorLogsServiceTest {
     service.listSupervisorLogs(1, 10);
 
     assertThat(sqlCaptor.getAllValues())
-        .allSatisfy(sql -> assertThat(sql).contains("s.agency_id IN (:agencyIds)"));
-    assertThat(paramsCaptor.getValue().getValue("agencyIds")).isEqualTo(Set.of(7L, 9L));
+        .allSatisfy(sql -> assertThat(sql).contains("s.agency_id IN (:scopeAgencyIds)"));
+    assertThat(paramsCaptor.getValue().getValue("scopeAgencyIds")).isEqualTo(Set.of(7L, 9L));
   }
 
   @Test
@@ -163,7 +168,7 @@ class SupervisorLogsServiceTest {
     service.listSupervisorLogs(1, 10);
 
     assertThat(sqlCaptor.getAllValues())
-        .allSatisfy(sql -> assertThat(sql).doesNotContain("agencyIds"));
+        .allSatisfy(sql -> assertThat(sql).doesNotContain("scopeAgencyIds"));
   }
 
   @Test
@@ -287,6 +292,9 @@ class SupervisorLogsServiceTest {
 
     service.listSupervisorLogs(1, 10);
 
-    assertThat(paramsCaptor.getValue().getValue("tenantId")).isEqualTo(tenantId);
+    SqlParameterSource bound = paramsCaptor.getValue();
+    // The platform is not narrowed to a Träger: no tenant is bound at all.
+    assertThat(bound.hasValue("scopeTenantId") ? bound.getValue("scopeTenantId") : null)
+        .isEqualTo(tenantId);
   }
 }

@@ -7,7 +7,9 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -35,11 +37,16 @@ public class AddonNotificationService {
   static final int MAX_TEXT_LENGTH = 500;
   static final int MAX_LOCALES = 10;
   static final String DEFAULT_LOCALE = "de";
+  static final int MAX_ACTIONS = 2;
+  static final int MAX_ACTION_LABEL_LENGTH = 40;
+  static final int MAX_ACTION_PARAMS = 5;
 
   private static final Pattern USER_ID = Pattern.compile("[A-Za-z0-9._-]{1,64}");
   private static final Pattern ADDON_NAME = Pattern.compile("[a-z][a-z0-9-]{1,40}");
   private static final Pattern APP_ID = Pattern.compile("[a-z][a-z0-9-]{0,40}");
   private static final Pattern LOCALE = Pattern.compile("[a-z]{2}(?:[_-][A-Za-z0-9]{2,8})?");
+  private static final Pattern ACTION_PARAM_KEY = Pattern.compile("[a-z][a-zA-Z0-9]{0,31}");
+  private static final Pattern ACTION_PARAM_VALUE = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
   private static final Pattern MARKUP = Pattern.compile("[<>]");
   private static final String BIDI_CONTROLS = "\\u202A-\\u202E\\u2066-\\u2069";
   private static final Pattern FORBIDDEN_IN_TITLE =
@@ -112,9 +119,17 @@ public class AddonNotificationService {
     var title = localized(request.title(), "title", MAX_TITLE_LENGTH, FORBIDDEN_IN_TITLE);
     var text = localized(request.text(), "text", MAX_TEXT_LENGTH, FORBIDDEN_IN_TEXT);
 
+    var actions = actions(request.actions(), sessionId);
+
     var recipient = recipientKind(userId, tenantId);
     if (recipient != slot.audience) {
       throw new BadRequestException("slot " + slot.id + " does not fit the recipient's role");
+    }
+    for (var action : actions) {
+      if (recipient != action.slot.audience) {
+        throw new BadRequestException(
+            "action slot " + action.slot.id + " does not fit the recipient's role");
+      }
     }
 
     var id =
@@ -123,7 +138,7 @@ public class AddonNotificationService {
             tenantId,
             title.get(DEFAULT_LOCALE),
             text.get(DEFAULT_LOCALE),
-            params(addon, appId, slot, sessionId, important, title, text),
+            params(addon, appId, slot, sessionId, important, title, text, actions),
             actionPath(slot, addon, appId),
             sessionId);
     if (important) {
@@ -234,6 +249,70 @@ public class AddonNotificationService {
     return result;
   }
 
+  private record ValidAction(
+      Map<String, String> label, String appId, Slot slot, Map<String, String> params) {
+
+    Map<String, Object> asParam() {
+      var target = new LinkedHashMap<String, Object>();
+      target.put("appId", appId);
+      target.put("slot", slot.id);
+      target.put("params", params);
+      var action = new LinkedHashMap<String, Object>();
+      action.put("label", label);
+      action.put("target", target);
+      return action;
+    }
+  }
+
+  /**
+   * Buttons of the notification. Their params end up in the feed in plain text, which is why only a
+   * few id-like values pass.
+   */
+  private static List<ValidAction> actions(
+      List<AddonNotificationRequestDTO.Action> actions, Long sessionId) {
+    if (actions == null) {
+      return List.of();
+    }
+    if (actions.size() > MAX_ACTIONS) {
+      throw new BadRequestException("at most " + MAX_ACTIONS + " actions are allowed");
+    }
+    var valid = new ArrayList<ValidAction>();
+    for (int i = 0; i < actions.size(); i++) {
+      var field = "actions[" + i + "]";
+      var action = actions.get(i);
+      if (action == null || action.target() == null) {
+        throw new BadRequestException(field + ".target is missing");
+      }
+      var label =
+          localized(action.label(), field + ".label", MAX_ACTION_LABEL_LENGTH, FORBIDDEN_IN_TITLE);
+      var target = action.target();
+      var appId = require(target.appId(), APP_ID, field + ".target.appId");
+      var slot = Slot.of(target.slot());
+      if (slot.needsSession && sessionId == null) {
+        throw new BadRequestException("sessionId is required for slot " + slot.id);
+      }
+      valid.add(new ValidAction(label, appId, slot, actionParams(target.params(), field)));
+    }
+    return valid;
+  }
+
+  private static Map<String, String> actionParams(Map<String, String> params, String field) {
+    if (params == null) {
+      return Map.of();
+    }
+    if (params.size() > MAX_ACTION_PARAMS) {
+      throw new BadRequestException(
+          field + ".target.params has more than " + MAX_ACTION_PARAMS + " entries");
+    }
+    var result = new TreeMap<String, String>();
+    params.forEach(
+        (key, value) -> {
+          require(key, ACTION_PARAM_KEY, field + ".target.params key");
+          result.put(key, require(value, ACTION_PARAM_VALUE, field + ".target.params." + key));
+        });
+    return result;
+  }
+
   private String params(
       String addon,
       String appId,
@@ -241,7 +320,8 @@ public class AddonNotificationService {
       Long sessionId,
       boolean important,
       Map<String, String> title,
-      Map<String, String> text) {
+      Map<String, String> text,
+      List<ValidAction> actions) {
     var params = new LinkedHashMap<String, Object>();
     params.put("addon", addon);
     params.put("appId", appId);
@@ -250,6 +330,9 @@ public class AddonNotificationService {
     params.put("important", important);
     params.put("title", title);
     params.put("text", text);
+    if (!actions.isEmpty()) {
+      params.put("actions", actions.stream().map(ValidAction::asParam).toList());
+    }
     try {
       return objectMapper.writeValueAsString(params);
     } catch (JsonProcessingException impossible) {
