@@ -1801,6 +1801,30 @@ class MatrixSynapseServiceTest {
         .contains(java.util.Set.of());
   }
 
+  /**
+   * #1850 review: only a 404 with M_NOT_FOUND confirms a missing room. A bare 404 or a server error
+   * leaves the roster unknown, so the sweep keeps the check due instead of completing it.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {404, 503})
+  void findActiveRoomMembersIsUnknownForAnHttpFailureThatConfirmsNoMissingRoom(int status) {
+    stubAdminLogin();
+    RuntimeException failure =
+        status == 404
+            ? HttpClientErrorException.create(
+                HttpStatus.NOT_FOUND, "Not Found", null, new byte[0], null)
+            : org.springframework.web.client.HttpServerErrorException.create(
+                HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable", null, new byte[0], null);
+    when(restTemplate.exchange(
+            org.mockito.ArgumentMatchers.argThat(uri -> uri.toString().contains("/state")),
+            eq(HttpMethod.GET),
+            any(HttpEntity.class),
+            eq(Map.class)))
+        .thenThrow(failure);
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
+  }
+
   @Test
   void isOutOfRoomCannotConfirmMalformedMembership() {
     stubAdminLogin();
