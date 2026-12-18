@@ -32,6 +32,8 @@ import java.util.function.LongSupplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -1647,6 +1649,44 @@ class MatrixSynapseServiceTest {
         List.of(
             memberEvent("@joined:example", "join"),
             Map.of("type", "m.room.member", "state_key", "@odd:example", "content", Map.of())));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
+  }
+
+  /** #1850 review D: knock is a known membership without access, so it is not a member. */
+  @Test
+  void findActiveRoomMembersLeavesOutAKnockingUser() {
+    stubAdminLogin();
+    stubRoomState(
+        List.of(memberEvent("@joined:example", "join"), memberEvent("@knocking:example", "knock")));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID))
+        .contains(Set.of("@joined:example"));
+  }
+
+  /**
+   * #1850 review D: a blank or unknown membership value cannot be interpreted, so the roster is
+   * unknown and the sweep checks later instead of deciding on a partial list (fail closed).
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"", " ", "JOIN", "joined", "custom.membership"})
+  void findActiveRoomMembersIsUnknownForABlankOrUnknownMembership(String membership) {
+    stubAdminLogin();
+    stubRoomState(
+        List.of(memberEvent("@joined:example", "join"), memberEvent("@odd:example", membership)));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
+  }
+
+  @Test
+  void findActiveRoomMembersIsUnknownForANullMembership() {
+    stubAdminLogin();
+    var content = new java.util.HashMap<String, Object>();
+    content.put("membership", null);
+    stubRoomState(
+        List.of(
+            memberEvent("@joined:example", "join"),
+            Map.of("type", "m.room.member", "state_key", "@odd:example", "content", content)));
 
     assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
   }
