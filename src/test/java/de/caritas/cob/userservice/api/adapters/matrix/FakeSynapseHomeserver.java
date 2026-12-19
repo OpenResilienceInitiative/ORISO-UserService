@@ -435,14 +435,9 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     }
     if (method == HttpMethod.PUT) {
       accounts.add(mxid);
-      if (Boolean.FALSE.equals(body.get("deactivated"))
-          && deactivatedAccounts.contains(mxid)
-          && body.get("password") == null) {
-        throw error(
-            HttpStatus.BAD_REQUEST,
-            "M_UNKNOWN",
-            "Must provide a password to re-activate an account.");
-      }
+      // No password is required to reactivate: the real Synapse v1.158.0 accepts a reactivation
+      // request without one, and MatrixSynapseService sends the password in a separate request
+      // after it (US#1779, UsernameReuseReactivationSynapseIT).
       // Synapse applies the profile before the deactivation status.
       if (body.containsKey("displayname")) {
         displayNames.put(mxid, (String) body.get("displayname"));

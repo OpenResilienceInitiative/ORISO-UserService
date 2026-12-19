@@ -21,8 +21,11 @@ import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
 import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixUserClient;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +52,7 @@ class ConsultantChatIdentityServiceTest {
   @Mock private ConsultantChatIdentityWriter consultantChatIdentityWriter;
   @Mock private MatrixUserClient matrixUserClient;
   @Mock private UserHelper userHelper;
+  @Mock private UserRepository userRepository;
 
   @Spy
   private ConsultantDisplayNameResolver consultantDisplayNameResolver =
@@ -414,6 +418,30 @@ class ConsultantChatIdentityServiceTest {
     verify(consultantChatIdentityWriter, never()).attachChatIdentity(anyString(), anyString());
   }
 
+  /**
+   * A username released by a deleted colleague can leave a deactivated account behind. The repair
+   * never reactivates, so retrying cannot help: the caller must see that an administrator is
+   * needed, not a transient chat server failure.
+   */
+  @Test
+  void
+      provisionMissingChatIdentity_Should_answerConflict_When_theAccountBehindTheUsernameIsDeactivated()
+          throws Exception {
+    when(consultantChatIdentityWriter.find(CONSULTANT_ID))
+        .thenReturn(Optional.of(incompleteConsultant));
+    when(userHelper.getRandomPassword()).thenReturn("s3cret-Pass!");
+    when(matrixUserClient.createUserIdWithoutReactivation(anyString(), anyString(), any()))
+        .thenThrow(new MatrixCreateUserException("M_USER_IN_USE"));
+    when(matrixUserClient.findUserId("anna.beispiel")).thenReturn(null);
+    when(matrixUserClient.isDeactivated("anna.beispiel")).thenReturn(true);
+
+    assertThatThrownBy(
+            () -> consultantChatIdentityService.provisionMissingChatIdentity(CONSULTANT_ID))
+        .isInstanceOf(ConflictException.class);
+
+    verify(consultantChatIdentityWriter, never()).attachChatIdentity(anyString(), anyString());
+  }
+
   @Test
   void provisionMissingChatIdentity_Should_neverCallMatrixInsideADatabaseTransaction() {
     // The repair must not be @Transactional: a Synapse call inside a database transaction is
@@ -527,5 +555,223 @@ class ConsultantChatIdentityServiceTest {
     assertThatThrownBy(
             () -> consultantChatIdentityService.provisionMissingChatIdentity(CONSULTANT_ID))
         .isInstanceOf(NotFoundException.class);
+  }
+
+  // --- US#1779 sweeper: who else may hold the account behind the localpart ---
+
+  private static final String ANNA_MATRIX_ID = "@anna.beispiel:matrix.local";
+
+  /** The localpart is taken, so minting fails and the repair would adopt what Synapse holds. */
+  private void givenAnExistingAccountBehindTheUsername() throws Exception {
+    when(consultantChatIdentityWriter.find(CONSULTANT_ID))
+        .thenReturn(Optional.of(incompleteConsultant));
+    when(userHelper.getRandomPassword()).thenReturn("s3cret-Pass!");
+    when(matrixUserClient.createUserIdWithoutReactivation(anyString(), anyString(), any()))
+        .thenThrow(new MatrixCreateUserException("Matrix user is already active"));
+    when(matrixUserClient.findUserId("anna.beispiel")).thenReturn(ANNA_MATRIX_ID);
+  }
+
+  private static User adviceSeekerHolding(String matrixUserId, LocalDateTime deleteDate) {
+    var asker = new User();
+    asker.setUserId("9d1c7e20-0000-4000-8000-0a0b0c0d0e0f");
+    asker.setUsername("enc.someone");
+    asker.setEmail("asker@example.invalid");
+    asker.setMatrixUserId(matrixUserId);
+    asker.setDeleteDate(deleteDate);
+    return asker;
+  }
+
+  @Test
+  void provisionMissingChatIdentity_Should_refuseToAdopt_When_anActiveAdviceSeekerHoldsIt()
+      throws Exception {
+    givenAnExistingAccountBehindTheUsername();
+    when(userRepository.findAllByMatrixUserId(ANNA_MATRIX_ID))
+        .thenReturn(List.of(adviceSeekerHolding(ANNA_MATRIX_ID, null)));
+
+    assertThatThrownBy(
+            () -> consultantChatIdentityService.provisionMissingChatIdentity(CONSULTANT_ID))
+        .isInstanceOf(ConflictException.class)
+        .hasMessageContaining(CONSULTANT_ID);
+
+    verify(matrixUserClient, never()).updateUserDisplayName(anyString(), anyString());
+    verify(consultantChatIdentityWriter, never()).attachChatIdentity(anyString(), anyString());
+  }
+
+  /**
+   * A deleted advice seeker whose chat account was not (yet) deactivated still owns it: deletion is
+   * asynchronous and can fail. Adopting it would hand the counsellor that person's conversations.
+   */
+  @Test
+  void provisionMissingChatIdentity_Should_refuseToAdopt_When_aSoftDeletedAdviceSeekerStillHoldsIt()
+      throws Exception {
+    givenAnExistingAccountBehindTheUsername();
+    when(userRepository.findAllByMatrixUserId(ANNA_MATRIX_ID))
+        .thenReturn(List.of(adviceSeekerHolding(ANNA_MATRIX_ID, LocalDateTime.now())));
+
+    assertThatThrownBy(
+            () -> consultantChatIdentityService.provisionMissingChatIdentity(CONSULTANT_ID))
+        .isInstanceOf(ConflictException.class);
+
+    verify(matrixUserClient, never()).updateUserDisplayName(anyString(), anyString());
+    verify(consultantChatIdentityWriter, never()).attachChatIdentity(anyString(), anyString());
+  }
+
+  @Test
+  void provisionMissingChatIdentity_Should_refuseToAdopt_When_theAccountIsATechnicalAccount()
+      throws Exception {
+    givenAnExistingAccountBehindTheUsername();
+    when(matrixUserClient.isTechnicalAccount(ANNA_MATRIX_ID)).thenReturn(true);
+
+    assertThatThrownBy(
+            () -> consultantChatIdentityService.provisionMissingChatIdentity(CONSULTANT_ID))
+        .isInstanceOf(ConflictException.class);
+
+    verify(matrixUserClient, never()).updateUserDisplayName(anyString(), anyString());
+    verify(consultantChatIdentityWriter, never()).attachChatIdentity(anyString(), anyString());
+  }
+
+  /** Not knowing whether the account is technical must not be read as "it is not". */
+  @Test
+  void provisionMissingChatIdentity_Should_failTransiently_When_theTechnicalCheckIsUnavailable()
+      throws Exception {
+    givenAnExistingAccountBehindTheUsername();
+    when(matrixUserClient.isTechnicalAccount(ANNA_MATRIX_ID))
+        .thenThrow(new IllegalStateException("admin lookup failed"));
+
+    assertThatThrownBy(
+            () -> consultantChatIdentityService.provisionMissingChatIdentity(CONSULTANT_ID))
+        .isInstanceOf(DistributedTransactionException.class)
+        .isNotInstanceOf(ConflictException.class);
+
+    verify(consultantChatIdentityWriter, never()).attachChatIdentity(anyString(), anyString());
+  }
+
+  @Test
+  void provisionMissingChatIdentity_Should_refuse_When_theMintedIdIsStillHeldByAnAdviceSeekerRow()
+      throws Exception {
+    when(consultantChatIdentityWriter.find(CONSULTANT_ID))
+        .thenReturn(Optional.of(incompleteConsultant));
+    when(userHelper.getRandomPassword()).thenReturn("s3cret-Pass!");
+    when(matrixUserClient.createUserIdWithoutReactivation(anyString(), anyString(), any()))
+        .thenReturn(ANNA_MATRIX_ID);
+    when(userRepository.findAllByMatrixUserId(ANNA_MATRIX_ID))
+        .thenReturn(List.of(adviceSeekerHolding(ANNA_MATRIX_ID, LocalDateTime.now())));
+
+    assertThatThrownBy(
+            () -> consultantChatIdentityService.provisionMissingChatIdentity(CONSULTANT_ID))
+        .isInstanceOf(ConflictException.class);
+
+    verify(consultantChatIdentityWriter, never()).attachChatIdentity(anyString(), anyString());
+  }
+
+  /** The unattended backfill: an account it did not mint itself is never adopted. */
+  @Test
+  void provisionWithoutAdopting_Should_answerAConflict_When_anAccountAlreadyExists()
+      throws Exception {
+    givenAnExistingAccountBehindTheUsername();
+
+    assertThatThrownBy(
+            () ->
+                consultantChatIdentityService.provisionMissingChatIdentityWithoutAdopting(
+                    CONSULTANT_ID))
+        .isInstanceOf(ConflictException.class)
+        .hasMessageContaining(CONSULTANT_ID);
+
+    verify(matrixUserClient, never()).updateUserDisplayName(anyString(), anyString());
+    verify(consultantChatIdentityWriter, never()).attachChatIdentity(anyString(), anyString());
+  }
+
+  @Test
+  void provisionWithoutAdopting_Should_stillMintAndStoreANewAccount() throws Exception {
+    when(consultantChatIdentityWriter.find(CONSULTANT_ID))
+        .thenReturn(Optional.of(incompleteConsultant));
+    when(userHelper.getRandomPassword()).thenReturn("s3cret-Pass!");
+    when(matrixUserClient.createUserIdWithoutReactivation(anyString(), anyString(), any()))
+        .thenReturn(ANNA_MATRIX_ID);
+    when(consultantChatIdentityWriter.attachChatIdentity(CONSULTANT_ID, ANNA_MATRIX_ID))
+        .thenReturn(incompleteConsultant);
+
+    consultantChatIdentityService.provisionMissingChatIdentityWithoutAdopting(CONSULTANT_ID);
+
+    verify(consultantChatIdentityWriter).attachChatIdentity(CONSULTANT_ID, ANNA_MATRIX_ID);
+  }
+
+  @Test
+  void provisionWithoutAdopting_Should_stillFailTransiently_When_noAccountExists()
+      throws Exception {
+    when(consultantChatIdentityWriter.find(CONSULTANT_ID))
+        .thenReturn(Optional.of(incompleteConsultant));
+    when(userHelper.getRandomPassword()).thenReturn("s3cret-Pass!");
+    when(matrixUserClient.createUserIdWithoutReactivation(anyString(), anyString(), any()))
+        .thenThrow(new MatrixCreateUserException("Synapse is down"));
+    when(matrixUserClient.findUserId("anna.beispiel")).thenReturn(null);
+
+    assertThatThrownBy(
+            () ->
+                consultantChatIdentityService.provisionMissingChatIdentityWithoutAdopting(
+                    CONSULTANT_ID))
+        .isInstanceOf(DistributedTransactionException.class)
+        .isNotInstanceOf(ConflictException.class);
+  }
+
+  /** The backfill must be able to tell "I minted it, storing failed" from every other failure. */
+  @Test
+  void provisionMissingChatIdentity_Should_signalAnUnstoredMint_When_theWriteFails()
+      throws Exception {
+    when(consultantChatIdentityWriter.find(CONSULTANT_ID))
+        .thenReturn(Optional.of(incompleteConsultant));
+    when(userHelper.getRandomPassword()).thenReturn("s3cret-Pass!");
+    when(matrixUserClient.createUserIdWithoutReactivation(anyString(), anyString(), any()))
+        .thenReturn(ANNA_MATRIX_ID);
+    doThrow(new RuntimeException("commit failed"))
+        .when(consultantChatIdentityWriter)
+        .attachChatIdentity(eq(CONSULTANT_ID), anyString());
+
+    assertThatThrownBy(
+            () ->
+                consultantChatIdentityService.provisionMissingChatIdentityWithoutAdopting(
+                    CONSULTANT_ID))
+        .isInstanceOf(ChatIdentityNotStoredException.class);
+  }
+
+  /**
+   * Matrix localparts are shared by every tenant, so the holder lookups must see the rows of every
+   * tenant, not only the calling admin's.
+   */
+  @Test
+  void provisionMissingChatIdentity_Should_lookForHoldersAcrossAllTenants() throws Exception {
+    givenAnExistingAccountBehindTheUsername();
+    var tenantsSeen = new java.util.ArrayList<Long>();
+    when(userRepository.findAllByMatrixUserId(ANNA_MATRIX_ID))
+        .thenAnswer(
+            ignored -> {
+              tenantsSeen.add(
+                  de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant());
+              return List.of();
+            });
+    when(consultantRepository.findByMatrixUserId(ANNA_MATRIX_ID))
+        .thenAnswer(
+            ignored -> {
+              tenantsSeen.add(
+                  de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant());
+              return List.of();
+            });
+    when(matrixUserClient.updateUserDisplayName(anyString(), anyString())).thenReturn(true);
+    when(consultantChatIdentityWriter.attachChatIdentity(CONSULTANT_ID, ANNA_MATRIX_ID))
+        .thenReturn(incompleteConsultant);
+
+    de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(5L);
+    try {
+      consultantChatIdentityService.provisionMissingChatIdentity(CONSULTANT_ID);
+      assertThat(de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant())
+          .isEqualTo(5L);
+    } finally {
+      de.caritas.cob.userservice.api.tenant.TenantContext.clear();
+    }
+
+    assertThat(tenantsSeen)
+        .containsExactly(
+            de.caritas.cob.userservice.api.tenant.TenantContext.TECHNICAL_TENANT_ID,
+            de.caritas.cob.userservice.api.tenant.TenantContext.TECHNICAL_TENANT_ID);
   }
 }

@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateUserRespon
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixInviteUserResponseDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixLoginRequestDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixPasswordUpdateRequestDTO;
+import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixReactivateUserRequestDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixBrowserLoginRateLimitedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateRoomException;
@@ -363,6 +364,40 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   }
 
   /**
+   * A technical account: the homeserver admin this service logs in as, a server admin, or a bot or
+   * support account ({@code user_type}). Fails when the homeserver cannot be asked.
+   */
+  @Override
+  public boolean isTechnicalAccount(String matrixUserId) {
+    var adminUsername = matrixConfig.getAdminUsername();
+    if (adminUsername != null
+        && !adminUsername.isBlank()
+        && matrixUserId != null
+        && matrixUserId
+            .toLowerCase(java.util.Locale.ROOT)
+            .startsWith("@" + adminUsername.toLowerCase(java.util.Locale.ROOT) + ":")) {
+      return true;
+    }
+    var account = readAdminUserOrFail(matrixUserId);
+    if (account == null) {
+      throw new IllegalStateException("The homeserver does not know the account");
+    }
+    return Boolean.TRUE.equals(account.get("admin")) || account.get("user_type") != null;
+  }
+
+  @Override
+  public boolean isDeactivated(String localpart) {
+    if (localpart == null || localpart.isBlank()) {
+      return false;
+    }
+    var matrixUserId =
+        "@" + localpart.toLowerCase(java.util.Locale.ROOT) + ":" + matrixConfig.getServerName();
+    return readAdminUser(matrixUserId)
+        .map(account -> Boolean.TRUE.equals(account.get("deactivated")))
+        .orElse(false);
+  }
+
+  /**
    * The Synapse admin view of one user, or empty when the homeserver does not have it or the lookup
    * failed. Never throws: empty means "no usable account", which is safe for both cases.
    */
@@ -446,8 +481,9 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    * Brings a deactivated account back under the given password and display name. Deactivation with
    * erase clears the profile, and an account deactivated without erase keeps whatever name it was
    * registered under, possibly the real name of an earlier provisioning (ORISO-UserService#1203).
-   * So the display name is part of the reactivation request itself: when it cannot be set, the
-   * account stays deactivated and is not handed out.
+   * The display name cannot be part of the reactivation request: Synapse (v1.158.0) applies it
+   * before it reactivates, and erasure deleted the profile row, so that request fails (US#1779). So
+   * the account is reactivated first, then gets its password, then its display name.
    */
   private ResponseEntity<MatrixCreateUserResponseDTO> reactivateDeletedUser(
       String username, String password, String displayName) throws MatrixCreateUserException {
@@ -474,25 +510,56 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         throw new MatrixCreateUserException(
             String.format("Matrix user (%s) is already active", redactor.pseudonym(username)));
       }
+      // A technical account (server admin, bot or support) never becomes a person's (US#1779).
+      if (Boolean.TRUE.equals(existingUser.getBody().get("admin"))
+          || existingUser.getBody().get("user_type") != null) {
+        throw new MatrixCreateUserException(
+            String.format(
+                "Matrix user (%s) is a technical account; not reactivated",
+                redactor.pseudonym(username)));
+      }
 
-      // One request, so the account never comes back under its old profile: Synapse applies the
-      // password and the display name before it changes the deactivation status, and a request
-      // it refuses leaves the account deactivated. Synapse also refuses to reactivate a
-      // password-login account without a password. Its JSON keys are spelled out on purpose.
-      var reactivateRequest = new java.util.HashMap<String, Object>();
-      reactivateRequest.put("deactivated", false);
-      reactivateRequest.put("password", password);
-      reactivateRequest.put("logout_devices", false);
-      reactivateRequest.put(
-          "displayname",
-          displayName == null || displayName.isBlank()
-              ? username.toLowerCase(java.util.Locale.ROOT)
-              : displayName);
+      // Reactivate without the display name: Synapse's admin PUT sets a display name before it
+      // reactivates, and erasure deleted the profile row, so a name in this request fails on the
+      // missing row (Synapse v1.158.0, profile store _check_profile_size). Reactivation recreates
+      // the row; the name follows below.
+      var reactivateRequest = new MatrixReactivateUserRequestDTO(false);
       restTemplate.exchange(
           userUri,
           org.springframework.http.HttpMethod.PUT,
           new HttpEntity<>(reactivateRequest, headers),
           java.util.Map.class);
+
+      var passwordRequest = new MatrixPasswordUpdateRequestDTO();
+      passwordRequest.setPassword(password);
+      passwordRequest.setLogoutDevices(false);
+      try {
+        restTemplate.exchange(
+            userUri,
+            org.springframework.http.HttpMethod.PUT,
+            new HttpEntity<>(passwordRequest, headers),
+            java.util.Map.class);
+      } catch (RuntimeException passwordFailure) {
+        // Active without the new password, nobody could log in, and every later create for this
+        // username would answer "already active". Back to deactivated, so a retry can reactivate.
+        deactivateAgain(userUri, headers, username);
+        throw passwordFailure;
+      }
+
+      // The reactivated account belongs to a new person now (a username is only released after
+      // its account was deactivated and erased, ORISO-Admin#1489): publish their display name. A
+      // refusal must not orphan the account, which would block every later create for this
+      // username (askers included); it keeps its new holder and only the alias is missing.
+      // Without a name of its own the account shows its localpart, never an earlier holder's.
+      var resolvedName =
+          displayName == null || displayName.isBlank()
+              ? username.toLowerCase(java.util.Locale.ROOT)
+              : displayName;
+      if (!updateUserDisplayName(matrixUserId, resolvedName)) {
+        log.warn(
+            "Reactivated Matrix user {} but could not set the display name; it stays unset",
+            redactor.pseudonym(matrixUserId));
+      }
 
       var body = new MatrixCreateUserResponseDTO();
       body.setUserId(matrixUserId);
@@ -512,6 +579,22 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       throw new MatrixCreateUserException(
           String.format(
               "Could not reactivate deleted Matrix user (%s)", redactor.pseudonym(username)));
+    }
+  }
+
+  private void deactivateAgain(URI userUri, HttpHeaders headers, String username) {
+    try {
+      restTemplate.exchange(
+          userUri,
+          org.springframework.http.HttpMethod.PUT,
+          new HttpEntity<>(new MatrixReactivateUserRequestDTO(true), headers),
+          java.util.Map.class);
+    } catch (RuntimeException failure) {
+      log.error(
+          "Matrix user ({}) was reactivated without its new password and could not be deactivated"
+              + " again; an administrator has to deactivate it. Reason: {}",
+          redactor.pseudonym(username),
+          redactor.scrub(failure.toString()));
     }
   }
 

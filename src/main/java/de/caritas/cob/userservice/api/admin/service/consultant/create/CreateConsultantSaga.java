@@ -184,11 +184,6 @@ public class CreateConsultantSaga {
   private Consultant createNewConsultant(
       ConsultantCreationInput consultantCreationInput, Set<String> roles) {
 
-    // MATRIX MIGRATION: Get plain credentials from ThreadLocal (captured during JSON
-    // deserialization)
-    de.caritas.cob.userservice.api.helper.PlainCredentialsHolder.PlainCredentials plainCreds =
-        de.caritas.cob.userservice.api.helper.PlainCredentialsHolder.get();
-
     RecoveryPolicySnapshot snapshot =
         chatRecoveryEnrollmentPolicyService.forNewConsultant(consultantCreationInput.getTenantId());
     var inactivityPolicy =
@@ -214,9 +209,16 @@ public class CreateConsultantSaga {
 
     // MATRIX MIGRATION: Create Matrix user for consultant with a random password that is never
     // persisted. User-scoped Matrix tokens are minted via Synapse admin login-as-user.
+    //
+    // US#1779: the chat localpart is the plain username this consultant is being created with —
+    // the same value the identity provider just received. It used to come from
+    // PlainCredentialsHolder, read at the top of this method, but only the Admin "new counsellor"
+    // request seeds that thread-local; the invite onboarding and the CSV import never do, so every
+    // counsellor created there was stored without a chat account.
+    String chatUsername = consultantCreationInput.getUserName();
     String matrixUserId = null;
     try {
-      if (plainCreds != null && plainCreds.getUsername() != null) {
+      if (chatUsername != null && !chatUsername.isBlank()) {
         String matrixPassword = userHelper.getRandomPassword();
         // Privacy: the Matrix localpart and the resulting Matrix ID are user identifiers, and
         // application logs are aggregated, retained and backed up. Only the internal consultant id
@@ -227,10 +229,9 @@ public class CreateConsultantSaga {
         // there; the saga only hands it the inputs.
         String matrixDisplayName =
             consultantDisplayNameResolver.resolveMatrixDisplayName(
-                consultantCreationInput.getDisplayName(), plainCreds.getUsername());
+                consultantCreationInput.getDisplayName(), chatUsername);
         matrixUserId =
-            matrixUserClient.createUserId(
-                plainCreds.getUsername(), matrixPassword, matrixDisplayName);
+            matrixUserClient.createUserId(chatUsername, matrixPassword, matrixDisplayName);
 
         if (matrixUserId != null) {
           log.info("Provisioned the chat account of consultant {}", keycloakUserId);
@@ -244,7 +245,7 @@ public class CreateConsultantSaga {
         }
       } else {
         log.warn(
-            "Plain credentials not available from ThreadLocal, skipping chat account provisioning"
+            "No username to derive the chat account from, skipping chat account provisioning"
                 + " for consultant {}. The consultant is created without a chat identity and must"
                 + " be repaired via POST /useradmin/consultants/{}/chat-identity (#1194)",
             keycloakUserId,
@@ -261,7 +262,8 @@ public class CreateConsultantSaga {
           keycloakUserId,
           e);
     } finally {
-      // Clean up ThreadLocal
+      // Defensive: the saga no longer reads the holder, but a value a caller left in it must not
+      // outlive this creation on a non-HTTP thread (PlainCredentialsCleanupFilter covers HTTP).
       de.caritas.cob.userservice.api.helper.PlainCredentialsHolder.clear();
     }
 
@@ -417,9 +419,6 @@ public class CreateConsultantSaga {
   private String createKeycloakUser(ConsultantCreationInput consultantCreationInput) {
     // MATRIX MIGRATION: Use PLAIN username for Keycloak (Keycloak rejects encrypted usernames)
     String plainUsername = consultantCreationInput.getUserName();
-
-    // Store plain username in ThreadLocal for Matrix creation
-    de.caritas.cob.userservice.api.helper.PlainCredentialsHolder.set(plainUsername, null);
 
     UserDTO userDto =
         buildUserDTO(

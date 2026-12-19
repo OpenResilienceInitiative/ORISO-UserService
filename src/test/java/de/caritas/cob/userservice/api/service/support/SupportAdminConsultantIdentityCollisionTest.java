@@ -114,7 +114,12 @@ class SupportAdminConsultantIdentityCollisionTest {
             });
     repair =
         new ConsultantChatIdentityService(
-            consultantRepository, writer, gateway, userHelper, resolver);
+            consultantRepository,
+            writer,
+            gateway,
+            userHelper,
+            resolver,
+            mock(de.caritas.cob.userservice.api.port.out.UserRepository.class));
   }
 
   @Test
