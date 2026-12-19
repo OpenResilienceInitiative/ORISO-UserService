@@ -7,6 +7,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.SessionDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionTopicDTO;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
+import java.util.List;
 import java.util.Map;
 import org.assertj.core.util.Maps;
 import org.junit.jupiter.api.Test;
@@ -24,13 +25,13 @@ class SessionTopicEnrichmentServiceTest {
   @Mock TopicService topicService;
 
   @Test
-  void enrichSessionWithTopicData_Should_EnrichSessionWithTopicDataFromTopicService() {
+  void enrichSessionsWithTopicData_Should_EnrichSessionWithTopicDataFromTopicService() {
     // given
     givenAllTopicsMap();
     var session = new SessionDTO().topic(new SessionTopicDTO().id(1L));
 
     // when
-    sessionTopicEnrichmentService.enrichSessionWithTopicData(session);
+    sessionTopicEnrichmentService.enrichSessionsWithTopicData(List.of(session));
 
     // then
     assertThat(session.getTopic().getName()).isEqualTo("first topic");
@@ -39,13 +40,13 @@ class SessionTopicEnrichmentServiceTest {
 
   @Test
   void
-      enrichSessionWithTopicData_Should_NotEnrichSessionWithTopicDataFromTopicServiceIfNoMatchingTopicFound() {
+      enrichSessionsWithTopicData_Should_NotEnrichSessionWithTopicDataFromTopicServiceIfNoMatchingTopicFound() {
     // given
     givenAllTopicsMap();
     var session = new SessionDTO().topic(new SessionTopicDTO().id(3L));
 
     // when
-    sessionTopicEnrichmentService.enrichSessionWithTopicData(session);
+    sessionTopicEnrichmentService.enrichSessionsWithTopicData(List.of(session));
 
     // then
     assertThat(session.getTopic().getId()).isNotNull();
@@ -55,29 +56,29 @@ class SessionTopicEnrichmentServiceTest {
 
   @Test
   void
-      enrichSessionWithTopicData_Should_NotEnrichSessionWithTopicDataFromTopicServiceIfTopicIsNull() {
+      enrichSessionsWithTopicData_Should_NotEnrichSessionWithTopicDataFromTopicServiceIfTopicIsNull() {
     // given
     var session = new SessionDTO().topic(null);
 
     // when
-    sessionTopicEnrichmentService.enrichSessionWithTopicData(session);
+    sessionTopicEnrichmentService.enrichSessionsWithTopicData(List.of(session));
 
     // then
-    Mockito.verify(topicService, Mockito.never()).getAllTopics();
+    Mockito.verifyNoInteractions(topicService);
     assertThat(session.getTopic()).isNull();
   }
 
   @Test
   void
-      enrichSessionWithTopicData_Should_NotEnrichSessionWithTopicDataFromTopicServiceIfTopicIdNotSet() {
+      enrichSessionsWithTopicData_Should_NotEnrichSessionWithTopicDataFromTopicServiceIfTopicIdNotSet() {
     // given
     var session = new SessionDTO().topic(new SessionTopicDTO());
 
     // when
-    sessionTopicEnrichmentService.enrichSessionWithTopicData(session);
+    sessionTopicEnrichmentService.enrichSessionsWithTopicData(List.of(session));
 
     // then
-    Mockito.verify(topicService, Mockito.never()).getAllTopics();
+    Mockito.verifyNoInteractions(topicService);
     assertThat(session.getTopic().getId()).isNull();
   }
 

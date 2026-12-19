@@ -3,12 +3,13 @@ package de.caritas.cob.userservice.api.tenant;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
+import de.caritas.cob.userservice.api.container.SessionListQueryParameter;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.service.session.SessionService;
+import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionListService;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,7 +40,9 @@ class AcceptedLiveChatOfAnotherTenantListIT {
   private static final long GUEST_AGENCY = 9801L;
 
   @Autowired private TenantFixtures fixtures;
-  @Autowired private SessionService sessionService;
+
+  @Autowired private ConsultantSessionListService lists;
+
   @Autowired private SessionRepository sessionRepository;
   @Autowired private JdbcTemplate jdbcTemplate;
 
@@ -75,7 +78,11 @@ class AcceptedLiveChatOfAnotherTenantListIT {
   }
 
   private List<Long> listedSessionIds() {
-    return sessionService.getActiveAndDoneSessionsForConsultant(counsellor).stream()
+    return lists
+        .retrieveSessionsForAuthenticatedConsultant(
+            counsellor, SessionListQueryParameter.builder().sessionStatus(2).count(100).build())
+        .getSessions()
+        .stream()
         .map(ConsultantSessionResponseDTO::getSession)
         .map(dto -> dto.getId())
         .toList();

@@ -1,10 +1,11 @@
 package de.caritas.cob.userservice.api.service.chat;
 
+import static de.caritas.cob.userservice.api.helper.BatchLookup.inBatches;
+
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
-import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionRoom;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
@@ -12,8 +13,11 @@ import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -58,11 +62,29 @@ public class MembersOnlyChatAccess {
         : read.get();
   }
 
-  /** Same for a chat known by its id only. */
-  public <T> T readingAcrossTraegerOfChat(Long chatId, Supplier<T> read) {
-    var membersOnly =
-        chatId != null && chatRepository.findById(chatId).map(Chat::isMembersOnly).orElse(false);
-    return membersOnly ? TenantContext.supplyAcrossTenants(read) : read.get();
+  /**
+   * Resolve public names for already authorised room responses. Read each scope separately so a
+   * name visible across Träger cannot leak into an ordinary room in the same response. A row
+   * without a chat, including a team session, always keeps the caller's scope.
+   */
+  public <T> void readByChatScope(
+      List<T> rows, Function<T, Long> chatIdOf, Consumer<List<T>> read) {
+    var restricted =
+        inBatches(rows.stream().map(chatIdOf), chatRepository::findMembersOnlyIds)
+            .collect(Collectors.toSet());
+    if (restricted.isEmpty()) {
+      read.accept(rows);
+      return;
+    }
+    var byScope =
+        rows.stream()
+            .collect(Collectors.partitioningBy(row -> restricted.contains(chatIdOf.apply(row))));
+    read.accept(byScope.get(false));
+    TenantContext.supplyAcrossTenants(
+        () -> {
+          read.accept(byScope.get(true));
+          return null;
+        });
   }
 
   /** Whether the chat is a members-only chat. */
@@ -143,22 +165,18 @@ public class MembersOnlyChatAccess {
     return concerns(session);
   }
 
-  /**
-   * The sessions of {@code sessions} the rule refuses the counsellor, with one query for the
-   * members-only chats and one for the counsellor's participations, whatever the list's length.
-   */
-  public Set<Long> excludedSessionIds(Collection<Session> sessions, Consultant consultant) {
+  /** Check only the membership ids needed for the restricted cases in this list. */
+  public Set<Long> excludedSessionIds(
+      Collection<? extends SessionRoom> sessions, Consultant consultant) {
     var membersOnly = membersOnlySessionIds(sessions);
     if (membersOnly.isEmpty() || consultant == null) {
       return membersOnly;
     }
-    var memberOf =
-        participantRepository.findByConsultantId(consultant.getId()).stream()
-            .map(GroupChatParticipant::getChatId)
-            .filter(Objects::nonNull)
-            .collect(Collectors.toSet());
     var excluded = new HashSet<>(membersOnly);
-    excluded.removeAll(memberOf);
+    inBatches(
+            membersOnly.stream(),
+            ids -> participantRepository.findMemberSessionIds(consultant.getId(), ids))
+        .forEach(excluded::remove);
     return excluded;
   }
 
@@ -182,21 +200,19 @@ public class MembersOnlyChatAccess {
     if (candidates.isEmpty()) {
       return Set.of();
     }
-    var roomIds =
-        candidates.stream()
-            .map(SessionRoom::getMatrixRoomId)
-            .collect(Collectors.toCollection(HashSet::new));
-    var membersOnlyRooms = chatRepository.findMembersOnlyMatrixRoomIds(roomIds);
+    var membersOnlyRooms =
+        inBatches(
+                candidates.stream().map(SessionRoom::getMatrixRoomId),
+                chatRepository::findMembersOnlyMatrixRoomIds)
+            .collect(Collectors.toSet());
     var possiblyOrphaned =
         candidates.stream()
             .filter(session -> !membersOnlyRooms.contains(session.getMatrixRoomId()))
             .filter(MembersOnlyChatAccess::isOrphanedCase)
-            .map(SessionRoom::getMatrixRoomId)
-            .collect(Collectors.toCollection(HashSet::new));
+            .map(SessionRoom::getMatrixRoomId);
     var roomsWithAChat =
-        possiblyOrphaned.isEmpty()
-            ? Set.<String>of()
-            : chatRepository.findExistingMatrixRoomIds(possiblyOrphaned);
+        inBatches(possiblyOrphaned, chatRepository::findExistingMatrixRoomIds)
+            .collect(Collectors.toSet());
     return candidates.stream()
         .filter(
             session ->
