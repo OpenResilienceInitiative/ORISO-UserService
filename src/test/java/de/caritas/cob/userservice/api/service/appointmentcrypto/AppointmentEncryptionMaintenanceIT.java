@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.appointmentcrypto;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import de.caritas.cob.userservice.api.model.AgencyInviteLink;
 import de.caritas.cob.userservice.api.model.CalendarConsultationOnce;
 import de.caritas.cob.userservice.api.model.CalendarConsultationOnceBlocker;
 import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
@@ -13,6 +14,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.UUID;
@@ -258,6 +260,69 @@ class AppointmentEncryptionMaintenanceIT {
             entityManager
                 .createNativeQuery("DELETE FROM session_appointment WHERE id = :id")
                 .setParameter("id", ids[0].toString())
+                .executeUpdate());
+  }
+
+  /**
+   * An invite link an older release inserted after the migration has no crypto_row_id
+   * (UserService#1947): the run gives it one and seals its name and notes.
+   */
+  @Test
+  void anInviteLinkWithoutCryptoRowIdShouldGetOneAndBeSealed() {
+    var link =
+        AgencyInviteLink.builder()
+            .token("maintenance-it-" + UUID.randomUUID())
+            .tenantId(TENANT)
+            .linkKind("COUNSELLOR")
+            .chatType("VIDEO")
+            .anonymity("FULL")
+            .createdByUserId("counsellor")
+            .createDate(LocalDateTime.parse("2026-12-01T10:00:00"))
+            .status("ACTIVE")
+            .build();
+    inTransaction(() -> entityManager.persist(link));
+    // As the previous release writes it: plaintext name and notes, no crypto_row_id, no key.
+    inTransaction(
+        () ->
+            entityManager
+                .createNativeQuery(
+                    "UPDATE agency_invite_link SET name = 'Flyer Schule', notes = 'für Frau M.', "
+                        + "name_enc = NULL, notes_enc = NULL, crypto_row_id = NULL, "
+                        + "key_tenant_id = NULL, key_version = NULL WHERE id = :id")
+                .setParameter("id", link.getId())
+                .executeUpdate());
+    var maintenance =
+        new AppointmentEncryptionMaintenance(
+            entityManager, transactionManager, keyring, clock, Duration.ofDays(2), FINGERPRINT);
+
+    maintenance.run(1000);
+
+    var row =
+        (Object[])
+            entityManager
+                .createNativeQuery(
+                    "SELECT name, notes, name_enc, notes_enc, crypto_row_id, key_tenant_id, "
+                        + "key_version FROM agency_invite_link WHERE id = :id")
+                .setParameter("id", link.getId())
+                .getSingleResult();
+    assertThat(row[0]).isNull();
+    assertThat(row[1]).isNull();
+    assertThat(new Object[] {row[2], row[3], row[4], row[5], row[6]}).doesNotContainNull();
+    assertThat(((Number) row[5]).longValue()).isEqualTo(TENANT);
+    var loaded =
+        new TransactionTemplate(transactionManager)
+            .execute(
+                s -> {
+                  entityManager.clear();
+                  return entityManager.find(AgencyInviteLink.class, link.getId());
+                });
+    assertThat(loaded.getName()).isEqualTo("Flyer Schule");
+    assertThat(loaded.getNotes()).isEqualTo("für Frau M.");
+    inTransaction(
+        () ->
+            entityManager
+                .createNativeQuery("DELETE FROM agency_invite_link WHERE id = :id")
+                .setParameter("id", link.getId())
                 .executeUpdate());
   }
 

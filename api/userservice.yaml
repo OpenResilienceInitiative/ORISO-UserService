@@ -4438,13 +4438,13 @@ components:
           description: true removes the date and time; must not be combined with scheduledAt
         appointment:
           allOf: [{$ref: '#/components/schemas/DirectInvitationAppointmentInputDTO'}]
-          description: Moves the appointment of an invitation that has one (409 otherwise); expiresAt follows.
+          description: Moves the appointment of an invitation that has one. A link without one gets this as its first appointment, which needs start and end (400 otherwise), and from then on ends validityAfterEndMinutes after it (ORISO-Frontend#2926); expiresAt follows.
         validityAfterEndMinutes:
           type: integer
           format: int32
           minimum: 0
           maximum: 2880
-          description: With an appointment only (409 otherwise); expiresAt follows.
+          description: With an appointment, or together with a first appointment for a link without one (400 otherwise); expiresAt follows.
         accessMode: {$ref: '#/components/schemas/DirectInvitationAccessMode'}
         guestAccountMode:
           allOf: [{$ref: '#/components/schemas/GuestAccountMode'}]

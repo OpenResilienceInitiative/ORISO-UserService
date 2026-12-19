@@ -22,6 +22,7 @@ import org.springframework.lang.Nullable;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configuration.WebSecurityCustomizer;
@@ -40,6 +41,7 @@ import org.springframework.security.web.access.intercept.RequestAuthorizationCon
 import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.servletapi.SecurityContextHolderAwareRequestFilter;
 import org.springframework.security.web.util.matcher.RegexRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 /** Provides the Keycloak/Spring Security configuration. */
 @Configuration
@@ -343,14 +345,15 @@ public class SecurityConfig {
                     HttpMethod.GET, "/service/conversations/anonymous/{sessionId:[0-9]+}")
                 .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT)
                 .requestMatchers("/users/data")
-                .hasAnyAuthority(
-                    ANONYMOUS_DEFAULT,
-                    USER_DEFAULT,
-                    CONSULTANT_DEFAULT,
-                    SINGLE_TENANT_ADMIN,
-                    TENANT_ADMIN,
-                    RESTRICTED_AGENCY_ADMIN,
-                    STATISTICS_READER)
+                .access(
+                    statisticsReaderOr(
+                        StatisticsReaderAccess.PROFILE,
+                        ANONYMOUS_DEFAULT,
+                        USER_DEFAULT,
+                        CONSULTANT_DEFAULT,
+                        SINGLE_TENANT_ADMIN,
+                        TENANT_ADMIN,
+                        RESTRICTED_AGENCY_ADMIN))
                 // Call share links (#1487), ahead of /matrix/**: guests join, counsellors manage;
                 // membership of the call is checked in the service.
                 .requestMatchers(
@@ -420,23 +423,23 @@ public class SecurityConfig {
                 .requestMatchers("/users/chat/{chatId:[0-9]+}/verify")
                 .hasAnyAuthority(CONSULTANT_DEFAULT)
                 .requestMatchers("/users/password/change")
-                .hasAnyAuthority(
-                    USER_DEFAULT,
-                    CONSULTANT_DEFAULT,
-                    SINGLE_TENANT_ADMIN,
-                    TENANT_ADMIN,
-                    RESTRICTED_AGENCY_ADMIN,
-                    STATISTICS_READER)
-                // A statistics reader must be able to set up its mandatory 2FA (#1666), but has no
-                // use for the mobile app token.
+                .access(
+                    statisticsReaderOr(
+                        StatisticsReaderAccess.PASSWORD,
+                        USER_DEFAULT,
+                        CONSULTANT_DEFAULT,
+                        SINGLE_TENANT_ADMIN,
+                        TENANT_ADMIN,
+                        RESTRICTED_AGENCY_ADMIN))
                 .requestMatchers("/users/twoFactorAuth", "/users/2fa/**")
-                .hasAnyAuthority(
-                    SINGLE_TENANT_ADMIN,
-                    TENANT_ADMIN,
-                    USER_DEFAULT,
-                    CONSULTANT_DEFAULT,
-                    RESTRICTED_AGENCY_ADMIN,
-                    STATISTICS_READER)
+                .access(
+                    statisticsReaderOr(
+                        StatisticsReaderAccess.APP_SECOND_FACTOR,
+                        SINGLE_TENANT_ADMIN,
+                        TENANT_ADMIN,
+                        USER_DEFAULT,
+                        CONSULTANT_DEFAULT,
+                        RESTRICTED_AGENCY_ADMIN))
                 .requestMatchers("/users/mobile/app/token")
                 .hasAnyAuthority(
                     SINGLE_TENANT_ADMIN,
@@ -1268,6 +1271,15 @@ public class SecurityConfig {
         .anyMatch(authority -> wanted.contains(authority.getAuthority()));
   }
 
+  private AuthorizationManager<RequestAuthorizationContext> statisticsReaderOr(
+      RequestMatcher readerRoute, String... otherAuthorities) {
+    return (authentication, context) ->
+        new AuthorizationDecision(
+            hasAnyAuthority(authentication, otherAuthorities)
+                || (readerRoute.matches(context.getRequest())
+                    && isPlatformStatisticsReader(authentication)));
+  }
+
   /**
    * ORISO-UserService#1666: the read-only statistics account. Needs the authority, the realm role
    * and the platform tenant 0 together; any one alone is not enough.
@@ -1279,7 +1291,7 @@ public class SecurityConfig {
     }
     Jwt jwt = jwtAuthentication.getToken();
     return hasAnyAuthority(authenticationSupplier, STATISTICS_READER)
-        && KeycloakRoles.of(jwt.getClaims()).contains(UserRole.STATISTICS_READER.getValue())
+        && StatisticsReaderAccess.hasRealmRole(jwt.getClaims())
         && isPlatformTenant(jwt);
   }
 
