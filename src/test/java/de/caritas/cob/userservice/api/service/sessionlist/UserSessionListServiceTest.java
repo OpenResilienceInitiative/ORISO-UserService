@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.sessionlist;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -17,6 +18,7 @@ import de.caritas.cob.userservice.api.service.matrix.MatrixRoomMembershipProvide
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.SessionTopicEnrichmentService;
 import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -27,7 +29,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.web.client.ResourceAccessException;
 
 @ExtendWith(MockitoExtension.class)
 class UserSessionListServiceTest {
@@ -39,6 +43,7 @@ class UserSessionListServiceTest {
   @Mock private ChatListService chatService;
   @Mock private MatrixRoomMembershipProvider matrixRoomMembershipProvider;
   @Mock private SessionTopicEnrichmentService sessionTopicEnrichmentService;
+  @Spy private SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
 
   @BeforeEach
   void setUp() {
@@ -129,6 +134,23 @@ class UserSessionListServiceTest {
   }
 
   @Test
+  void aTopicCatalogueOutageStillReturnsThePersonalListWithItsTopicIds() {
+    var session = sessionResponse("!session:matrix.example", 1_700_000_000L);
+    session.getSession().setTopic(new SessionTopicDTO().id(7L));
+    when(sessionService.getSessionsForUserId(USER_ID)).thenReturn(List.of(session));
+    doThrow(new ResourceAccessException("timeout"))
+        .when(sessionTopicEnrichmentService)
+        .enrichSessionsWithTopicData(List.of(session.getSession()));
+
+    var result = userSessionListService.retrieveSessionsForAuthenticatedUser(USER_ID);
+
+    assertThat(result).containsExactly(session);
+    assertThat(session.getSession().getTopic().getId()).isEqualTo(7L);
+    assertThat(meterRegistry.get("userservice.session.list.topic.failures").counter().count())
+        .isEqualTo(1);
+  }
+
+  @Test
   void enrichesOnlySessionEntriesWithTopicsWithoutAnyFeatureProperty() {
     var topics = mock(TopicService.class);
     when(topics.getAllTopicsMap()).thenReturn(Map.of(7L, new TopicDTO().id(7L).name("Housing")));
@@ -137,7 +159,8 @@ class UserSessionListServiceTest {
             sessionService,
             chatService,
             matrixRoomMembershipProvider,
-            new SessionTopicEnrichmentService(topics));
+            new SessionTopicEnrichmentService(topics),
+            meterRegistry);
     var first = sessionResponse("!first:matrix.example", 1_700_000_000L);
     var second = sessionResponse("!second:matrix.example", 1_700_000_001L);
     first.getSession().setTopic(new SessionTopicDTO().id(7L));

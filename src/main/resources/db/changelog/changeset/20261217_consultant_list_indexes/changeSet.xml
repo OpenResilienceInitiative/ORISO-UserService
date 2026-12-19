@@ -2,7 +2,29 @@
 <databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <!-- An index that is already there with these columns is accepted and the changeset marked as
+       ran (an operator may have created it by hand). One of the same name with other columns
+       is not accepted: CREATE INDEX then stops the migration with "Duplicate key name". -->
   <changeSet id="20261217-idx-chat-agency-agency-chat" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'chat_agency'
+              AND index_name = 'idx_chat_agency_agency_chat'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'agency_id,chat_id'
+              AND MAX(non_unique) = 1 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="chat_agency" indexName="idx_chat_agency_agency_chat"/></not>
+        </and>
+      </or>
+    </preConditions>
     <sql>CREATE INDEX idx_chat_agency_agency_chat
       ON chat_agency (agency_id, chat_id)</sql>
     <rollback>
@@ -10,6 +32,25 @@
     </rollback>
   </changeSet>
   <changeSet id="20261217-idx-group-participant-consultant-series-case" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'group_chat_participant'
+              AND index_name = 'idx_group_participant_consultant_series_case'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'consultant_id,series_id,chat_id'
+              AND MAX(non_unique) = 1 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="group_chat_participant" indexName="idx_group_participant_consultant_series_case"/></not>
+        </and>
+      </or>
+    </preConditions>
     <sql>CREATE INDEX idx_group_participant_consultant_series_case
       ON group_chat_participant (consultant_id, series_id, chat_id)</sql>
     <rollback>
@@ -17,6 +58,25 @@
     </rollback>
   </changeSet>
   <changeSet id="20261217-idx-chat-room-members" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'chat'
+              AND index_name = 'idx_chat_room_members'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'matrix_room_id,members_only'
+              AND MAX(non_unique) = 1 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="chat" indexName="idx_chat_room_members"/></not>
+        </and>
+      </or>
+    </preConditions>
     <sql>CREATE INDEX idx_chat_room_members
       ON chat (matrix_room_id, members_only)</sql>
     <rollback>
@@ -24,6 +84,25 @@
     </rollback>
   </changeSet>
   <changeSet id="20261217-idx-supervisor-active-sessions" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'session_supervisor'
+              AND index_name = 'idx_supervisor_active_sessions'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'supervisor_consultant_id,is_active,session_id'
+              AND MAX(non_unique) = 1 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="session_supervisor" indexName="idx_supervisor_active_sessions"/></not>
+        </and>
+      </or>
+    </preConditions>
     <sql>CREATE INDEX idx_supervisor_active_sessions
       ON session_supervisor (supervisor_consultant_id, is_active, session_id)</sql>
     <rollback>
@@ -31,6 +110,25 @@
     </rollback>
   </changeSet>
   <changeSet id="20261217-idx-consultant-agency-active-members" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'consultant_agency'
+              AND index_name = 'idx_consultant_agency_active_members'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'agency_id,delete_date,consultant_id'
+              AND MAX(non_unique) = 1 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="consultant_agency" indexName="idx_consultant_agency_active_members"/></not>
+        </and>
+      </or>
+    </preConditions>
     <sql>CREATE INDEX idx_consultant_agency_active_members
       ON consultant_agency (agency_id, delete_date, consultant_id)</sql>
     <rollback>
@@ -38,6 +136,25 @@
     </rollback>
   </changeSet>
   <changeSet id="20261217-idx-session-active-supervisors" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'session_supervisor'
+              AND index_name = 'idx_session_active_supervisors'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'session_id,is_active'
+              AND MAX(non_unique) = 1 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="session_supervisor" indexName="idx_session_active_supervisors"/></not>
+        </and>
+      </or>
+    </preConditions>
     <sql>CREATE INDEX idx_session_active_supervisors
       ON session_supervisor (session_id, is_active)</sql>
     <rollback>
@@ -45,12 +162,50 @@
     </rollback>
   </changeSet>
   <changeSet id="20261217-idx-group-appointment-chat" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'calendar_group_appointment'
+              AND index_name = 'idx_group_appointment_chat'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'chat_id'
+              AND MAX(non_unique) = 1 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="calendar_group_appointment" indexName="idx_group_appointment_chat"/></not>
+        </and>
+      </or>
+    </preConditions>
     <sql>CREATE INDEX idx_group_appointment_chat ON calendar_group_appointment (chat_id)</sql>
     <rollback>
       <dropIndex tableName="calendar_group_appointment" indexName="idx_group_appointment_chat"/>
     </rollback>
   </changeSet>
   <changeSet id="20261217-idx-session-topic-status-consultant" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'session'
+              AND index_name = 'idx_session_topic_status_consultant'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'main_topic_id,status,consultant_id'
+              AND MAX(non_unique) = 1 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="session" indexName="idx_session_topic_status_consultant"/></not>
+        </and>
+      </or>
+    </preConditions>
     <sql>CREATE INDEX idx_session_topic_status_consultant
       ON session (main_topic_id, status, consultant_id)</sql>
     <rollback>
@@ -61,6 +216,25 @@
        after upgrading every writer. Keep it last for a targeted rollback. -->
   <changeSet id="20261217-idx-session-matrix-room" author="oriso"
              context="@session-room-index">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'session'
+              AND index_name = 'idx_session_matrix_room'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'matrix_room_id'
+              AND MAX(non_unique) = 1 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="session" indexName="idx_session_matrix_room"/></not>
+        </and>
+      </or>
+    </preConditions>
     <sql>CREATE INDEX idx_session_matrix_room ON session (matrix_room_id)</sql>
     <rollback>
       <dropIndex tableName="session" indexName="idx_session_matrix_room"/>

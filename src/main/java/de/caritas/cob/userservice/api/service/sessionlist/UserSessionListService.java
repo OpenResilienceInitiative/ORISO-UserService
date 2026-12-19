@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionResponseDTO;
 import de.caritas.cob.userservice.api.service.matrix.MatrixRoomMembershipProvider;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.SessionTopicEnrichmentService;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Date;
@@ -15,6 +16,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
@@ -22,6 +24,7 @@ import org.springframework.stereotype.Service;
  *
  * <p>Encrypted message previews and read state are owned by the frontend Matrix client.
  */
+@Slf4j
 @RequiredArgsConstructor
 @Service
 public class UserSessionListService {
@@ -31,6 +34,7 @@ public class UserSessionListService {
   private final @NonNull MatrixRoomMembershipProvider matrixRoomMembershipProvider;
 
   private final @NonNull SessionTopicEnrichmentService sessionTopicEnrichmentService;
+  private final @NonNull MeterRegistry meterRegistry;
 
   public List<UserSessionResponseDTO> retrieveSessionsForAuthenticatedUser(String userId) {
     var sessions = new ArrayList<>(sessionService.getSessionsForUserId(userId));
@@ -47,8 +51,16 @@ public class UserSessionListService {
         .forEach(sessions::add);
     var chats = chatService.getChatsForUserId(userId);
 
-    sessionTopicEnrichmentService.enrichSessionsWithTopicData(
-        sessions.stream().map(UserSessionResponseDTO::getSession).toList());
+    try {
+      sessionTopicEnrichmentService.enrichSessionsWithTopicData(
+          sessions.stream().map(UserSessionResponseDTO::getSession).toList());
+    } catch (RuntimeException failure) {
+      // Names are optional. The sessions are already selected for this person, so a catalogue
+      // outage returns them with their topic IDs only, as the consultant list does.
+      meterRegistry.counter("userservice.session.list.topic.failures").increment();
+      log.warn(
+          "Session list returned without topic details ({})", failure.getClass().getSimpleName());
+    }
     return mergeUserSessionsAndChats(userId, sessions, chats);
   }
 
