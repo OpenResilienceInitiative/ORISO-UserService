@@ -73,6 +73,10 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private boolean deactivationRequestsFail;
   private boolean deactivateRouteMissing;
   private boolean reactivationAnswersAreLost;
+  private int deactivationFailuresLeft;
+  private boolean reactivationsLandLate;
+  private String lateReactivation;
+  private int deactivationRequests;
   private final Map<String, Room> rooms = new LinkedHashMap<>();
   private final MatrixConfig config = new MatrixConfig();
   private int roomCounter;
@@ -268,6 +272,26 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
+  /** The next deactivating admin request answers 500 and changes nothing; later ones work. */
+  public FakeSynapseHomeserver deactivationRequestFailsOnce() {
+    deactivationFailuresLeft = 1;
+    return this;
+  }
+
+  /**
+   * A reactivating admin PUT gets no answer and is still running in Synapse: it lands right after
+   * the next deactivation, so that deactivation answers 200 and the account is active again.
+   */
+  public FakeSynapseHomeserver reactivationsLandLate() {
+    reactivationsLandLate = true;
+    return this;
+  }
+
+  /** How many deactivating admin requests reached the homeserver, failed ones included. */
+  public int deactivationRequests() {
+    return deactivationRequests;
+  }
+
   /** The admin user lookup ({@code GET /_synapse/admin/v2/users/...}) answers 500. */
   public FakeSynapseHomeserver userLookupsFail() {
     userLookupsFail = true;
@@ -413,7 +437,8 @@ public final class FakeSynapseHomeserver extends RestTemplate {
         throw HttpClientErrorException.create(
             HttpStatus.NOT_FOUND, "Not Found", null, new byte[0], StandardCharsets.UTF_8);
       }
-      if (deactivationRequestsFail) {
+      deactivationRequests++;
+      if (deactivationRequestsFail || deactivationFailuresLeft-- > 0) {
         throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
       }
       String target = path.get(4);
@@ -422,6 +447,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
         erasedAccounts.add(target);
         displayNames.remove(target);
       }
+      landLateReactivation(target);
       return ResponseEntity.ok(Map.of("id_server_unbind_result", "success"));
     }
     // /_synapse/admin/v1/rooms/{room}/members
@@ -519,8 +545,18 @@ public final class FakeSynapseHomeserver extends RestTemplate {
           && !body.containsKey("deactivated")) {
         throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
       }
-      if (deactivationRequestsFail && Boolean.TRUE.equals(body.get("deactivated"))) {
-        throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
+      if (Boolean.TRUE.equals(body.get("deactivated"))) {
+        deactivationRequests++;
+        if (deactivationRequestsFail || deactivationFailuresLeft-- > 0) {
+          throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
+        }
+      }
+      if (reactivationsLandLate
+          && Boolean.FALSE.equals(body.get("deactivated"))
+          && lateReactivation == null) {
+        lateReactivation = mxid;
+        throw new org.springframework.web.client.ResourceAccessException(
+            "I/O error on PUT request: Read timed out");
       }
       // Synapse applies the profile before the deactivation status.
       if (body.containsKey("displayname")) {
@@ -529,6 +565,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       if (body.containsKey("deactivated")) {
         if (Boolean.TRUE.equals(body.get("deactivated"))) {
           deactivatedAccounts.add(mxid);
+          landLateReactivation(mxid);
         } else {
           deactivatedAccounts.remove(mxid);
           // Synapse v1.158.0 recreates the profile row of an erased account on reactivation.
@@ -542,6 +579,14 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       return ResponseEntity.ok(Map.of());
     }
     throw new IllegalStateException("FakeSynapseHomeserver has no user route for " + method);
+  }
+
+  private void landLateReactivation(String mxid) {
+    if (mxid.equals(lateReactivation)) {
+      deactivatedAccounts.remove(mxid);
+      erasedAccounts.remove(mxid);
+      lateReactivation = "landed";
+    }
   }
 
   /** The request body as the homeserver receives it: its JSON keys, not the Java field names. */

@@ -546,10 +546,12 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   /**
    * Puts an account whose reactivation did not complete back to deactivated and always throws: the
    * account is not handed out. An account that was erased before is erased again (Synapse cleared
-   * the flag on reactivation); one deactivated without erase is deactivated without erase. When the
-   * homeserver confirms neither, the account may stay active under an earlier holder's name, so the
-   * failure is reported as {@link MatrixAccountLeftActiveException} and logged for an administrator
-   * under a fixed marker, with the localpart only as a pseudonym and no display name.
+   * the flag on reactivation); one deactivated without erase is deactivated without erase. A
+   * cleanup counts only when the homeserver answers 2xx and the account then reads back as
+   * deactivated. When the homeserver confirms neither, the account may stay active under an earlier
+   * holder's name, so the failure is reported as {@link MatrixAccountLeftActiveException} and
+   * logged for an administrator under a fixed marker, with the localpart only as a pseudonym and no
+   * display name.
    */
   private void deactivateAgainAfterFailedReactivation(
       URI userUri, HttpHeaders headers, String matrixUserId, String username, boolean erase)
@@ -578,6 +580,10 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         deactivated = response != null && response.getStatusCode().is2xxSuccessful();
         if (!deactivated) {
           lastFailure = "deactivation answered without success";
+        } else if (!readsBackAsDeactivated(matrixUserId)) {
+          // A timed-out reactivation keeps running in Synapse and can land after this 200.
+          deactivated = false;
+          lastFailure = "account did not read back as deactivated";
         }
       } catch (RuntimeException deactivationFailure) {
         deactivated = false;
@@ -604,6 +610,15 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         String.format(
             "Matrix user (%s) may have been left active after a failed reactivation",
             redactor.pseudonym(username)));
+  }
+
+  private boolean readsBackAsDeactivated(String matrixUserId) {
+    try {
+      var account = readAdminUserOrFail(matrixUserId);
+      return account != null && Boolean.TRUE.equals(account.get("deactivated"));
+    } catch (IllegalStateException unreadable) {
+      return false;
+    }
   }
 
   /**

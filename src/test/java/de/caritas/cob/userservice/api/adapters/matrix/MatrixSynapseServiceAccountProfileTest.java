@@ -111,6 +111,40 @@ class MatrixSynapseServiceAccountProfileTest {
     assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isFalse();
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void aCleanupThatFailsOnceSucceedsOnItsSecondAttempt(boolean erased) {
+    if (erased) {
+      synapse.deactivated(mxid("alex.counsellor"));
+    } else {
+      synapse.account(mxid("alex.counsellor"), "Alex Example");
+      synapse.deactivatedKeepingProfile(mxid("alex.counsellor"));
+    }
+    synapse.displayNameUpdatesFail();
+    synapse.deactivationRequestFailsOnce();
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(MatrixReactivationFailedException.class)
+        .isNotInstanceOf(MatrixAccountLeftActiveException.class);
+    assertThat(synapse.deactivationRequests()).isEqualTo(2);
+    assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isTrue();
+    assertThat(synapse.isErased(mxid("alex.counsellor"))).isEqualTo(erased);
+  }
+
+  @Test
+  void aReactivationThatLandsAfterTheCleanupIsDeactivatedAgain() {
+    // A timed-out PUT keeps running in Synapse and can land after the compensating deactivation
+    // answered 200; the cleanup only counts once the account reads back as deactivated.
+    synapse.account(mxid("alex.counsellor"), "Alex Example");
+    synapse.deactivatedKeepingProfile(mxid("alex.counsellor"));
+    synapse.reactivationsLandLate();
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(MatrixReactivationFailedException.class)
+        .isNotInstanceOf(MatrixAccountLeftActiveException.class);
+    assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isTrue();
+  }
+
   @Test
   void anAccountDeactivatedWithoutEraseIsReactivatedUnderTheNameItWasAskedFor() throws Exception {
     synapse.account(mxid("alex.counsellor"), "Alex Example");
