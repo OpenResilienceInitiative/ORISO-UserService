@@ -53,7 +53,6 @@ class DefaultConversationListProviderTest {
         };
   }
 
-  // ---------------------------------------------------------------------------
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
     "5,10,5,15",
@@ -93,7 +92,6 @@ class DefaultConversationListProviderTest {
   }
 
   // buildConversations (protected)
-  // ---------------------------------------------------------------------------
 
   @Test
   void buildConversations_Should_ReturnResponseWithSessions_When_SessionsProvided() {

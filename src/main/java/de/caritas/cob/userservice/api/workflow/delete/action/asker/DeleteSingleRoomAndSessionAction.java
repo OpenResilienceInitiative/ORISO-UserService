@@ -36,6 +36,7 @@ public class DeleteSingleRoomAndSessionAction extends DeleteRoomsAndSessionActio
       SessionTopicRepository sessionTopicRepository,
       TeamDiscussionRepository teamDiscussionRepository,
       TeamDiscussionPurgeService teamDiscussionPurgeService,
+      de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure,
       LifecycleEventPublisher lifecycleEventPublisher) {
     super(
         sessionRepository,
@@ -44,7 +45,8 @@ public class DeleteSingleRoomAndSessionAction extends DeleteRoomsAndSessionActio
         sessionSupervisorRepository,
         sessionTopicRepository,
         teamDiscussionRepository,
-        teamDiscussionPurgeService);
+        teamDiscussionPurgeService,
+        callIdentityErasure);
     this.lifecycleEventPublisher = lifecycleEventPublisher;
   }
 

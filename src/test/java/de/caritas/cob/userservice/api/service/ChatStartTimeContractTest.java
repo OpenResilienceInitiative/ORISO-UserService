@@ -77,6 +77,10 @@ class ChatStartTimeContractTest {
   @Mock private GroupMatrixLifecycleCleanup participationHistory;
 
   @Mock private ChatAgencyRepository chatAgencyRepository;
+
+  @Mock
+  private de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure;
+
   @Mock private UserChatRepository chatUserRepository;
   @Mock private GroupChatParticipantRepository groupChatParticipantRepository;
   @Mock private GroupChatParticipantReconciliationService participantReconciliationService;

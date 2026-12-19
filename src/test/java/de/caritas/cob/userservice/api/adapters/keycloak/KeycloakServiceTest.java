@@ -1893,9 +1893,7 @@ public class KeycloakServiceTest {
     return userError;
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-06
-  // ---------------------------------------------------------------------------
 
   @Test
   public void
@@ -2480,9 +2478,7 @@ public class KeycloakServiceTest {
     verify(outboundHttpMetrics).recordRetry("keycloak", "admin-session-refresh");
   }
 
-  // ---------------------------------------------------------------------------
   // Extended branch coverage — 2026-07-07 (isPasswordPolicyViolation / isPasswordPolicyMessage)
-  // ---------------------------------------------------------------------------
 
   private void givenResetPasswordThrows(Exception exception) {
     UserResource userResource = mock(UserResource.class);
@@ -3050,9 +3046,7 @@ public class KeycloakServiceTest {
     verify(userResource, never()).credentials();
   }
 
-  // ---------------------------------------------------------------------------
   // ORISO-UserService#1747: a failed registration must not leave its identity behind.
-  // ---------------------------------------------------------------------------
 
   @Test
   void rollbackUser_ShouldTryAgain_WhenKeycloakFailsBriefly() {

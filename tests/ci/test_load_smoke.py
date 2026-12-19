@@ -65,6 +65,49 @@ class FailingHandler(BaseHTTPRequestHandler):
 
 
 class LoadSmokeContractTest(unittest.TestCase):
+    def test_actuator_requires_up_and_does_not_follow_login_redirects(self):
+        replies = {
+            "/actuator/health": b'{"status":"DOWN","details":"private"}',
+            "/actuator/health/liveness": b"<html>Login</html>",
+            "/actuator/health/readiness": b'{"status":"UP"}',
+            "/other": b'[]',
+        }
+        paths = []
+
+        class Handler(HealthHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/other")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(replies[self.path])
+
+        with LoadFixtureServer(("127.0.0.1", 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                summary, samples = LOAD_SMOKE.run_workload(
+                    base,
+                    [LOAD_SMOKE.RequestSpec(path, path) for path in [*replies, "/redirect"]],
+                    requests=5, concurrency=1, timeout_seconds=2,
+                )
+            finally:
+                server.shutdown()
+                thread.join(timeout=2)
+
+        self.assertEqual(3, summary["failures"])
+        self.assertEqual(1, paths.count("/other"))
+        self.assertEqual(
+            ["health-not-up", "invalid-health-body", None, None, "http-302"],
+            [sample.error for sample in samples],
+        )
+        self.assertNotIn("private", str(samples))
+
     def test_java_runtime_selects_available_jdk_21(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary_path = Path(temporary_directory)

@@ -883,9 +883,7 @@ class SessionServiceTest {
         () -> sessionService.getSessionByMatrixRoomIdAndUser(MATRIX_ROOM_ID, USER_ID, roles));
   }
 
-  // ---------------------------------------------------------------------------
   // saveSession — ADR-006 modality default (teamSession != INTERNAL_GROUP)
-  // ---------------------------------------------------------------------------
 
   @Test
   void saveSession_Should_DefaultTeamAgencySessionToAgencyCounselling_NotInternalGroup() {
@@ -1462,9 +1460,7 @@ class SessionServiceTest {
         .build();
   }
 
-  // ---------------------------------------------------------------------------
   // assertUserHasAccess
-  // ---------------------------------------------------------------------------
 
   @Test
   void assertUserHasAccess_Should_ThrowNotFoundException_When_SessionDoesNotExist() {
@@ -1503,9 +1499,7 @@ class SessionServiceTest {
         () -> sessionService.assertUserHasAccess(session.getId(), authenticatedUser));
   }
 
-  // ---------------------------------------------------------------------------
   // isAnonymousStyleRegistration
-  // ---------------------------------------------------------------------------
 
   @Test
   void isAnonymousStyleRegistration_Should_ReturnFalse_When_SessionIsNull() {
@@ -1551,9 +1545,7 @@ class SessionServiceTest {
     assertThat(sessionService.isAnonymousStyleRegistration(session)).isFalse();
   }
 
-  // ---------------------------------------------------------------------------
   // getSessionsForUserId — Forbidden from agency service returns empty list
-  // ---------------------------------------------------------------------------
 
   @Test
   void
@@ -1572,9 +1564,7 @@ class SessionServiceTest {
     assertThat(result.get(0).getAgency()).isNull();
   }
 
-  // ---------------------------------------------------------------------------
   // getVisibleAnonymousLiveChatEnquiriesByIds — #774 open-path fallback
-  // ---------------------------------------------------------------------------
 
   @Test
   void
@@ -1747,9 +1737,7 @@ class SessionServiceTest {
     verifyNoInteractions(consultantTopicRepository);
   }
 
-  // ---------------------------------------------------------------------------
   // findSessionByConsultantAndUserAndConsultingType — null guard paths
-  // ---------------------------------------------------------------------------
 
   @Test
   void findSessionByConsultantAndUserAndConsultingType_Should_ReturnEmpty_When_ConsultantIsNull() {

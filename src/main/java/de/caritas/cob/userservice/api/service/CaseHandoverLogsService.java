@@ -69,7 +69,8 @@ public class CaseHandoverLogsService {
         new MapSqlParameterSource().addValue("limit", safePerPage).addValue("offset", offset);
     String where =
         "WHERE 1 = 1"
-            + AdminLogSql.scopeFilter(rows, "s", adminScope.legacyRowsBelongToTenantOne(), params)
+            + AdminLogSql.scopeFilter(
+                rows, "s", adminScope.tenantlessRowsOf(rows.tenantId()), params)
             + AdminLogSql.eventFilter(filter, "chr.created_at", "chr.status", params);
 
     Long total =

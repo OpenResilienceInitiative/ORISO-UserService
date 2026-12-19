@@ -83,9 +83,7 @@ class DirectSessionMatrixRoomServiceTest {
     when(sessionRoomGateway.joinRoom(any(), any())).thenReturn(true);
   }
 
-  // ---------------------------------------------------------------------------
   // provisionRoomForDirectSession — guard clauses
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisioningNeverLogsIdentitiesRoomNamesOrGatewayMessages() throws Exception {
@@ -168,9 +166,7 @@ class DirectSessionMatrixRoomServiceTest {
     verify(sessionRoomGateway).createRoomAsUser(any(), any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // ensureConsultantMatrixAccount (private, exercised via provisionRoomForDirectSession)
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionRoomForDirectSession_Should_skipAccountCreation_When_consultantAlreadyHasMatrixId()
@@ -225,9 +221,7 @@ class DirectSessionMatrixRoomServiceTest {
     verify(sessionService, never()).saveSession(any());
   }
 
-  // ---------------------------------------------------------------------------
   // Post-account guards
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionRoomForDirectSession_Should_warnAndReturn_When_userIsNull() throws Exception {
@@ -248,9 +242,7 @@ class DirectSessionMatrixRoomServiceTest {
     verify(sessionRoomGateway, never()).createRoomAsUser(any(), any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // Room creation guards
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionRoomForDirectSession_Should_logErrorAndReturn_When_createRoomResponseNull()
@@ -281,9 +273,7 @@ class DirectSessionMatrixRoomServiceTest {
     verify(sessionService, never()).saveSession(any());
   }
 
-  // ---------------------------------------------------------------------------
   // Happy path + token/invite/join branches
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionRoomForDirectSession_Should_saveSessionAndInviteBoth_When_happyPath()
@@ -358,9 +348,7 @@ class DirectSessionMatrixRoomServiceTest {
     assertThat(session.getMatrixRoomId()).isEqualTo(ROOM_ID);
   }
 
-  // ---------------------------------------------------------------------------
   // Outer catch-all
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionRoomForDirectSession_Should_swallowUnexpectedException_When_createRoomThrows()
@@ -383,9 +371,7 @@ class DirectSessionMatrixRoomServiceTest {
     // no assertion beyond "did not throw" — the outer catch is the contract under test
   }
 
-  // ---------------------------------------------------------------------------
   // FE#2710: the department as silent members of a direct room
-  // ---------------------------------------------------------------------------
 
   private AgencySilentMembershipService.DepartmentFanOut fanOut(
       int joined, java.util.List<Consultant> deferred, long retryAfterMs) {

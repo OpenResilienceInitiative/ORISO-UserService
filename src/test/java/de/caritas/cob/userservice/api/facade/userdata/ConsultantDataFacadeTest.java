@@ -237,9 +237,7 @@ public class ConsultantDataFacadeTest {
     assertEquals(displayName, response.getSessions().get(0).getConsultant().getDisplayName());
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-03
-  // ---------------------------------------------------------------------------
 
   // --- addConsultantDisplayNameToSessionList(GroupSessionListResponseDTO) ---
 
