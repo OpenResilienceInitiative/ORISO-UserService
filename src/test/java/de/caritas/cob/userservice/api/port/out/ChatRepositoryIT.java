@@ -70,25 +70,34 @@ class ChatRepositoryIT {
 
   @Test
   @Sql(value = "/database/chatAndRelationData.sql")
-  void findAssignedByUserId_Should_FindAllDirectAssignedChats() {
+  void userChatLinksIncludeAllDirectAssignments() {
     String userId = "015d013d-95e7-4e91-85b5-12cdb3d317f3";
 
-    var assignedChats = underTest.findAssignedByUserId(userId);
+    var assignedChats =
+        underTest.findUserChatLinks(userId).stream()
+            .filter(UserChatLink::assigned)
+            .map(UserChatLink::chatId)
+            .sorted()
+            .toList();
 
     assertEquals(2, assignedChats.size());
-    assertEquals(0, assignedChats.get(0).getId());
-    assertEquals(1, assignedChats.get(1).getId());
+    assertEquals(0, assignedChats.get(0));
+    assertEquals(1, assignedChats.get(1));
   }
 
   @Test
   @Sql(value = "/database/chatAndRelationData.sql")
-  void findByUserId_Should_FindAllChatWithChatAgencyRelation() {
+  void userChatLinksIncludeAgencyRelationships() {
     String userId = "017cac2a-2086-47eb-9f8e-40547dfa2fd5";
 
-    var chats = underTest.findByUserId(userId);
+    var chats =
+        underTest.findUserChatLinks(userId).stream()
+            .filter(link -> !link.assigned())
+            .map(UserChatLink::chatId)
+            .toList();
 
     assertEquals(1, chats.size());
-    assertEquals(2, chats.get(0).getId());
+    assertEquals(2, chats.get(0));
   }
 
   @Test

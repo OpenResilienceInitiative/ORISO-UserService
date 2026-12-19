@@ -273,8 +273,9 @@ held, the counter keeps it as held and the cancellation is never counted.
 4. Rolling back after step 2, and only while appointment encryption has never
    been switched on. Once `APPOINTMENT_ENCRYPTION_ENABLED=true` has sealed a row
    (any `key_version` set in `session_appointment`, `calendar_move_proposal`,
-   `calendar_colleague_appointment`, `calendar_blocker` or
-   `session_appointment_summary`), do not roll back to a release before #1880:
+   `calendar_colleague_appointment`, `calendar_blocker`,
+   `session_appointment_summary`, `calendar_group_appointment` or
+   `agency_invite_link`), do not roll back to a release before #1880:
    a sealed row's plaintext columns are empty, so it leaves sealed
    appointments out of its lists and fails converting them. This release has no
    way back to plaintext: switching encryption off leaves sealed rows sealed,
@@ -324,6 +325,16 @@ held, the counter keeps it as held and the cancellation is never counted.
    counted for. After a handover, the earlier counsellor's statistics lose those
    appointments and the current one's gain them. Appointments the retention job
    has deleted since are gone for good, with their counts.
+
+### Rolling out the free-text encryption (#1947)
+
+The release with #1947 also seals a group appointment's times, kind and title,
+a move proposal's reason, and a direct link's name and notes. No mixed versions,
+and no rollback past this release: a pod from before #1947 does not read the new
+columns, so it leaves sealed group appointments (their `start_time`, `end_time`
+and `kind` are empty) out of its lists and may fail on an empty kind or start.
+Deploy it with no old pod running alongside it, and once a row is sealed, roll
+forward only, with encryption on and the same master keys.
 
 ## Adding the next required variable
 

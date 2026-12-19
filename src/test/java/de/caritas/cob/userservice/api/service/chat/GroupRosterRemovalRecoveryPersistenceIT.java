@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
+import org.springframework.data.jpa.repository.support.SimpleJpaRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.orm.jpa.JpaTransactionManager;
@@ -65,17 +66,20 @@ class GroupRosterRemovalRecoveryPersistenceIT {
       manager.setDataSource(data);
       manager.setJpaDialect(new HibernateJpaDialect());
       manager.afterPropertiesSet();
-      var repositoryFactory =
-          new JpaRepositoryFactory(SharedEntityManagerCreator.createSharedEntityManager(factory));
+      var entities = SharedEntityManagerCreator.createSharedEntityManager(factory);
+      var repositoryFactory = new JpaRepositoryFactory(entities);
       var repository = repositoryFactory.getRepository(GroupRosterRemovalIntentRepository.class);
-      var participants = repositoryFactory.getRepository(GroupChatParticipantRepository.class);
+      // This migration starts with just the legacy participant table. Use Spring Data's real CRUD
+      // implementation here without loading the session membership queries that join Chat.
+      var participants = new SimpleJpaRepository<>(GroupChatParticipant.class, entities);
+      var membership = mock(GroupChatParticipantRepository.class);
       var matrix = mock(MatrixSynapseService.class);
       var target =
           new GroupRosterRemovalRecovery(
               repository,
               mock(ChatRepository.class),
               mock(ConsultantRepository.class),
-              participants,
+              membership,
               mock(SessionSupervisorRepository.class),
               mock(MembersOnlyRevocation.class),
               matrix,
@@ -141,7 +145,7 @@ class GroupRosterRemovalRecoveryPersistenceIT {
       transaction.executeWithoutResult(
           status -> participants.findById(24L).orElseThrow().setRole(ParticipantRole.CO_MODERATOR));
       assertThat(participants.findById(24L).orElseThrow().getRosterVersion()).isEqualTo(2L);
-      verifyNoInteractions(matrix);
+      verifyNoInteractions(matrix, membership);
     } finally {
       StandardServiceRegistryBuilder.destroy(registry);
     }

@@ -39,8 +39,30 @@ class GeneratedPseudonymsTest {
   void cyrillicAnimalsUseTheArtworkWordTheFrontendWrites() {
     assertThat(vocabulary.containsHandle("owl_slava_1234")).isTrue();
     assertThat(vocabulary.containsHandle("nightingale_slava_1234")).isTrue();
-    assertThat(vocabulary.containsHandle("owl_1234")).as("Cyrillic given name").isTrue();
     assertThat(vocabulary.containsHandle("owl_personal_1234")).isFalse();
+  }
+
+  @Test
+  void cyrillicGivenNamesAreSpelledInLatinLikeTheFrontend() {
+    // ORISO-Frontend#3011: "Женя" stays in the display name, the User-ID carries "zhenya".
+    assertThat(GeneratedPseudonyms.handleBase("swallow", "Женя")).isEqualTo("swallow_zhenya");
+    assertThat(GeneratedPseudonyms.handleBase("owl", "Валя")).isEqualTo("owl_valya");
+    assertThat(GeneratedPseudonyms.handleBase("owl", "Їжак Щука Ёж"))
+        .isEqualTo("owl_yizhak_shchuka_yozh");
+    assertThat(GeneratedPseudonyms.handleBase("owl", "Ґанна Єва Ірина"))
+        .isEqualTo("owl_ganna_yeva_irina");
+    assertThat(GeneratedPseudonyms.handleBase("owl", "Подъезд Соль")).isEqualTo("owl_podezd_sol");
+    assertThat(vocabulary.containsHandle("swallow_zhenya_1234")).isTrue();
+    assertThat(vocabulary.containsHandle("owl_valya_1234")).isTrue();
+    assertThat(vocabulary.containsHandle("owl_zhenyaa_1234")).isFalse();
+  }
+
+  @Test
+  void stillAcceptsHandlesOfFrontendsThatDroppedTheCyrillicGivenName() {
+    // Tabs opened before ORISO-Frontend#3011 still send the animal alone.
+    assertThat(vocabulary.containsHandle("owl_1234")).isTrue();
+    assertThat(vocabulary.containsHandle("swallow_1234")).isTrue();
+    assertThat(vocabulary.handleBasesSnapshot()).doesNotContain("owl", "swallow");
   }
 
   @Test

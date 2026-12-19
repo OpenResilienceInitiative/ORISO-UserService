@@ -9,7 +9,6 @@ import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionEnric
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.support.PagedListHolder;
 
 /** Default basic provider for conversation lists. */
 @RequiredArgsConstructor
@@ -24,13 +23,18 @@ public abstract class DefaultConversationListProvider implements ConversationLis
       Consultant consultant,
       List<ConsultantSessionResponseDTO> sessionList) {
 
-    PagedListHolder<ConsultantSessionResponseDTO> enquiriesForConsultant =
-        new PagedListHolder<>(sessionList);
+    return buildPage(
+        pageableListRequest,
+        consultant,
+        pageableListRequest.slice(sessionList),
+        sessionList.size());
+  }
 
-    enquiriesForConsultant.setPage(obtainPageByOffsetAndCount(pageableListRequest));
-    enquiriesForConsultant.setPageSize(pageableListRequest.getCount());
-
-    List<ConsultantSessionResponseDTO> pageList = enquiriesForConsultant.getPageList();
+  protected ConsultantSessionListResponseDTO buildPage(
+      PageableListRequest pageableListRequest,
+      Consultant consultant,
+      List<ConsultantSessionResponseDTO> pageList,
+      int total) {
     consultantSessionEnricher.updateRequiredConsultantSessionValues(pageList);
     // ADR-008 marker for the requester, resolved with constant batched work for this page only.
     supervisionMarkerService.enrich(pageList, consultant);
@@ -39,6 +43,6 @@ public abstract class DefaultConversationListProvider implements ConversationLis
         .sessions(pageList)
         .offset(pageableListRequest.getOffset())
         .count(pageList.size())
-        .total(enquiriesForConsultant.getNrOfElements());
+        .total(total);
   }
 }

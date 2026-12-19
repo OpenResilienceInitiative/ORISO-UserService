@@ -8,33 +8,41 @@ import static de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValu
 import static de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue.TENANT_ADMIN;
 import static de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue.USER_ADMIN;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
 import de.caritas.cob.userservice.api.adapters.web.dto.AdminResponseDTO;
 import de.caritas.cob.userservice.api.admin.service.admin.StatisticsReaderUserService;
-import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
+import de.caritas.cob.userservice.api.identity.IdentityOtpCredential;
+import de.caritas.cob.userservice.api.identity.IdentityOtpType;
+import de.caritas.cob.userservice.api.port.out.IdentityAuthentication.SecondFactorCheck;
 import de.caritas.cob.userservice.api.service.statistics.AdminDashboardStatisticsService;
-import de.caritas.cob.userservice.api.service.statistics.StatisticsReaderSecondFactorGate;
 import de.caritas.cob.userservice.api.service.statistics.settings.StatisticsSettingsService;
 import de.caritas.cob.userservice.api.service.tutorial.TutorialStatisticsService;
+import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
+import de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO;
 import jakarta.servlet.http.Cookie;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -51,7 +59,11 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
  * accounts; the reader itself reaches the platform dashboard and its own account basics, and
  * nothing else — enforced here, not by hiding pages in the Admin.
  */
-@SpringBootTest
+@SpringBootTest(
+    properties = {
+      "multitenancy.enabled=true",
+      "feature.multitenancy.with.single.domain.enabled=true"
+    })
 @AutoConfigureMockMvc
 @ActiveProfiles("testing")
 class StatisticsReaderAuthorizationIT {
@@ -75,11 +87,15 @@ class StatisticsReaderAuthorizationIT {
   @MockitoBean private AdminDashboardStatisticsService adminDashboardStatisticsService;
   @MockitoBean private TutorialStatisticsService tutorialStatisticsService;
   @MockitoBean private StatisticsSettingsService statisticsSettingsService;
-  @MockitoBean private StatisticsReaderSecondFactorGate secondFactorGate;
-  @MockitoBean private UserAccountControllerDelegate userAccountControllerDelegate;
+  @MockitoBean private KeycloakService keycloak;
+  @MockitoBean private TenantService tenantService;
+  @MockitoBean private AccountInactivityService inactivity;
 
   @BeforeEach
   void stubServices() {
+    when(inactivity.admit(anyString(), any())).thenReturn(true);
+    when(tenantService.getRestrictedTenantDataFresh(anyLong()))
+        .thenReturn(new RestrictedTenantDTO().active(true).subdomain("test"));
     when(statisticsReaderUserService.create(any())).thenReturn(new AdminResponseDTO());
     when(statisticsReaderUserService.find(anyString())).thenReturn(new AdminResponseDTO());
     when(statisticsReaderUserService.update(anyString(), any())).thenReturn(new AdminResponseDTO());
@@ -133,28 +149,144 @@ class StatisticsReaderAuthorizationIT {
 
   @Test
   void statisticsReaderReadsThePlatformDashboard() throws Exception {
+    when(keycloak.getOtpCredential(anyString()))
+        .thenReturn(new IdentityOtpCredential(true, null, null, IdentityOtpType.APP));
+
     mvc.perform(get(DASHBOARD).with(statisticsReader(0))).andExpect(status().isOk());
     mvc.perform(get(TUTORIALS).with(statisticsReader(0))).andExpect(status().isOk());
   }
 
   @Test
   void statisticsReaderWithoutActiveSecondFactorIsRefused() throws Exception {
-    doThrow(new ForbiddenException("2FA required"))
-        .when(secondFactorGate)
-        .requireActiveSecondFactor();
+    when(keycloak.getOtpCredential(anyString())).thenReturn(IdentityOtpCredential.empty());
 
     mvc.perform(get(DASHBOARD).with(statisticsReader(0))).andExpect(status().isForbidden());
     mvc.perform(get(TUTORIALS).with(statisticsReader(0))).andExpect(status().isForbidden());
 
-    verify(secondFactorGate, times(2)).requireActiveSecondFactor();
     verifyNoInteractions(adminDashboardStatisticsService, tutorialStatisticsService);
   }
 
   @Test
   void statisticsReaderLoadsItsOwnAccountData() throws Exception {
-    mvc.perform(get("/users/data").with(statisticsReader(0))).andExpect(status().isOk());
+    when(keycloak.getOtpCredential(anyString())).thenReturn(IdentityOtpCredential.empty());
 
-    verify(userAccountControllerDelegate).getUserData();
+    mvc.perform(get("/service/users/data").contextPath("/service").with(statisticsReader(0)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.userName").value("stats.reader"))
+        .andExpect(jsonPath("$.twoFactorAuth.isToEncourage").value(true));
+  }
+
+  @Test
+  void statisticsReaderCanSetUpItsAuthenticator() throws Exception {
+    when(keycloak.getOtpCredential(anyString())).thenReturn(IdentityOtpCredential.empty());
+    when(keycloak.setUpOtpCredential(anyString(), eq("123456"), anyString())).thenReturn(true);
+
+    mvc.perform(
+            withCsrf(put("/service/users/2fa/app").contextPath("/service"))
+                .content(
+                    """
+                    {"secret":"ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP","otp":"123456"}
+                    """)
+                .with(statisticsReader(0)))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void statisticsReaderNeedsPasswordAndCodeToRemoveItsSecondFactor() throws Exception {
+    var reader = statisticsReader(0);
+    when(keycloak.verifyPasswordAndSecondFactor(anyString(), anyString(), eq("000000")))
+        .thenReturn(SecondFactorCheck.REJECTED);
+    when(keycloak.verifyPasswordAndSecondFactor(anyString(), anyString(), eq("123456")))
+        .thenReturn(SecondFactorCheck.VERIFIED);
+
+    mvc.perform(
+            withCsrf(delete("/users/2fa"))
+                .content("{\"password\":\"old-example-password\",\"otp\":\"000000\"}")
+                .with(reader))
+        .andExpect(status().isBadRequest());
+    mvc.perform(
+            withCsrf(delete("/users/2fa"))
+                .content("{\"password\":\"old-example-password\",\"otp\":\"123456\"}")
+                .with(reader))
+        .andExpect(status().isOk());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 3})
+  void statisticsReaderCannotChangeItsEmailThroughSecondFactorEnrollment(int tenantId)
+      throws Exception {
+    var reader = statisticsReader(tenantId);
+
+    mvc.perform(
+            withCsrf(put("/users/2fa/email"))
+                .content("{\"email\":\"stats@example.org\"}")
+                .with(reader))
+        .andExpect(status().isForbidden());
+    mvc.perform(
+            withCsrf(post("/users/2fa/email/validate"))
+                .content("{\"tan\":\"123456\"}")
+                .with(reader))
+        .andExpect(status().isForbidden());
+    mvc.perform(withCsrf(post("/users/2fa/email/validate/123456")).with(reader))
+        .andExpect(status().isForbidden());
+
+    verifyNoInteractions(keycloak);
+  }
+
+  @Test
+  void statisticsReaderCanChangeItsOwnPassword() throws Exception {
+    when(keycloak.verifyPasswordIgnoringSecondFactor(anyString(), eq("old-example-password")))
+        .thenReturn(true);
+    when(keycloak.changePassword(eq("user"), eq("new-example-password"))).thenReturn(true);
+
+    mvc.perform(
+            withCsrf(put("/users/password/change"))
+                .content(
+                    """
+                    {"oldPassword":"old-example-password","newPassword":"new-example-password"}
+                    """)
+                .with(statisticsReader(0)))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void statisticsReaderCanReportItsOwnAccountActivity() throws Exception {
+    mvc.perform(
+            withCsrf(post("/service/users/account-inactivity/activity")).with(statisticsReader(0)))
+        .andExpect(status().isNoContent());
+  }
+
+  @Test
+  void aClientRoleAloneCannotEnterThePlatformTenantAsAStatisticsReader() throws Exception {
+    var clientRole =
+        jwt()
+            .authorities(new SimpleGrantedAuthority(STATISTICS_READER))
+            .jwt(
+                token ->
+                    token
+                        .claim("tenantId", 0)
+                        .claim(
+                            "resource_access",
+                            Map.of("client", Map.of("roles", List.of("statistics-reader")))));
+
+    mvc.perform(get(DASHBOARD).with(clientRole)).andExpect(status().isForbidden());
+
+    verifyNoInteractions(adminDashboardStatisticsService);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 3})
+  void statisticsReaderCannotPatchOrReplaceProfileData(int tenantId) throws Exception {
+    var reader = statisticsReader(tenantId);
+
+    mvc.perform(
+            withCsrf(patch("/service/users/data").contextPath("/service"))
+                .content("{\"encourage2fa\":false}")
+                .with(reader))
+        .andExpect(status().isForbidden());
+    mvc.perform(
+            withCsrf(put("/service/users/data").contextPath("/service")).content("{}").with(reader))
+        .andExpect(status().isForbidden());
   }
 
   @Test
@@ -234,8 +366,9 @@ class StatisticsReaderAuthorizationIT {
 
   @Test
   void unauthenticatedCallsAreRejected() throws Exception {
-    mvc.perform(get(READERS + "/search")).andExpect(status().isUnauthorized());
-    mvc.perform(get(DASHBOARD)).andExpect(status().isUnauthorized());
+    mvc.perform(get(READERS + "/search").header("tenantId", "1"))
+        .andExpect(status().isUnauthorized());
+    mvc.perform(get(DASHBOARD).header("tenantId", "1")).andExpect(status().isUnauthorized());
 
     verifyNoInteractions(statisticsReaderUserService, adminDashboardStatisticsService);
   }
@@ -270,6 +403,7 @@ class StatisticsReaderAuthorizationIT {
             token ->
                 token
                     .claim("realm_access", Map.of("roles", List.of(realmRoles)))
+                    .claim("preferred_username", "stats.reader")
                     .claim("tenantId", tenantId));
   }
 }
