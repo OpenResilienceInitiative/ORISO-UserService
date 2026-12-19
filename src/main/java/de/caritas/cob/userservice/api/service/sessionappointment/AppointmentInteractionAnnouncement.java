@@ -10,7 +10,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
@@ -30,17 +29,20 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Each appointment is locked, checked again on the current row and claimed by a conditional
  * update of {@code interactionAnnouncedAt}; the event is sent after that commit, so a claim
  * announces it once, across replicas and restarts. Moving an appointment clears the mark, so it is
- * announced once it has ended at its new time. {@code occurredAt} is the appointment's start, the
- * time it is known by. Appointments that ended before the lookback are never announced, so the
- * first run after a deploy sends no history; they are marked passed over, so they are not read
- * again. One run announces at most {@link #BATCH_SIZE}, oldest end first; the rest follow in the
- * next run. The event carries the planned duration and the kind, so the add-on can prefill its
- * entry.
+ * announced once it has ended at its new time. Appointments that ended before the lookback are
+ * never announced, so the first run after a deploy sends no history; they are marked passed over,
+ * so they are not read again. One run announces at most {@link #BATCH_SIZE}, oldest end first; the
+ * rest follow in the next run.
+ *
+ * <p>The event carries ids only (tenant, conversation, agency, counsellor, appointment), no start,
+ * end, duration or kind: those are stored encrypted (ADR-042 §4) and stay out of the event by
+ * design (Frank, 19 Dec 2026). The add-on reads them through the appointment API, which checks its
+ * permission.
  */
 @Service
 public class AppointmentInteractionAnnouncement {
 
-  public static final String APPOINTMENT = "appointment";
+  public static final String APPOINTMENT = SessionInteraction.APPOINTMENT;
 
   /** Appointments announced per run, oldest end first. */
   static final int BATCH_SIZE = 500;
@@ -178,23 +180,11 @@ public class AppointmentInteractionAnnouncement {
 
   private static SessionInteraction interactionOf(SessionAppointment appointment) {
     var session = appointment.getSession();
-    return new SessionInteraction(
+    return SessionInteraction.appointment(
         session.getTenantId(),
         session.getId(),
         session.getAgencyId(),
         session.getConsultant().getId(),
-        APPOINTMENT,
-        appointment.getStartTime(),
-        durationMinutesOf(appointment),
-        kindOf(appointment));
-  }
-
-  private static Integer durationMinutesOf(SessionAppointment appointment) {
-    return (int) Duration.between(appointment.getStartTime(), appointment.getEndTime()).toMinutes();
-  }
-
-  private static String kindOf(SessionAppointment appointment) {
-    var kind = appointment.getKind();
-    return kind == null ? null : kind.name().toLowerCase(Locale.ROOT);
+        appointment.getId().toString());
   }
 }

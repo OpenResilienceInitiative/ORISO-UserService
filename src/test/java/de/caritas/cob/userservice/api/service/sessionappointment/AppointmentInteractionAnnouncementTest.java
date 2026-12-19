@@ -110,11 +110,12 @@ class AppointmentInteractionAnnouncementTest {
   }
 
   @Test
-  void theAnnouncement_Should_CarryTheTimesOfTheLockedRow() {
+  void theAnnouncement_Should_CarryTheCounsellorOfTheLockedRow() {
     var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
     candidates(appointment);
     var changed = endedAt(NOW.minus(Duration.ofMinutes(10)));
     changed.setId(appointment.getId());
+    changed.getSession().getConsultant().setId("counsellor-2");
     stored.put(appointment.getId(), changed);
     when(appointments.claimInteractionAnnouncement(appointment.getId(), NOW)).thenReturn(1);
 
@@ -122,7 +123,7 @@ class AppointmentInteractionAnnouncementTest {
 
     var interaction = ArgumentCaptor.forClass(SessionInteraction.class);
     verify(publisher).sessionInteraction(interaction.capture());
-    assertThat(interaction.getValue().occurredAt()).isEqualTo(changed.getStartTime());
+    assertThat(interaction.getValue().consultantId()).isEqualTo("counsellor-2");
   }
 
   @Test
@@ -148,7 +149,7 @@ class AppointmentInteractionAnnouncementTest {
   }
 
   @Test
-  void aClaimedAppointment_Should_BeAnnouncedForTheCounsellorAtItsStart() {
+  void aClaimedAppointment_Should_BeAnnouncedForTheCounsellorByIdsOnly() {
     var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
     candidates(appointment);
     when(appointments.claimInteractionAnnouncement(appointment.getId(), NOW)).thenReturn(1);
@@ -159,15 +160,10 @@ class AppointmentInteractionAnnouncementTest {
     verify(publisher).sessionInteraction(interaction.capture());
     assertThat(interaction.getValue())
         .isEqualTo(
-            new SessionInteraction(
-                3L,
-                42L,
-                7L,
-                "counsellor-1",
-                "appointment",
-                appointment.getStartTime(),
-                60,
-                "phone"));
+            SessionInteraction.appointment(
+                3L, 42L, 7L, "counsellor-1", appointment.getId().toString()));
+    // ADR-042 §4: no start, duration or kind; the add-on reads them through the appointment API.
+    assertThat(interaction.getValue().occurredAt()).isNull();
   }
 
   @Test
@@ -183,7 +179,7 @@ class AppointmentInteractionAnnouncementTest {
     verify(appointments, never()).markInteractionPassedOver(anyList(), any());
     var interaction = ArgumentCaptor.forClass(SessionInteraction.class);
     verify(publisher).sessionInteraction(interaction.capture());
-    assertThat(interaction.getValue().occurredAt()).isEqualTo(endingNow.getStartTime());
+    assertThat(interaction.getValue().appointmentId()).isEqualTo(endingNow.getId().toString());
   }
 
   @Test
@@ -197,22 +193,6 @@ class AppointmentInteractionAnnouncementTest {
     verify(appointments).markInteractionPassedOver(List.of(old.getId(), atTheEdge.getId()), NOW);
     verify(appointments, never()).claimInteractionAnnouncement(any(), any());
     verify(publisher, never()).sessionInteraction(any());
-  }
-
-  @Test
-  void anAppointmentWithoutKind_Should_BeAnnouncedWithItsDurationOnly() {
-    var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
-    appointment.setKind(null);
-    appointment.setStartTime(appointment.getEndTime().minusSeconds(45 * 60 + 59));
-    candidates(appointment);
-    when(appointments.claimInteractionAnnouncement(appointment.getId(), NOW)).thenReturn(1);
-
-    announcement.announceEnded(NOW);
-
-    var interaction = ArgumentCaptor.forClass(SessionInteraction.class);
-    verify(publisher).sessionInteraction(interaction.capture());
-    assertThat(interaction.getValue().durationMinutes()).isEqualTo(45);
-    assertThat(interaction.getValue().appointmentKind()).isNull();
   }
 
   @Test

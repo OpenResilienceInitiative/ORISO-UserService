@@ -172,15 +172,8 @@ class AppointmentInteractionAnnouncementMariaDbIT {
 
     assertThat(announcedOf(List.of(own, group, unassigned)))
         .containsExactly(
-            new SessionInteraction(
-                TENANT,
-                own.getId(),
-                99L,
-                counsellor.getId(),
-                "appointment",
-                ended.getStartTime(),
-                60,
-                "video"));
+            SessionInteraction.appointment(
+                TENANT, own.getId(), 99L, counsellor.getId(), ended.getId().toString()));
     assertThat(appointments.findById(ended.getId()))
         .map(SessionAppointment::getInteractionAnnouncedAt)
         .contains(now);
@@ -205,8 +198,8 @@ class AppointmentInteractionAnnouncementMariaDbIT {
     announcement.announceEnded(now.plus(Duration.ofMinutes(15)));
 
     assertThat(announcedOf(List.of(own)))
-        .extracting(SessionInteraction::occurredAt)
-        .containsExactly(appointment.getStartTime());
+        .extracting(SessionInteraction::appointmentId)
+        .containsExactly(appointment.getId().toString());
   }
 
   @Test
@@ -240,9 +233,11 @@ class AppointmentInteractionAnnouncementMariaDbIT {
 
     // Oldest end first, also across pages.
     assertThat(announcedOf(List.of(own)))
-        .extracting(SessionInteraction::occurredAt)
+        .extracting(SessionInteraction::appointmentId)
         .containsExactly(
-            ended.get(2).getStartTime(), ended.get(1).getStartTime(), ended.get(0).getStartTime());
+            ended.get(2).getId().toString(),
+            ended.get(1).getId().toString(),
+            ended.get(0).getId().toString());
   }
 
   @Test
@@ -266,8 +261,8 @@ class AppointmentInteractionAnnouncementMariaDbIT {
     announcement.announceEnded(newEnd.plusSeconds(60));
 
     assertThat(announcedOf(List.of(own)))
-        .extracting(SessionInteraction::occurredAt)
-        .containsExactly(newEnd.minus(Duration.ofHours(1)));
+        .extracting(SessionInteraction::appointmentId)
+        .containsExactly(appointment.getId().toString());
   }
 
   @Test

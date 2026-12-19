@@ -164,16 +164,33 @@ class LifecycleEventPublisherTest {
     assertThat(payload.get("interactionType").asText()).isEqualTo("video_call");
   }
 
+  /**
+   * Appointment times are stored encrypted (ADR-042 §4) and stay out of the event by design (Frank,
+   * 19 Dec 2026): the add-on reads them through the appointment API, which checks its permission.
+   */
   @Test
-  void anAppointmentInteractionAlsoCarriesItsDurationAndKind() throws Exception {
-    var at = Instant.parse("2026-11-17T09:30:00Z");
-
+  void anAppointmentInteractionCarriesIdsOnlyAndNoTime() throws Exception {
     publisher.sessionInteraction(
-        new SessionInteraction(3L, 16L, 4L, "consultant-1", "appointment", at, 50, "onsite"));
+        SessionInteraction.appointment(
+            3L, 16L, 4L, "consultant-1", "0b6f2a9e-7c1d-4e8a-9f3b-2d5c6e7f8a90"));
 
     var payload = payloadOf(sent("session.interaction"));
-    assertThat(payload.get("durationMinutes").asInt()).isEqualTo(50);
-    assertThat(payload.get("appointmentKind").asText()).isEqualTo("onsite");
+    assertThat(fieldNames(payload))
+        .containsExactly(
+            "id",
+            "type",
+            "tenantId",
+            "sessionId",
+            "agencyId",
+            "consultantId",
+            "interactionType",
+            "appointmentId");
+    assertThat(payload.get("interactionType").asText()).isEqualTo("appointment");
+    assertThat(payload.get("appointmentId").asText())
+        .isEqualTo("0b6f2a9e-7c1d-4e8a-9f3b-2d5c6e7f8a90");
+    assertThat(payload.has("occurredAt")).isFalse();
+    assertThat(payload.has("durationMinutes")).isFalse();
+    assertThat(payload.has("appointmentKind")).isFalse();
   }
 
   @Test

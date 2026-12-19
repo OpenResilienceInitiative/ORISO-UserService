@@ -119,18 +119,21 @@ public class LifecycleEventPublisher {
     fields.put("agencyId", interaction.agencyId());
     fields.put("consultantId", interaction.consultantId());
     fields.put("interactionType", interaction.interactionType());
-    if (interaction.durationMinutes() != null) {
-      fields.put("durationMinutes", interaction.durationMinutes());
-    }
-    if (interaction.appointmentKind() != null) {
-      fields.put("appointmentKind", interaction.appointmentKind());
+    if (interaction.appointmentId() != null) {
+      fields.put("appointmentId", interaction.appointmentId());
     }
     publish(SESSION_INTERACTION, interaction.tenantId(), interaction.occurredAt(), fields);
   }
 
   /**
-   * The ids of a counsellor interaction in a session. {@code durationMinutes} and {@code
-   * appointmentKind} are set for appointments only and left out of the payload when empty.
+   * The ids of a counsellor interaction in a session. {@code appointmentId} is set for appointments
+   * only and left out of the payload when empty.
+   *
+   * <p>An appointment interaction carries ids only, no time: appointment start, end and kind are
+   * stored encrypted (ADR-042 §4) and stay out of the event by design (#1837, Frank, 19 Dec 2026).
+   * Its {@code occurredAt} is empty and left out of the payload; the add-on reads the time through
+   * the appointment API ({@code GET /users/sessions/{sessionId}/appointments}), which checks its
+   * permission.
    */
   public record SessionInteraction(
       Long tenantId,
@@ -139,8 +142,9 @@ public class LifecycleEventPublisher {
       String consultantId,
       String interactionType,
       Instant occurredAt,
-      Integer durationMinutes,
-      String appointmentKind) {
+      String appointmentId) {
+
+    public static final String APPOINTMENT = "appointment";
 
     public SessionInteraction(
         Long tenantId,
@@ -149,7 +153,14 @@ public class LifecycleEventPublisher {
         String consultantId,
         String interactionType,
         Instant occurredAt) {
-      this(tenantId, sessionId, agencyId, consultantId, interactionType, occurredAt, null, null);
+      this(tenantId, sessionId, agencyId, consultantId, interactionType, occurredAt, null);
+    }
+
+    /** An appointment that has ended: ids only, no time (ADR-042 §4). */
+    public static SessionInteraction appointment(
+        Long tenantId, Long sessionId, Long agencyId, String consultantId, String appointmentId) {
+      return new SessionInteraction(
+          tenantId, sessionId, agencyId, consultantId, APPOINTMENT, null, appointmentId);
     }
   }
 
@@ -166,7 +177,9 @@ public class LifecycleEventPublisher {
       var payload = new LinkedHashMap<String, Object>();
       payload.put("id", id);
       payload.put("type", type);
-      payload.put("occurredAt", occurredAt.toString());
+      if (occurredAt != null) {
+        payload.put("occurredAt", occurredAt.toString());
+      }
       payload.put("tenantId", tenantId == null ? LEGACY_TENANT : tenantId);
       payload.putAll(fields);
       var body = objectMapper.writeValueAsBytes(payload);

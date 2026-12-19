@@ -78,9 +78,9 @@ class AppointmentInteractionAnnouncementEncryptedIT {
 
     var interaction = ArgumentCaptor.forClass(SessionInteraction.class);
     verify(publisher).sessionInteraction(interaction.capture());
-    assertThat(interaction.getValue().occurredAt()).isEqualTo(NOW.minus(Duration.ofMinutes(65)));
-    assertThat(interaction.getValue().durationMinutes()).isEqualTo(60);
-    assertThat(interaction.getValue().appointmentKind()).isEqualTo("video");
+    assertThat(interaction.getValue().appointmentId()).isEqualTo(ended.toString());
+    // The decrypted times never leave the service in the event (ADR-042 §4).
+    assertThat(interaction.getValue().occurredAt()).isNull();
     entityManager.clear();
     assertThat(entityManager.find(SessionAppointment.class, future).getInteractionAnnouncedAt())
         .isNull();
