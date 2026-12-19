@@ -343,11 +343,20 @@ public class AgencySilentMembershipService {
     try {
       matrixUserId =
           sessionRoomGateway.createUser(localpart, userHelper.getRandomPassword(), displayName);
+    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixAccountLeftActiveException ex) {
+      // A reactivation failed part-way and the account could not be deactivated again: it may
+      // show an earlier holder's name (#1203). Fail closed; the adapter logged it for an admin.
+      return null;
     } catch (Exception ex) {
       // Most commonly the account already exists from an earlier flow — verify by login probe
-      // rather than trusting the error text.
+      // rather than trusting the error text. The account may still show an earlier holder's name
+      // (#1203), so it is only used once it carries the name asked for here.
       var candidate = sessionRoomGateway.userIdFor(localpart);
-      matrixUserId = isBlank(sessionRoomGateway.loginAsUser(candidate)) ? null : candidate;
+      matrixUserId =
+          !isBlank(sessionRoomGateway.loginAsUser(candidate))
+                  && sessionRoomGateway.updateUserDisplayName(candidate, displayName)
+              ? candidate
+              : null;
     }
 
     if (isBlank(matrixUserId)) {

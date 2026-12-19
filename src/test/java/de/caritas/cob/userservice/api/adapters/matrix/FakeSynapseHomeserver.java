@@ -70,6 +70,8 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private final Set<String> erasedAccounts = new LinkedHashSet<>();
   private boolean userLookupsFail;
   private boolean displayNameUpdatesFail;
+  private boolean deactivationRequestsFail;
+  private boolean reactivationAnswersAreLost;
   private final Map<String, Room> rooms = new LinkedHashMap<>();
   private final MatrixConfig config = new MatrixConfig();
   private int roomCounter;
@@ -231,6 +233,21 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   /** A display-name-only admin PUT (no reactivation in it) answers 500. */
   public FakeSynapseHomeserver displayNameUpdatesFail() {
     displayNameUpdatesFail = true;
+    return this;
+  }
+
+  /** An admin PUT that deactivates an account answers 500 and changes nothing. */
+  public FakeSynapseHomeserver deactivationRequestsFail() {
+    deactivationRequestsFail = true;
+    return this;
+  }
+
+  /**
+   * A reactivating admin PUT is applied, but its answer never arrives: the client sees a read
+   * timeout although the account is active again.
+   */
+  public FakeSynapseHomeserver reactivationAnswersAreLost() {
+    reactivationAnswersAreLost = true;
     return this;
   }
 
@@ -467,6 +484,9 @@ public final class FakeSynapseHomeserver extends RestTemplate {
           && !body.containsKey("deactivated")) {
         throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
       }
+      if (deactivationRequestsFail && Boolean.TRUE.equals(body.get("deactivated"))) {
+        throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
+      }
       // Synapse applies the profile before the deactivation status.
       if (body.containsKey("displayname")) {
         displayNames.put(mxid, (String) body.get("displayname"));
@@ -478,6 +498,10 @@ public final class FakeSynapseHomeserver extends RestTemplate {
           deactivatedAccounts.remove(mxid);
           // Synapse v1.158.0 recreates the profile row of an erased account on reactivation.
           erasedAccounts.remove(mxid);
+          if (reactivationAnswersAreLost) {
+            throw new org.springframework.web.client.ResourceAccessException(
+                "I/O error on PUT request: Read timed out");
+          }
         }
       }
       return ResponseEntity.ok(Map.of());

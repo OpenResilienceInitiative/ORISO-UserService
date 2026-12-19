@@ -5,13 +5,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixAccountLeftActiveException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 /**
  * ORISO-UserService#1203: the account operations in front of Matrix provisioning, against a
  * homeserver that keeps profiles. A reactivated account must not keep the name an earlier
  * provisioning left on it, and an existence check that cannot answer must say so.
  */
+@ExtendWith(OutputCaptureExtension.class)
 class MatrixSynapseServiceAccountProfileTest {
 
   private final FakeSynapseHomeserver synapse = new FakeSynapseHomeserver();
@@ -38,6 +43,36 @@ class MatrixSynapseServiceAccountProfileTest {
         .isInstanceOf(
             de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException.class);
     assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isTrue();
+  }
+
+  @Test
+  void aReactivationWhoseAnswerIsLostIsDeactivatedAgainAndNotHandedOut() {
+    synapse.account(mxid("alex.counsellor"), "Alex Example");
+    synapse.deactivatedKeepingProfile(mxid("alex.counsellor"));
+    synapse.reactivationAnswersAreLost();
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException.class)
+        .isNotInstanceOf(MatrixAccountLeftActiveException.class);
+    assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isTrue();
+  }
+
+  @Test
+  void aReactivatedAccountThatCanNeitherBeRenamedNorDeactivatedAgainIsReportedAsLeftActive(
+      CapturedOutput output) {
+    synapse.account(mxid("alex.counsellor"), "Alex Example");
+    synapse.deactivatedKeepingProfile(mxid("alex.counsellor"));
+    synapse.displayNameUpdatesFail();
+    synapse.deactivationRequestsFail();
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(MatrixAccountLeftActiveException.class)
+        .message()
+        .doesNotContain("alex.counsellor", "Alex Example", "Alex Pseudonym");
+    assertThat(output.getAll())
+        .contains("MATRIX_REACTIVATION_LEFT_ACTIVE")
+        .doesNotContain("alex.counsellor", "Alex Example", "Alex Pseudonym");
   }
 
   @Test
