@@ -960,9 +960,7 @@ class SessionServiceTest {
             && sessionDTO.getLastName() != null);
   }
 
-  // ---------------------------------------------------------------------------
   // saveSession — ADR-006 modality default (teamSession != INTERNAL_GROUP)
-  // ---------------------------------------------------------------------------
 
   @Test
   void saveSession_Should_DefaultTeamAgencySessionToAgencyCounselling_NotInternalGroup() {
@@ -1476,9 +1474,7 @@ class SessionServiceTest {
         .build();
   }
 
-  // ---------------------------------------------------------------------------
   // assertUserHasAccess
-  // ---------------------------------------------------------------------------
 
   @Test
   void assertUserHasAccess_Should_ThrowNotFoundException_When_SessionDoesNotExist() {
@@ -1517,9 +1513,7 @@ class SessionServiceTest {
         () -> sessionService.assertUserHasAccess(session.getId(), authenticatedUser));
   }
 
-  // ---------------------------------------------------------------------------
   // isAnonymousStyleRegistration
-  // ---------------------------------------------------------------------------
 
   @Test
   void isAnonymousStyleRegistration_Should_ReturnFalse_When_SessionIsNull() {
@@ -1565,9 +1559,7 @@ class SessionServiceTest {
     assertThat(sessionService.isAnonymousStyleRegistration(session)).isFalse();
   }
 
-  // ---------------------------------------------------------------------------
   // getSessionsForUserId — Forbidden from agency service returns empty list
-  // ---------------------------------------------------------------------------
 
   @Test
   void
@@ -1586,9 +1578,7 @@ class SessionServiceTest {
     assertThat(result.get(0).getAgency()).isNull();
   }
 
-  // ---------------------------------------------------------------------------
   // getTeamSessionsForConsultant — participant and supervisor paths
-  // ---------------------------------------------------------------------------
 
   @Test
   void
@@ -1645,9 +1635,7 @@ class SessionServiceTest {
     assertThat(result).hasSize(1);
   }
 
-  // ---------------------------------------------------------------------------
   // getRegisteredEnquiriesForConsultant — topic-based route + visibility filter
-  // ---------------------------------------------------------------------------
 
   @Test
   void
@@ -1677,9 +1665,7 @@ class SessionServiceTest {
     assertThat(result).hasSize(1);
   }
 
-  // ---------------------------------------------------------------------------
   // getVisibleAnonymousLiveChatEnquiriesByIds — #774 open-path fallback
-  // ---------------------------------------------------------------------------
 
   @Test
   void
@@ -1846,9 +1832,7 @@ class SessionServiceTest {
     assertThat(result).isEmpty();
   }
 
-  // ---------------------------------------------------------------------------
   // getActiveAndDoneSessionsForConsultant — accepted Live Chat of another tenant (#774)
-  // ---------------------------------------------------------------------------
 
   @Test
   void
@@ -1933,9 +1917,7 @@ class SessionServiceTest {
     }
   }
 
-  // ---------------------------------------------------------------------------
   // getActiveAndDoneSessionsForConsultant — supervisor path
-  // ---------------------------------------------------------------------------
 
   @Test
   void
@@ -1958,9 +1940,7 @@ class SessionServiceTest {
     assertThat(result).hasSize(1);
   }
 
-  // ---------------------------------------------------------------------------
   // findSessionByConsultantAndUserAndConsultingType — null guard paths
-  // ---------------------------------------------------------------------------
 
   @Test
   void findSessionByConsultantAndUserAndConsultingType_Should_ReturnEmpty_When_ConsultantIsNull() {

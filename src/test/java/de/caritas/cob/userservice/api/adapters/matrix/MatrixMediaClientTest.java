@@ -139,9 +139,7 @@ class MatrixMediaClientTest {
         .isEqualTo("Bearer " + ACCESS_TOKEN);
   }
 
-  // -------------------------------------------------------------------------
   // uploadFile – error paths
-  // -------------------------------------------------------------------------
 
   @Test
   void uploadFile_Should_ThrowException_When_ResponseBodyIsNull() {
@@ -181,9 +179,7 @@ class MatrixMediaClientTest {
         .hasMessageContaining("Failed to upload file");
   }
 
-  // -------------------------------------------------------------------------
   // uploadFile – MIME-type-to-msgtype mapping
-  // -------------------------------------------------------------------------
 
   @Test
   void uploadFile_Should_UseImageMsgtype_When_FileIsImage() {
@@ -363,9 +359,7 @@ class MatrixMediaClientTest {
     assertThat(result).containsEntry("success", true);
   }
 
-  // -------------------------------------------------------------------------
   // downloadFile – error paths
-  // -------------------------------------------------------------------------
 
   @Test
   void downloadFile_Should_ThrowException_When_ResponseBodyIsNull() {

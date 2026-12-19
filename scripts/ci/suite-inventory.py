@@ -9,6 +9,8 @@ measurement, not a decision, so they are produced here instead of stored.
 """
 
 import argparse
+import math
+import re
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -26,6 +28,7 @@ class Suite:
         self.failures = 0
         self.errors = 0
         self.skipped = 0
+        self.timings: list[tuple[float, str]] = []
 
     def add(self, root: ET.Element) -> None:
         self.reports += 1
@@ -33,6 +36,14 @@ class Suite:
         self.failures += int(root.attrib.get("failures", 0))
         self.errors += int(root.attrib.get("errors", 0))
         self.skipped += int(root.attrib.get("skipped", 0))
+
+        name = root.get("name", "")
+        try:
+            seconds = float(root.get("time", ""))
+        except ValueError:
+            return
+        if math.isfinite(seconds) and seconds >= 0 and re.fullmatch(r"[A-Za-z0-9_.$]{1,256}", name):
+            self.timings.append((seconds, name))
 
     @property
     def executed(self) -> int:
@@ -102,6 +113,16 @@ def render_markdown(unit: Suite, integration: Suite) -> str:
             f"{suite.label} inventory: {suite.executed:,} executions across "
             f"{suite.reports:,} reports. The other half runs in its own job."
         )
+    for suite, _ in present:
+        lines.extend([
+            "",
+            f"**{suite.label}** · usable suite durations for "
+            f"{len(suite.timings)}/{suite.reports} reports.",
+        ])
+        if suite.timings:
+            lines.extend(["", "| Slowest reports (up to 10) | Seconds |", "| --- | ---: |"])
+            for seconds, name in sorted(suite.timings, reverse=True)[:10]:
+                lines.append(f"| `{name}` | {seconds:.3f} |")
     return "\n".join(lines)
 
 
