@@ -140,9 +140,7 @@ public class ConsultantAdminServiceTest {
         });
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-02
-  // ---------------------------------------------------------------------------
 
   @Test
   void findConsultantById_Should_ThrowNoContent_When_NotFound() {
@@ -196,9 +194,7 @@ public class ConsultantAdminServiceTest {
     assertThat(result).isNotNull();
   }
 
-  // ---------------------------------------------------------------------------
   // #996 review — every consultant admin response carries displayName + publicName
-  // ---------------------------------------------------------------------------
 
   @Test
   void createNewConsultant_Should_populateDisplayAndPublicName() {
@@ -232,9 +228,7 @@ public class ConsultantAdminServiceTest {
     assertThat(result.getEmbedded().getPublicName()).isEqualTo("Anna B.");
   }
 
-  // ---------------------------------------------------------------------------
   // #994 — personal-info fields and the adminRemarks tenant-level-admin gate
-  // ---------------------------------------------------------------------------
 
   private Consultant consultantWithPersonalInfo() {
     var consultant = new Consultant();
@@ -545,9 +539,7 @@ public class ConsultantAdminServiceTest {
     verify(consultantPreDeletionService, never()).deactivateIdentity(any());
   }
 
-  // ---------------------------------------------------------------------------
   // cancelConsultantDeletion (OBP 2.1 #123)
-  // ---------------------------------------------------------------------------
 
   private Consultant consultantInDeletion() {
     var consultant = new Consultant();

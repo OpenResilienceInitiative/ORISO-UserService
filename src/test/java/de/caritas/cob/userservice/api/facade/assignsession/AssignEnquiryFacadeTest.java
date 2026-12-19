@@ -306,9 +306,7 @@ class AssignEnquiryFacadeTest {
             ANONYMOUS_ENQUIRY_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY.getId());
   }
 
-  // ---------------------------------------------------------------------------
   // assignAnonymousEnquiry — department binding (ADR-022 decision 1, ADR-003)
-  // ---------------------------------------------------------------------------
 
   @Test
   void anonymousQueueRefusalDoesNotAssignOrCreateAMatrixRoom() {
@@ -460,9 +458,7 @@ class AssignEnquiryFacadeTest {
         .build();
   }
 
-  // ---------------------------------------------------------------------------
   // assignRegisteredEnquiry — skip flag
-  // ---------------------------------------------------------------------------
 
   @Test
   void assignRegisteredEnquiry_Should_SkipInProgressCheck_When_SkipFlagIsTrue() throws Exception {
@@ -473,9 +469,7 @@ class AssignEnquiryFacadeTest {
     verify(sessionToConsultantVerifier, times(1)).verifyPreconditionsForAssignment(any(), eq(true));
   }
 
-  // ---------------------------------------------------------------------------
   // Supervision (auto-assigned) — grill 2026-07-13
-  // ---------------------------------------------------------------------------
 
   @Test
   void assignRegisteredEnquiry_Should_attachStandingSupervisor_afterTheCaseIsAccepted() {
@@ -545,9 +539,7 @@ class AssignEnquiryFacadeTest {
     }
   }
 
-  // ---------------------------------------------------------------------------
   // Matrix account auto-creation for consultant without matrixUserId
-  // ---------------------------------------------------------------------------
 
   @Test
   void assignEnquiry_Should_CreateMatrixAccount_When_ConsultantHasNoMatrixUserId()
@@ -588,9 +580,7 @@ class AssignEnquiryFacadeTest {
     verify(consultantRepository, never()).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // assignEnquiry — missing Matrix credentials → ISE + rollback
-  // ---------------------------------------------------------------------------
 
   @Test
   void assignEnquiry_Should_ThrowISEAndRollback_When_UserMatrixUserIdIsNull() throws Exception {
@@ -626,9 +616,7 @@ class AssignEnquiryFacadeTest {
             eq(session.getId()), any(OwnershipChange.class), isNull(), eq(NEW), eq(false));
   }
 
-  // ---------------------------------------------------------------------------
   // createNewMatrixRoom failure paths → ISE
-  // ---------------------------------------------------------------------------
 
   @Test
   void assignEnquiry_Should_ThrowISE_When_MatrixCreateRoomReturnsNullBody() throws Exception {
@@ -699,9 +687,7 @@ class AssignEnquiryFacadeTest {
             eq(session.getId()), any(OwnershipChange.class), isNull(), eq(NEW), eq(false));
   }
 
-  // ---------------------------------------------------------------------------
   // Existing room (session has matrixRoomId) — reuse path
-  // ---------------------------------------------------------------------------
 
   @Test
   void assignEnquiry_Should_ReuseExistingRoom_When_AgencyCredentialsPresent() throws Exception {
@@ -923,9 +909,7 @@ class AssignEnquiryFacadeTest {
         topicDuplicateService);
   }
 
-  // ---------------------------------------------------------------------------
   // Helpers
-  // ---------------------------------------------------------------------------
 
   private Session sessionWithUser(String userMatrixId, String matrixRoomId) {
     Session session = new EasyRandom().nextObject(Session.class);
