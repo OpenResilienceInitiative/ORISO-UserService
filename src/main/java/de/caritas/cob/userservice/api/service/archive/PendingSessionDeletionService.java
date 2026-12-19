@@ -80,7 +80,15 @@ public class PendingSessionDeletionService {
    * @return when the session is deleted
    */
   @Transactional
-  public LocalDateTime schedule(Session session) {
+  public LocalDateTime schedule(Session requested) {
+    // CodeRabbit on #1941: decided on the locked, latest committed row. A second request that read
+    // the chat before the first one committed then waits and gets the stored date, instead of
+    // failing on its stale copy. Only the session row is taken, so no lock order can cycle.
+    var session =
+        sessionRepository
+            .lockFresh(requested.getId())
+            .orElseThrow(
+                () -> new NotFoundException("Session with id %s not found.", requested.getId()));
     if (session.isDeletionPending()) {
       return session.getDeletionDueAt();
     }
