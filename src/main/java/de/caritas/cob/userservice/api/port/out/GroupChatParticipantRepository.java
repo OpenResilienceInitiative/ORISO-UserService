@@ -16,6 +16,14 @@ import org.springframework.data.repository.query.Param;
  */
 public interface GroupChatParticipantRepository extends CrudRepository<GroupChatParticipant, Long> {
 
+  // Appointment series have no Session. They store the series id in both legacy columns.
+  // A coincidentally equal session id must never receive the appointment owner's grant.
+  String SESSION_MEMBERSHIP =
+      """
+      not exists (select ap.id from Chat ap where ap.id = p.seriesId
+        and ap.appointmentRoom = true and ap.conversationType = SELF_HELP)
+      """;
+
   /**
    * Find all group chat participations for a consultant.
    *
@@ -33,6 +41,18 @@ public interface GroupChatParticipantRepository extends CrudRepository<GroupChat
   List<GroupChatParticipant> findByChatId(Long chatId);
 
   List<GroupChatParticipant> findBySeriesId(Long seriesId);
+
+  /** The series id is chat.id. The historical chat_id column is a session id. */
+  List<GroupChatParticipant> findBySeriesIdInOrderById(Collection<Long> seriesIds);
+
+  @Query(
+      """
+      select p.chatId from GroupChatParticipant p
+      where p.consultantId = :consultantId and p.chatId in :sessionIds and
+      """
+          + SESSION_MEMBERSHIP)
+  List<Long> findMemberSessionIds(
+      @Param("consultantId") String consultantId, @Param("sessionIds") Collection<Long> sessionIds);
 
   List<GroupChatParticipant> findBySeriesIdInAndConsultantId(
       Collection<Long> seriesIds, String consultantId);
@@ -62,7 +82,12 @@ public interface GroupChatParticipantRepository extends CrudRepository<GroupChat
       @Param("size") long size);
 
   /** Whether the consultant takes part in the group chat of this session ({@code chat_id}). */
-  boolean existsByChatIdAndConsultantId(Long chatId, String consultantId);
+  @Query(
+      "select case when count(p) > 0 then true else false end from GroupChatParticipant p "
+          + "where p.chatId = :chatId and p.consultantId = :consultantId and "
+          + SESSION_MEMBERSHIP)
+  boolean existsByChatIdAndConsultantId(
+      @Param("chatId") Long chatId, @Param("consultantId") String consultantId);
 
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query(
@@ -73,11 +98,4 @@ public interface GroupChatParticipantRepository extends CrudRepository<GroupChat
 
   /** Delete all canonical participant relations before deleting their chat series. */
   void deleteBySeriesId(Long seriesId);
-
-  /**
-   * Delete all participants for a group chat.
-   *
-   * @param chatId the chat/session ID
-   */
-  void deleteByChatId(Long chatId);
 }

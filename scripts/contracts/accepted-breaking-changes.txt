@@ -51,3 +51,31 @@ DELETE /users/2fa added required request body
 # Frontend dev renders the null child as empty; ORISO-Frontend#2978 types the null and omits the separator.
 # ADR-002 §2 / ADR-008 / UserService#1931: the key stays present; a stand-in without a display name has a null name, never the login.
 GET /users/sessions/supervision/returns the response property `items/standInName` became nullable for the status `200`
+
+# Proposed in docs/adr-drafts/ADR-US-1959-list-request-limits.md. Review each maximum before merge.
+# ADR-US-1959 / UserService#1959. Limit each refresh window to 1000 rows. Deploy the paged Frontend first.
+GET /conversations/consultants/enquiries/anonymous for the `query` request parameter `count`, the max was set to `1000.00`
+# ADR-US-1959 / UserService#1959. Limit each refresh window to 1000 rows. Deploy the paged Frontend first.
+GET /conversations/consultants/enquiries/registered for the `query` request parameter `count`, the max was set to `1000.00`
+# ADR-US-1959 / UserService#1959. Limit each refresh window to 1000 rows. Deploy the paged Frontend first.
+GET /conversations/consultants/mymessages/archive for the `query` request parameter `count`, the max was set to `1000.00`
+# ADR-US-1959 / UserService#1959. Limit each refresh window to 1000 rows. Deploy the paged Frontend first.
+GET /conversations/consultants/teamsessions/archive for the `query` request parameter `count`, the max was set to `1000.00`
+# ADR-US-1959 / UserService#1959. Publish the existing 100-occurrence runtime limit.
+GET /users/chat-series/{seriesId}/occurrences for the `query` request parameter `limit`, the max was set to `100.00`
+# ADR-US-1959 / UserService#1959. Permit existing 10000-row Admin exports while bounding larger directory requests.
+GET /users/consultants/search for the `query` request parameter `perPage`, the max was set to `10000.00`
+# ADR-US-1959 / UserService#1959. Limit each refresh window to 1000 rows. Deploy the paged Frontend first.
+GET /users/sessions/consultants for the `query` request parameter `count`, the max was set to `1000.00`
+# ADR-US-1959 / UserService#1959. Limit each refresh window to 1000 rows. Deploy the paged Frontend first.
+GET /users/sessions/teams for the `query` request parameter `count`, the max was set to `1000.00`
+# ADR-US-1959 / UserService#1959. Permit existing 10000-row Admin exports while bounding larger directory requests.
+GET /useradmin/agencyadmins for the `query` request parameter `perPage`, the max was set to `10000.00`
+# ADR-US-1959 / UserService#1959. Permit existing 10000-row Admin exports while bounding larger directory requests.
+GET /useradmin/agencyadmins/search for the `query` request parameter `perPage`, the max was set to `10000.00`
+# ADR-US-1959 / UserService#1959. Permit existing 10000-row Admin exports while bounding larger directory requests.
+GET /useradmin/consultants for the `query` request parameter `perPage`, the max was set to `10000.00`
+# ADR-US-1959 / UserService#1959. Permit existing 10000-row Admin exports while bounding larger directory requests.
+GET /useradmin/sessions for the `query` request parameter `perPage`, the max was set to `10000.00`
+# ADR-US-1959 / UserService#1959. Permit existing 10000-row Admin exports while bounding larger directory requests.
+GET /useradmin/tenantadmins/search for the `query` request parameter `perPage`, the max was set to `10000.00`

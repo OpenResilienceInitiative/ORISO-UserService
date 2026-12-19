@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.conversation.model.ConversationListType;
 import de.caritas.cob.userservice.api.conversation.model.PageableListRequest;
 import de.caritas.cob.userservice.api.conversation.registry.ConversationListProviderRegistry;
 import de.caritas.cob.userservice.api.exception.httpresponses.NoContentException;
+import de.caritas.cob.userservice.api.helper.PageBounds;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.collections4.CollectionUtils;
@@ -27,6 +28,7 @@ public class ConversationListResolver {
    */
   public ConsultantSessionListResponseDTO resolveConversations(
       Integer offset, Integer count, ConversationListType conversationType) {
+    PageBounds.conversations(offset, count);
 
     var pageableListRequest = PageableListRequest.builder().offset(offset).count(count).build();
 

@@ -1,34 +1,38 @@
 package de.caritas.cob.userservice.api.service.sessionlist;
 
-import static java.util.Collections.emptyList;
 import static org.apache.commons.collections4.CollectionUtils.isNotEmpty;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionListResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.container.SessionListQueryParameter;
+import de.caritas.cob.userservice.api.conversation.model.PageableListRequest;
+import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
-import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.SessionSupervisionMarkerService;
+import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionReader.View;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-@Slf4j
 @RequiredArgsConstructor
 @Service
 public class ConsultantSessionListService {
 
   private final @NonNull SessionService sessionService;
-  private final @NonNull ChatService chatService;
+  private final @NonNull EnquiryReader enquiries;
+  private final @NonNull ChatListService chatService;
+  private final @NonNull ConsultantSessionReader reader;
   private final @NonNull ConsultantSessionEnricher consultantSessionEnricher;
   private final @NonNull ConsultantChatEnricher consultantChatEnricher;
   private final @NonNull SessionSupervisionMarkerService supervisionMarkerService;
@@ -47,7 +51,7 @@ public class ConsultantSessionListService {
     var chats = chatService.getChatSessionsForConsultantByRoomIds(matrixRoomIds, consultant);
 
     var result = mergeConsultantSessionsAndChats(consultant, sessions, chats);
-    enrichWithSupervision(result, consultant);
+    enrichResponsePage(result, consultant);
     return result;
   }
 
@@ -68,7 +72,7 @@ public class ConsultantSessionListService {
     var chats = chatService.getChatSessionsForConsultantByRoomIds(matrixRoomIds, consultant);
 
     var result = mergeConsultantSessionsAndChats(consultant, sessions, chats);
-    enrichWithSupervision(result, consultant);
+    enrichResponsePage(result, consultant);
     return result;
   }
 
@@ -99,92 +103,130 @@ public class ConsultantSessionListService {
 
   public List<ConsultantSessionResponseDTO> retrieveChatsForConsultantAndChatIds(
       Consultant consultant, List<Long> chatIds) {
-    log.info(
-        "🔍 ConsultantSessionListService.retrieveChatsForConsultantAndChatIds - consultant: {}, chatIds: {}",
-        consultant.getUsername(),
-        chatIds);
-
-    var uniqueChatIds = new HashSet<>(chatIds);
-    log.info("🔍 Unique chat IDs: {}", uniqueChatIds);
-
-    var chats = chatService.getChatSessionsForConsultantByIds(uniqueChatIds, consultant);
-    log.info("🔍 Retrieved {} chats from ChatService", chats.size());
-
-    var result = updateConsultantChatValues(chats, consultant);
-    log.info("🔍 After updateConsultantChatValues: {} chats", result.size());
-
-    return result;
+    var chats = chatService.getChatSessionsForConsultantByIds(new HashSet<>(chatIds), consultant);
+    return updateConsultantChatValues(chats, consultant);
   }
 
-  /**
-   * Returns a list of {@link ConsultantSessionResponseDTO} for the specified consultant id and
-   * status.
-   *
-   * @param consultant {@link Consultant}
-   * @param sessionListQueryParameter session list query parameters as {@link
-   *     SessionListQueryParameter}
-   * @return the response dto
-   */
-  public List<ConsultantSessionResponseDTO> retrieveSessionsForAuthenticatedConsultant(
-      Consultant consultant, SessionListQueryParameter sessionListQueryParameter) {
+  public ConsultantSessionListResponseDTO retrieveSessionsForAuthenticatedConsultant(
+      Consultant consultant, SessionListQueryParameter query) {
+    var status =
+        SessionStatus.valueOf(query.getSessionStatus())
+            .orElseThrow(
+                () ->
+                    new BadRequestException("Invalid session status " + query.getSessionStatus()));
+    if (status == SessionStatus.IN_PROGRESS) {
+      return conversationPage(consultant, query, View.PERSONAL);
+    }
+    if (status == SessionStatus.NEW) {
+      var page =
+          enquiries.registeredPage(
+              consultant,
+              PageableListRequest.builder()
+                  .offset(query.getOffset())
+                  .count(query.getCount())
+                  .build());
+      return response(
+          consultant, query, Math.toIntExact(page.getTotalElements()), page.getContent());
+    }
+    return response(consultant, query, 0, List.of());
+  }
 
-    List<ConsultantSessionResponseDTO> sessions =
-        retrieveSessionsForStatus(consultant, sessionListQueryParameter.getSessionStatus());
-    List<ConsultantSessionResponseDTO> chats = new ArrayList<>();
+  public ConsultantSessionListResponseDTO retrieveTeamSessionsForAuthenticatedConsultant(
+      Consultant consultant, SessionListQueryParameter query) {
+    return conversationPage(consultant, query, View.TEAM);
+  }
 
-    if (SessionStatus.isStatusValueInProgress(sessionListQueryParameter.getSessionStatus())) {
-      chats = chatService.getChatsForConsultant(consultant);
+  private ConsultantSessionListResponseDTO conversationPage(
+      Consultant viewer, SessionListQueryParameter query, View view) {
+    var sessions = reader.candidates(viewer, view);
+    var chats = chatService.candidates(viewer);
+    var rows = ConsultantConversation.merge(sessions, chats);
+    var page = slice(rows, query);
+    if (page.isEmpty()) {
+      return response(viewer, query, rows.size(), List.of());
     }
 
-    return mergeConsultantSessionsAndChats(consultant, sessions, chats);
-  }
+    var sessionIds =
+        page.stream().map(ConsultantConversation::sessionId).filter(Objects::nonNull).toList();
+    var details = reader.page(viewer, view, sessionIds);
+    // Keep stale sessions out of chat enrichment too, which can mint a missing legacy invite token.
+    var current = page.stream().filter(row -> stillInRoom(row, details)).toList();
+    var byChatId = loadPageChats(viewer, current);
 
-  private List<ConsultantSessionResponseDTO> retrieveSessionsForStatus(
-      Consultant consultant, Integer status) {
-    var sessionStatus = getVerifiedSessionStatus(status);
-
-    if (sessionStatus.equals(SessionStatus.NEW)) {
-      return this.sessionService.getRegisteredEnquiriesForConsultant(consultant);
+    // Fetch order is unspecified. Rebuild the selected order, dropping stale or revoked rows.
+    var result = new ArrayList<ConsultantSessionResponseDTO>();
+    for (var row : current) {
+      var chat = row.chatId() == null ? null : byChatId.get(row.chatId());
+      if (row.chatId() != null && chat == null) {
+        continue;
+      }
+      if (row.sessionId() == null) {
+        result.add(chat);
+      } else {
+        var session = details.get(row.sessionId());
+        attachChat(session, chat);
+        result.add(session);
+      }
     }
-    if (sessionStatus.equals(SessionStatus.IN_PROGRESS)) {
-      return this.sessionService.getActiveAndDoneSessionsForConsultant(consultant);
+    return response(viewer, query, rows.size(), result);
+  }
+
+  private static boolean stillInRoom(
+      ConsultantConversation row, Map<Long, ConsultantSessionResponseDTO> sessions) {
+    if (row.sessionId() == null) {
+      return true;
     }
-    return emptyList();
+    var session = sessions.get(row.sessionId());
+    return session != null && Objects.equals(row.roomId(), session.getSession().getMatrixRoomId());
   }
 
-  private SessionStatus getVerifiedSessionStatus(Integer status) {
-    return SessionStatus.valueOf(status)
-        .orElseThrow(
-            () -> new BadRequestException(String.format("Invalid session status %s ", status)));
+  private Map<Long, ConsultantSessionResponseDTO> loadPageChats(
+      Consultant viewer, List<ConsultantConversation> rows) {
+    var requestedRooms =
+        rows.stream()
+            .filter(row -> row.chatId() != null)
+            .collect(
+                Collectors.toMap(ConsultantConversation::chatId, ConsultantConversation::roomId));
+    if (requestedRooms.isEmpty()) {
+      return Map.of();
+    }
+    var chats = chatService.getChatsForConsultant(viewer, requestedRooms);
+    if (chats.isEmpty()) {
+      return Map.of();
+    }
+    return consultantChatEnricher.enrichPage(chats, viewer).stream()
+        .collect(Collectors.toMap(row -> row.getChat().getId(), Function.identity()));
   }
 
-  /**
-   * Returns a list of {@link ConsultantSessionResponseDTO} for the specified consultant id.
-   *
-   * @param consultant the {@link Consultant}
-   * @param sessionListQueryParameter session list query parameters as {@link
-   *     SessionListQueryParameter}
-   * @return a {@link ConsultantSessionListResponseDTO} with a {@link List} of {@link
-   *     ConsultantSessionResponseDTO}
-   */
-  public List<ConsultantSessionResponseDTO> retrieveTeamSessionsForAuthenticatedConsultant(
-      Consultant consultant, SessionListQueryParameter sessionListQueryParameter) {
+  private static <T> List<T> slice(List<T> rows, SessionListQueryParameter query) {
+    int offset = query.getOffset();
+    if (offset < 0 || offset >= rows.size() || query.getCount() <= 0) {
+      return List.of();
+    }
+    int length = Math.min(query.getCount(), rows.size() - offset);
+    return rows.subList(offset, offset + length);
+  }
 
-    // Get team sessions (Session entities)
-    List<ConsultantSessionResponseDTO> teamSessions =
-        sessionService.getTeamSessionsForConsultant(consultant);
+  private ConsultantSessionListResponseDTO response(
+      Consultant viewer,
+      SessionListQueryParameter query,
+      int total,
+      List<ConsultantSessionResponseDTO> page) {
+    enrichResponsePage(page, viewer);
+    return new ConsultantSessionListResponseDTO()
+        .sessions(page)
+        .offset(query.getOffset())
+        .count(page.size())
+        .total(total);
+  }
 
-    // MATRIX MIGRATION: Also get chats for group chats (Chat entities with topic field)
-    // Group chats created via the new flow have BOTH Session and Chat entities
-    List<ConsultantSessionResponseDTO> teamChats = chatService.getChatsForConsultant(consultant);
-
-    // Merge sessions and chats
-    List<ConsultantSessionResponseDTO> allTeamSessions =
-        mergeConsultantSessionsAndChats(consultant, teamSessions, teamChats);
-
-    sortSessionsByLastMessageDateDesc(allTeamSessions);
-
-    return allTeamSessions;
+  private static void attachChat(
+      ConsultantSessionResponseDTO session, ConsultantSessionResponseDTO chat) {
+    if (chat != null) {
+      // The technical session retains its original assignment after group ownership transfers.
+      session.setChat(chat.getChat());
+      session.setConsultant(chat.getConsultant());
+    }
   }
 
   private List<ConsultantSessionResponseDTO> mergeConsultantSessionsAndChats(
@@ -193,62 +235,39 @@ public class ConsultantSessionListService {
       List<ConsultantSessionResponseDTO> chats) {
     List<ConsultantSessionResponseDTO> allSessions = new ArrayList<>();
 
-    // Enrich sessions and chats
-    List<ConsultantSessionResponseDTO> enrichedSessions = emptyList();
-    List<ConsultantSessionResponseDTO> enrichedChats = emptyList();
-
-    if (isNotEmpty(sessions)) {
-      enrichedSessions = updateConsultantSessionValues(sessions);
-    }
-
-    if (isNotEmpty(chats)) {
-      enrichedChats = updateConsultantChatValues(chats, consultant);
-    }
-
-    // A group chat has both a Session and a Chat with the same Matrix room ID.
     var chatsByMatrixRoomId =
-        enrichedChats.stream()
-            .filter(chat -> chat.getChat() != null && chat.getChat().getMatrixRoomId() != null)
-            .collect(Collectors.toMap(chat -> chat.getChat().getMatrixRoomId(), chat -> chat));
+        ConsultantConversation.chatsByRoom(
+            chats, row -> row.getChat().getMatrixRoomId(), row -> row.getChat().getId());
+    updateConsultantChatValues(List.copyOf(chatsByMatrixRoomId.values()), consultant);
 
-    // Add sessions, merging with matching chats
-    for (ConsultantSessionResponseDTO session : enrichedSessions) {
-      if (session.getSession() != null && session.getSession().getMatrixRoomId() != null) {
-        var matchingChat = chatsByMatrixRoomId.get(session.getSession().getMatrixRoomId());
-        if (matchingChat != null) {
-          // The linked session retains its original assignment after group ownership transfers.
-          session.setChat(matchingChat.getChat());
-          session.setConsultant(matchingChat.getConsultant());
-          chatsByMatrixRoomId.remove(session.getSession().getMatrixRoomId());
-        }
-      }
-      allSessions.add(session);
-    }
-
+    var links =
+        ConsultantConversation.linkedSessions(
+            sessions,
+            chatsByMatrixRoomId.keySet(),
+            row -> row.getSession() == null ? null : row.getSession().getMatrixRoomId(),
+            row ->
+                Objects.equals(row.getSession().getStatus(), SessionStatus.IN_PROGRESS.getValue()),
+            row -> row.getSession().getId());
+    links.forEach((room, session) -> attachChat(session, chatsByMatrixRoomId.remove(room)));
+    allSessions.addAll(sessions);
     allSessions.addAll(chatsByMatrixRoomId.values());
 
     return allSessions;
   }
 
-  /** Adds ADR-008 requester markers with constant batched work for the final response slice. */
-  public void enrichWithSupervision(
+  /** Only the final slice needs optional topic details and ADR-008 supervision markers. */
+  private void enrichResponsePage(
       List<ConsultantSessionResponseDTO> sessions, Consultant consultant) {
     if (isNotEmpty(sessions)) {
+      consultantSessionEnricher.updateRequiredConsultantSessionValues(sessions);
       supervisionMarkerService.enrich(sessions, consultant);
     }
   }
 
-  private void sortSessionsByLastMessageDateDesc(List<ConsultantSessionResponseDTO> sessions) {
-    sessions.sort(ConsultantSessionOrder.LATEST_ACTIVITY_FIRST);
-  }
-
-  private List<ConsultantSessionResponseDTO> updateConsultantSessionValues(
-      List<ConsultantSessionResponseDTO> sessions) {
-    return this.consultantSessionEnricher.updateRequiredConsultantSessionValues(sessions);
-  }
-
   private List<ConsultantSessionResponseDTO> updateConsultantChatValues(
       List<ConsultantSessionResponseDTO> chats, Consultant consultant) {
-    return this.consultantChatEnricher.updateRequiredConsultantChatValues(chats, consultant);
+    return chats.isEmpty()
+        ? chats
+        : consultantChatEnricher.updateRequiredConsultantChatValues(chats, consultant);
   }
 }

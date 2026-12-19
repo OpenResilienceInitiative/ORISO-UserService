@@ -81,6 +81,39 @@ public class RegisteredEnquiryConversationListProviderIT {
   }
 
   @Test
+  void anUnalignedWindowOnlyHydratesTheRequestedSessions() {
+    saveRegisteredSessions(23);
+    entityManager.clear();
+    var stats =
+        entityManager
+            .getEntityManagerFactory()
+            .unwrap(org.hibernate.SessionFactory.class)
+            .getStatistics();
+    var wasEnabled = stats.isStatisticsEnabled();
+    stats.setStatisticsEnabled(true);
+    try {
+      long before = stats.getEntityStatistics(Session.class.getName()).getLoadCount();
+      var page =
+          registeredEnquiryConversationListProvider.buildConversations(
+              PageableListRequest.builder().offset(5).count(10).build());
+      assertThat(page.getTotal(), is(23));
+      assertThat(page.getSessions(), hasSize(10));
+      assertThat(page.getOffset(), is(5));
+      assertThat(
+          stats.getEntityStatistics(Session.class.getName()).getLoadCount() - before, is(10L));
+      var empty =
+          registeredEnquiryConversationListProvider.buildConversations(
+              PageableListRequest.builder().offset(30).count(10).build());
+      assertThat(empty.getTotal(), is(23));
+      assertThat(empty.getSessions(), hasSize(0));
+      assertThat(
+          stats.getEntityStatistics(Session.class.getName()).getLoadCount() - before, is(10L));
+    } finally {
+      stats.setStatisticsEnabled(wasEnabled);
+    }
+  }
+
+  @Test
   public void
       buildConversations_Should_returnExpectedResponseDTO_When_consultantHasRegisteredEnquiries() {
     saveRegisteredSessions(10);
