@@ -1,18 +1,16 @@
 package de.caritas.cob.userservice.api.admin.service.agency;
 
-import static java.util.Objects.requireNonNull;
-
 import de.caritas.cob.userservice.agencyadminserivce.generated.ApiClient;
 import de.caritas.cob.userservice.agencyadminserivce.generated.web.AdminAgencyControllerApi;
 import de.caritas.cob.userservice.agencyadminserivce.generated.web.model.AgencyAdminFullResponseDTO;
 import de.caritas.cob.userservice.agencyadminserivce.generated.web.model.AgencyAdminResponseDTO;
+import de.caritas.cob.userservice.agencyadminserivce.generated.web.model.Sort;
 import de.caritas.cob.userservice.api.config.apiclient.AgencyAdminServiceApiControllerFactory;
 import de.caritas.cob.userservice.api.service.httpheader.SecurityHeaderSupplier;
 import de.caritas.cob.userservice.api.service.httpheader.TenantHeaderSupplier;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Objects;
-import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
@@ -38,16 +36,7 @@ public class AgencyAdminService {
    * @return all existing agencies
    */
   public List<AgencyAdminResponseDTO> retrieveAllAgencies() {
-    AdminAgencyControllerApi controllerApi =
-        agencyAdminServiceApiControllerFactory.createControllerApi();
-    addDefaultHeaders(controllerApi.getApiClient());
-    return requireNonNull(
-            controllerApi
-                .searchAgencies(0, Integer.MAX_VALUE, null, null, null, null)
-                .getEmbedded())
-        .stream()
-        .map(AgencyAdminFullResponseDTO::getEmbedded)
-        .collect(Collectors.toList());
+    return new ArrayList<>(readAgencies(null, null).values());
   }
 
   /**
@@ -78,24 +67,47 @@ public class AgencyAdminService {
    * @return ids of its agencies that are not soft-deleted
    */
   public List<Long> findActiveAgencyIdsOfTenant(Long tenantId) {
-    AdminAgencyControllerApi controllerApi =
-        agencyAdminServiceApiControllerFactory.createControllerApi();
-    addDefaultHeaders(controllerApi.getApiClient());
-    var ids = new ArrayList<Long>();
+    return new ArrayList<>(readAgencies(true, tenantId).keySet());
+  }
+
+  // The admin search is one-based. A partial response must not be used for a report or cascade.
+  private LinkedHashMap<Long, AgencyAdminResponseDTO> readAgencies(
+      Boolean activeOnly, Long tenantId) {
+    var api = agencyAdminServiceApiControllerFactory.createControllerApi();
+    addDefaultHeaders(api.getApiClient());
+    var agencies = new LinkedHashMap<Long, AgencyAdminResponseDTO>();
+    // Do not rely on the provider default while the services are rolled out independently.
+    var byId = new Sort().field(Sort.FieldEnum.ID).order(Sort.OrderEnum.ASC);
+    Integer total = null;
     for (int page = 1; ; page++) {
-      var result = controllerApi.searchAgencies(page, AGENCY_PAGE_SIZE, null, null, true, tenantId);
-      var embedded = result == null ? null : result.getEmbedded();
-      if (embedded == null || embedded.isEmpty()) {
-        return ids;
+      var result = api.searchAgencies(page, AGENCY_PAGE_SIZE, null, byId, activeOnly, tenantId);
+      if (result == null || result.getEmbedded() == null) {
+        throw new IllegalStateException("AgencyService returned no agency page");
       }
-      embedded.stream()
-          .map(AgencyAdminFullResponseDTO::getEmbedded)
-          .filter(Objects::nonNull)
-          .map(AgencyAdminResponseDTO::getId)
-          .filter(Objects::nonNull)
-          .forEach(ids::add);
-      if (embedded.size() < AGENCY_PAGE_SIZE) {
-        return ids;
+      if (total != null && !total.equals(result.getTotal())) {
+        throw new IllegalStateException("The agency total changed during the search");
+      }
+      total = result.getTotal();
+      for (AgencyAdminFullResponseDTO row : result.getEmbedded()) {
+        var agency = row == null ? null : row.getEmbedded();
+        if (agency == null
+            || agency.getId() == null
+            || agencies.putIfAbsent(agency.getId(), agency) != null) {
+          throw new IllegalStateException(
+              "AgencyService returned an incomplete or repeated agency");
+        }
+      }
+      if (total != null && agencies.size() == total) {
+        return agencies;
+      }
+      if (result.getEmbedded().size() < AGENCY_PAGE_SIZE) {
+        if (total != null) {
+          throw new IllegalStateException("Agency pages do not match the reported total");
+        }
+        return agencies;
+      }
+      if (total != null && agencies.size() > total) {
+        throw new IllegalStateException("Agency pages exceed the reported total");
       }
     }
   }

@@ -44,6 +44,7 @@ ServiceNoticeAudienceIT
 ServiceNoticeConfirmationIT
 SessionAdminServiceTenantAwareIT
 SignInLookupAcrossTenantsIT
+StatisticsReaderAuthorizationIT
 TenantAdminDpaForwardWizardIT
 TenantAdminExistingTenantOnboardingIT
 TenantAspectTenantFilterIT

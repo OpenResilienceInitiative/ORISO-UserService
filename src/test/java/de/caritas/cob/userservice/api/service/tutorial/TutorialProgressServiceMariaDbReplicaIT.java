@@ -11,6 +11,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.model.TutorialProgress;
+import de.caritas.cob.userservice.api.port.out.TransactionNamedLock;
 import de.caritas.cob.userservice.api.port.out.TutorialProgressRepository;
 import de.caritas.cob.userservice.api.service.tutorial.TutorialProgressService.UpsertTutorialProgressRequest;
 import java.time.LocalDateTime;
@@ -27,12 +28,16 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+@org.springframework.context.annotation.Import(TransactionNamedLock.class)
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
@@ -46,6 +51,8 @@ class TutorialProgressServiceMariaDbReplicaIT {
 
   @Autowired private TutorialProgressRepository tutorialProgressRepository;
   @Autowired private PlatformTransactionManager transactionManager;
+  @Autowired private JdbcTemplate jdbc;
+  @Autowired private TransactionNamedLock userWrites;
 
   @DynamicPropertySource
   private static void databaseProperties(DynamicPropertyRegistry registry) {
@@ -83,10 +90,12 @@ class TutorialProgressServiceMariaDbReplicaIT {
     var secondRepository = repositoryPausedAfterRead(bothReadsCompleted, releaseWrites);
     var firstInstance =
         new TutorialProgressService(
-            firstRepository, new TutorialProgressStore(firstRepository, transactionManager));
+            firstRepository,
+            new TutorialProgressStore(firstRepository, transactionManager, userWrites));
     var secondInstance =
         new TutorialProgressService(
-            secondRepository, new TutorialProgressStore(secondRepository, transactionManager));
+            secondRepository,
+            new TutorialProgressStore(secondRepository, transactionManager, userWrites));
     var executor = Executors.newFixedThreadPool(2);
     try {
       Future<?> first =
@@ -121,7 +130,8 @@ class TutorialProgressServiceMariaDbReplicaIT {
 
   @Test
   void existingScopeRemainsWritableWhenTheRowCapIsReached() {
-    var store = new TutorialProgressStore(tutorialProgressRepository, transactionManager);
+    var store =
+        new TutorialProgressStore(tutorialProgressRepository, transactionManager, userWrites);
     store.upsert(progress(1, "in_progress"), 1);
 
     var updated = store.upsert(progress(1, "completed"), 0);
@@ -133,7 +143,8 @@ class TutorialProgressServiceMariaDbReplicaIT {
 
   @Test
   void newScopeIsRejectedWhenTheRowCapIsReached() {
-    var store = new TutorialProgressStore(tutorialProgressRepository, transactionManager);
+    var store =
+        new TutorialProgressStore(tutorialProgressRepository, transactionManager, userWrites);
     store.upsert(progress(1, "in_progress"), 1);
 
     assertThatThrownBy(() -> store.upsert(progress(2, "in_progress"), 1))
@@ -142,6 +153,43 @@ class TutorialProgressServiceMariaDbReplicaIT {
     store.upsert(progress(2, "in_progress"), 2);
 
     assertThat(tutorialProgressRepository.findByUserIdAndSurface(USER_ID, SURFACE)).hasSize(2);
+  }
+
+  @Test
+  void theCreatingConnectionKeepsTheUsersLockThroughCommitAndReleasesItOnBothOutcomes() {
+    var repository =
+        mock(
+            TutorialProgressRepository.class,
+            withSettings()
+                .defaultAnswer(AdditionalAnswers.delegatesTo(tutorialProgressRepository)));
+    var lock =
+        jdbc.queryForObject(
+            "SELECT SHA2(CONCAT('tutorial-progress:', ?),256)", String.class, USER_ID);
+    var commits = new AtomicInteger();
+    doAnswer(
+            call -> {
+              var writer = jdbc.queryForObject("SELECT CONNECTION_ID()", Long.class);
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                      assertThat(jdbc.queryForObject("SELECT IS_USED_LOCK(?)", Long.class, lock))
+                          .isEqualTo(writer);
+                      commits.incrementAndGet();
+                    }
+                  });
+              return tutorialProgressRepository.countByUserId(USER_ID);
+            })
+        .when(repository)
+        .countByUserId(USER_ID);
+    var store = new TutorialProgressStore(repository, transactionManager, userWrites);
+    store.upsert(progress(1, "in_progress"), 1);
+    assertThat(commits.get()).isOne();
+    assertThat(jdbc.queryForObject("SELECT IS_FREE_LOCK(?)", Integer.class, lock)).isOne();
+    assertThatThrownBy(() -> store.upsert(progress(2, "in_progress"), 1))
+        .isInstanceOf(BadRequestException.class);
+    assertThat(commits.get()).isOne();
+    assertThat(jdbc.queryForObject("SELECT IS_FREE_LOCK(?)", Integer.class, lock)).isOne();
   }
 
   @Test
@@ -155,8 +203,8 @@ class TutorialProgressServiceMariaDbReplicaIT {
     var repository =
         repositoryPausingFirstCount(
             countCalls, firstCountReached, releaseFirstCount, secondCountReached);
-    var firstStore = new TutorialProgressStore(repository, transactionManager);
-    var secondStore = new TutorialProgressStore(repository, transactionManager);
+    var firstStore = new TutorialProgressStore(repository, transactionManager, userWrites);
+    var secondStore = new TutorialProgressStore(repository, transactionManager, userWrites);
     var executor = Executors.newFixedThreadPool(2);
     Future<Throwable> first;
     Future<Throwable> second;
