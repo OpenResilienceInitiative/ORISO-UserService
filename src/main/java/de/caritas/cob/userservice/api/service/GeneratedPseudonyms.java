@@ -5,19 +5,68 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.text.Normalizer;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Component;
 
 /** Accepts the two documented generator formats, never a client-provided "generated" flag. */
 @Component
 public final class GeneratedPseudonyms {
+  /**
+   * Cyrillic to Latin for the given name in the User-ID, as ORISO-Frontend#3011 writes it: Russian
+   * spelling plus the Ukrainian letters. A Cyrillic letter without an entry stays and the slug
+   * drops it, like the Frontend.
+   */
+  private static final Map<Character, String> CYRILLIC_TO_LATIN =
+      Map.ofEntries(
+          Map.entry('а', "a"),
+          Map.entry('б', "b"),
+          Map.entry('в', "v"),
+          Map.entry('г', "g"),
+          Map.entry('ґ', "g"),
+          Map.entry('д', "d"),
+          Map.entry('е', "e"),
+          Map.entry('ё', "yo"),
+          Map.entry('є', "ye"),
+          Map.entry('ж', "zh"),
+          Map.entry('з', "z"),
+          Map.entry('и', "i"),
+          Map.entry('і', "i"),
+          Map.entry('ї', "yi"),
+          Map.entry('й', "y"),
+          Map.entry('к', "k"),
+          Map.entry('л', "l"),
+          Map.entry('м', "m"),
+          Map.entry('н', "n"),
+          Map.entry('о', "o"),
+          Map.entry('п', "p"),
+          Map.entry('р', "r"),
+          Map.entry('с', "s"),
+          Map.entry('т', "t"),
+          Map.entry('у', "u"),
+          Map.entry('ф', "f"),
+          Map.entry('х', "kh"),
+          Map.entry('ц', "ts"),
+          Map.entry('ч', "ch"),
+          Map.entry('ш', "sh"),
+          Map.entry('щ', "shch"),
+          Map.entry('ъ', ""),
+          Map.entry('ы', "y"),
+          Map.entry('ь', ""),
+          Map.entry('э', "e"),
+          Map.entry('ю', "yu"),
+          Map.entry('я', "ya"));
+
   private final JsonNode languages;
   private final Set<String> handleBases;
 
   /**
-   * Handles of Frontends before ORISO-Frontend#2986, which dropped a Cyrillic animal: {@code
-   * alex_7009} instead of {@code swallow_alex_7009}. Tabs opened before the update still send them.
+   * Handles of older Frontends that dropped Cyrillic text, which tabs opened before an update still
+   * send: before ORISO-Frontend#2986 the animal ({@code alex_7009} instead of {@code
+   * swallow_alex_7009}), before ORISO-Frontend#3011 the given name ({@code swallow_7009} instead of
+   * {@code swallow_zhenya_7009}).
    */
   private final Set<String> legacyHandleBases;
 
@@ -37,22 +86,45 @@ public final class GeneratedPseudonyms {
             String word = stems.path(label).asText(label);
             for (JsonNode name : language.get("names")) {
               bases.add(handleBase(word, name.asText()));
-              if (!word.equals(label)) legacyBases.add(handleBase(label, name.asText()));
+              // Every older spelling: Cyrillic animal and/or given name dropped by the slug.
+              for (String animalWord : List.of(word, label)) {
+                legacyBases.add(handleBase(animalWord, name.asText()));
+                legacyBases.add(legacyHandleBase(animalWord, name.asText()));
+              }
             }
           }
         }
       }
       handleBases = Set.copyOf(bases);
+      legacyBases.removeAll(handleBases);
       legacyHandleBases = Set.copyOf(legacyBases);
     } catch (IOException invalid) {
       throw new IllegalStateException("Invalid pseudonym vocabulary", invalid);
     }
   }
 
-  private static String handleBase(String animal, String name) {
+  /** The Frontend's handle base: animal word plus the given name spelled in Latin letters. */
+  static String handleBase(String animal, String name) {
+    return legacyHandleBase(animal, latinGivenName(name));
+  }
+
+  private static String legacyHandleBase(String animal, String name) {
     String base = slug(animal + " " + name);
     if (base.isEmpty()) base = "oriso";
     return base.substring(0, Math.min(25, base.length())).replaceAll("_+$", "");
+  }
+
+  private static String latinGivenName(String name) {
+    StringBuilder latin = new StringBuilder(name.length());
+    for (char letter : name.toCharArray()) {
+      if (letter < '\u0400' || letter > '\u04ff') {
+        latin.append(letter);
+        continue;
+      }
+      char lower = Character.toLowerCase(letter);
+      latin.append(CYRILLIC_TO_LATIN.getOrDefault(lower, String.valueOf(lower)));
+    }
+    return latin.toString();
   }
 
   /** Package-local immutable view for the cross-repository exact-set contract. */

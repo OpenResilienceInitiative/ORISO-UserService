@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.service.matrix.MatrixRoomMembershipProvider;
 import java.sql.Timestamp;
 import java.util.List;
+import java.util.Set;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -18,22 +19,33 @@ public class ConsultantChatEnricher {
   private final @NonNull MatrixRoomMembershipProvider matrixRoomMembershipProvider;
   private final @NonNull ConsultantDataFacade consultantDataFacade;
 
+  /** Direct room and ID responses resolve names later, under the group response's chat scope. */
+  List<ConsultantSessionResponseDTO> enrichPage(
+      List<ConsultantSessionResponseDTO> chats, Consultant consultant) {
+    updateRequiredConsultantChatValues(chats, consultant);
+    consultantDataFacade.addConsultantDisplayNameToSessionList(chats);
+    return chats;
+  }
+
   public List<ConsultantSessionResponseDTO> updateRequiredConsultantChatValues(
       List<ConsultantSessionResponseDTO> consultantSessionResponseDTOs, Consultant consultant) {
-    var joinedRoomIds = matrixRoomMembershipProvider.joinedRoomsForConsultant(consultant);
+    var joinedRoomIds =
+        consultantSessionResponseDTOs.stream()
+                .anyMatch(row -> row.getChat().getMatrixRoomId() != null)
+            ? matrixRoomMembershipProvider.joinedRoomsForConsultant(consultant)
+            : Set.<String>of();
 
     consultantSessionResponseDTOs.forEach(
         consultantSessionResponseDTO -> {
           var chat = consultantSessionResponseDTO.getChat();
-          chat.setSubscribed(joinedRoomIds.contains(chat.getMatrixRoomId()));
+          chat.setSubscribed(
+              chat.getMatrixRoomId() != null && joinedRoomIds.contains(chat.getMatrixRoomId()));
           chat.setMessagesRead(true);
           if (chat.getStartDateWithTime() != null) {
             consultantSessionResponseDTO.setLatestMessage(
                 Timestamp.valueOf(chat.getStartDateWithTime()));
           }
         });
-
-    consultantDataFacade.addConsultantDisplayNameToSessionList(consultantSessionResponseDTOs);
 
     return consultantSessionResponseDTOs;
   }

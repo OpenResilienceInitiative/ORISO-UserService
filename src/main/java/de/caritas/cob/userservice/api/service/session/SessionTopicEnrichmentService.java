@@ -4,47 +4,32 @@ import de.caritas.cob.userservice.api.adapters.web.dto.SessionDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionTopicDTO;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
-import java.util.Map;
+import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 @Service
 @RequiredArgsConstructor
-@Slf4j
 public class SessionTopicEnrichmentService {
 
   private final @NonNull TopicService topicService;
 
-  public SessionDTO enrichSessionWithTopicData(SessionDTO session) {
-    if (shouldEnrichTopic(session)) {
-      log.debug("Enriching session with topics");
-      var availableTopics = topicService.getAllTopicsMap();
-      log.debug("Enriching session with id: {} with information about the topics", session.getId());
-      log.debug("Available topics list has size: {} ", availableTopics.size());
-      enrichSession(availableTopics, session);
-    } else {
-      log.debug(
-          "Skipping topic enrichment, topic id is not set for session with id: {}",
-          session.getId());
+  /** A list uses one snapshot of the catalogue, even if the cache is cold or expires mid-list. */
+  public void enrichSessionsWithTopicData(List<SessionDTO> sessions) {
+    var withTopics =
+        sessions.stream()
+            .filter(session -> session.getTopic() != null && session.getTopic().getId() != null)
+            .toList();
+    if (withTopics.isEmpty()) {
+      return;
     }
-    return session;
-  }
-
-  private boolean shouldEnrichTopic(SessionDTO session) {
-    return session.getTopic() != null && session.getTopic().getId() != null;
-  }
-
-  private void enrichSession(Map<Long, TopicDTO> availableTopics, SessionDTO sessionDTO) {
-    var topicData = availableTopics.get(Long.valueOf(sessionDTO.getTopic().getId()));
-    if (topicData != null) {
-      log.debug("Enriching session with id {} with topicData {}", sessionDTO.getId(), topicData);
-      sessionDTO.setTopic(convertToSessionTopicDTO(topicData));
-    } else {
-      log.warn(
-          "Did not find matching topic for id: {} in the available topic list",
-          sessionDTO.getTopic().getId());
+    var catalogue = topicService.getAllTopicsMap();
+    for (var session : withTopics) {
+      var topic = catalogue.get(session.getTopic().getId());
+      if (topic != null) {
+        session.setTopic(convertToSessionTopicDTO(topic));
+      }
     }
   }
 

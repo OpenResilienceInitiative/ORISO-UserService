@@ -1,20 +1,21 @@
 package de.caritas.cob.userservice.api.service;
 
+import static de.caritas.cob.userservice.api.helper.BatchLookup.inBatches;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
-import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantMobileToken;
+import de.caritas.cob.userservice.api.model.ConsultantPublicName;
 import de.caritas.cob.userservice.api.port.out.ConsultantMobileTokenRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -25,6 +26,20 @@ public class ConsultantService {
 
   private final @NonNull ConsultantRepository consultantRepository;
   private final @NonNull ConsultantMobileTokenRepository consultantMobileTokenRepository;
+
+  /** Same public name as the account mapper. The tenant filter applies to the consultant root. */
+  public Map<String, ConsultantPublicName> publicNames(List<String> ids) {
+    var transcoder = new UsernameTranscoder();
+    var names = new HashMap<String, ConsultantPublicName>();
+    inBatches(ids.stream(), consultantRepository::findPublicNamesByIdInAndDeleteDateIsNull)
+        .forEach(
+            row -> {
+              var displayName =
+                  row.displayName() == null ? null : transcoder.decodeUsername(row.displayName());
+              names.put(row.id(), new ConsultantPublicName(row.id(), row.username(), displayName));
+            });
+    return names;
+  }
 
   /**
    * Save a {@link Consultant} to the database.
@@ -152,19 +167,6 @@ public class ConsultantService {
   public Optional<Consultant> getConsultantViaAuthenticatedUser(
       AuthenticatedUser authenticatedUser) {
     return getConsultant(authenticatedUser.getUserId());
-  }
-
-  /**
-   * Find consultants by list of agency IDs.
-   *
-   * @param chatAgencies {@link Set} of {@link ChatAgency}
-   * @return {@link List} of {@link Consultant}
-   */
-  public List<Consultant> findConsultantsByAgencyIds(Set<ChatAgency> chatAgencies) {
-    List<Long> agencyIds =
-        chatAgencies.stream().map(ChatAgency::getAgencyId).collect(Collectors.toList());
-
-    return consultantRepository.findByConsultantAgenciesAgencyIdInAndDeleteDateIsNull(agencyIds);
   }
 
   /**
