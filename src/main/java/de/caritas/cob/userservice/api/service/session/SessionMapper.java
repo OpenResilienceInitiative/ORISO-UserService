@@ -88,6 +88,13 @@ public class SessionMapper {
         .language(LanguageCode.fromValue(session.getLanguageCode().name()))
         .registrationType(session.getRegistrationType().name())
         .createDate(toIsoTime(session.getCreateDate()))
+        // ORISO-Frontend#2974, ADR-049: read-only until this date, then deleted.
+        .deletionDueAt(
+            nonNull(session.getDeletionDueAt()) ? toIsoTime(session.getDeletionDueAt()) : null)
+        .deletionRequestedBy(
+            nonNull(session.getDeletionRequestedBy())
+                ? session.getDeletionRequestedBy().name()
+                : null)
         /* ADR-022 decision 2, read path. The pointer itself travels so a client that already
         holds the currently published legal-text version can tell a stale consent from a
         current one; consentRequired answers the part the server can decide on its own —
