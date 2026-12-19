@@ -450,7 +450,7 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
    */
   @Query(
       "SELECT a FROM SessionAppointment a JOIN FETCH a.session s JOIN FETCH s.consultant "
-          + "WHERE a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL "
+          + "JOIN FETCH s.user WHERE a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL "
           + "AND (s.conversationType IS NULL OR s.conversationType NOT IN :groupTypes) "
           + "ORDER BY a.id")
   List<SessionAppointment> findUnannouncedScheduled(
@@ -459,6 +459,7 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
   /** Like {@link #findUnannouncedScheduled}, the page after the given id (keyset cursor). */
   @Query(
       "SELECT a FROM SessionAppointment a JOIN FETCH a.session s JOIN FETCH s.consultant "
+          + "JOIN FETCH s.user "
           + "WHERE a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL AND a.id > :after "
           + "AND (s.conversationType IS NULL OR s.conversationType NOT IN :groupTypes) "
           + "ORDER BY a.id")
@@ -483,4 +484,12 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
       "UPDATE SessionAppointment a SET a.interactionAnnouncedAt = :now "
           + "WHERE a.id IN :ids AND a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL")
   int markInteractionPassedOver(@Param("ids") Collection<UUID> ids, @Param("now") Instant now);
+
+  /**
+   * #1837: these appointments, locked in id order, so the announcement checks their end again on
+   * the current row before it claims or passes one over. The session is not locked with them.
+   */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT a FROM SessionAppointment a WHERE a.id IN :ids ORDER BY a.id")
+  List<SessionAppointment> lockAllByIdForUpdate(@Param("ids") Collection<UUID> ids);
 }

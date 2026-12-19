@@ -175,6 +175,31 @@ class AppointmentInteractionAnnouncementMariaDbIT {
   }
 
   @Test
+  void aPassedOverAppointmentMovedLater_Should_BeAnnouncedOnceItEndsAtItsNewTime() {
+    var own = session(counsellor, ConversationType.AGENCY_COUNSELLING);
+    var appointment = appointment(own, Status.SCHEDULED, now.minus(Duration.ofHours(30)));
+    announcement.announceEnded(now);
+    assertThat(appointments.findById(appointment.getId()).orElseThrow().getInteractionAnnouncedAt())
+        .isEqualTo(now);
+
+    var newEnd = now.plus(Duration.ofHours(2));
+    transaction.executeWithoutResult(
+        status -> {
+          var row = appointments.findById(appointment.getId()).orElseThrow();
+          row.setStartTime(newEnd.minus(Duration.ofHours(1)));
+          row.setEndTime(newEnd);
+        });
+    announcement.announceEnded(now.plus(Duration.ofHours(1)));
+    assertThat(announcedOf(List.of(own))).isEmpty();
+
+    announcement.announceEnded(newEnd.plusSeconds(60));
+
+    assertThat(announcedOf(List.of(own)))
+        .extracting(SessionInteraction::occurredAt)
+        .containsExactly(newEnd.minus(Duration.ofHours(1)));
+  }
+
+  @Test
   void twoReplicasAnnouncingAtOnce_Should_AnnounceEachAppointmentOnce() throws Exception {
     var own = session(counsellor, ConversationType.AGENCY_COUNSELLING);
     for (int minutes = 5; minutes < 25; minutes++) {

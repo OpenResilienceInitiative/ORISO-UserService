@@ -18,6 +18,7 @@ import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -202,21 +203,31 @@ public class SessionAppointment implements FieldEncrypted {
   /**
    * When the ended appointment was announced as a {@code session.interaction} lifecycle event
    * (ORISO-UserService#1837), or passed over because it had ended before the announcement's
-   * lookback; empty while it is neither. Processing metadata, not encrypted: the announcement
-   * selects its candidates by it, as the end itself is encrypted (ADR-042 §4).
+   * lookback; empty while it is neither, and cleared when the start or end changes. Processing
+   * metadata, not encrypted: the announcement selects its candidates by it, as the end itself is
+   * encrypted (ADR-042 §4).
    */
   @Column(name = "interaction_announced_at")
   private Instant interactionAnnouncedAt;
 
-  /** Also marks the row changed, so the next flush seals the new value. */
+  /**
+   * Also marks the row changed, so the next flush seals the new value. A moved appointment is
+   * announced again once it has ended at its new time (#1837).
+   */
   public void setStartTime(Instant startTime) {
     startTime = EncryptedColumn.atStoredPrecision(startTime);
+    if (!Objects.equals(this.startTime, startTime)) {
+      this.interactionAnnouncedAt = null;
+    }
     this.startTime = startTime;
     this.storedStartTime = startTime;
   }
 
   public void setEndTime(Instant endTime) {
     endTime = EncryptedColumn.atStoredPrecision(endTime);
+    if (!Objects.equals(this.endTime, endTime)) {
+      this.interactionAnnouncedAt = null;
+    }
     this.endTime = endTime;
     this.storedEndTime = endTime;
   }
