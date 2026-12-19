@@ -81,6 +81,22 @@ class AppointmentInteractionAnnouncementTest {
   }
 
   @Test
+  void anAppointmentWhoseConversationLostItsCounsellor_Should_BeSkippedAndTheRestAnnounced() {
+    var orphaned = endedAt(NOW.minus(Duration.ofMinutes(10)));
+    var other = endedAt(NOW.minus(Duration.ofMinutes(5)));
+    candidates(orphaned, other);
+    var nowWithout = endedAt(orphaned.getEndTime());
+    nowWithout.setId(orphaned.getId());
+    nowWithout.getSession().setConsultant(null);
+    stored.put(orphaned.getId(), nowWithout);
+    when(appointments.claimInteractionAnnouncement(other.getId(), NOW)).thenReturn(1);
+
+    assertThat(announcement.announceEnded(NOW)).isOne();
+
+    verify(appointments, never()).claimInteractionAnnouncement(orphaned.getId(), NOW);
+  }
+
+  @Test
   void anOldAppointmentMovedIntoTheFutureAfterItWasRead_Should_NotBeMarkedPassedOver() {
     var old = endedAt(NOW.minus(Duration.ofHours(30)));
     candidates(old);

@@ -143,7 +143,7 @@ public class AppointmentInteractionAnnouncement {
         appointments
             .lockAllByIdForUpdate(batch.stream().map(SessionAppointment::getId).toList())
             .stream()
-            .filter(a -> isUnannouncedScheduled(a) && endedIn(a, from, now))
+            .filter(a -> isUnannouncedScheduled(a) && endedIn(a, from, now) && hasCounsellor(a))
             .sorted(
                 Comparator.comparing(SessionAppointment::getEndTime)
                     .thenComparing(SessionAppointment::getId))
@@ -162,6 +162,13 @@ public class AppointmentInteractionAnnouncement {
     return appointment.getStatus() == SessionAppointment.Status.SCHEDULED
         && appointment.getInteractionAnnouncedAt() == null
         && appointment.getEndTime() != null;
+  }
+
+  /**
+   * The conversation may have lost its counsellor since the page was read (counsellor deletion).
+   */
+  private static boolean hasCounsellor(SessionAppointment appointment) {
+    return appointment.getSession() != null && appointment.getSession().getConsultant() != null;
   }
 
   private static boolean endedIn(SessionAppointment appointment, Instant from, Instant now) {
