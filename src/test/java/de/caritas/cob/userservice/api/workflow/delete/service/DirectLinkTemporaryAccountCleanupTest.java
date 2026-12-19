@@ -23,6 +23,7 @@ import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.service.temporaryaccount.MessageRetentionMode;
 import de.caritas.cob.userservice.api.service.temporaryaccount.TemporaryAccountExpiryPolicy;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
@@ -54,6 +55,7 @@ class DirectLinkTemporaryAccountCleanupTest {
   @Mock private MatrixCallBindingRepository callBindings;
   @Mock private MatrixSynapseService matrix;
   @Mock private IdentityAccountRemover identityAccountRemover;
+  @Mock private CallIdentityErasure callIdentityErasure;
 
   @Mock private AgencyInviteLinkRepository links;
   @Spy private TemporaryAccountExpiryPolicy expiryPolicy = new TemporaryAccountExpiryPolicy();
@@ -224,6 +226,30 @@ class DirectLinkTemporaryAccountCleanupTest {
 
     assertThat(cleanup.delete(USER_ID, NOW)).hasSize(1);
     assertThat(user.getTemporaryAccountSnapshot().getDeletionStartedAt()).isEqualTo(started);
+  }
+
+  @Test
+  void delete_Should_EraseTheGuestsCallIdentities_OnceTheMatrixUserIsDeactivated() {
+    assertThat(cleanup.delete(USER_ID, NOW)).isEmpty();
+
+    var order = org.mockito.Mockito.inOrder(matrix, callIdentityErasure);
+    order.verify(matrix).deactivateUser(MATRIX_ID, true);
+    order
+        .verify(callIdentityErasure)
+        .eraseMatrixUser(MATRIX_ID, USER_ID, CallIdentityErasure.Account.ASKER);
+  }
+
+  @Test
+  void delete_Should_RetryLater_When_TheCallIdentityErasureFails() {
+    org.mockito.Mockito.doThrow(new IllegalStateException("db"))
+        .when(callIdentityErasure)
+        .eraseMatrixUser(MATRIX_ID, USER_ID, CallIdentityErasure.Account.ASKER);
+
+    assertThat(cleanup.delete(USER_ID, NOW))
+        .singleElement()
+        .satisfies(error -> assertThat(error.getIdentifier()).isEqualTo(USER_ID));
+    assertThat(user.getTemporaryAccountSnapshot().getDeletedAt()).isNull();
+    verify(userRepository, never()).save(any());
   }
 
   @Test

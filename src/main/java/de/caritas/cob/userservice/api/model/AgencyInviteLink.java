@@ -63,6 +63,8 @@ public class AgencyInviteLink implements FieldEncrypted {
   @Column(name = "id", nullable = false)
   private Long id;
 
+  /** Opens the link: kept out of {@code toString}, so it cannot reach a log. */
+  @ToString.Exclude
   @Column(name = "token", nullable = false, unique = true, length = 64)
   private String token;
 
@@ -92,7 +94,8 @@ public class AgencyInviteLink implements FieldEncrypted {
   @Column(name = "anonymity", nullable = false, length = 16)
   private String anonymity;
 
-  @Transient private String notes;
+  /** Free text, stored encrypted (#1947): kept out of {@code toString}. */
+  @Transient @ToString.Exclude private String notes;
 
   @Getter(AccessLevel.NONE)
   @Setter(AccessLevel.NONE)
@@ -148,8 +151,11 @@ public class AgencyInviteLink implements FieldEncrypted {
   @Column(name = "status", nullable = false, length = 20)
   private String status;
 
-  /** Counsellor-chosen label of a direct link, e.g. "Flyer Schule" (#1475). */
-  @Transient private String name;
+  /**
+   * Counsellor-chosen label of a direct link, e.g. "Flyer Schule" (#1475). Free text, stored
+   * encrypted (#1947): kept out of {@code toString}.
+   */
+  @Transient @ToString.Exclude private String name;
 
   @Getter(AccessLevel.NONE)
   @Setter(AccessLevel.NONE)
@@ -259,7 +265,6 @@ public class AgencyInviteLink implements FieldEncrypted {
   @ToString.Exclude
   private java.util.Set<String> replacedTokens = new java.util.HashSet<>();
 
-  /** The link's guest account mode; a row without one reads as the #1662 migration sets it. */
   /** Clearing the sealed copy too makes a change to null reach the database. */
   public void setName(String name) {
     this.name = name;
@@ -327,6 +332,7 @@ public class AgencyInviteLink implements FieldEncrypted {
     return ENCRYPTED;
   }
 
+  /** The link's guest account mode; a row without one reads as the #1662 migration sets it. */
   public GuestAccountMode effectiveGuestAccountMode() {
     if (guestAccountMode != null) {
       return guestAccountMode;

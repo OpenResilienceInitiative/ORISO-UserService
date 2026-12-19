@@ -61,6 +61,7 @@ import de.caritas.cob.userservice.api.admin.service.tenant.TenantDeletionBlocker
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantDeletionCascadeService;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.helper.PageBounds;
 import de.caritas.cob.userservice.api.helper.PasswordPolicy;
 import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.model.Admin;
@@ -170,6 +171,7 @@ public class UserAdminController implements UseradminApi {
   @Override
   public ResponseEntity<SessionAdminResultDTO> getSessions(
       Integer page, Integer perPage, SessionFilter sessionFilter) {
+    PageBounds.directory(page, perPage);
     SessionAdminResultDTO sessionAdminResultDTO =
         this.sessionAdminService.findSessions(page, perPage, sessionFilter);
     return ResponseEntity.ok(sessionAdminResultDTO);
@@ -432,6 +434,7 @@ public class UserAdminController implements UseradminApi {
   @Override
   public ResponseEntity<ConsultantSearchResultDTO> getConsultants(
       Integer page, Integer perPage, ConsultantFilter consultantFilter, Sort sort) {
+    PageBounds.directory(page, perPage);
     var resultDTO =
         this.consultantAdminFacade.findFilteredConsultants(page, perPage, consultantFilter, sort);
     return ResponseEntity.ok(resultDTO);
@@ -659,6 +662,7 @@ public class UserAdminController implements UseradminApi {
   @Override
   public ResponseEntity<AdminSearchResultDTO> getAgencyAdmins(
       final Integer page, final Integer perPage, final AdminFilter filter, final Sort sort) {
+    PageBounds.directory(page, perPage);
     return new ResponseEntity<>(
         this.adminUserFacade.findFilteredAdminsAgency(page, perPage, filter, sort), HttpStatus.OK);
   }
@@ -728,6 +732,7 @@ public class UserAdminController implements UseradminApi {
       String order,
       Long tenantId,
       List<Long> agencyId) {
+    PageBounds.directory(page, perPage);
     String decodedInfix = determineDecodedInfix(query);
     var isAscending = order.equalsIgnoreCase("asc");
     var mappedField = adminDtoMapper.mappedFieldOf(field);
@@ -744,6 +749,7 @@ public class UserAdminController implements UseradminApi {
   @Override
   public ResponseEntity<AdminSearchResultDTO> searchTenantAdmins(
       String query, Integer page, Integer perPage, String field, String order, Long tenantId) {
+    PageBounds.directory(page, perPage);
     String decodedInfix = determineDecodedInfix(query);
     var isAscending = order.equalsIgnoreCase("asc");
     var mappedField = adminDtoMapper.mappedFieldOf(field);

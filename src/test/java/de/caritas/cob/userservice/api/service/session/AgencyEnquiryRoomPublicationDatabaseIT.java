@@ -157,7 +157,7 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
     registry.add("spring.liquibase.enabled", () -> "true");
     registry.add(
         "spring.liquibase.change-log", () -> "classpath:db/changelog/userservice-master.xml");
-    registry.add("spring.liquibase.contexts", () -> "dev,seed");
+    registry.add("spring.liquibase.contexts", () -> "dev,seed,session-room-index");
     registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
     registry.add(
         "spring.jpa.properties.hibernate.dialect", () -> "org.hibernate.dialect.MariaDBDialect");
@@ -721,7 +721,25 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
         });
 
     assertOneCorrection();
-    assertAgencyLeadingIndexIsAvailable();
+  }
+
+  @Test
+  @EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
+  void departureReadsCannotTakeTheRoomIndexBeforeTheSessionRow() {
+    new TransactionTemplate(transactionManager)
+        .executeWithoutResult(
+            status -> {
+              assertDepartureIndexes(
+                  () ->
+                      sessions.lockOpenEnquiryBindings(
+                          AGENCY_ID, AgencyOpenEnquiryMembership.OPEN_STATUSES));
+              assertDepartureIndexes(
+                  () ->
+                      sessions.findDirectCaseRoomBindings(
+                          AGENCY_ID,
+                          consultantId,
+                          AgencyOpenEnquiryMembership.DIRECT_CASE_STATUSES));
+            });
   }
 
   @Test
@@ -1029,22 +1047,28 @@ class AgencyEnquiryRoomPublicationDatabaseIT {
     return List.of(new InitialRoomContact(consultantId, MEMBER_ID));
   }
 
-  private void assertAgencyLeadingIndexIsAvailable() {
-    var plan =
-        jdbc.queryForMap(
-            """
-            EXPLAIN SELECT id, matrix_room_id FROM session
-            WHERE tenant_id = ? AND agency_id = ?
-              AND status IN (?, ?) AND consultant_id IS NULL
-              AND (is_consultant_directly_set IS NULL OR is_consultant_directly_set = FALSE)
-              AND matrix_room_id IS NOT NULL AND TRIM(matrix_room_id) <> ''
-            LOCK IN SHARE MODE
-            """,
-            TENANT_ID,
-            AGENCY_ID,
-            SessionStatus.INITIAL.getValue(),
-            SessionStatus.NEW.getValue());
-    assertThat((String) plan.get("possible_keys")).contains("idx_session_agency_consultant_status");
+  // Check the actual Hibernate statements, including the tenant predicate. A small test table
+  // can hide the lock inversion if we only check which index won on this particular run.
+  private void assertDepartureIndexes(Runnable read) {
+    jdbc.execute("SET optimizer_trace='enabled=on'");
+    try {
+      read.run();
+      var candidates =
+          jdbc.queryForList(
+              """
+              SELECT k.key_name
+              FROM information_schema.OPTIMIZER_TRACE t,
+                JSON_TABLE(t.TRACE, '$**.potential_range_indexes[*]'
+                  COLUMNS(key_name VARCHAR(64) PATH '$.index', usable BOOLEAN PATH '$.usable')) k
+              WHERE k.usable
+              """,
+              String.class);
+      assertThat(candidates)
+          .contains("idx_session_agency_consultant_status")
+          .doesNotContain("idx_session_matrix_room");
+    } finally {
+      jdbc.execute("SET optimizer_trace='enabled=off'");
+    }
   }
 
   private List<AgencyEnquiryRevocationTask> pending() {

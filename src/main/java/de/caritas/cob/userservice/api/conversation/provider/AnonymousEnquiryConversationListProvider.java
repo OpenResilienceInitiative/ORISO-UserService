@@ -1,31 +1,17 @@
 package de.caritas.cob.userservice.api.conversation.provider;
 
 import static de.caritas.cob.userservice.api.conversation.model.ConversationListType.ANONYMOUS_ENQUIRY;
-import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
-import static de.caritas.cob.userservice.api.model.Session.RegistrationType.ANONYMOUS;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionListResponseDTO;
-import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.conversation.model.ConversationListType;
 import de.caritas.cob.userservice.api.conversation.model.PageableListRequest;
-import de.caritas.cob.userservice.api.model.Session;
-import de.caritas.cob.userservice.api.model.Session.SessionStatus;
-import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
-import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.service.session.SessionMapper;
+import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionEnricher;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
-import de.caritas.cob.userservice.api.tenant.TenantContext;
-import java.util.HashSet;
-import java.util.List;
-import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 /**
  * {@link ConversationListProvider} for anonymous Live Chat enquiries.
@@ -40,84 +26,30 @@ import org.springframework.transaction.annotation.Transactional;
 public class AnonymousEnquiryConversationListProvider implements ConversationListProvider {
 
   private final @NonNull UserAccountService userAccountProvider;
-  private final @NonNull SessionRepository sessionRepository;
+  private final @NonNull EnquiryReader enquiries;
   private final @NonNull ConsultantSessionEnricher consultantSessionEnricher;
-  private final @NonNull ConsultantTopicRepository consultantTopicRepository;
-  private final @NonNull LiveChatQueuePresence liveChatQueuePresence;
 
-  /** {@inheritDoc} */
   @Override
-  @Transactional(readOnly = true)
-  public ConsultantSessionListResponseDTO buildConversations(
-      PageableListRequest pageableListRequest) {
-    var consultant = this.userAccountProvider.retrieveValidatedConsultant();
-    List<Long> consultantTopicIds =
-        consultantTopicRepository.findTopicIdsByConsultantId(consultant.getId());
+  public ConsultantSessionListResponseDTO buildConversations(PageableListRequest request) {
+    var viewer = userAccountProvider.retrieveValidatedConsultant();
+    var page = enquiries.anonymousPage(viewer, request);
+    var sessions = page.getContent();
 
-    Page<Session> anonymousSessionsOfConsultant =
-        queryForRelevantSessions(pageableListRequest, consultantTopicIds);
-
-    var now = nowInUtc();
-    List<ConsultantSessionResponseDTO> sessions =
-        anonymousSessionsOfConsultant.stream()
-            .map(
-                session ->
-                    new SessionMapper()
-                        .toConsultantSessionDto(session)
-                        // Awake or asleep, and how long the place is held (Staging demo, Dec 2026).
-                        .queuePresence(liveChatQueuePresence.of(session.getUpdateDate(), now)))
-            .collect(Collectors.toList());
-
-    // The queue must stay visible even when enrichment (chat room info, last message,
-    // topic details) fails — an un-enriched card can still be accepted, an empty queue
-    // cannot. Without this guard a single enrichment error 500s the endpoint and the
-    // frontend treats the anonymous feed as empty.
+    // A card can be accepted without optional metadata. Permission and queue checks are complete.
     try {
-      this.consultantSessionEnricher.updateRequiredConsultantSessionValues(sessions);
-    } catch (Exception e) {
-      log.error(
-          "Anonymous enquiry enrichment failed for consultant {} — returning {} un-enriched queue entries",
-          consultant.getId(),
+      consultantSessionEnricher.updateRequiredConsultantSessionValues(sessions);
+    } catch (Exception ex) {
+      log.warn(
+          "Returning {} anonymous enquiries without enrichment ({})",
           sessions.size(),
-          e);
+          ex.getClass().getSimpleName());
     }
 
     return new ConsultantSessionListResponseDTO()
         .sessions(sessions)
         .count(sessions.size())
-        .offset(pageableListRequest.getOffset())
-        .total((int) anonymousSessionsOfConsultant.getTotalElements());
-  }
-
-  private Page<Session> queryForRelevantSessions(
-      PageableListRequest pageableListRequest, List<Long> consultantTopicIds) {
-    var requestedPage = obtainPageByOffsetAndCount(pageableListRequest);
-    var pageable = PageRequest.of(requestedPage, pageableListRequest.getCount());
-
-    // The anonymous Live Chat queue is topic-bound: a consultant sees anonymous enquiries for the
-    // topics they are assigned to. A consultant with no topic assignment cannot serve the topic
-    // queue, so return nothing without any cross-service lookup. This deliberately does NOT resolve
-    // the consultant's consulting types via AgencyService — the queue is topic-only, which also
-    // avoids an authenticated AgencyService call from this list path.
-    if (consultantTopicIds == null || consultantTopicIds.isEmpty()) {
-      return Page.empty(pageable);
-    }
-
-    /* UTC, because that is what sessions store (CustomLocalDateTime.nowInUtc). A server in a
-    non-UTC zone would otherwise shift the cutoff by its offset — harmless at six hours, fatal at
-    five minutes. */
-    // The same hold window the presence counts down from (ORISO-Frontend#1404, Staging Dec 2026).
-    var minUpdateDate = liveChatQueuePresence.holdCutoff(nowInUtc());
-
-    // The topic queue is deliberately cross-tenant; only this query leaves the caller's tenant.
-    return TenantContext.supplyAcrossTenants(
-        () ->
-            this.sessionRepository.findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly(
-                new HashSet<>(consultantTopicIds),
-                SessionStatus.NEW,
-                minUpdateDate,
-                ANONYMOUS,
-                pageable));
+        .offset(request.getOffset())
+        .total(Math.toIntExact(page.getTotalElements()));
   }
 
   /** {@inheritDoc} */

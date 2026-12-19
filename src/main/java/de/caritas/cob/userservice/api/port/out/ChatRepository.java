@@ -15,31 +15,76 @@ import org.springframework.data.repository.query.Param;
 
 public interface ChatRepository extends CrudRepository<Chat, Long> {
 
-  @Query(
-      value =
-          "SELECT c.id, c.topic, c.consulting_type, c.initial_start_date, c.start_date, "
-              + "c.duration, c.is_repetitive, c.chat_interval, c.is_active, c.max_participants, "
-              + "c.repeat_count, c.current_occurrence_index, c.timezone, c.modality, "
-              + "c.conversation_type, c.members_only, c.appointment_room, "
-              + "c.consultant_id_owner, c.matrix_room_id, c.update_date, c.create_date, "
-              + "c.hint_message, c.source_language, c.hint_message_translations, "
-              + "c.group_chat_rules_translations, c.invite_token, c.guest_account_mode FROM chat c JOIN chat_agency ca ON c"
-              + ".id = ca.chat_id JOIN user_agency ua ON ca.agency_id = ua.agency_id AND ua.user_id = :user_id",
-      nativeQuery = true)
-  List<Chat> findByUserId(@Param(value = "user_id") String userId);
+  String LIST_ROW =
+      """
+      select new de.caritas.cob.userservice.api.port.out.ChatListRow(
+          c.id, c.matrixRoomId, c.startDate, co.id, co.tenantId,
+          case when exists (select m.id from GroupChatParticipant m where m.seriesId = c.id)
+              then true else false end,
+          case when c.appointmentRoom = true and c.conversationType = SELF_HELP then true else false end)
+      from Chat c left join c.chatOwner co where c.matrixRoomId is not null and
+      """;
+  String MEMBERSHIP =
+      """
+      exists (select m.id from GroupChatParticipant m
+        where m.seriesId = c.id and m.consultantId = :viewer)
+      """;
+  // Ordinary series require a shared agency and either no roster or explicit membership.
+  String AGENCY_CHAT =
+      """
+      c.membersOnly = false and c.id in (
+          select a.chat.id from ChatAgency a where a.agencyId in :agencyIds
+            and a.agencyId in (select ca.agencyId from ConsultantAgency ca
+              where ca.consultant.id = :viewer and ca.deleteDate is null))
+      and (not exists (select p.id from GroupChatParticipant p where p.seriesId = c.id)
+          or
+      """
+          + MEMBERSHIP
+          + ")";
+  // Members-only series require membership regardless of agency. An empty roster grants nothing.
+  String MEMBERS_ONLY_CHAT = "c.membersOnly = true and " + MEMBERSHIP;
+
+  // Separate, disjoint branches let MariaDB start at the viewer's agencies and memberships.
+  // A single OR across the two paths scans all chats, even with both indexes present.
+  @Query(LIST_ROW + AGENCY_CHAT + " union all " + LIST_ROW + MEMBERS_ONLY_CHAT)
+  List<ChatListRow> findVisibleListRows(
+      @Param("viewer") String viewer, @Param("agencyIds") Set<Long> agencyIds);
 
   @Query(
-      value =
-          "SELECT c.id, c.topic, c.consulting_type, c.initial_start_date, c.start_date, "
-              + "c.duration, c.is_repetitive, c.chat_interval, c.is_active, c.max_participants, "
-              + "c.repeat_count, c.current_occurrence_index, c.timezone, c.modality, "
-              + "c.conversation_type, c.members_only, c.appointment_room, "
-              + "c.consultant_id_owner, c.matrix_room_id, c.update_date, c.create_date, "
-              + "c.hint_message, c.source_language, c.hint_message_translations, "
-              + "c.group_chat_rules_translations, c.invite_token, c.guest_account_mode FROM chat c "
-              + "JOIN user_chat uc ON c.id = uc.chat_id AND uc.user_id = :user_id",
-      nativeQuery = true)
-  List<Chat> findAssignedByUserId(@Param(value = "user_id") String userId);
+      "select c from Chat c left join fetch c.chatOwner where c.id in :chatIds and (("
+          + AGENCY_CHAT
+          + ") or ("
+          + MEMBERS_ONLY_CHAT
+          + "))")
+  List<Chat> findVisibleListPage(
+      @Param("viewer") String viewer,
+      @Param("agencyIds") Set<Long> agencyIds,
+      @Param("chatIds") Collection<Long> chatIds);
+
+  // Read only identities before applying any requested chat or room ids. Each branch
+  // starts from the indexed links of this user. V1 and V2 have different admission rules.
+  @Query(
+      """
+      select new de.caritas.cob.userservice.api.port.out.UserChatLink(c.id, c.matrixRoomId, false)
+      from UserAgency ua, ChatAgency ca join ca.chat c
+      where ua.user.userId = :userId and ua.agencyId = ca.agencyId
+      union all
+      select new de.caritas.cob.userservice.api.port.out.UserChatLink(c.id, c.matrixRoomId, true)
+      from UserChat uc join uc.chat c where uc.user.userId = :userId
+      """)
+  List<UserChatLink> findUserChatLinks(@Param("userId") String userId);
+
+  @Query(
+      """
+      select c from Chat c left join fetch c.chatOwner where c.id in :chatIds and (
+        exists (select uc.id from UserChat uc where uc.chat = c and uc.user.userId = :userId)
+        or (c.membersOnly = false
+          and not exists (select p.id from GroupChatParticipant p where p.seriesId = c.id)
+          and exists (select ca.id from ChatAgency ca, UserAgency ua
+            where ca.chat = c and ca.agencyId = ua.agencyId and ua.user.userId = :userId)))
+      """)
+  List<Chat> findVisibleUserPage(
+      @Param("userId") String userId, @Param("chatIds") Collection<Long> chatIds);
 
   @Query(
       "select distinct c from Chat c join fetch c.chatAgencies ca where ca.agencyId in :agency_ids")
@@ -54,6 +99,9 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
   Set<String> findExistingMatrixRoomIds(@Param("room_ids") Collection<String> roomIds);
 
   boolean existsByMatrixRoomIdAndMembersOnlyTrue(String matrixRoomId);
+
+  @Query("select c.id from Chat c where c.membersOnly = true and c.id in :chatIds")
+  Set<Long> findMembersOnlyIds(@Param("chatIds") Collection<Long> chatIds);
 
   /** Of these rooms, the ones that belong to a members-only chat (#1418). */
   @Query(
@@ -70,10 +118,11 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
   Optional<Chat> findByIdForUpdate(@Param("chatId") Long chatId);
 
   @Query(
-      "select distinct c from Chat c left join fetch c.chatAgencies where c.matrixRoomId in :room_ids")
+      "select distinct c from Chat c left join fetch c.chatOwner left join fetch c.chatAgencies where c.matrixRoomId in :room_ids")
   List<Chat> findByMatrixRoomIdIn(@Param(value = "room_ids") Set<String> matrixRoomIds);
 
-  @Query("select distinct c from Chat c left join fetch c.chatAgencies where c.id in :chat_ids")
+  @Query(
+      "select distinct c from Chat c left join fetch c.chatOwner left join fetch c.chatAgencies where c.id in :chat_ids")
   List<Chat> findByIdsWithChatAgencies(@Param(value = "chat_ids") Set<Long> chatIds);
 
   @Query(

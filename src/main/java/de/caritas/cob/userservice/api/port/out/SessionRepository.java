@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -361,13 +362,6 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   List<Session> findByConsultantAndStatus(Consultant consultant, SessionStatus sessionStatus);
 
   /**
-   * The consultant's own sessions of one registration type and status. Run across tenants it finds
-   * the anonymous Live Chats the consultant accepted from another Träger's queue (#774).
-   */
-  List<Session> findByConsultantAndStatusAndRegistrationType(
-      Consultant consultant, SessionStatus sessionStatus, RegistrationType registrationType);
-
-  /**
    * Find a {@link Session} by a consultant id and a session statuses.
    *
    * @param consultant {@link Consultant}
@@ -383,58 +377,32 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   List<Long> findIdsByConsultantAndStatusInOrderById(
       @Param("consultant") Consultant consultant, @Param("statuses") List<SessionStatus> statuses);
 
-  /**
-   * Find a {@link Session} list by a consultant and a session status ordered by update date desc.
-   *
-   * @param consultant {@link Consultant}
-   * @param sessionStatus {@link SessionStatus}
-   * @return A list of {@link Session}s for the specific consultant id and status ordered by update
-   *     date desc
-   */
-  List<Session> findByConsultantAndStatusOrderByUpdateDateDesc(
-      Consultant consultant, SessionStatus sessionStatus);
-
   /** The consultant's sessions in any of these states, the latest change first. */
   List<Session> findByConsultantAndStatusInOrderByUpdateDateDesc(
       Consultant consultant, List<SessionStatus> statuses);
 
-  /**
-   * Find a {@link Session} with unassigned consultant by agency ids and status ordery by creation
-   * date ascending.
-   *
-   * @param agencyIds ids of agencies to search for
-   * @param sessionStatus {@link SessionStatus} to search for
-   * @param registrationType {@link RegistrationType} to search for
-   * @return A list of {@link Session}s for the specific agency ids and status ordered by creation
-   *     date descending (newest first — matches how the consultant list UI presents them and avoids
-   *     an extra client-side sort pass that was reordering items during streaming loads).
-   */
-  List<Session>
-      findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-          List<Long> agencyIds, SessionStatus sessionStatus, RegistrationType registrationType);
+  // Ordinary enquiries need a submitted message and an agency match. A guest created through
+  // a registration link has type REGISTERED and postcode 00000. Only a consented guest can match
+  // by topic here. Keeping a single Session root prevents double counting overlapping grants.
+  String REGISTERED_ENQUIRIES =
+      """
+       from Session s join s.user u
+       where s.status = de.caritas.cob.userservice.api.model.Session.SessionStatus.NEW
+         and s.registrationType = REGISTERED and s.consultant is null
+         and ((s.postcode = '00000' and u.dataPrivacyConfirmation is not null
+                 and (s.agencyId in :agencyIds or s.mainTopicId in :topicIds))
+           or (s.postcode <> '00000' and s.enquiryMessageDate is not null
+                 and s.agencyId in :agencyIds))
+      """;
 
-  /**
-   * Find registered enquiries scoped by main topic (external inbound / topic-based invite links).
-   */
-  List<Session>
-      findByMainTopicIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-          List<Long> topicIds, SessionStatus sessionStatus, RegistrationType registrationType);
-
-  /**
-   * Find a {@link Session} by agency ids with status and team session where consultant is not the
-   * given consultant ordered by update date descending.
-   *
-   * @param agencyIds ids of agencies to search for
-   * @param sessionStatus {@link SessionStatus} to search for
-   * @param isTeamSession boolean to filter or not team sessions
-   * @return A list of {@link Session}s for the specific agency ids and status orderd by creation
-   *     date ascending
-   */
-  List<Session> findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-      List<Long> agencyIds,
-      Consultant consultant,
-      SessionStatus sessionStatus,
-      boolean isTeamSession);
+  @EntityGraph(attributePaths = "user")
+  @Query(
+      value = "select s " + REGISTERED_ENQUIRIES + " order by s.createDate desc, s.id asc",
+      countQuery = "select count(s.id) " + REGISTERED_ENQUIRIES)
+  Page<Session> findRegisteredEnquiries(
+      @Param("agencyIds") Set<Long> agencyIds,
+      @Param("topicIds") Set<Long> topicIds,
+      Pageable pageable);
 
   /**
    * Accepted 1:1 cases that were made read-only for colleagues, in id order after {@code afterId}:
@@ -567,8 +535,10 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("statuses") List<SessionStatus> statuses,
       @Param("includeNames") boolean includeNames);
 
-  @Query("select s from Session s where s.id in :ids")
-  List<Session> findHandoverCandidatePage(@Param("ids") Collection<Long> ids);
+  // Keep Session as the root so Hibernate applies the tenant filter. Load accounts in
+  // this statement and let the existing session-data batch serve aliases on demand.
+  String DIRECT_SESSIONS =
+      "select s from Session s left join fetch s.user left join fetch s.consultant where ";
 
   @Query(
       """
@@ -608,7 +578,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    * @param userId Keycloak/MariaDB user ID
    * @return A list of {@link Session}s for the specified user ID
    */
-  List<Session> findByUserUserId(String userId);
+  @Query(DIRECT_SESSIONS + "s.user.userId = :userId")
+  List<Session> findByUserUserId(@Param("userId") String userId);
 
   /** One row per session of the given advice seekers that has an agency. */
   interface UserAgencyId {
@@ -639,18 +610,41 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    */
   Optional<Session> findByMatrixRoomId(String matrixRoomId);
 
-  @Query(
-      value = "SELECT * " + "FROM session s " + "WHERE s.matrix_room_id IN :room_ids",
-      nativeQuery = true)
-  List<Session> findByMatrixRoomIdIn(@Param(value = "room_ids") Set<String> matrixRoomIds);
+  @Query(DIRECT_SESSIONS + "s.matrixRoomId in :rooms")
+  List<Session> findByMatrixRoomIdIn(@Param("rooms") Set<String> matrixRoomIds);
 
-  /**
-   * Find all {@link Session}s by an agency ID and SessionStatus where consultant is null.
-   *
-   * @param agencyId the id to search for
-   * @param sessionStatus {@link SessionStatus}
-   * @return A list of {@link Session}s for the specified agency ID
-   */
+  @Query(DIRECT_SESSIONS + "s.id in :ids")
+  List<Session> findListDetailsByIds(@Param("ids") Collection<Long> ids);
+
+  // The fallback is narrower than a regular list. Sharing an agency or consulting type
+  // does not by itself allow a lookup across tenants. Only an old members-only grant
+  // can lack a series id. For other groups the session, series and room must agree.
+  // The caller rechecks read access.
+  @Query(
+      DIRECT_SESSIONS
+          + """
+      s.matrixRoomId in :rooms and (
+          s.consultant.id = :viewer
+          or exists (select p.id from GroupChatParticipant p
+              where p.chatId = s.id and p.consultantId = :viewer and
+      """
+          + GroupChatParticipantRepository.SESSION_MEMBERSHIP
+          + """
+              and exists (select c.id from Chat c where c.matrixRoomId = s.matrixRoomId
+                and (c.id = p.seriesId or (p.seriesId is null and c.membersOnly = true))))
+          or (s.status = NEW and s.consultant is null
+              and s.mainTopicId in (select ct.topicId from ConsultantTopic ct
+                where ct.consultant.id = :viewer)
+      """
+          + LIVE_CHAT_MODALITY
+          + " and not "
+          + CLEANUP_STARTED_FOR_SESSION
+          + "))")
+  List<Session> findCrossTenantRoomsForConsultant(
+      @Param("rooms") Set<String> matrixRoomIds,
+      @Param("viewer") String viewer,
+      @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);
+
   /**
    * Closes the advice seeker's enquiries nobody has taken yet ({@code INITIAL}/{@code NEW} without
    * a counsellor). Used when the advice seeker is marked for deletion, so the enquiries leave the
@@ -747,7 +741,7 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       where enquiry.agencyId = :agencyId
         and enquiry.status in :statuses
         and enquiry.consultant is null
-        and enquiry.matrixRoomId is not null and trim(enquiry.matrixRoomId) <> ''
+        and trim(enquiry.matrixRoomId) <> ''
       """)
   List<OpenEnquiryRoomBinding> lockOpenEnquiryBindings(
       @Param("agencyId") Long agencyId, @Param("statuses") List<SessionStatus> statuses);
@@ -757,6 +751,10 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    * ?cid=}) that a departing counsellor may sit in as a silent member, i.e. every such case they do
    * not own. Read like {@link #lockOpenEnquiryBindings}: current, even when a roster transaction
    * has an earlier snapshot.
+   *
+   * <p>Both departure queries use TRIM alone to exclude null and blank rooms. A separate IS NOT
+   * NULL lets MariaDB lock the room index before the session row. Room replacement locks them in
+   * the opposite order.
    */
   @Lock(LockModeType.PESSIMISTIC_READ)
   @Query(
@@ -767,7 +765,7 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
         and direct.isConsultantDirectlySet = true
         and direct.status in :statuses
         and direct.consultant is not null and direct.consultant.id <> :consultantId
-        and direct.matrixRoomId is not null and trim(direct.matrixRoomId) <> ''
+        and trim(direct.matrixRoomId) <> ''
       """)
   List<OpenEnquiryRoomBinding> findDirectCaseRoomBindings(
       @Param("agencyId") Long agencyId,
@@ -835,68 +833,6 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       int consultingTypeId, Set<Long> agencyIds, Pageable pageable);
 
   /**
-   * Find the {@link Session}s by consulting type, registration type and pageable.
-   *
-   * @param consultingTypeIds the consulting type IDs to search for
-   * @param registrationType the {@link RegistrationType} to search for
-   * @param pageable the pagination object
-   * @return the result {@link Page}
-   */
-  Page<Session> findByConsultingTypeIdInAndRegistrationTypeAndStatusOrderByCreateDateAsc(
-      Set<Integer> consultingTypeIds,
-      RegistrationType registrationType,
-      SessionStatus sessionStatus,
-      Pageable pageable);
-
-  @Query(
-      "SELECT s FROM Session s "
-          + "JOIN s.user u "
-          + "WHERE s.consultingTypeId IN :consultingTypeIds "
-          + "AND s.registrationType = :registrationType "
-          + "AND s.status = :sessionStatus "
-          + "ORDER BY s.createDate DESC")
-  Page<Session> findAnonymousEnquiriesVisibleForConsultants(
-      @Param("consultingTypeIds") Set<Integer> consultingTypeIds,
-      @Param("registrationType") RegistrationType registrationType,
-      @Param("sessionStatus") SessionStatus sessionStatus,
-      Pageable pageable);
-
-  @Query(
-      "SELECT s FROM Session s "
-          + "JOIN s.user u "
-          + "WHERE s.consultingTypeId IN :consultingTypeIds "
-          + "AND s.status = :sessionStatus "
-          + "AND s.consultant IS NULL "
-          + "AND s.updateDate >= :minUpdateDate "
-          + "AND (s.registrationType = :anonymousRegistrationType OR s.postcode = '00000') "
-          + "AND s.mainTopicId IS NULL "
-          + "ORDER BY s.createDate DESC")
-  Page<Session> findAnonymousEnquiriesVisibleForConsultantsWithoutTopic(
-      @Param("consultingTypeIds") Set<Integer> consultingTypeIds,
-      @Param("sessionStatus") SessionStatus sessionStatus,
-      @Param("minUpdateDate") LocalDateTime minUpdateDate,
-      @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType,
-      Pageable pageable);
-
-  @Query(
-      "SELECT s FROM Session s "
-          + "JOIN s.user u "
-          + "WHERE s.consultingTypeId IN :consultingTypeIds "
-          + "AND s.status = :sessionStatus "
-          + "AND s.consultant IS NULL "
-          + "AND s.updateDate >= :minUpdateDate "
-          + "AND (s.registrationType = :anonymousRegistrationType OR s.postcode = '00000') "
-          + "AND (s.mainTopicId IS NULL OR s.mainTopicId IN :topicIds) "
-          + "ORDER BY s.createDate DESC")
-  Page<Session> findAnonymousEnquiriesVisibleForConsultantsByTopics(
-      @Param("consultingTypeIds") Set<Integer> consultingTypeIds,
-      @Param("topicIds") Set<Long> topicIds,
-      @Param("sessionStatus") SessionStatus sessionStatus,
-      @Param("minUpdateDate") LocalDateTime minUpdateDate,
-      @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType,
-      Pageable pageable);
-
-  /**
    * Topic-only visibility for the anonymous Live Chat queue. A live consultant sees anonymous
    * enquiries for the topics they are assigned to, independent of consulting type — the queue is
    * topic-bound and deliberately cross-agency/cross-tenant. Used instead of the consulting-type
@@ -912,17 +848,35 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    * must not hide an enquiry or block its assignment: the counselling centre is only confirmed by
    * that assignment, so enforcing consent here would recreate the same cycle.
    */
+  String ANONYMOUS_TOPIC_MATCH =
+      "s.mainTopicId IN :topicIds" + LIVE_CHAT_MODALITY + " AND NOT " + CLEANUP_STARTED_FOR_SESSION;
+
+  String ANONYMOUS_QUEUE_MATCH = ANONYMOUS_TOPIC_MATCH + " AND s.updateDate >= :minUpdateDate ";
+
+  String OPEN_ENQUIRIES =
+      " FROM Session s JOIN s.user u WHERE s.status = :sessionStatus AND s.consultant IS NULL AND ";
+
+  String ANONYMOUS_ENQUIRIES = OPEN_ENQUIRIES + ANONYMOUS_QUEUE_MATCH;
+
+  // Registered rows are already unassigned and NEW. Evaluate the remaining queue conditions
+  // on those same rows so an old invitation can contribute to both feeds but only one badge.
+  @Transactional(readOnly = true)
   @Query(
-      "SELECT s FROM Session s "
-          + "JOIN s.user u "
-          + "WHERE s.mainTopicId IN :topicIds "
-          + "AND s.status = :sessionStatus "
-          + "AND s.consultant IS NULL "
-          + "AND s.updateDate >= :minUpdateDate "
-          + LIVE_CHAT_MODALITY
-          + " AND NOT "
-          + CLEANUP_STARTED_FOR_SESSION
-          + " ORDER BY s.createDate ASC, s.id ASC")
+      "select new de.caritas.cob.userservice.api.port.out.RegisteredEnquiryCounts("
+          + "count(s.id), coalesce(sum(case when "
+          + ANONYMOUS_QUEUE_MATCH
+          + " then 1L else 0L end),0L)) "
+          + REGISTERED_ENQUIRIES)
+  RegisteredEnquiryCounts countRegisteredEnquiries(
+      @Param("agencyIds") Set<Long> agencyIds,
+      @Param("topicIds") Set<Long> topicIds,
+      @Param("minUpdateDate") LocalDateTime minUpdateDate,
+      @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);
+
+  @EntityGraph(attributePaths = "user")
+  @Query(
+      value = "SELECT s " + ANONYMOUS_ENQUIRIES + " ORDER BY s.createDate ASC, s.id ASC",
+      countQuery = "select count(s.id) " + ANONYMOUS_ENQUIRIES)
   Page<Session> findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly(
       @Param("topicIds") Set<Long> topicIds,
       @Param("sessionStatus") SessionStatus sessionStatus,
@@ -930,27 +884,21 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType,
       Pageable pageable);
 
+  @Transactional(readOnly = true)
+  @Query("select count(s.id) " + ANONYMOUS_ENQUIRIES)
+  long countAnonymousEnquiries(
+      @Param("topicIds") Set<Long> topicIds,
+      @Param("sessionStatus") SessionStatus sessionStatus,
+      @Param("minUpdateDate") LocalDateTime minUpdateDate,
+      @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);
+
   /**
-   * Same topic-only visibility as {@link #findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly}
-   * but restricted to the given session ids, for opening a single queue entry rather than listing
-   * the queue (#774). The consultant sees these live-chat requests by topic across tenants; opening
-   * one must apply the identical visibility rule so a request that is visible can always be opened
-   * and accepted. The queue's {@code updateDate} staleness window is intentionally omitted here: it
-   * is a queue-freshness concern, not an access control, and re-applying it would re-introduce a
-   * visible-but-unopenable race for a card that aged out between render and click.
-   * Security-relevant predicates (topic-assigned, unassigned, NEW, anonymous, privacy confirmed)
-   * are all kept.
+   * Opening a card has the same topic, status, modality and cleanup checks as listing it. The
+   * freshness window only affects the queue. An enquiry that ages out between display and click can
+   * still be opened while unassigned (#774).
    */
-  @Query(
-      "SELECT s FROM Session s "
-          + "JOIN s.user u "
-          + "WHERE s.id IN :sessionIds "
-          + "AND s.mainTopicId IN :topicIds "
-          + "AND s.status = :sessionStatus "
-          + "AND s.consultant IS NULL "
-          + LIVE_CHAT_MODALITY
-          + " AND NOT "
-          + CLEANUP_STARTED_FOR_SESSION)
+  @EntityGraph(attributePaths = "user")
+  @Query("SELECT s " + OPEN_ENQUIRIES + ANONYMOUS_TOPIC_MATCH + " AND s.id IN :sessionIds")
   List<Session> findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
       @Param("sessionIds") Set<Long> sessionIds,
       @Param("topicIds") Set<Long> topicIds,
@@ -1038,18 +986,6 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    * @return an {@link List} of the result
    */
   List<Session> findByUserAndMainTopicId(User user, Long topicId);
-
-  /**
-   * Find sessions where consultant is the owner and it's a team session with given status. Used for
-   * group chats where consultant is the creator.
-   *
-   * @param consultant the consultant
-   * @param isTeamSession whether it's a team session
-   * @param status the session status
-   * @return list of sessions
-   */
-  List<Session> findByConsultantAndTeamSessionAndStatus(
-      Consultant consultant, boolean isTeamSession, SessionStatus status);
 
   @Query("SELECT max(s.enquiryMessageDate) FROM Session s WHERE s.user = :user")
   LocalDateTime findMaxEnquiryMessageDateByUser(@Param("user") User user);

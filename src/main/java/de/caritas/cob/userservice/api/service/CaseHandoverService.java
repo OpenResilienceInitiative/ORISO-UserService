@@ -1,15 +1,17 @@
 package de.caritas.cob.userservice.api.service;
 
+import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.OUTCOME_ACCESS_GRANTED;
+import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.OUTCOME_NOT_REQUESTED;
+import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.accessType;
+import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.effectiveAccessType;
+import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.hasGrantedAccess;
+import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.isExpiredCoAccess;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
-import com.google.common.collect.Lists;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
-import de.caritas.cob.userservice.api.adapters.web.dto.CaseHandoverListStatusDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionListResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
-import de.caritas.cob.userservice.api.adapters.web.dto.SessionConsultantForConsultantDTO;
-import de.caritas.cob.userservice.api.adapters.web.dto.SessionUserDTO;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
@@ -33,16 +35,12 @@ import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Status;
 import de.caritas.cob.userservice.api.model.CaseSharingModel;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
-import de.caritas.cob.userservice.api.model.ConsultantTopic;
 import de.caritas.cob.userservice.api.model.ConversationType;
-import de.caritas.cob.userservice.api.model.HandoverCandidate;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
-import de.caritas.cob.userservice.api.model.SessionTopic;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverReasonPolicyRepository;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
-import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository.CandidateStatusRequest;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
@@ -52,7 +50,6 @@ import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageS
 import de.caritas.cob.userservice.api.service.notification.AskerNotificationChannelPolicy;
 import de.caritas.cob.userservice.api.service.notification.CaseHandoverEmailNotification;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
-import de.caritas.cob.userservice.api.service.session.SessionMapper;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -61,10 +58,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -91,7 +84,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -105,26 +97,17 @@ public class CaseHandoverService {
 
   private static final String ADVICE_NEEDED = CaseHandoverReasonCodes.ADVICE_REQUESTED;
   private static final int DEFAULT_ADVICE_ACCESS_DURATION_MINUTES = 180;
-  private static final int CANDIDATE_TOPIC_BATCH_SIZE = 500;
   private static final String POLICY_AUTHORITY = "platform-admin-default-case-handover-policy";
   private static final String TENANT_POLICY_AUTHORITY = "tenant-service-resolved";
   private static final String OUTCOME_ACTIVE_OWNER = "ACTIVE_OWNER";
-  private static final String OUTCOME_ACCESS_GRANTED = "ACCESS_GRANTED";
   private static final String OUTCOME_ACCESS_DENIED = "ACCESS_DENIED";
-  private static final String OUTCOME_PENDING_CLIENT_CONSENT = "PENDING_CLIENT_CONSENT";
   private static final String OUTCOME_PENDING_RECIPIENT_ACCEPTANCE = "PENDING_RECIPIENT_ACCEPTANCE";
   private static final String OUTCOME_RECIPIENT_DECLINED = "RECIPIENT_DECLINED";
-  private static final String OUTCOME_OFFER_WITHDRAWN = "OFFER_WITHDRAWN";
-  private static final String OUTCOME_ACCESS_REQUEST_WITHDRAWN = "ACCESS_REQUEST_WITHDRAWN";
-  private static final String OUTCOME_ACCESS_GRANTED_PENDING_CLIENT_OPTOUT =
-      "ACCESS_GRANTED_PENDING_CLIENT_OPTOUT";
   private static final String OUTCOME_CLIENT_OPTOUT_CONFIRMED = "CLIENT_OPTOUT_CONFIRMED";
   private static final String OUTCOME_CLIENT_OPTOUT_DECLINED_AFTER_TAKEOVER =
       "CLIENT_OPTOUT_DECLINED_AFTER_TAKEOVER";
   private static final String OUTCOME_CLIENT_CONSENT_DECLINED = "CLIENT_CONSENT_DECLINED";
-  private static final String OUTCOME_ACCESS_EXPIRED = "ACCESS_EXPIRED";
   private static final String OUTCOME_ALREADY_ANSWERED = "ALREADY_ANSWERED";
-  private static final String OUTCOME_NOT_REQUESTED = "NOT_REQUESTED";
   static final String OUTCOME_TEAM_READER = "TEAM_READER";
   private static final String OUTCOME_RECLAIMED = "RECLAIMED";
 
@@ -692,7 +675,7 @@ public class CaseHandoverService {
     // FE#2494 *4 (decision d): in Teamberatung a room member of the department reads the case
     // without a request; writing stays with the owner (TeamSessionReadOnlyService). Only the read
     // fields change, so a pending offer, a takeover and its reclaim keep their state.
-    if (!status.isCanViewContent() && isTeamReader(session, joinedRooms(requester))) {
+    if (!status.isCanViewContent() && scopeOf(requester).isTeamReader(session)) {
       status.setCanViewContent(true);
       if (OUTCOME_NOT_REQUESTED.equals(status.getStatus())) {
         status.setStatus(Status.GRANTED.name());
@@ -702,25 +685,9 @@ public class CaseHandoverService {
     return status;
   }
 
-  /**
-   * The rooms the requester is joined to, asked at most once. A team read grant is only reported
-   * where it can be exercised: the requester must already be a member of the case room.
-   */
-  private java.util.function.Supplier<java.util.Set<String>> joinedRooms(Consultant requester) {
-    var memo = new java.util.concurrent.atomic.AtomicReference<java.util.Set<String>>();
-    return () -> {
-      if (memo.get() == null) {
-        java.util.Set<String> rooms =
-            requester == null || requester.getMatrixUserId() == null
-                ? java.util.Set.of()
-                : matrixRoomMembershipLookup
-                    .findJoinedRoomsForMatrixUser(requester.getMatrixUserId())
-                    .map(java.util.Set::copyOf)
-                    .orElse(java.util.Set.of());
-        memo.set(rooms);
-      }
-      return memo.get();
-    };
+  private CaseHandoverScope scopeOf(Consultant consultant) {
+    return new CaseHandoverScope(
+        consultant, consultantAgencyRepository, matrixRoomMembershipLookup);
   }
 
   /**
@@ -873,148 +840,26 @@ public class CaseHandoverService {
     return consent != CaseHandoverConsentMode.NONE;
   }
 
-  // The eligibility scan and page hydration must observe the same database snapshot.
-  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+  // Suspend any caller transaction. Neither Matrix nor directory latency should extend the read.
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
   public ConsultantSessionListResponseDTO searchCandidates(
       String query, int offset, int count, boolean archived) {
-    Consultant requester = retrieveCurrentConsultant();
-    Set<Long> agencyIds = consultantAgencyIds(requester);
-    int safeOffset = Math.max(0, offset);
-    int safeCount = Math.max(1, Math.min(count, 200));
-
-    if (agencyIds.isEmpty()) {
-      return emptyCandidateResponse(safeOffset);
-    }
-
-    List<SessionStatus> statuses =
-        archived
-            ? List.of(SessionStatus.IN_ARCHIVE)
-            : List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE);
-    String normalizedQuery = normalizeSearchText(query);
-    List<HandoverCandidate> candidates =
-        sessionRepository.findHandoverCandidates(
-            new ArrayList<>(agencyIds), requester, statuses, !normalizedQuery.isBlank());
-
-    var membersOnlyCases = membersOnlyChatAccess.membersOnlySessionIds(candidates);
-    Set<Long> topicMatches =
-        candidateIdsInTopicScope(candidates, agencyIds, membersOnlyCases, requester);
-    List<Long> pageIds = new ArrayList<>();
-    int total = 0;
-    for (HandoverCandidate candidate : candidates) {
-      if (!topicMatches.contains(candidate.getId())
-          || !matchesCandidateQuery(candidate, normalizedQuery)) {
-        continue;
-      }
-      if (total >= safeOffset && pageIds.size() < safeCount) {
-        pageIds.add(candidate.getId());
-      }
-      total++;
-    }
-    List<Session> pageSessions = loadCandidatePage(pageIds);
-    Map<Long, String> agencyNames = candidateAgencyNames(pageSessions);
-    List<Long> authorizedPageIds = pageSessions.stream().map(Session::getId).toList();
-    Map<Long, CandidateStatusRequest> requestsBySession =
-        authorizedPageIds.isEmpty()
-            ? Map.of()
-            : caseHandoverRequestRepository
-                .findLatestCandidateStatusRequests(authorizedPageIds, requester.getId())
-                .stream()
-                .collect(
-                    Collectors.toMap(CandidateStatusRequest::getSessionId, Function.identity()));
-    LocalDateTime now = LocalDateTime.now(clock);
-    var requesterRooms = joinedRooms(requester);
-    List<ConsultantSessionResponseDTO> page =
-        pageSessions.stream()
-            .map(
-                candidate ->
-                    toCandidateDto(candidate, agencyNames)
-                        .caseHandoverStatus(
-                            isTeamReader(candidate, requesterRooms)
-                                ? teamReaderCandidateStatus()
-                                : candidateStatus(requestsBySession.get(candidate.getId()), now)))
-            .collect(Collectors.toList());
-
-    return new ConsultantSessionListResponseDTO()
-        .sessions(page)
-        .offset(safeOffset)
-        .count(page.size())
-        .total(total);
+    var search =
+        new CaseHandoverCandidateSearch(
+            sessionRepository, caseHandoverRequestRepository, membersOnlyChatAccess);
+    var selection =
+        readSnapshot(
+            () ->
+                search.select(
+                    scopeOf(retrieveCurrentConsultant()), query, offset, count, archived));
+    return selection.finish(matrixRoomMembershipLookup, this::addCandidateAgencyNames, clock);
   }
 
-  /** FE#2494 *4: a colleague's team case opens for reading straight from the search. */
-  private static CaseHandoverListStatusDTO teamReaderCandidateStatus() {
-    return new CaseHandoverListStatusDTO()
-        .status(Status.GRANTED.name())
-        .canViewContent(true)
-        .hasRequest(false);
-  }
-
-  private CaseHandoverListStatusDTO candidateStatus(
-      CandidateStatusRequest request, LocalDateTime now) {
-    if (request == null) {
-      return new CaseHandoverListStatusDTO()
-          .status(OUTCOME_NOT_REQUESTED)
-          .canViewContent(false)
-          .hasRequest(false);
-    }
-    Status status = request.getStatus();
-    AccessType accessType = effectiveAccessType(request.getAccessType(), request.getReasonCode());
-    boolean expired = isExpired(status, accessType, request.getExpiresAt(), now);
-    // The candidate page excludes cases the requester already owns.
-    boolean canView = hasGrantedAccess(status) && accessType == AccessType.CO_ACCESS && !expired;
-    return new CaseHandoverListStatusDTO()
-        .status(expired ? Status.EXPIRED.name() : status.name())
-        .canViewContent(canView)
-        .hasRequest(true);
-  }
-
-  private List<Session> loadCandidatePage(List<Long> pageIds) {
-    if (pageIds.isEmpty()) {
-      return List.of();
-    }
-    Map<Long, Session> byId =
-        sessionRepository.findHandoverCandidatePage(pageIds).stream()
-            .collect(Collectors.toMap(Session::getId, Function.identity()));
-    return pageIds.stream().map(byId::get).filter(Objects::nonNull).toList();
-  }
-
-  private Set<Long> candidateIdsInTopicScope(
-      List<HandoverCandidate> candidates,
-      Set<Long> agencyIds,
-      Set<Long> membersOnlyCases,
-      Consultant requester) {
-    Set<Long> matches = new HashSet<>();
-    Map<Long, Set<Long>> topicsByAgency = new HashMap<>();
-    Map<Long, List<Long>> secondaryTopicCandidates = new HashMap<>();
-    for (HandoverCandidate candidate : candidates) {
-      Long agencyId = candidate.getAgencyId();
-      Long sessionId = candidate.getId();
-      if (agencyId == null
-          || !agencyIds.contains(agencyId)
-          || membersOnlyCases.contains(sessionId)) {
-        continue;
-      }
-      Set<Long> topics =
-          topicsByAgency.computeIfAbsent(agencyId, id -> consultantTopicIds(requester, id));
-      // #202: an empty topic set must not widen the search to every case in the agency.
-      if (topics.isEmpty()) {
-        continue;
-      }
-      if (topics.contains(candidate.getMainTopicId())) {
-        matches.add(sessionId);
-      } else {
-        secondaryTopicCandidates.computeIfAbsent(agencyId, id -> new ArrayList<>()).add(sessionId);
-      }
-    }
-    secondaryTopicCandidates.forEach(
-        (agencyId, sessionIds) -> {
-          for (var batch : Lists.partition(sessionIds, CANDIDATE_TOPIC_BATCH_SIZE)) {
-            matches.addAll(
-                sessionRepository.findSessionIdsWithAnyAdditionalTopic(
-                    batch, topicsByAgency.get(agencyId)));
-          }
-        });
-    return matches;
+  private <T> T readSnapshot(Supplier<T> selection) {
+    var read = new TransactionTemplate(transactionManager);
+    read.setReadOnly(true);
+    read.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    return read.execute(tx -> selection.get());
   }
 
   @Value("${multitenancy.enabled:true}")
@@ -1216,18 +1061,8 @@ public class CaseHandoverService {
 
           CaseHandoverConsentMode clientConsent = effectiveClientConsent(session, reason);
           boolean clientConsentRequired = clientConsent == CaseHandoverConsentMode.OPT_IN;
-          Status status =
-              switch (clientConsent) {
-                case OPT_IN -> Status.PENDING_CLIENT_CONSENT;
-                case OPT_OUT -> Status.GRANTED_PENDING_CLIENT_OPTOUT;
-                case NONE -> Status.GRANTED;
-              };
-          String auditOutcome =
-              switch (clientConsent) {
-                case OPT_IN -> OUTCOME_PENDING_CLIENT_CONSENT;
-                case OPT_OUT -> OUTCOME_ACCESS_GRANTED_PENDING_CLIENT_OPTOUT;
-                case NONE -> OUTCOME_ACCESS_GRANTED;
-              };
+          var decision = CaseHandoverTransitions.forConsent(clientConsent);
+          Status status = decision.status();
 
           CaseHandoverRequest request =
               CaseHandoverRequest.builder()
@@ -1246,7 +1081,7 @@ public class CaseHandoverService {
                   .clientConsent(clientConsent)
                   .clientConsentRequired(clientConsentRequired)
                   .policyAuthority(reason.getPolicyAuthority())
-                  .auditOutcome(auditOutcome)
+                  .auditOutcome(decision.auditOutcome())
                   .createdAt(now)
                   .resolvedAt(status == Status.GRANTED ? now : null)
                   .accessType(accessType(reason.getCode()))
@@ -1293,54 +1128,49 @@ public class CaseHandoverService {
    * request (FE#2851). Only the active owner may ask; a colleague browsing someone else's case
    * learns nothing about who could take it.
    */
-  @Transactional(readOnly = true)
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
   public List<CaseHandoverRecipient> listEligibleRecipients(Long sessionId) {
+    var selection = readSnapshot(() -> selectRecipients(sessionId));
+    if (selection.rows().isEmpty()) return List.of();
+
+    // All recipients share one agency. The directory cannot extend the read transaction.
+    var agencyId = selection.agencyId();
+    var name = candidateAgencyNames(List.of(agencyId)).get(agencyId);
+    selection.rows().forEach(row -> row.setAgencyName(name));
+    return selection.rows();
+  }
+
+  private record RecipientSelection(Long agencyId, List<CaseHandoverRecipient> rows) {}
+
+  private RecipientSelection selectRecipients(Long sessionId) {
     Session session = getSession(sessionId);
     Consultant initiator = retrieveCurrentConsultant();
     verifyConsultantTenant(initiator, session);
     if (!isActiveOwner(session, initiator)) {
       throw new ForbiddenException("Only the current owner may list case handover recipients");
     }
-    if (session.getAgencyId() == null) {
-      return List.of();
-    }
+    var agencyId = session.getAgencyId();
+    if (agencyId == null) return new RecipientSelection(null, List.of());
+    var topics = CaseHandoverScope.sessionTopicIds(session);
+    if (topics.isEmpty()) return new RecipientSelection(agencyId, List.of());
 
-    Map<String, Consultant> byId = new LinkedHashMap<>();
-    consultantAgencyRepository
-        .findByAgencyIdAndDeleteDateIsNullOrderByConsultantFirstNameAsc(session.getAgencyId())
-        .stream()
-        .map(ConsultantAgency::getConsultant)
-        .filter(Objects::nonNull)
-        .filter(candidate -> candidate.getId() != null)
-        .forEach(candidate -> byId.putIfAbsent(candidate.getId(), candidate));
-
-    List<Consultant> eligible =
-        byId.values().stream()
+    var rows =
+        consultantAgencyRepository.findActiveHandoverRoster(agencyId, topics).stream()
             .filter(candidate -> !Objects.equals(initiator.getId(), candidate.getId()))
             .filter(candidate -> Objects.equals(session.getTenantId(), candidate.getTenantId()))
             .filter(candidate -> !candidate.isAbsent())
-            .filter(candidate -> isInRequesterDepartment(session, candidate))
+            .map(
+                candidate ->
+                    CaseHandoverRecipient.builder()
+                        .consultantId(candidate.getId())
+                        .displayName(colleagueName(candidate))
+                        .username(
+                            isBlank(candidate.getUsername())
+                                ? null
+                                : decodeUsername(candidate.getUsername()))
+                        .build())
             .toList();
-    if (eligible.isEmpty()) {
-      return List.of();
-    }
-
-    // Every recipient sits in the session's agency, so one lookup names it for all rows; a
-    // failing lookup leaves the name out instead of failing the picker.
-    String agencyName = candidateAgencyNames(List.of(session)).get(session.getAgencyId());
-    return eligible.stream()
-        .map(
-            candidate ->
-                CaseHandoverRecipient.builder()
-                    .consultantId(candidate.getId())
-                    .displayName(colleagueName(candidate))
-                    .username(
-                        isBlank(candidate.getUsername())
-                            ? null
-                            : decodeUsername(candidate.getUsername()))
-                    .agencyName(agencyName)
-                    .build())
-        .collect(Collectors.toList());
+    return new RecipientSelection(agencyId, rows);
   }
 
   /** An offer still waiting for the recipient or the advice seeker blocks a second one. */
@@ -1455,7 +1285,7 @@ public class CaseHandoverService {
     }
     if (!Objects.equals(session.getTenantId(), recipient.getTenantId())
         || recipient.isAbsent()
-        || !isInRequesterDepartment(session, recipient)) {
+        || !scopeOf(recipient).inDepartment(session)) {
       throw new ForbiddenException("Target consultant is not eligible for this case");
     }
 
@@ -1494,8 +1324,7 @@ public class CaseHandoverService {
                       .createdAt(now)
                       .tenantId(session.getTenantId())
                       .build());
-          notifyRecipientOffer(saved);
-          notifyOfferSent(saved);
+          notifications().offered(saved);
           return toStatus(saved);
         });
   }
@@ -1534,7 +1363,7 @@ public class CaseHandoverService {
           "The case owner changed after this offer was created",
           HttpStatusExceptionReason.CASE_OWNER_CHANGED);
     }
-    if (recipient.isAbsent() || !isInRequesterDepartment(session, recipient)) {
+    if (recipient.isAbsent() || !scopeOf(recipient).inDepartment(session)) {
       throw new ForbiddenException("Recipient is no longer eligible for this case");
     }
 
@@ -1552,7 +1381,7 @@ public class CaseHandoverService {
             request.setAuditOutcome(OUTCOME_RECIPIENT_DECLINED);
             request.setResolvedAt(now);
             CaseHandoverRequest declined = caseHandoverRequestRepository.save(request);
-            notifyOfferDeclined(declined);
+            notifications().offerDeclined(declined);
             return toStatus(declined);
           }
 
@@ -1572,9 +1401,9 @@ public class CaseHandoverService {
           request.setClientConsentRequired(consent == CaseHandoverConsentMode.OPT_IN);
           request.setAccessType(AccessType.TAKEOVER);
           request.setPolicyAuthority(reason.getPolicyAuthority());
-          if (consent == CaseHandoverConsentMode.OPT_IN) {
-            request.setStatus(Status.PENDING_CLIENT_CONSENT);
-            request.setAuditOutcome(OUTCOME_PENDING_CLIENT_CONSENT);
+          var decision = CaseHandoverTransitions.forConsent(consent);
+          if (decision.status() == Status.PENDING_CLIENT_CONSENT) {
+            decision.applyTo(request);
             CaseHandoverRequest saved = caseHandoverRequestRepository.save(request);
             notifyPendingConsent(saved);
             return toStatus(saved);
@@ -1582,14 +1411,7 @@ public class CaseHandoverService {
 
           Consultant liveRecipient = resolveEligibleRecipientForGrant(session, request);
           request.setRequesterConsultant(liveRecipient);
-          request.setStatus(
-              consent == CaseHandoverConsentMode.OPT_OUT
-                  ? Status.GRANTED_PENDING_CLIENT_OPTOUT
-                  : Status.GRANTED);
-          request.setAuditOutcome(
-              consent == CaseHandoverConsentMode.OPT_OUT
-                  ? OUTCOME_ACCESS_GRANTED_PENDING_CLIENT_OPTOUT
-                  : OUTCOME_ACCESS_GRANTED);
+          decision.applyTo(request);
           request.setResolvedAt(now);
           request.setMatrixMembershipAdded(
               ensureRequesterJoinedMatrixRoom(
@@ -1640,26 +1462,12 @@ public class CaseHandoverService {
         || !isSameConsultant(request.getInitiatorConsultant(), caller)) {
       throw new ForbiddenException("Only the offering counsellor may withdraw this offer");
     }
-    if (request.getStatus() == Status.WITHDRAWN) {
+    if (!CaseHandoverTransitions.withdraw(request, LocalDateTime.now(clock))) {
       return toStatus(request);
     }
-    if (accessRequest
-        ? request.getStatus() != Status.PENDING
-            && request.getStatus() != Status.PENDING_CLIENT_CONSENT
-        : request.getStatus() != Status.PENDING_RECIPIENT_ACCEPTANCE
-            && request.getStatus() != Status.PENDING_CLIENT_CONSENT) {
-      throw new ConflictException(
-          accessRequest
-              ? "This case handover request was already decided"
-              : "This case handover offer was already decided");
-    }
-    request.setStatus(Status.WITHDRAWN);
-    request.setAuditOutcome(
-        accessRequest ? OUTCOME_ACCESS_REQUEST_WITHDRAWN : OUTCOME_OFFER_WITHDRAWN);
-    request.setResolvedAt(LocalDateTime.now(clock));
     CaseHandoverRequest saved = caseHandoverRequestRepository.save(request);
     if (!accessRequest) {
-      notifyOfferWithdrawn(saved);
+      notifications().offerWithdrawn(saved);
     }
     return toStatus(saved);
   }
@@ -1789,7 +1597,7 @@ public class CaseHandoverService {
             request.setAuditOutcome(OUTCOME_CLIENT_CONSENT_DECLINED);
           }
           CaseHandoverRequest saved = caseHandoverRequestRepository.save(request);
-          notifyConsentDeclined(saved);
+          notifications().consentDeclined(saved);
           return toClientStatus(saved);
         });
   }
@@ -1992,107 +1800,19 @@ public class CaseHandoverService {
             .orElseThrow(() -> new NotFoundException("Session not found: " + sessionId)));
   }
 
-  private ConsultantSessionListResponseDTO emptyCandidateResponse(int offset) {
-    return new ConsultantSessionListResponseDTO()
-        .sessions(List.of())
-        .offset(offset)
-        .count(0)
-        .total(0);
-  }
-
-  private boolean matchesCandidateQuery(HandoverCandidate session, String normalizedQuery) {
-    if (normalizedQuery.isBlank()) {
-      return true;
-    }
-
-    List<String> haystack =
-        List.of(
-            String.valueOf(session.getId()),
-            nullable(session.getAgencyId()),
-            nullable(session.getPostcode()),
-            nullable(session.getMainTopicId()),
-            nullable(session.getAskerUsername()),
-            nullable(decodeUsername(session.getAskerUsername())),
-            nullable(session.getConsultantUsername()),
-            nullable(decodeUsername(session.getConsultantUsername())),
-            nullable(decodeUsername(session.getConsultantDisplayName())),
-            nullable(session.getConsultantFirstName()),
-            nullable(session.getConsultantLastName()),
-            nullable(decodeUsername(session.getConsultantInternalDisplayNameOrRealName())));
-
-    return haystack.stream()
-        .map(this::normalizeSearchText)
-        .anyMatch(value -> value.contains(normalizedQuery));
-  }
-
-  /**
-   * A department is an (agency × topic) pair. The counsellor's departments are the cartesian
-   * product of their agencies and their topics; a session is in scope when its agency is one of
-   * theirs and it shares at least one topic — the union across those departments (#202).
-   *
-   * <p>Topics are always on, so an empty topic assignment must not fall back to every case in the
-   * agency: that would be wider than least-privilege.
-   */
-  private boolean isInRequesterDepartment(Session session, Consultant requester) {
-    if (session.getAgencyId() == null
-        || !consultantAgencyIds(requester).contains(session.getAgencyId())) {
-      return false;
-    }
-    return isInTopicScope(session, consultantTopicIds(requester, session.getAgencyId()));
-  }
-
-  private boolean isInTopicScope(Session session, Set<Long> requesterTopicIds) {
-    if (requesterTopicIds.isEmpty()) {
-      return false;
-    }
-    return !Collections.disjoint(sessionTopicIds(session), requesterTopicIds);
-  }
-
-  /** #1264: topics held at that centre, plus legacy rows without a centre (every centre). */
-  private Set<Long> consultantTopicIds(Consultant consultant, Long agencyId) {
-    Set<ConsultantTopic> topics = consultant.getConsultantTopics();
-    if (topics == null) {
-      return Set.of();
-    }
-    return topics.stream()
-        .filter(topic -> topic.getAgencyId() == null || topic.getAgencyId().equals(agencyId))
-        .map(ConsultantTopic::getTopicId)
-        .filter(Objects::nonNull)
-        .collect(Collectors.toSet());
-  }
-
-  /**
-   * The topics that place a session in a department: its main topic plus every topic assigned to
-   * it, so a session tagged with several topics is reachable from each corresponding department.
-   */
-  private Set<Long> sessionTopicIds(Session session) {
-    Set<Long> topicIds = new HashSet<>();
-    if (session.getMainTopicId() != null) {
-      topicIds.add(session.getMainTopicId());
-    }
-    List<SessionTopic> sessionTopics = session.getSessionTopics();
-    if (sessionTopics != null) {
-      sessionTopics.stream()
-          .filter(Objects::nonNull)
-          .map(SessionTopic::getTopicId)
-          .filter(Objects::nonNull)
-          .forEach(topicIds::add);
-    }
-    return topicIds;
-  }
-
-  private String nullable(Object value) {
-    return value == null ? "" : String.valueOf(value);
-  }
-
-  private String normalizeSearchText(String value) {
-    return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
-  }
-
   /** Agency names for one candidate page; a failing lookup degrades to id-only agencies. */
-  private Map<Long, String> candidateAgencyNames(List<Session> sessions) {
-    List<Long> agencyIds =
-        sessions.stream().map(Session::getAgencyId).filter(Objects::nonNull).distinct().toList();
+  private void addCandidateAgencyNames(List<ConsultantSessionResponseDTO> sessions) {
+    var pageAgencies =
+        sessions.stream()
+            .map(ConsultantSessionResponseDTO::getAgency)
+            .filter(Objects::nonNull)
+            .toList();
+    var names =
+        candidateAgencyNames(pageAgencies.stream().map(AgencyDTO::getId).distinct().toList());
+    pageAgencies.forEach(agency -> agency.setName(names.get(agency.getId())));
+  }
+
+  private Map<Long, String> candidateAgencyNames(List<Long> agencyIds) {
     if (agencyIds.isEmpty()) {
       return Map.of();
     }
@@ -2107,78 +1827,22 @@ public class CaseHandoverService {
                   Collectors.toMap(AgencyDTO::getId, AgencyDTO::getName, (first, second) -> first));
     } catch (RuntimeException e) {
       log.warn(
-          "Case-handover candidates: agency lookup failed for {} ({})",
-          agencyIds,
+          "Case-handover candidates: agency lookup failed for {} agencies ({})",
+          agencyIds.size(),
           e.getClass().getSimpleName());
       return Map.of();
     }
-  }
-
-  private ConsultantSessionResponseDTO toCandidateDto(
-      Session session, Map<Long, String> agencyNames) {
-    ConsultantSessionResponseDTO dto =
-        new ConsultantSessionResponseDTO()
-            .session(new SessionMapper().convertToSessionDTO(session));
-    if (session.getAgencyId() != null) {
-      // id + name only: candidates are metadata, not the full agency record
-      dto.agency(
-          new AgencyDTO().id(session.getAgencyId()).name(agencyNames.get(session.getAgencyId())));
-    }
-
-    User user = session.getUser();
-    if (user != null) {
-      SessionUserDTO userDto = new SessionUserDTO();
-      userDto.setId(user.getUserId());
-      userDto.setAvatarId(user.getAvatarId());
-      userDto.setUsername(decodeUsername(user.getUsername()));
-      userDto.setDeleted(user.getDeleteDate() != null);
-      dto.user(userDto);
-    }
-
-    Consultant consultant = session.getConsultant();
-    if (consultant != null) {
-      dto.consultant(
-          new SessionConsultantForConsultantDTO()
-              .id(consultant.getId())
-              .firstName(consultant.getFirstName())
-              .lastName(consultant.getLastName())
-              .username(decodeUsername(consultant.getUsername()))
-              // #1725: public profile name; colleagues read internalName (#996)
-              .displayName(decodeUsername(consultant.getDisplayName()))
-              .internalName(decodeUsername(consultant.getInternalDisplayNameOrRealName()))
-              .avatarKind(
-                  consultant.getAvatarKind() == null ? null : consultant.getAvatarKind().name())
-              .avatarId(consultant.getAvatarId()));
-    }
-
-    return dto;
   }
 
   private String decodeUsername(String username) {
     return username == null ? null : new UsernameTranscoder().decodeUsername(username);
   }
 
-  /**
-   * Department eligibility is checked before. The team reader needs an accepted Teamberatung 1:1
-   * case: the case keeps the model it was created under, so a later switch of the centre neither
-   * opens a case handover case to colleagues nor closes a team case (FE#2494 *4, 2026-11-25).
-   */
-  private boolean isTeamReader(
-      Session session, java.util.function.Supplier<java.util.Set<String>> requesterRooms) {
-    if (!session.isTeamCounsellingCase()
-        || session.getConsultant() == null
-        || session.getStatus() != Session.SessionStatus.IN_PROGRESS
-        || session.getMatrixRoomId() == null) {
-      return false;
-    }
-    return requesterRooms.get().contains(session.getMatrixRoomId());
-  }
-
   private void verifyEligibleForSession(Session session, Consultant requester) {
     if (isActiveOwner(session, requester)) {
       return;
     }
-    if (!isInRequesterDepartment(session, requester)) {
+    if (!scopeOf(requester).inDepartment(session)) {
       throw new ForbiddenException("Consultant is not eligible for this case");
     }
   }
@@ -2192,18 +1856,6 @@ public class CaseHandoverService {
       throw new ForbiddenException("Consultant is not eligible for this case");
     }
     verifyEligibleForSession(session, requester);
-  }
-
-  private Set<Long> consultantAgencyIds(Consultant consultant) {
-    Set<ConsultantAgency> loadedAgencies = consultant.getConsultantAgencies();
-    if (loadedAgencies != null && !loadedAgencies.isEmpty()) {
-      return loadedAgencies.stream().map(ConsultantAgency::getAgencyId).collect(Collectors.toSet());
-    }
-    return consultantAgencyRepository
-        .findByConsultantIdAndDeleteDateIsNull(consultant.getId())
-        .stream()
-        .map(ConsultantAgency::getAgencyId)
-        .collect(Collectors.toSet());
   }
 
   private boolean isActiveOwner(Session session, Consultant consultant) {
@@ -2252,7 +1904,7 @@ public class CaseHandoverService {
             .orElseThrow(
                 () -> new ForbiddenException("Recipient is no longer eligible for this case"));
     verifyConsultantTenant(currentRecipient, session);
-    if (currentRecipient.isAbsent() || !isInRequesterDepartment(session, currentRecipient)) {
+    if (currentRecipient.isAbsent() || !scopeOf(currentRecipient).inDepartment(session)) {
       throw new ForbiddenException("Recipient is no longer eligible for this case");
     }
     return currentRecipient;
@@ -2466,7 +2118,7 @@ public class CaseHandoverService {
     }
     if (!locked
         && !isActiveOwner(session, requester)
-        && !isTeamReader(session, joinedRooms(requester))) {
+        && !scopeOf(requester).isTeamReader(session)) {
       throw new ForbiddenException("Only a colleague who reads this team case can take it over");
     }
   }
@@ -2838,20 +2490,6 @@ public class CaseHandoverService {
         : CaseHandoverConsentMode.NONE;
   }
 
-  private AccessType accessType(String reasonCode) {
-    return ADVICE_NEEDED.equals(CaseHandoverReasonCodes.canonical(reasonCode))
-        ? AccessType.CO_ACCESS
-        : AccessType.TAKEOVER;
-  }
-
-  private AccessType effectiveAccessType(CaseHandoverRequest request) {
-    return effectiveAccessType(request.getAccessType(), request.getReasonCode());
-  }
-
-  private AccessType effectiveAccessType(AccessType recordedType, String reasonCode) {
-    return recordedType != null ? recordedType : accessType(reasonCode);
-  }
-
   private Integer maxAccessDurationMinutes(CaseHandoverReason reason) {
     if (!ADVICE_NEEDED.equals(reason.getCode())) {
       return null;
@@ -2866,10 +2504,6 @@ public class CaseHandoverService {
     return hasGrantedAccess(status) && accessType(reason.getCode()) == AccessType.CO_ACCESS
         ? grantedAt.plusMinutes(maxAccessDurationMinutes(reason))
         : null;
-  }
-
-  private boolean hasGrantedAccess(Status status) {
-    return status == Status.GRANTED || status == Status.GRANTED_PENDING_CLIENT_OPTOUT;
   }
 
   private Integer validateMaxAccessDuration(String reasonCode, Integer durationMinutes) {
@@ -2918,19 +2552,11 @@ public class CaseHandoverService {
   }
 
   private boolean isExpired(CaseHandoverRequest request) {
-    return isExpired(
+    return isExpiredCoAccess(
         request.getStatus(),
         effectiveAccessType(request),
         request.getExpiresAt(),
         LocalDateTime.now(clock));
-  }
-
-  private boolean isExpired(
-      Status status, AccessType accessType, LocalDateTime expiresAt, LocalDateTime now) {
-    return hasGrantedAccess(status)
-        && accessType == AccessType.CO_ACCESS
-        && expiresAt != null
-        && !expiresAt.isAfter(now);
   }
 
   /**
@@ -2978,12 +2604,9 @@ public class CaseHandoverService {
           inNewTransaction(
               () -> {
                 var current = caseHandoverRequestRepository.findByIdForUpdate(request.getId());
-                if (current.isEmpty() || !isDueForExpiry(current.get(), now)) {
+                if (current.isEmpty() || !CaseHandoverTransitions.expireIfDue(current.get(), now)) {
                   return false;
                 }
-                current.get().setStatus(Status.EXPIRED);
-                current.get().setAuditOutcome(OUTCOME_ACCESS_EXPIRED);
-                current.get().setResolvedAt(now);
                 caseHandoverRequestRepository.save(current.get());
                 return true;
               });
@@ -2998,13 +2621,6 @@ public class CaseHandoverService {
     var transaction = new TransactionTemplate(transactionManager);
     transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     return transaction.execute(status -> action.get());
-  }
-
-  private boolean isDueForExpiry(CaseHandoverRequest request, LocalDateTime now) {
-    return hasGrantedAccess(request.getStatus())
-        && effectiveAccessType(request) == AccessType.CO_ACCESS
-        && request.getExpiresAt() != null
-        && !request.getExpiresAt().isAfter(now);
   }
 
   private CaseHandoverStatus denyRequest(
@@ -3064,7 +2680,8 @@ public class CaseHandoverService {
         .ownershipRevision(request.getSession().getOwnershipRevision())
         .operationId(request.getOperationId())
         .reasonCode(request.getReasonCode())
-        .reasonLabel(reasonLabelOf(request))
+        .reasonLabel(
+            CaseHandoverReasonCodes.displayLabel(request.getReasonCode(), request.getReasonLabel()))
         .clientConsent(
             request.getClientConsent() != null
                 ? request.getClientConsent()
@@ -3080,10 +2697,6 @@ public class CaseHandoverService {
         .expiresAt(request.getExpiresAt())
         .canExtend(isExtendable(request))
         .build();
-  }
-
-  private String reasonLabelOf(CaseHandoverRequest request) {
-    return CaseHandoverReasonCodes.displayLabel(request.getReasonCode(), request.getReasonLabel());
   }
 
   private CaseHandoverStatus toClientStatus(CaseHandoverRequest request) {
@@ -3121,137 +2734,9 @@ public class CaseHandoverService {
                     request.getRequesterConsultant().getId())));
   }
 
-  private void notifyRecipientOffer(CaseHandoverRequest request) {
-    Consultant recipient = request.getRequesterConsultant();
-    Session session = request.getSession();
-    if (recipient == null || recipient.getId() == null) {
-      return;
-    }
-    Runnable notification =
-        () ->
-            eventNotificationService.createEventOnce(
-                "case-handover-offer:" + request.getId(),
-                recipient.getId(),
-                "case.handover.offer.received",
-                EventNotificationService.CATEGORY_SYSTEM,
-                "Case handover offer",
-                String.format("A colleague offered you case #%s", session.getId()),
-                eventNotificationService.buildCaseHandoverOfferParams(
-                    session,
-                    resolveConsultantName(request.getInitiatorConsultant()),
-                    request.getId()),
-                "/sessions/consultant/sessionView/session/"
-                    + session.getId()
-                    + "?caseHandoverRequestId="
-                    + request.getId(),
-                session.getId(),
-                session.getTenantId());
-    runAfterCommit(notification);
-  }
-
-  /** The offering counsellor's own record that the offer went out. */
-  private void notifyOfferSent(CaseHandoverRequest request) {
-    publishOfferTimelineEvent(
-        "case-handover-offer-sent:" + request.getId(),
-        request.getInitiatorConsultant(),
-        "case.handover.offer.sent",
-        "Case handover offer sent",
-        String.format(
-            "You offered case #%s to %s",
-            request.getSession().getId(), resolveConsultantName(request.getRequesterConsultant())),
-        request);
-  }
-
-  private void notifyOfferDeclined(CaseHandoverRequest request) {
-    publishOfferTimelineEvent(
-        "case-handover-offer-declined:" + request.getId(),
-        request.getInitiatorConsultant(),
-        "case.handover.offer.declined",
-        "Case handover offer declined",
-        String.format(
-            "%s declined your offer for case #%s",
-            resolveConsultantName(request.getRequesterConsultant()), request.getSession().getId()),
-        request);
-  }
-
-  /** Both counsellors learn that the offer is off; the recipient's open offer card goes stale. */
-  private void notifyOfferWithdrawn(CaseHandoverRequest request) {
-    Session session = request.getSession();
-    publishOfferTimelineEvent(
-        "case-handover-offer-withdrawn:" + request.getId() + ":recipient",
-        request.getRequesterConsultant(),
-        "case.handover.offer.withdrawn",
-        "Case handover offer withdrawn",
-        String.format(
-            "%s withdrew the offer for case #%s",
-            resolveConsultantName(request.getInitiatorConsultant()), session.getId()),
-        request);
-    publishOfferTimelineEvent(
-        "case-handover-offer-withdrawn:" + request.getId() + ":requester",
-        request.getInitiatorConsultant(),
-        "case.handover.offer.withdrawn",
-        "Case handover offer withdrawn",
-        String.format("You withdrew your offer for case #%s", session.getId()),
-        request);
-  }
-
-  private void publishOfferTimelineEvent(
-      String deduplicationKey,
-      Consultant recipient,
-      String eventType,
-      String title,
-      String text,
-      CaseHandoverRequest request) {
-    if (recipient == null || recipient.getId() == null) {
-      return;
-    }
-    Session session = request.getSession();
-    runAfterCommit(
-        () ->
-            eventNotificationService.createEventOnce(
-                deduplicationKey,
-                recipient.getId(),
-                eventType,
-                EventNotificationService.CATEGORY_SYSTEM,
-                title,
-                text,
-                eventNotificationService.buildCaseHandoverOfferParams(
-                    session,
-                    resolveConsultantName(request.getInitiatorConsultant()),
-                    request.getId()),
-                "/sessions/consultant/sessionView/session/"
-                    + session.getId()
-                    + "?caseHandoverRequestId="
-                    + request.getId(),
-                session.getId(),
-                session.getTenantId()));
-  }
-
-  /**
-   * Runs a notification after the caller's commit. Each action is isolated: one failing
-   * notification must not stop the ones registered after it, since a retry of the already settled
-   * request notifies nobody again.
-   */
-  private void runAfterCommit(Runnable action) {
-    Runnable isolated =
-        () -> {
-          try {
-            action.run();
-          } catch (RuntimeException notificationFailure) {
-            log.warn("Case handover after-commit notification failed", notificationFailure);
-          }
-        };
-    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-      isolated.run();
-      return;
-    }
-    TransactionSynchronizationManager.registerSynchronization(
-        new TransactionSynchronization() {
-          @Override
-          public void afterCommit() {
-            isolated.run();
-          }
-        });
+  private CaseHandoverNotifications notifications() {
+    return new CaseHandoverNotifications(
+        eventNotificationService, matrixSessionSystemMessageService, consultantDisplayNameResolver);
   }
 
   private void notifyGranted(CaseHandoverRequest request, CaseHandoverReason reason) {
@@ -3259,9 +2744,7 @@ public class CaseHandoverService {
     caseHandoverEmailNotification.clientInformed(request);
     Session session = request.getSession();
     Consultant requester = request.getRequesterConsultant();
-    String requesterName = resolveConsultantName(requester);
-    // FE#2934: what the advice seeker reads names the counsellor by public display name, or by a
-    // neutral phrase, never by login. Staff-facing events below keep requesterName.
+    // FE#2934: advice seekers see the public display name or a neutral phrase, never a login.
     String clientName = consultantDisplayNameResolver.resolveClientDisplayName(requester);
     ClientHandoverCopy clientCopy = resolveClientHandoverCopy(session);
     boolean coAccess = effectiveAccessType(request) == AccessType.CO_ACCESS;
@@ -3293,60 +2776,7 @@ public class CaseHandoverService {
                                       resolveSessionLanguage(session)))
                           : renderClientCopy(clientCopy.grantedDescription(), clientName, session));
     }
-    notifyClientOwnerChanged(
-        session,
-        clientName,
-        handBack,
-        clientDescription,
-        new MatrixSessionSystemMessageService.GrantedAccessMetadata(
-            request.getId(), request.getClientConsent(), effectiveAccessType(request)),
-        // A takeover raises the new owner's room power level only after the commit; the card is
-        // posted as that owner, so it has to follow the raise (registration order) or Matrix
-        // answers 403 and the advice seeker is never told (ORISO-Frontend#2934).
-        !coAccess);
-    // #1010 task 1a: the explanation is counsellor-written free text that can reference case
-    // content. It is no longer copied into the notification, which kept it in plaintext for good;
-    // the handover-request API serves it on demand instead.
-    String params =
-        eventNotificationService.buildCaseHandoverParams(
-            session, requesterName, request.getReasonCode(), reasonLabelOf(request), null);
-
-    if (requester != null && requester.getId() != null) {
-      eventNotificationService.createEvent(
-          requester.getId(),
-          "case.handover.granted",
-          EventNotificationService.CATEGORY_SYSTEM,
-          "Case handover completed",
-          String.format(
-              "You took over case #%s. Reason: %s", session.getId(), request.getReasonLabel()),
-          params,
-          buildConsultantSessionActionPath(session),
-          session.getId(),
-          session.getTenantId());
-    }
-
-    Consultant previousConsultant = request.getPreviousConsultant();
-    if (previousConsultant != null && previousConsultant.getId() != null) {
-      eventNotificationService.createEvent(
-          previousConsultant.getId(),
-          "case.handover.granted",
-          EventNotificationService.CATEGORY_SYSTEM,
-          coAccess ? "Time-limited case review granted" : "Case handover completed",
-          coAccess
-              ? String.format(
-                  "%s may read case #%s for %d minutes. Reason: %s",
-                  requesterName,
-                  session.getId(),
-                  request.getMaxAccessDurationMinutes(),
-                  reasonLabelOf(request))
-              : String.format(
-                  "%s took over case #%s. Reason: %s",
-                  requesterName, session.getId(), reasonLabelOf(request)),
-          params,
-          buildConsultantSessionActionPath(session),
-          session.getId(),
-          session.getTenantId());
-    }
+    notifications().granted(request, clientName, handBack, clientDescription);
   }
 
   /**
@@ -3360,9 +2790,8 @@ public class CaseHandoverService {
           session, newOwner, ownedTheCaseBefore(session, newOwner, null));
     } catch (RuntimeException notificationFailure) {
       log.warn(
-          "Advice seeker of session {} could not be told about the reassignment: {}",
-          session.getId(),
-          notificationFailure.getMessage());
+          "Could not notify advice seeker of reassignment ({})",
+          notificationFailure.getClass().getSimpleName());
     }
   }
 
@@ -3375,89 +2804,15 @@ public class CaseHandoverService {
   private void notifyClientOwnerChangedWithoutRequest(
       Session session, Consultant newOwner, boolean handBack) {
     String clientName = consultantDisplayNameResolver.resolveClientDisplayName(newOwner);
-    notifyClientOwnerChanged(
-        session,
-        clientName,
-        handBack,
-        handBack
-            ? handBackDescription(clientName, session)
-            : renderClientCopy(
-                resolveClientHandoverCopy(session).grantedDescription(), clientName, session),
-        new MatrixSessionSystemMessageService.GrantedAccessMetadata(
-            null, null, AccessType.TAKEOVER),
-        true);
-  }
-
-  /**
-   * ORISO-Frontend#2934: what the advice seeker is told whenever the case owner changes: the
-   * designed chat card, posted as the new owner, and the in-app event. {@code chatAfterCommit}
-   * posts the card only once the owner change is committed, so a rolled-back change leaves no card;
-   * the event is a row in the same transaction and rolls back with it.
-   */
-  private void notifyClientOwnerChanged(
-      Session session,
-      String clientName,
-      boolean handBack,
-      String clientDescription,
-      MatrixSessionSystemMessageService.GrantedAccessMetadata metadata,
-      boolean chatAfterCommit) {
-    Runnable card =
-        () ->
-            postGrantedChatSystemMessage(
-                session, clientName, clientDescription, metadata, handBack);
-    if (chatAfterCommit) {
-      runAfterCommit(card);
-    } else {
-      card.run();
-    }
-    if (session.getUser() == null || session.getUser().getUserId() == null) {
-      return;
-    }
-    boolean coAccess = metadata.accessType() == AccessType.CO_ACCESS;
-    // No name means no name: the client has its own neutral wording for an empty requesterName.
-    String clientParams =
-        handBack
-            ? eventNotificationService.buildCaseHandBackParams(session, clientName)
-            : eventNotificationService.buildCaseHandoverParams(
-                session, clientName, null, null, null, null, metadata.accessType().name());
-    eventNotificationService.createEvent(
-        session.getUser().getUserId(),
-        "case.handover.granted",
-        EventNotificationService.CATEGORY_SYSTEM,
-        coAccess
-            ? "Time-limited case review granted"
-            : handBack ? "Your counsellor is back" : "New counsellor took over your case",
-        clientDescription,
-        clientParams,
-        buildAskerSessionActionPath(session),
-        session.getId(),
-        session.getTenantId());
-  }
-
-  /**
-   * Posts the designed in-chat system notification ("new counsellor took over your case") into the
-   * session's Matrix room. Emission failures must never fail the handover itself.
-   */
-  private void postGrantedChatSystemMessage(
-      Session session,
-      String clientName,
-      String description,
-      MatrixSessionSystemMessageService.GrantedAccessMetadata metadata,
-      boolean handBack) {
-    try {
-      if (handBack) {
-        matrixSessionSystemMessageService.postCaseHandBackMessage(
-            session, clientName, description, metadata);
-      } else {
-        matrixSessionSystemMessageService.postCaseHandoverGrantedMessage(
-            session, clientName, description, metadata);
-      }
-    } catch (RuntimeException exception) {
-      log.warn(
-          "Case-handover system message for session {} could not be posted: {}",
-          session.getId(),
-          exception.getMessage());
-    }
+    notifications()
+        .reassigned(
+            session,
+            clientName,
+            handBack,
+            handBack
+                ? handBackDescription(clientName, session)
+                : renderClientCopy(
+                    resolveClientHandoverCopy(session).grantedDescription(), clientName, session));
   }
 
   /**
@@ -3554,9 +2909,8 @@ public class CaseHandoverService {
                                           request.getRequesterConsultant(), consultantId)))));
     } catch (RuntimeException lookupFailure) {
       log.warn(
-          "Could not tell whether session {} goes back to a previous owner: {}",
-          session.getId(),
-          lookupFailure.getMessage());
+          "Could not determine whether the case returns to a previous owner ({})",
+          lookupFailure.getClass().getSimpleName());
       return false;
     }
   }
@@ -3706,9 +3060,8 @@ public class CaseHandoverService {
       return Optional.ofNullable(template).filter(text -> !text.isBlank());
     } catch (RuntimeException exception) {
       log.warn(
-          "Tenant client notification template could not be resolved for request {}; using built-in copy: {}",
-          request.getId(),
-          exception.getMessage());
+          "Using the default client notification because template lookup failed ({})",
+          exception.getClass().getSimpleName());
       return Optional.empty();
     }
   }
@@ -3970,71 +3323,15 @@ public class CaseHandoverService {
       clientCopy = teamTakeoverCopy(session, clientCopy);
     }
     boolean optOut = request.getClientConsent() == CaseHandoverConsentMode.OPT_OUT;
-    // The request id remains so the advice seeker can answer the consent prompt. The configured
-    // reason and counsellor-written explanation stay staff-only and are never copied into the
-    // advice seeker's notification payload.
-    eventNotificationService.createEvent(
-        session.getUser().getUserId(),
-        "case.handover.consent.requested",
-        EventNotificationService.CATEGORY_SYSTEM,
-        optOut ? clientCopy.optOutTitle() : clientCopy.pendingTitle(),
-        renderClientCopy(
-            optOut ? clientCopy.optOutDescription() : clientCopy.pendingDescription(),
+    notifications()
+        .consentRequested(
+            request,
             requesterName,
-            session),
-        teamTakeover
-            ? eventNotificationService.buildCaseHandoverTakeoverParams(
-                session,
+            optOut ? clientCopy.optOutTitle() : clientCopy.pendingTitle(),
+            renderClientCopy(
+                optOut ? clientCopy.optOutDescription() : clientCopy.pendingDescription(),
                 requesterName,
-                request.getId(),
-                request.getClientConsent() == null ? null : request.getClientConsent().name())
-            : eventNotificationService.buildCaseHandoverParams(
-                session,
-                requesterName,
-                null,
-                null,
-                request.getId(),
-                request.getClientConsent() == null ? null : request.getClientConsent().name(),
-                effectiveAccessType(request).name()),
-        buildAskerSessionActionPath(session) + "?caseHandoverRequestId=" + request.getId(),
-        session.getId(),
-        session.getTenantId());
-  }
-
-  private void notifyConsentDeclined(CaseHandoverRequest request) {
-    Consultant requester = request.getRequesterConsultant();
-    Session session = request.getSession();
-    if (requester == null || requester.getId() == null) {
-      return;
-    }
-    eventNotificationService.createEvent(
-        requester.getId(),
-        "case.handover.consent.declined",
-        EventNotificationService.CATEGORY_SYSTEM,
-        "Case handover declined",
-        String.format(
-            "Client consent was declined for case #%s. Reason: %s",
-            session.getId(), reasonLabelOf(request)),
-        eventNotificationService.buildCaseHandoverParams(
-            session,
-            resolveConsultantName(requester),
-            request.getReasonCode(),
-            reasonLabelOf(request),
-            request.getId()),
-        buildConsultantSessionActionPath(session),
-        session.getId(),
-        session.getTenantId());
-  }
-
-  private String buildAskerSessionActionPath(Session session) {
-    return "/sessions/user/view/session/" + session.getId();
-  }
-
-  private String buildConsultantSessionActionPath(Session session) {
-    String roomRef = session.getMatrixRoomId();
-    return roomRef != null
-        ? "/sessions/consultant/sessionView/" + roomRef + "/" + session.getId()
-        : null;
+                session));
   }
 
   private boolean ensureRequesterJoinedMatrixRoom(
@@ -4090,10 +3387,8 @@ public class CaseHandoverService {
           roomId, requester.getMatrixUserId(), previousConsultantToken);
     } catch (Exception exception) {
       log.debug(
-          "Invite of case handover requester {} to Matrix room {} did not succeed: {}",
-          requester.getUsername(),
-          roomId,
-          exception.getMessage());
+          "Case handover invite was not confirmed, checking membership ({})",
+          exception.getClass().getSimpleName());
     }
 
     String requesterToken =
@@ -4471,28 +3766,6 @@ public class CaseHandoverService {
             }
           }
         });
-  }
-
-  /**
-   * The counsellor name for <em>staff-facing</em> handover texts (colleague events and offers). It
-   * may fall back to the username. Since FE#2934 client-facing text uses {@link
-   * ConsultantDisplayNameResolver#resolveClientDisplayName} and {@link #renderAdvisor} instead,
-   * which never show the login.
-   *
-   * <p>ADR-002 §2 / #1200: never the real name. This used to fall back to {@link
-   * Consultant#getFullName()} whenever the public display name was blank — which is exactly the
-   * population the pseudonymity rule exists to protect, so the counsellor's Matrix profile showed a
-   * pseudonym while their real name sat in a chat message in the same room. {@link
-   * ConsultantDisplayNameResolver} is the single place that decides which name may go there.
-   */
-  private String resolveConsultantName(Consultant consultant) {
-    if (consultant == null) {
-      return "A counsellor";
-    }
-    var resolved =
-        consultantDisplayNameResolver.resolveMatrixDisplayName(
-            consultant.getDisplayName(), consultant.getUsername());
-    return resolved == null || resolved.isBlank() ? "A counsellor" : resolved;
   }
 
   @Data

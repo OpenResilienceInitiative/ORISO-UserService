@@ -72,10 +72,7 @@ public class DirectSessionMatrixRoomService {
       return;
     }
     if (session.getMatrixRoomId() != null && !session.getMatrixRoomId().isBlank()) {
-      log.info(
-          "Session {} already has Matrix room {}, skipping direct-session room provisioning",
-          session.getId(),
-          session.getMatrixRoomId());
+
       return;
     }
 
@@ -83,17 +80,11 @@ public class DirectSessionMatrixRoomService {
       ensureConsultantMatrixAccount(consultant);
       var user = session.getUser();
       if (user == null || user.getMatrixUserId() == null) {
-        log.warn(
-            "User for session {} has no Matrix account, cannot provision direct-session room",
-            session.getId());
+        log.warn("Direct-session provisioning needs an advice seeker Matrix account");
         return;
       }
       if (!ConsultantChatIdentityService.hasChatIdentity(consultant)) {
-        log.warn(
-            "Cannot provision direct-session room for session {}: {}",
-            session.getId(),
-            ConsultantChatIdentityService.missingChatIdentityMessage(
-                "Consultant", consultant.getId()));
+        log.warn("Direct-session provisioning needs a consultant chat identity");
         return;
       }
 
@@ -103,8 +94,7 @@ public class DirectSessionMatrixRoomService {
       var roomId =
           sessionRoomGateway.createRoomAsUser(roomName, roomAlias, consultant.getMatrixUserId());
       if (roomId == null) {
-        log.error(
-            "Matrix createRoomAsConsultant returned no room id for session {}", session.getId());
+        log.error("Direct-session creation returned no Matrix room");
         return;
       }
 
@@ -117,11 +107,7 @@ public class DirectSessionMatrixRoomService {
 
       var consultantToken = sessionRoomGateway.loginAsUser(consultant.getMatrixUserId());
       if (consultantToken == null) {
-        log.error(
-            "Could not create Matrix token for consultant {} after creating room {} for session {}",
-            consultant.getUsername(),
-            roomId,
-            session.getId());
+        log.error("Consultant login failed after direct-session room creation");
         return;
       }
 
@@ -137,38 +123,18 @@ public class DirectSessionMatrixRoomService {
       try {
         sessionRoomGateway.inviteUser(roomId, user.getMatrixUserId(), consultantToken);
       } catch (Exception ex) {
-        log.warn(
-            "Failed to invite user {} to direct-session room {}: {}",
-            user.getMatrixUserId(),
-            roomId,
-            ex.getMessage());
+        log.warn("Direct-session invitation failed ({})", ex.getClass().getSimpleName());
       }
 
-      if (user.getMatrixUserId() != null) {
-        var userToken = sessionRoomGateway.loginAsUser(user.getMatrixUserId());
-        if (userToken != null) {
-          boolean joined = sessionRoomGateway.joinRoom(roomId, userToken);
-          if (joined) {
-            log.info("User {} auto-joined direct-session room {}", user.getUsername(), roomId);
-          } else {
-            log.warn(
-                "User {} failed to auto-join direct-session room {}", user.getUsername(), roomId);
-          }
-        } else {
-          log.warn(
-              "Could not create Matrix token for user {} to auto-join direct-session room {}",
-              user.getUsername(),
-              roomId);
-        }
+      var userToken = sessionRoomGateway.loginAsUser(user.getMatrixUserId());
+      if (userToken == null) {
+        log.warn("Matrix login failed during direct-session auto-join");
+      } else if (!sessionRoomGateway.joinRoom(roomId, userToken)) {
+        log.warn("Direct-session auto-join failed");
       }
 
-      boolean consultantJoined = sessionRoomGateway.joinRoom(roomId, consultantToken);
-      if (consultantJoined) {
-        log.info(
-            "Consultant {} confirmed in direct-session room {} (session {})",
-            consultant.getUsername(),
-            roomId,
-            session.getId());
+      if (!sessionRoomGateway.joinRoom(roomId, consultantToken)) {
+        log.warn("Could not confirm consultant membership during direct-session provisioning");
       }
 
       // Best-effort: the notification listener syncs as the technical admin and must
@@ -176,21 +142,13 @@ public class DirectSessionMatrixRoomService {
       try {
         sessionRoomGateway.ensureAdminInRoom(roomId, consultant.getMatrixUserId());
       } catch (Exception adminJoinError) {
-        log.warn("Could not add Matrix admin to room {}: {}", roomId, adminJoinError.getMessage());
+        log.warn(
+            "Direct-session notification listener could not join ({})",
+            adminJoinError.getClass().getSimpleName());
       }
 
-      log.info(
-          "Provisioned direct-session Matrix room {} for session {} (consultant {}, user {})",
-          roomId,
-          session.getId(),
-          consultant.getUsername(),
-          user.getUsername());
     } catch (Exception ex) {
-      log.error(
-          "Failed to provision direct-session Matrix room for session {}: {}",
-          session.getId(),
-          ex.getMessage(),
-          ex);
+      log.error("Direct-session room provisioning failed ({})", ex.getClass().getSimpleName());
     }
   }
 
@@ -222,10 +180,7 @@ public class DirectSessionMatrixRoomService {
                 session, inviterId, consultantIds, headStart);
           } catch (RuntimeException ex) {
             log.error(
-                "Could not store deferred department joins for direct-session room {} of session {}: {}",
-                session.getMatrixRoomId(),
-                session.getId(),
-                ex.getClass().getSimpleName());
+                "Could not store deferred department joins ({})", ex.getClass().getSimpleName());
           }
         };
     if (!TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -273,10 +228,7 @@ public class DirectSessionMatrixRoomService {
       return fanOut;
     } catch (RuntimeException ex) {
       log.error(
-          "Department membership for direct-session room {} of session {} failed; continuing"
-              + " with a 1:1 room: {}",
-          roomId,
-          session.getId(),
+          "Department membership failed, continuing with a direct room ({})",
           ex.getClass().getSimpleName());
       return DepartmentFanOut.NONE;
     }
@@ -337,16 +289,10 @@ public class DirectSessionMatrixRoomService {
       if (matrixUserId != null) {
         consultant.setMatrixUserId(matrixUserId);
         consultantRepository.save(consultant);
-        log.info(
-            "Created Matrix account for consultant {} during direct-session provisioning",
-            consultant.getUsername());
-        return;
       }
     } catch (Exception ex) {
       log.error(
-          "Failed to create Matrix account for consultant {} during direct-session provisioning",
-          consultant.getUsername(),
-          ex);
+          "Direct-session consultant account creation failed ({})", ex.getClass().getSimpleName());
     }
   }
 }

@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 
 import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.conversation.model.PageableListRequest;
+import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
@@ -59,10 +60,12 @@ class AnonymousEnquiryConversationListProviderCrossTenantTest {
     var provider =
         new AnonymousEnquiryConversationListProvider(
             userAccountProvider,
-            sessionRepository,
-            consultantSessionEnricher,
-            consultantTopicRepository,
-            new LiveChatQueuePresence(60, 15));
+            new EnquiryReader(
+                sessionRepository,
+                consultantTopicRepository,
+                new LiveChatQueuePresence(60, 15),
+                userAccountProvider),
+            consultantSessionEnricher);
     return provider;
   }
 
@@ -70,6 +73,27 @@ class AnonymousEnquiryConversationListProviderCrossTenantTest {
     var consultant = org.mockito.Mockito.mock(Consultant.class);
     lenient().when(consultant.getId()).thenReturn("consultant-83");
     return consultant;
+  }
+
+  @Test
+  void anonymousFeedUsesAnExactRowOffsetEvenWhenItDoesNotAlignWithPageSize() {
+    var consultant = consultant();
+    when(userAccountProvider.retrieveValidatedConsultant()).thenReturn(consultant);
+    when(consultantTopicRepository.findTopicIdsByConsultantId("consultant-83"))
+        .thenReturn(List.of(11L));
+    when(sessionRepository.findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly(
+            anySet(), any(), any(), any(), any(Pageable.class)))
+        .thenAnswer(
+            call -> {
+              var page = call.<Pageable>getArgument(4);
+              assertThat(page.getOffset()).isEqualTo(5L);
+              assertThat(page.getPageSize()).isEqualTo(10);
+              return new PageImpl<Session>(List.of(), page, 23);
+            });
+    var page =
+        newProvider().buildConversations(PageableListRequest.builder().count(10).offset(5).build());
+    assertThat(page.getTotal()).isEqualTo(23);
+    assertThat(page.getOffset()).isEqualTo(5);
   }
 
   @Test

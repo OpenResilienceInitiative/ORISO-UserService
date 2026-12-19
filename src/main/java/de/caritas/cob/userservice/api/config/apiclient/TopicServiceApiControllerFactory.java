@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.config.apiclient;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.topicservice.generated.web.TopicControllerApi;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,17 +20,27 @@ public class TopicServiceApiControllerFactory {
   @Value("${consulting.type.service.scoped.api.url:}")
   private String scopedTopicServiceApiUrl;
 
+  @Value("${multitenancy.enabled:false}")
+  private boolean multitenancy;
+
   @Autowired private RestTemplate restTemplate;
 
   public TopicControllerApi createControllerApi() {
+    if (multitenancy && TenantContext.getCurrentTenant() != null && hasScopedEndpoint()) {
+      return controllerFor(scopedTopicServiceApiUrl);
+    }
     return controllerFor(topicServiceApiUrl);
   }
 
   public TopicControllerApi createScopedControllerApi() {
-    if (scopedTopicServiceApiUrl.isBlank()) {
+    if (!hasScopedEndpoint()) {
       throw new ServiceUnavailableException("Scoped topic lookup is not configured");
     }
     return controllerFor(scopedTopicServiceApiUrl);
+  }
+
+  private boolean hasScopedEndpoint() {
+    return scopedTopicServiceApiUrl != null && !scopedTopicServiceApiUrl.isBlank();
   }
 
   private TopicControllerApi controllerFor(String baseUrl) {
