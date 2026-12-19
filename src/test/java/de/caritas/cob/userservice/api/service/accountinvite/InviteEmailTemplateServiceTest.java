@@ -39,9 +39,7 @@ class InviteEmailTemplateServiceTest {
 
   @InjectMocks private InviteEmailTemplateService service;
 
-  // ---------------------------------------------------------------------------
   // createTemplate — validation guards
-  // ---------------------------------------------------------------------------
 
   @Test
   void createTemplate_Should_throwBadRequest_When_commandNull() {
@@ -82,9 +80,7 @@ class InviteEmailTemplateServiceTest {
         .isInstanceOf(BadRequestException.class);
   }
 
-  // ---------------------------------------------------------------------------
   // createTemplate — happy paths
-  // ---------------------------------------------------------------------------
 
   @Test
   void createTemplate_Should_defaultActiveToTrue_When_activeNull() {
@@ -144,9 +140,7 @@ class InviteEmailTemplateServiceTest {
     assertThat(result.getLanguage()).isNull();
   }
 
-  // ---------------------------------------------------------------------------
   // updateTemplate
-  // ---------------------------------------------------------------------------
 
   @Test
   void updateTemplate_Should_throwBadRequest_When_commandInvalid() {
@@ -198,9 +192,7 @@ class InviteEmailTemplateServiceTest {
     verify(templateRepository).save(existing);
   }
 
-  // ---------------------------------------------------------------------------
   // who may write a template (ORISO-Admin#1026 Q30/Q31)
-  // ---------------------------------------------------------------------------
 
   @Test
   void createTemplate_Should_stampTheOwnerFromThePolicy() {
@@ -271,9 +263,7 @@ class InviteEmailTemplateServiceTest {
         .isInstanceOf(ForbiddenException.class);
   }
 
-  // ---------------------------------------------------------------------------
   // listTemplates
-  // ---------------------------------------------------------------------------
 
   @Test
   void listTemplates_Should_returnFindAll_When_kindNull() {
@@ -318,9 +308,7 @@ class InviteEmailTemplateServiceTest {
     verify(templateRepository, never()).findAllVisible(any());
   }
 
-  // ---------------------------------------------------------------------------
   // kind rules per admin role
-  // ---------------------------------------------------------------------------
 
   @Test
   void listTemplates_Should_dropKindsOutOfReach_When_callerIsATraeger() {
@@ -396,9 +384,7 @@ class InviteEmailTemplateServiceTest {
     assertThat(service.mayChange(template)).isFalse();
   }
 
-  // ---------------------------------------------------------------------------
   // a template can never produce an empty mail
-  // ---------------------------------------------------------------------------
 
   @Test
   void createTemplate_Should_throwBadRequest_When_bodyIsOnlyTheActionLink() {
