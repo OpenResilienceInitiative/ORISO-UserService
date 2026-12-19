@@ -83,9 +83,9 @@ public class SessionArchiveService {
     // Ending checks its own rule, the one "Beenden" has: only the assigned counsellor (or the
     // guest) ends a Live Chat. A team colleague gets 403 here before anything changed.
     finishAnonymousConversationFacade.finishBeforeArchive(session);
-    // Ending saved the session (DONE) and told Matrix and Keycloak; there is no rollback across
-    // them. If this save fails the chat stays ended (DONE), which is in the archive as well, and
-    // the call answers 5xx: archiving again then takes the ended-chat path above.
+    // Ending saved the session in the archive already (LiveChatRetention.endedStatusOf) and told
+    // Matrix and Keycloak; there is no rollback across them. The save below keeps the archive for
+    // a row that ended as DONE before this rule (an older chat or a race) and is harmless else.
     // The stored row may have changed hands since the first check (a handover): the caller must
     // still reach the row it writes. A handover after this reload fails the save (version).
     var ended = retrieveSession(session.getId());
