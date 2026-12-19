@@ -48,6 +48,9 @@ public class ConsultantAdminServiceTest {
 
   @InjectMocks private ConsultantAdminService consultantAdminService;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure;
+
   @Mock private ConsultantRepository consultantRepository;
   @Mock private de.caritas.cob.userservice.api.picture.ConsultantPictureStore pictureStore;
 
@@ -357,11 +360,13 @@ public class ConsultantAdminServiceTest {
         inOrder(
             caseHandoverRequestRepository,
             supervisionRoomPurge,
+            callIdentityErasure,
             sessionRepository,
             lifecycleEventPublisher);
     // #1117: supervision first; until it is done the session is not touched.
     deletionOrder.verify(supervisionRoomPurge).purgeForSession(eq(session), any());
     deletionOrder.verify(caseHandoverRequestRepository).deleteAllBySessionId(session.getId());
+    deletionOrder.verify(callIdentityErasure).eraseSessionCalls(List.of(77L));
     deletionOrder.verify(sessionRepository).delete(session);
     deletionOrder
         .verify(lifecycleEventPublisher)
