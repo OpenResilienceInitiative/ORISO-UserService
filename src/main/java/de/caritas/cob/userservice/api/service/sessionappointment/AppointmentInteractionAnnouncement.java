@@ -55,6 +55,9 @@ public class AppointmentInteractionAnnouncement {
   private final LifecycleEventPublisher publisher;
   private final TransactionTemplate transaction;
 
+  /** Candidates read per page; smaller in tests, to page past rows not yet due. */
+  int pageSize = PAGE_SIZE;
+
   @Value("${lifecycle.events.session-interaction.appointment-lookback:PT24H}")
   private Duration lookback = Duration.ofHours(24);
 
@@ -71,7 +74,7 @@ public class AppointmentInteractionAnnouncement {
   public int announceEnded(Instant now) {
     var from = now.minus(lookback);
     var ended = new ArrayList<SessionAppointment>();
-    var page = PageRequest.of(0, PAGE_SIZE);
+    var page = PageRequest.of(0, pageSize);
     UUID after = null;
     while (true) {
       var candidates =
@@ -97,7 +100,7 @@ public class AppointmentInteractionAnnouncement {
       if (!passedOver.isEmpty()) {
         transaction.executeWithoutResult(status -> markPassedOver(passedOver, from, now));
       }
-      if (candidates.size() < PAGE_SIZE) {
+      if (candidates.size() < pageSize) {
         break;
       }
     }

@@ -17,4 +17,23 @@
       <dropColumn tableName="session_appointment" columnName="interaction_announced_at"/>
     </rollback>
   </changeSet>
+  <!-- The announcement walks the unannounced scheduled appointments in id order (the end is
+       encrypted, ADR-042 §4); InnoDB appends the id, so its keyset pages are index range reads. -->
+  <changeSet id="20261219-session-appointment-interaction-announced-index-1837" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not>
+        <indexExists tableName="session_appointment"
+          indexName="idx_session_appointment_interaction_announced"/>
+      </not>
+    </preConditions>
+    <createIndex tableName="session_appointment"
+      indexName="idx_session_appointment_interaction_announced">
+      <column name="interaction_announced_at"/>
+      <column name="status"/>
+    </createIndex>
+    <rollback>
+      <dropIndex tableName="session_appointment"
+        indexName="idx_session_appointment_interaction_announced"/>
+    </rollback>
+  </changeSet>
 </databaseChangeLog>

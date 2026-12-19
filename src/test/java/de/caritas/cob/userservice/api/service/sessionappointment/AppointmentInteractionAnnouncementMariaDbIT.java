@@ -11,17 +11,26 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.AppointmentDataKeyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.AppointmentEncryptionListener;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.AppointmentFieldCipher;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.AppointmentKeyring;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.JpaDataKeyStore;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.MasterKey;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.SessionInteraction;
+import jakarta.persistence.EntityManager;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
@@ -38,6 +47,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -50,18 +60,41 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * ORISO-UserService#1837 on MariaDB and the Liquibase schema: which ended appointments are
- * announced, and that two replicas announcing at the same moment announce each one once.
+ * ORISO-UserService#1837 on MariaDB and the Liquibase schema, with appointment encryption on
+ * (ADR-042 §4): which ended appointments are announced, that the walk pages past rows not yet due,
+ * and that two replicas announcing at the same moment announce each one once.
  */
 @DataJpaTest
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = Replace.NONE)
 @EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
-@Import(AppointmentInteractionAnnouncement.class)
+@Import({
+  AppointmentInteractionAnnouncement.class,
+  AppointmentEncryptionListener.class,
+  AppointmentInteractionAnnouncementMariaDbIT.Keys.class
+})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class AppointmentInteractionAnnouncementMariaDbIT {
 
-  private static final long TENANT = 7L;
+  /** A tenant of its own: its data key is wrapped by this test's master key, and removed after. */
+  private static final long TENANT = 900_000_000L + new SecureRandom().nextInt(1_000_000);
+
+  /** Imported only by this test; deliberately not a scanned configuration. */
+  static class Keys {
+    @Bean
+    AppointmentFieldCipher interactionAnnouncementMariaDbItCipher(
+        AppointmentDataKeyRepository repository,
+        EntityManager entityManager,
+        PlatformTransactionManager transactionManager) {
+      var bytes = new byte[32];
+      new SecureRandom().nextBytes(bytes);
+      return new AppointmentFieldCipher(
+          new AppointmentKeyring(
+              MasterKey.of(Base64.getEncoder().encodeToString(bytes), "it-1837"),
+              new JpaDataKeyStore(repository, entityManager, transactionManager),
+              java.time.Clock.systemUTC()));
+    }
+  }
 
   @DynamicPropertySource
   static void databaseProperties(DynamicPropertyRegistry registry) {
@@ -116,6 +149,8 @@ class AppointmentInteractionAnnouncementMariaDbIT {
       jdbc.update("DELETE FROM user WHERE user_id = ?", session.getUser().getUserId());
     }
     jdbc.update("DELETE FROM consultant WHERE consultant_id = ?", counsellor.getId());
+    jdbc.update("DELETE FROM appointment_data_key WHERE tenant_id = ?", TENANT);
+    announcement.pageSize = AppointmentInteractionAnnouncement.PAGE_SIZE;
   }
 
   @Test
@@ -172,6 +207,42 @@ class AppointmentInteractionAnnouncementMariaDbIT {
     assertThat(announcedOf(List.of(own)))
         .extracting(SessionInteraction::occurredAt)
         .containsExactly(appointment.getStartTime());
+  }
+
+  @Test
+  void theTimes_Should_BeStoredSealedOnly() {
+    var own = session(counsellor, ConversationType.AGENCY_COUNSELLING);
+    var appointment = appointment(own, Status.SCHEDULED, now.minus(Duration.ofMinutes(5)));
+
+    var row =
+        new JdbcTemplate(dataSource)
+            .queryForMap(
+                "SELECT end_time, end_time_enc FROM session_appointment WHERE id = ?",
+                appointment.getId().toString());
+
+    assertThat(row.get("end_time")).isNull();
+    assertThat(row.get("end_time_enc")).isNotNull();
+  }
+
+  @Test
+  void theWalk_Should_PagePastAppointmentsNotYetDue() {
+    announcement.pageSize = 2;
+    var own = session(counsellor, ConversationType.AGENCY_COUNSELLING);
+    for (int days = 1; days <= 10; days++) {
+      appointment(own, Status.SCHEDULED, now.plus(Duration.ofDays(days)));
+    }
+    var ended = new ArrayList<SessionAppointment>();
+    for (int minutes = 5; minutes < 8; minutes++) {
+      ended.add(appointment(own, Status.SCHEDULED, now.minus(Duration.ofMinutes(minutes))));
+    }
+
+    assertThat(announcement.announceEnded(now)).isEqualTo(3);
+
+    // Oldest end first, also across pages.
+    assertThat(announcedOf(List.of(own)))
+        .extracting(SessionInteraction::occurredAt)
+        .containsExactly(
+            ended.get(2).getStartTime(), ended.get(1).getStartTime(), ended.get(0).getStartTime());
   }
 
   @Test
