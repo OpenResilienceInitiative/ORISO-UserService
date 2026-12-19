@@ -36,8 +36,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>The event carries ids only (tenant, conversation, agency, counsellor, appointment), no start,
  * end, duration or kind: those are stored encrypted (ADR-042 §4) and stay out of the event by
- * design (Frank, 19 Dec 2026). The add-on reads them through the appointment API, which checks its
- * permission.
+ * design (Frank, 19 Dec 2026). The add-on reads them through the conversation's appointment API;
+ * see {@link SessionInteraction} for what a consumer has to expect.
  */
 @Service
 public class AppointmentInteractionAnnouncement {

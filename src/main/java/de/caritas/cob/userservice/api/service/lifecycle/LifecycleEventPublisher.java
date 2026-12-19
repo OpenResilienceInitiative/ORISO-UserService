@@ -131,9 +131,13 @@ public class LifecycleEventPublisher {
    *
    * <p>An appointment interaction carries ids only, no time: appointment start, end and kind are
    * stored encrypted (ADR-042 §4) and stay out of the event by design (#1837, Frank, 19 Dec 2026).
-   * Its {@code occurredAt} is empty and left out of the payload; the add-on reads the time through
-   * the appointment API ({@code GET /users/sessions/{sessionId}/appointments}), which checks its
-   * permission.
+   * Unlike every other event, its envelope has no {@code occurredAt}, so a consumer must treat that
+   * field as optional for {@code interactionType=appointment}. The add-on reads the time through
+   * the appointment API of the conversation ({@code GET /users/sessions/{sessionId}/appointments},
+   * open to the conversation's counsellor and asker only). An appointment moved after it ended is
+   * announced again with the same ids, so a consumer keys its entry by {@code appointmentId} and
+   * reads the time anew each time. The delivery time still tells a subscriber roughly when the
+   * appointment ended (the job runs every few minutes).
    */
   public record SessionInteraction(
       Long tenantId,
