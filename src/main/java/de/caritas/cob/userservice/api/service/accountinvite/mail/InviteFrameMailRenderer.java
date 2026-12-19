@@ -38,6 +38,7 @@ import org.springframework.stereotype.Component;
  * exactly one implementation of tenant branding in the service rather than two that can disagree.
  */
 @Component
+@lombok.extern.slf4j.Slf4j
 public class InviteFrameMailRenderer {
 
   /** The generic catalogue template: frame plus an empty slot for the operator's text. */
@@ -88,14 +89,62 @@ public class InviteFrameMailRenderer {
       String language,
       boolean invitation) {
     return render(
-        subject, bodyContent, primaryActionUrl, tenantId, Labels.forLanguage(language), invitation);
+        subject,
+        bodyContent,
+        primaryActionUrl,
+        tenantId,
+        language,
+        invitation,
+        ControllerLookup.STRICT);
+  }
+
+  /**
+   * How an invitation's data-protection notice looks up the controller's legal name (US#1029).
+   *
+   * <ul>
+   *   <li>{@code STRICT}: the tenant must exist and be readable, otherwise the invitation fails.
+   *   <li>{@code STRICT_MAY_BE_RESERVED}: as strict, but a tenant that does not exist yet (the
+   *       first admin of a Träger whose id is only reserved) names the platform owner.
+   *   <li>{@code LENIENT}: for the Admin preview: a lookup failure, a missing tenant included,
+   *       falls back to the sender organisation instead of failing the preview.
+   * </ul>
+   */
+  public enum ControllerLookup {
+    STRICT,
+    STRICT_MAY_BE_RESERVED,
+    LENIENT
+  }
+
+  /** As above, choosing how the notice's controller is looked up; see {@link ControllerLookup}. */
+  public BrandedEmail render(
+      String subject,
+      String bodyContent,
+      String primaryActionUrl,
+      Long tenantId,
+      String language,
+      boolean invitation,
+      ControllerLookup controllerLookup) {
+    return render(
+        subject,
+        bodyContent,
+        primaryActionUrl,
+        tenantId,
+        Labels.forLanguage(language),
+        invitation,
+        controllerLookup);
   }
 
   /** As above, with the frame wording already chosen; lets a test reach every catalogue tone. */
   BrandedEmail render(
       String subject, String bodyContent, String primaryActionUrl, Long tenantId, Labels labels) {
     return render(
-        subject, bodyContent, primaryActionUrl, tenantId, labels, !isBlank(primaryActionUrl));
+        subject,
+        bodyContent,
+        primaryActionUrl,
+        tenantId,
+        labels,
+        !isBlank(primaryActionUrl),
+        ControllerLookup.STRICT);
   }
 
   private BrandedEmail render(
@@ -104,7 +153,8 @@ public class InviteFrameMailRenderer {
       String primaryActionUrl,
       Long tenantId,
       Labels labels,
-      boolean invitation) {
+      boolean invitation,
+      ControllerLookup controllerLookup) {
     // Keep the invitation's labels in the same approved language as the template frame.
     labels = Labels.of(orisoEmailRenderer.deliveryTone(labels.tone()));
     EmailBranding branding = emailBrandingResolver.resolvePendingTenant(tenantId);
@@ -130,6 +180,16 @@ public class InviteFrameMailRenderer {
     values.put("footerNote", actionUrl != null ? labels.invitationNote() : labels.neutralNote());
     if (invitation) {
       values.put(OrisoEmailRenderer.INVITATION_NOTICE, "true");
+      // The notice names the controller by the entered legal name (ported from #1921): the
+      // Träger's own (else its display name), or the platform owner's while there is no Träger
+      // yet (reserved id). Without a name from there (platform invitations without an entered
+      // legal name, or the preview after a failed lookup), OrisoEmailRenderer keeps the sender
+      // organisation, else the operator; open for the legal review of US#1029. When sending, an
+      // unreadable Träger fails the invitation.
+      String legalName = legalControllerName(tenantId, controllerLookup);
+      if (!isBlank(legalName)) {
+        values.put("dataControllerName", legalName);
+      }
     }
 
     RenderedEmail rendered =
@@ -151,6 +211,27 @@ public class InviteFrameMailRenderer {
             values.get("primaryColor"),
             values.get("primaryTextColor"),
             image ? BrandedEmail.LogoRendering.IMAGE : BrandedEmail.LogoRendering.TEXT_WORDMARK));
+  }
+
+  private String legalControllerName(Long tenantId, ControllerLookup lookup) {
+    try {
+      // Only sending knows whether the invite is for a reserved Träger. The preview treats a
+      // missing tenant as an error and shows the sender, never the platform owner.
+      return tenantEmailBrandValues
+          .controllerFor(tenantId, lookup == ControllerLookup.STRICT_MAY_BE_RESERVED)
+          .name();
+    } catch (IllegalStateException unreadable) {
+      if (lookup != ControllerLookup.LENIENT) {
+        throw unreadable;
+      }
+      // Preview only: show the sender organisation rather than failing the whole preview.
+      log.warn(
+          "Preview could not read the controller's legal entity of tenant {}; showing the sender"
+              + " instead",
+          tenantId,
+          unreadable);
+      return null;
+    }
   }
 
   /** The hidden line mail clients show next to the subject in the inbox list. */

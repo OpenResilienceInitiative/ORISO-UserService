@@ -39,6 +39,7 @@ public class TraegerOrganisationClient {
   private final IdentityClientConfig identityClientConfig;
   private final TenantAdminServiceApiControllerFactory controllerFactory;
   private final Map<Long, Cached> cache = new ConcurrentHashMap<>();
+  private final Map<Long, Cached> legalCache = new ConcurrentHashMap<>();
 
   public TraegerOrganisationClient(
       @NonNull SecurityHeaderSupplier securityHeaderSupplier,
@@ -88,6 +89,65 @@ public class TraegerOrganisationClient {
           exception);
       return Optional.empty();
     }
+  }
+
+  /**
+   * The Träger as the legal entity an invitation's privacy notice names as controller
+   * (ORISO-UserService#1029). Unlike {@link #fetch}, the entered legal name comes first and no
+   * value falls back to the platform owner's. Without a legal name the Träger's own display name is
+   * used (whether that suffices is open for the legal review of US#1029).
+   *
+   * @return empty for no id and for the platform tenant; otherwise the Träger's own data
+   * @throws IllegalStateException when the Träger cannot be read, does not exist or has no name at
+   *     all: the invitation must not go out naming the wrong controller, so it fails like any other
+   *     preparation error
+   */
+  public Optional<SenderOrganisation> legalEntity(Long tenantId) {
+    return legalEntity(tenantId, false);
+  }
+
+  /**
+   * As {@link #legalEntity(Long)}; with {@code mayBeReserved} a tenant that does not exist (404)
+   * counts as "no Träger yet" — the first admins of a new Träger are invited while its id is only
+   * reserved — instead of failing. Once the Träger exists, it is named either way.
+   */
+  public Optional<SenderOrganisation> legalEntity(Long tenantId, boolean mayBeReserved) {
+    if (tenantId == null || TenantContext.TECHNICAL_TENANT_ID.equals(tenantId)) {
+      return Optional.empty();
+    }
+    Cached cached = legalCache.get(tenantId);
+    if (cached != null && System.nanoTime() - cached.expiresAtNanos() < 0) {
+      return Optional.of(cached.organisation());
+    }
+    TenantDTO tenant;
+    try {
+      tenant = technicalUserApi().getTenantById(tenantId);
+    } catch (HttpClientErrorException.NotFound notYetCreated) {
+      if (mayBeReserved) {
+        return Optional.empty();
+      }
+      throw new IllegalStateException("Tenant " + tenantId + " does not exist", notYetCreated);
+    } catch (RuntimeException exception) {
+      throw new IllegalStateException(
+          "Organisation data of tenant " + tenantId + " could not be read", exception);
+    }
+    if (tenant == null) {
+      throw new IllegalStateException("Tenant " + tenantId + " returned no organisation data");
+    }
+    // Without a legal name, the Träger's own display name from this same answer (open for the
+    // legal review of US#1029). Never the merged footer organisation: a failed footer lookup fills
+    // that with the platform operator, who processes the Träger's data but is not its controller.
+    String name = !isBlank(tenant.getLegalName()) ? tenant.getLegalName() : tenant.getName();
+    if (isBlank(name)) {
+      throw new IllegalStateException("Tenant " + tenantId + " has no name to name as controller");
+    }
+    SenderOrganisation organisation =
+        new SenderOrganisation(
+            name,
+            tenant.getAddress(),
+            SenderOrganisation.contactLine(tenant.getContactEmail(), tenant.getContactPhone()));
+    legalCache.put(tenantId, new Cached(organisation, System.nanoTime() + CACHE_TTL.toNanos()));
+    return Optional.of(organisation);
   }
 
   private TenantControllerApi technicalUserApi() {

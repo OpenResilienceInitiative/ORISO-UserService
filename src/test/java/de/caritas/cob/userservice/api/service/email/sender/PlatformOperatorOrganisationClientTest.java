@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.email.sender;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
@@ -93,5 +94,41 @@ class PlatformOperatorOrganisationClientTest {
     client.fetch();
 
     verify(restTemplate, times(1)).getForObject(any(String.class), eq(Map.class));
+  }
+
+  // --- The controller an invitation's privacy notice names (ORISO-UserService#1029) ---
+
+  @Test
+  void legalEntityUsesOnlyTheLegalName() {
+    givenOperator(
+        Map.of(
+            "legalName", "Betreiber gGmbH",
+            "shortName", "Betreiber",
+            "address", "Betreiberweg 1, 10115 Berlin"));
+
+    assertThat(client().legalEntity())
+        .isEqualTo(new SenderOrganisation("Betreiber gGmbH", "Betreiberweg 1, 10115 Berlin", null));
+  }
+
+  @Test
+  void legalEntityHasNoName_When_onlyAShortNameIsEntered() {
+    givenOperator(Map.of("shortName", "Betreiber", "contactEmail", "info@betreiber.example"));
+
+    assertThat(client().legalEntity().name()).isNull();
+  }
+
+  @Test
+  void legalEntityFails_When_tenantServiceCannotBeReached() {
+    when(restTemplate.getForObject(eq(URL), eq(Map.class)))
+        .thenThrow(new ResourceAccessException("down"));
+
+    assertThatThrownBy(() -> client().legalEntity()).isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void legalEntityFails_When_theAnswerCarriesNoOperatorBlock() {
+    when(restTemplate.getForObject(eq(URL), eq(Map.class))).thenReturn(Map.of("other", "x"));
+
+    assertThatThrownBy(() -> client().legalEntity()).isInstanceOf(IllegalStateException.class);
   }
 }
