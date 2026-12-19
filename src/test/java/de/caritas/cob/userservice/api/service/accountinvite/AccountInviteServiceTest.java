@@ -915,9 +915,7 @@ class AccountInviteServiceTest {
     assertThat(invite.getSuggestedDisplayName()).isNull();
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-10
-  // ---------------------------------------------------------------------------
 
   // --- createInvite guards ---
 
@@ -2446,9 +2444,7 @@ class AccountInviteServiceTest {
     assertThat(invite.getTenantId()).isEqualTo(9L);
   }
 
-  // ---------------------------------------------------------------------------
   // TEN-INV-U3 — tenant/agency ID reservation orchestration (#889)
-  // ---------------------------------------------------------------------------
 
   private void givenAdminAndPassthroughSave() {
     when(authenticatedUser.getUserId()).thenReturn("admin-1");
