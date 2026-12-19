@@ -341,9 +341,7 @@ class MessengerTest {
     assertThat(messenger.isInChat(new Session(), null)).isFalse();
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — Matrix-native member queries
-  // ---------------------------------------------------------------------------
 
   // ── isInChat (Matrix room) ────────────────────────────────────────────────
 

@@ -38,7 +38,13 @@ class CaseHandoverLogsQueryTest {
                 Map.of(1L, "Caritas Eins", 4L, "Caritas Springfield", 5L, "Diakonie Shelbyville"),
                 Map.of(7L, "Beratung Nord", 9L, "Beratung Süd", 11L, "Beratung West"),
                 1L));
-    when(adminScope.legacyRowsBelongToTenantOne()).thenReturn(true);
+    // Multitenancy on: rows without tenant belong to Träger 1.
+    when(adminScope.tenantlessRowsOf(any()))
+        .thenAnswer(
+            call ->
+                Long.valueOf(1L).equals(call.getArgument(0))
+                    ? AdminLogReach.TenantlessRows.ALL
+                    : AdminLogReach.TenantlessRows.NONE);
     service = new CaseHandoverLogsService(db.named, adminScope, placeNames);
 
     db.consultant("req", "req.login", "Requester Shown");
@@ -86,9 +92,9 @@ class CaseHandoverLogsQueryTest {
   }
 
   @Test
-  void tenantOneAdmin_Should_NotReadRowsWithoutTenant_When_MultitenancyIsOff() {
+  void tenantOneAdmin_Should_NotReadRowsWithoutTenant_When_NoneAreTheirs() {
     when(adminScope.current()).thenReturn(new AdminScope.Tenant(1L));
-    when(adminScope.legacyRowsBelongToTenantOne()).thenReturn(false);
+    when(adminScope.tenantlessRowsOf(1L)).thenReturn(AdminLogReach.TenantlessRows.NONE);
 
     assertThat(list(filter(1L, null)).getTotal()).isZero();
   }

@@ -43,6 +43,8 @@ class MembersOnlyRevocationTest {
   private final de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService
       moderatorPower =
           mock(de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService.class);
+  private final de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callErasure =
+      mock(de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure.class);
   private final MembersOnlyRevocation revocation =
       new MembersOnlyRevocation(
           sessions,
@@ -52,7 +54,8 @@ class MembersOnlyRevocationTest {
           membership,
           chats,
           shutdown,
-          moderatorPower);
+          moderatorPower,
+          callErasure);
 
   private final Consultant creator = consultant("creator");
   private final Consultant owner = consultant("owner");
@@ -391,8 +394,9 @@ class MembersOnlyRevocationTest {
     revocation.revokeAllAccessOf(deleted);
 
     assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.DONE);
-    var order = org.mockito.Mockito.inOrder(participants, chats, shutdown);
+    var order = org.mockito.Mockito.inOrder(participants, callErasure, chats, shutdown);
     order.verify(participants).deleteBySeriesId(5L);
+    order.verify(callErasure).eraseChatCalls(5L);
     order.verify(chats).delete(chat);
     order.verify(shutdown).shutdownRoom(chat);
     verify(chat, never()).setChatOwner(any());
