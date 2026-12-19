@@ -335,6 +335,22 @@ class TopicServiceTest {
   }
 
   @Test
+  void noContentIsANormalEmptyActiveCatalogue() {
+    when(controllerApi.getAllActiveTopics()).thenReturn(null);
+    assertThat(service.getAllActiveTopicsMap()).isEmpty();
+    assertThat(service.getTopicById(99L)).isNull();
+  }
+
+  @Test
+  void internalAttributesUseOneCatalogueForDuplicatesMissingAndNullIds() {
+    var topic = buildTopic(11L, "Topic").internalIdentifier("A");
+    when(controllerApi.getAllActiveTopics()).thenReturn(List.of(topic));
+    assertThat(service.findTopicsInternalAttributes(Arrays.asList(11L, 99L, null, 11L)))
+        .containsExactly("A", "", "", "A");
+    org.mockito.Mockito.verify(controllerApi).getAllActiveTopics();
+  }
+
+  @Test
   void findTopicsInternalAttributes_Should_MapMultipleTopics() {
     TopicDTO t1 = buildTopic(1L, "T1").internalIdentifier("A");
     TopicDTO t2 = buildTopic(2L, "T2").internalIdentifier("B");

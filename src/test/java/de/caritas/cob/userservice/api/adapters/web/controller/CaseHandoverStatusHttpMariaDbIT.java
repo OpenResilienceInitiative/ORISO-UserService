@@ -2,15 +2,19 @@ package de.caritas.cob.userservice.api.adapters.web.controller;
 
 import static de.caritas.cob.userservice.api.model.Session.RegistrationType.REGISTERED;
 import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_PROGRESS;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.neovisionaries.i18n.LanguageCode;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.model.*;
 import de.caritas.cob.userservice.api.port.out.*;
+import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivityService;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO;
@@ -20,6 +24,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,6 +41,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** Real HTTP/security/service transaction and MariaDB regression for PR1388. */
@@ -53,6 +59,7 @@ class CaseHandoverStatusHttpMariaDbIT {
   private static final String OWNER_B_ID = "status-http-owner-b";
   private static final String OWNER_C_ID = "status-http-unrelated";
   @Autowired MockMvc mvc;
+  @Autowired jakarta.persistence.EntityManagerFactory entityManagerFactory;
   @Autowired SessionRepository sessionRepository;
   @Autowired ConsultantRepository consultantRepository;
   @Autowired UserRepository userRepository;
@@ -65,10 +72,13 @@ class CaseHandoverStatusHttpMariaDbIT {
   @Autowired JdbcTemplate jdbc;
   @MockitoBean JwtDecoder jwtDecoder;
   @MockitoBean TenantService tenantService;
+  @MockitoBean AgencyService agencyService;
+  @MockitoBean MatrixSynapseService matrix;
   private TransactionTemplate transactions;
   private Long sessionId;
   private Long secondSessionId;
   private Consultant ownerA, ownerB, ownerC;
+  private final List<String> extraRecipients = new ArrayList<>();
   private final List<Long> candidateSessionIds = new ArrayList<>();
 
   @DynamicPropertySource
@@ -141,12 +151,18 @@ class CaseHandoverStatusHttpMariaDbIT {
             ignored -> {
               caseHandoverRequestRepository.deleteAllBySessionId(sessionId);
               candidateSessionIds.forEach(caseHandoverRequestRepository::deleteAllBySessionId);
+              sessionTopicRepository.deleteAllBySessionId(sessionId);
               candidateSessionIds.forEach(sessionTopicRepository::deleteAllBySessionId);
               sessionRepository.deleteAllById(candidateSessionIds);
               sessionRepository.deleteAllById(List.of(sessionId, secondSessionId));
               jdbc.update("DELETE FROM consultant_topic WHERE consultant_id = ?", OWNER_B_ID);
               consultantAgencyRepository.deleteAll(
                   consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(OWNER_B_ID));
+              for (var id : extraRecipients) {
+                jdbc.update("DELETE FROM consultant_topic WHERE consultant_id = ?", id);
+                jdbc.update("DELETE FROM consultant_agency WHERE consultant_id = ?", id);
+                jdbc.update("DELETE FROM consultant WHERE consultant_id = ?", id);
+              }
               consultantRepository.deleteAllById(List.of(OWNER_A_ID, OWNER_B_ID, OWNER_C_ID));
               userRepository.deleteById(USER_ID);
             });
@@ -154,6 +170,69 @@ class CaseHandoverStatusHttpMariaDbIT {
       for (String id : List.of(OWNER_A_ID, OWNER_B_ID, OWNER_C_ID))
         jdbc.update("DELETE FROM account_inactivity WHERE identity_id=?", id);
       TenantContext.clear();
+    }
+  }
+
+  @Test
+  void candidateSearchRechecksTeamMembershipAndReleasesItsReadBeforeAgencyLookup()
+      throws Exception {
+    String room = "!handover:oriso.invalid";
+    transactions.executeWithoutResult(
+        ignored -> {
+          var now = LocalDateTime.now(ZoneOffset.UTC);
+          consultantTopicRepository.save(
+              ConsultantTopic.builder()
+                  .consultant(consultantRepository.findById(OWNER_B_ID).orElseThrow())
+                  .agencyId(700L)
+                  .topicId(5L)
+                  .createDate(now)
+                  .updateDate(now)
+                  .build());
+          Session team = sessionRepository.findById(sessionId).orElseThrow();
+          team.setMainTopicId(5L);
+          team.setTeamSession(true);
+          team.setMatrixRoomId(room);
+        });
+    when(matrix.findJoinedRoomsForMatrixUser(ownerB.getMatrixUserId()))
+        .thenAnswer(
+            ignored -> {
+              assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+              return Optional.of(List.of(room));
+            })
+        .thenReturn(Optional.empty());
+    when(agencyService.getAgencies(List.of(700L)))
+        .thenAnswer(
+            ignored -> {
+              assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+              assertThat(TenantContext.getCurrentTenant()).isEqualTo(7L);
+              return List.of(new AgencyDTO().id(700L).name("North"));
+            })
+        .thenThrow(new IllegalStateException("Test directory unavailable"));
+
+    mvc.perform(
+            get("/users/case-handover/candidates").header("Authorization", "Bearer " + OWNER_B_ID))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.total").value(1))
+        .andExpect(jsonPath("$.sessions[0].session.id").value(sessionId))
+        .andExpect(jsonPath("$.sessions[0].agency.name").value("North"))
+        .andExpect(jsonPath("$.sessions[0].caseHandoverStatus.canViewContent").value(true));
+    mvc.perform(
+            get("/service/users/case-handover/candidates")
+                .header("Authorization", "Bearer " + OWNER_B_ID))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.total").value(1))
+        .andExpect(jsonPath("$.sessions[0].agency.id").value(700))
+        .andExpect(jsonPath("$.sessions[0].agency.name").doesNotExist())
+        .andExpect(jsonPath("$.sessions[0].caseHandoverStatus.canViewContent").value(false));
+  }
+
+  @Test
+  void candidateSearchRejectsUnauthenticatedAndAskerRequests() throws Exception {
+    for (String prefix : List.of("", "/service")) {
+      String path = prefix + "/users/case-handover/candidates";
+      mvc.perform(get(path).header("tenantId", "7")).andExpect(status().isUnauthorized());
+      mvc.perform(get(path).header("Authorization", "Bearer " + USER_ID))
+          .andExpect(status().isForbidden());
     }
   }
 
@@ -342,6 +421,109 @@ class CaseHandoverStatusHttpMariaDbIT {
     }
   }
 
+  @Test
+  void recipientSelectionDoesNotLoadEachColleaguesAgenciesAndTopicsSeparately() throws Exception {
+    seedRecipients(1);
+    var statistics =
+        entityManagerFactory.unwrap(org.hibernate.SessionFactory.class).getStatistics();
+    var wasEnabled = statistics.isStatisticsEnabled();
+    statistics.setStatisticsEnabled(true);
+    try {
+      long one = recipientStatements(statistics, 1);
+      // Rows 21 to 25 have the wrong agency, a deleted link or account, no matching topic,
+      // or no topics. Row 2 qualifies only through a legacy secondary topic.
+      seedRecipients(25);
+      var topics = statistics.getEntityStatistics(ConsultantTopic.class.getName());
+      long beforeTopics = topics.getLoadCount();
+      long twenty = recipientStatements(statistics, 20);
+      assertThat(topics.getLoadCount() - beforeTopics)
+          .as("consultant topic entities hydrated for the recipient picker")
+          .isZero();
+      assertThat(twenty)
+          .as("queries for 20 recipients (one took %s)", one)
+          .isLessThanOrEqualTo(one + 1);
+    } finally {
+      statistics.setStatisticsEnabled(wasEnabled);
+    }
+  }
+
+  private void seedRecipients(int total) {
+    TenantContext.setCurrentTenant(0L);
+    transactions.executeWithoutResult(
+        ignored -> {
+          var now = LocalDateTime.now(ZoneOffset.UTC);
+          var source = sessionRepository.findById(sessionId).orElseThrow();
+          source.setMainTopicId(5L);
+          for (int i = extraRecipients.size() + 1; i <= total; i++) {
+            String id = "status-test-colleague-" + i;
+            var person = consultant(id, now);
+            if (i == 23) person.setDeleteDate(now);
+            person = consultantRepository.save(person);
+            extraRecipients.add(id);
+            consultantAgencyRepository.save(
+                ConsultantAgency.builder()
+                    .consultant(person)
+                    .agencyId(700L)
+                    .tenantId(7L)
+                    .deleteDate(i == 22 ? now : null)
+                    .createDate(now)
+                    .updateDate(now)
+                    .build());
+            if (i == 25) continue;
+            if (i == 2) {
+              addRecipientTopic(person, 9L, null, now);
+              for (long extra = 100; extra < 150; extra++) {
+                addRecipientTopic(person, extra, 701L, now);
+              }
+            } else {
+              addRecipientTopic(person, i == 24 ? 100L : 5L, i == 21 ? 701L : 700L, now);
+            }
+            if (i == 1) {
+              // This colleague shares both the main and secondary topic. Return them once.
+              sessionTopicRepository.save(
+                  SessionTopic.builder()
+                      .session(source)
+                      .topicId(9L)
+                      .createDate(now)
+                      .updateDate(now)
+                      .build());
+              addRecipientTopic(person, 9L, 700L, now);
+            }
+          }
+        });
+  }
+
+  private void addRecipientTopic(Consultant person, long topic, Long agency, LocalDateTime now) {
+    consultantTopicRepository.save(
+        ConsultantTopic.builder()
+            .consultant(person)
+            .topicId(topic)
+            .agencyId(agency)
+            .createDate(now)
+            .updateDate(now)
+            .build());
+  }
+
+  private long recipientStatements(org.hibernate.stat.Statistics statistics, int size)
+      throws Exception {
+    long before = statistics.getPrepareStatementCount();
+    mvc.perform(
+            get("/users/sessions/" + sessionId + "/case-handover/recipients")
+                .header("Authorization", "Bearer " + OWNER_A_ID))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(size))
+        .andExpect(jsonPath("$[0].consultantId").value("status-test-colleague-1"))
+        .andExpect(
+            jsonPath("$[?(@.consultantId == 'status-test-colleague-1')]")
+                .value(org.hamcrest.Matchers.hasSize(1)))
+        .andExpect(jsonPath("$[?(@.consultantId == 'status-test-colleague-21')]").isEmpty())
+        .andExpect(jsonPath("$[?(@.consultantId == 'status-test-colleague-22')]").isEmpty())
+        .andExpect(jsonPath("$[?(@.consultantId == 'status-test-colleague-23')]").isEmpty())
+        .andExpect(jsonPath("$[?(@.consultantId == 'status-test-colleague-24')]").isEmpty())
+        .andExpect(jsonPath("$[?(@.consultantId == 'status-test-colleague-25')]").isEmpty());
+    return statistics.getPrepareStatementCount() - before;
+  }
+
   /** FE#2851: the owner can hand a case back to the colleague it was taken over from. */
   @Test
   void ownerSeesThePreviousOwnerAsAHandoverRecipient() throws Exception {
@@ -435,14 +617,16 @@ class CaseHandoverStatusHttpMariaDbIT {
   void configureIdentityBoundary() {
     when(tenantService.getRestrictedTenantDataFresh(7L))
         .thenReturn(new RestrictedTenantDTO().id(7L).active(true).subdomain("synthetic"));
-    for (String id : List.of(OWNER_A_ID, OWNER_B_ID, OWNER_C_ID)) {
+    for (String id : List.of(OWNER_A_ID, OWNER_B_ID, OWNER_C_ID, USER_ID)) {
       Jwt token =
           Jwt.withTokenValue(id)
               .header("alg", "RS256")
               .subject(id)
               .claim("preferred_username", id)
               .claim("tenantId", 7)
-              .claim("realm_access", Map.of("roles", List.of("consultant")))
+              .claim(
+                  "realm_access",
+                  Map.of("roles", List.of(id.equals(USER_ID) ? "user" : "consultant")))
               .claim("auth_time", Instant.now().getEpochSecond())
               .issuedAt(Instant.now())
               .expiresAt(Instant.now().plusSeconds(300))

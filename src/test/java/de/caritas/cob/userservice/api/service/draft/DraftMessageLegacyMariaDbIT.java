@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 
 import de.caritas.cob.userservice.api.model.DraftMessage;
 import de.caritas.cob.userservice.api.port.out.DraftMessageRepository;
+import de.caritas.cob.userservice.api.port.out.TransactionNamedLock;
 import de.caritas.cob.userservice.api.service.draft.DraftMessageService.UpsertDraftRequest;
 import jakarta.persistence.EntityManager;
 import java.util.UUID;
@@ -143,7 +144,8 @@ class DraftMessageLegacyMariaDbIT {
         .when(reads)
         .findFirstForUpdateByUserIdAndScopeKeyAndProtectedScopeKeyIsNullOrderByUpdateDateDescIdDesc(
             owner, scope);
-    return new DraftMessageService(reads, new LegacyDraftWriteLock(entityManager));
+    return new DraftMessageService(
+        reads, new LegacyDraftWriteLock(new TransactionNamedLock(entityManager)));
   }
 
   private void saveWithCommitProbe(

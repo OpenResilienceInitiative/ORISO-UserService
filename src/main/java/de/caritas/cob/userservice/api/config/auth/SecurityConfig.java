@@ -113,6 +113,8 @@ public class SecurityConfig {
           users)
       throws Exception {
     http.csrf(AbstractHttpConfigurer::disable);
+    // Stateless API. Sign-out is owned by the identity provider.
+    http.logout(AbstractHttpConfigurer::disable);
     http.addFilterBefore(new StatelessCsrfFilter(csrfSecurityProperties), CsrfFilter.class);
     if (ipPrivacyHeaderFilter != null) {
       http.addFilterBefore(ipPrivacyHeaderFilter, StatelessCsrfFilter.class);

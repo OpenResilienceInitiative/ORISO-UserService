@@ -2,19 +2,21 @@ package de.caritas.cob.userservice.api.service.sessionlist;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.UserChatDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionResponseDTO;
-import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.matrix.MatrixRoomMembershipProvider;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.SessionTopicEnrichmentService;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
@@ -22,54 +24,56 @@ import org.springframework.stereotype.Service;
  *
  * <p>Encrypted message previews and read state are owned by the frontend Matrix client.
  */
+@Slf4j
 @RequiredArgsConstructor
 @Service
 public class UserSessionListService {
 
   private final @NonNull SessionService sessionService;
-  private final @NonNull ChatService chatService;
+  private final @NonNull ChatListService chatService;
   private final @NonNull MatrixRoomMembershipProvider matrixRoomMembershipProvider;
 
   private final @NonNull SessionTopicEnrichmentService sessionTopicEnrichmentService;
+  private final @NonNull MeterRegistry meterRegistry;
 
   public List<UserSessionResponseDTO> retrieveSessionsForAuthenticatedUser(String userId) {
     var sessions = new ArrayList<>(sessionService.getSessionsForUserId(userId));
     // #1747: a later person of an appointment invitation is a member, not the owner.
-    var ownSessionIds =
+    var seenSessionIds =
         sessions.stream()
             .map(UserSessionResponseDTO::getSession)
-            .filter(java.util.Objects::nonNull)
+            .filter(Objects::nonNull)
             .map(session -> session.getId())
             .collect(Collectors.toSet());
     sessionService.getInvitationMemberSessionsForUserId(userId).stream()
         .filter(member -> member.getSession() != null)
-        .filter(member -> !ownSessionIds.contains(member.getSession().getId()))
+        .filter(member -> seenSessionIds.add(member.getSession().getId()))
         .forEach(sessions::add);
     var chats = chatService.getChatsForUserId(userId);
 
-    var mergedSessions = mergeUserSessionsAndChats(userId, sessions, chats);
-    enrichSessionsWithTopics(mergedSessions);
-    return mergedSessions;
-  }
-
-  private void enrichSessionsWithTopics(List<UserSessionResponseDTO> mergedSessions) {
-    mergedSessions.stream()
-        .map(UserSessionResponseDTO::getSession)
-        .filter(java.util.Objects::nonNull)
-        .forEach(sessionTopicEnrichmentService::enrichSessionWithTopicData);
+    try {
+      sessionTopicEnrichmentService.enrichSessionsWithTopicData(
+          sessions.stream().map(UserSessionResponseDTO::getSession).toList());
+    } catch (RuntimeException failure) {
+      // Names are optional. The sessions are already selected for this person, so a catalogue
+      // outage returns them with their topic IDs only, as the consultant list does.
+      meterRegistry.counter("userservice.session.list.topic.failures").increment();
+      log.warn(
+          "Session list returned without topic details ({})", failure.getClass().getSimpleName());
+    }
+    return mergeUserSessionsAndChats(userId, sessions, chats);
   }
 
   public List<UserSessionResponseDTO> retrieveSessionsForAuthenticatedUserAndRoomIds(
       String userId, List<String> roomIds, Set<String> roles) {
     var matrixRoomIds = new HashSet<>(roomIds);
-    var chats =
-        filterChatsVisibleToUser(userId, chatService.getChatSessionsByRoomIds(matrixRoomIds));
+    var chats = chatService.getChatsForUserByRoomIds(userId, matrixRoomIds);
     var chatMatrixRoomIds =
         chats.stream()
             .map(UserSessionResponseDTO::getChat)
-            .filter(java.util.Objects::nonNull)
+            .filter(Objects::nonNull)
             .map(UserChatDTO::getMatrixRoomId)
-            .filter(java.util.Objects::nonNull)
+            .filter(Objects::nonNull)
             .collect(Collectors.toSet());
     matrixRoomIds.removeAll(chatMatrixRoomIds);
     var sessions =
@@ -87,45 +91,24 @@ public class UserSessionListService {
     var matrixRoomIds =
         sessions.stream()
             .map(sessionResponse -> sessionResponse.getSession().getMatrixRoomId())
+            .filter(Objects::nonNull)
             .collect(Collectors.toSet());
-    var chats = chatService.getChatSessionsByRoomIds(matrixRoomIds);
+    var chats = chatService.getChatsForUserByRoomIds(userId, matrixRoomIds);
     return mergeUserSessionsAndChats(userId, sessions, chats);
   }
 
   public List<UserSessionResponseDTO> retrieveChatsForUserAndChatIds(
       String userId, List<Long> chatIds) {
     var uniqueChatIds = new HashSet<>(chatIds);
-    var chats = filterChatsVisibleToUser(userId, chatService.getChatSessionsByIds(uniqueChatIds));
-    return updateUserChatValues(chats, matrixRoomMembershipProvider.joinedRoomsForAccount(userId));
-  }
-
-  private List<UserSessionResponseDTO> filterChatsVisibleToUser(
-      String userId, List<UserSessionResponseDTO> candidates) {
-    var assignedChatIds =
-        chatService.getChatsForUserId(userId).stream()
-            .map(UserSessionResponseDTO::getChat)
-            .filter(java.util.Objects::nonNull)
-            .map(UserChatDTO::getId)
-            .collect(Collectors.toSet());
-
-    // Only groups the client belongs to (#1237). A self-help group is joined through its invite
-    // link first; it is not readable by id for every client of every Träger.
-    return candidates.stream()
-        .filter(UserSessionListService::hasChat)
-        .filter(candidate -> assignedChatIds.contains(candidate.getChat().getId()))
-        .collect(Collectors.toCollection(ArrayList::new));
-  }
-
-  private static boolean hasChat(UserSessionResponseDTO candidate) {
-    return candidate != null && candidate.getChat() != null;
+    var chats = chatService.getChatsForUserByIds(userId, uniqueChatIds);
+    return updateUserChatValues(userId, chats);
   }
 
   private List<UserSessionResponseDTO> mergeUserSessionsAndChats(
       String userId, List<UserSessionResponseDTO> sessions, List<UserSessionResponseDTO> chats) {
-    var joinedRoomIds = matrixRoomMembershipProvider.joinedRoomsForAccount(userId);
     var allSessions = new ArrayList<UserSessionResponseDTO>();
     allSessions.addAll(updateUserSessionValues(sessions));
-    allSessions.addAll(updateUserChatValues(chats, joinedRoomIds));
+    allSessions.addAll(updateUserChatValues(userId, chats));
     return allSessions;
   }
 
@@ -145,11 +128,16 @@ public class UserSessionListService {
   }
 
   private List<UserSessionResponseDTO> updateUserChatValues(
-      List<UserSessionResponseDTO> chats, Set<String> joinedRoomIds) {
+      String userId, List<UserSessionResponseDTO> chats) {
+    var joinedRoomIds =
+        chats.stream().anyMatch(row -> row.getChat().getMatrixRoomId() != null)
+            ? matrixRoomMembershipProvider.joinedRoomsForAccount(userId)
+            : Set.<String>of();
     chats.forEach(
         sessionResponse -> {
           var chat = sessionResponse.getChat();
-          chat.setSubscribed(joinedRoomIds.contains(chat.getMatrixRoomId()));
+          chat.setSubscribed(
+              chat.getMatrixRoomId() != null && joinedRoomIds.contains(chat.getMatrixRoomId()));
           chat.setMessagesRead(true);
           if (sessionResponse.getLatestMessage() == null && chat.getStartDateWithTime() != null) {
             sessionResponse.setLatestMessage(Timestamp.valueOf(chat.getStartDateWithTime()));

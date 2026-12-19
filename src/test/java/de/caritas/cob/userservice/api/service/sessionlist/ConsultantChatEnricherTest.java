@@ -27,6 +27,16 @@ class ConsultantChatEnricherTest {
   @Mock private ConsultantDataFacade consultantDataFacade;
 
   @Test
+  void roomlessChatsAreUnsubscribedAndNeedNoMatrixRequest() {
+    var response = responseForRoom(null);
+
+    consultantChatEnricher.updateRequiredConsultantChatValues(List.of(response), CONSULTANT);
+
+    assertThat(response.getChat().isSubscribed()).isFalse();
+    org.mockito.Mockito.verifyNoInteractions(matrixRoomMembershipProvider);
+  }
+
+  @Test
   void marksChatAsSubscribedWhenConsultantJoinedTheMatrixRoom() {
     var response = responseForRoom("!joined:matrix.example");
     when(matrixRoomMembershipProvider.joinedRoomsForConsultant(CONSULTANT))
@@ -56,8 +66,7 @@ class ConsultantChatEnricherTest {
     response.getChat().setStartDateWithTime(start);
     when(matrixRoomMembershipProvider.joinedRoomsForConsultant(CONSULTANT)).thenReturn(Set.of());
 
-    var result =
-        consultantChatEnricher.updateRequiredConsultantChatValues(List.of(response), CONSULTANT);
+    var result = consultantChatEnricher.enrichPage(List.of(response), CONSULTANT);
 
     assertThat(result).containsExactly(response);
     assertThat(response.getChat().isMessagesRead()).isTrue();
