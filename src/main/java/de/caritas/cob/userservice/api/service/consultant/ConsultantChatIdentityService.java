@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixUserClient;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import java.util.List;
 import lombok.NonNull;
@@ -39,6 +40,7 @@ public class ConsultantChatIdentityService {
   private final @NonNull MatrixUserClient matrixUserClient;
   private final @NonNull UserHelper userHelper;
   private final @NonNull ConsultantDisplayNameResolver consultantDisplayNameResolver;
+  private final @NonNull UserRepository userRepository;
 
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
 
@@ -103,6 +105,25 @@ public class ConsultantChatIdentityService {
    *     account
    */
   public Consultant provisionMissingChatIdentity(String consultantId) {
+    return provision(consultantId, true);
+  }
+
+  /**
+   * The same repair for an unattended caller (the backfill): it mints a new chat account, but never
+   * adopts one that already exists behind the username. Nobody checks such an account before it is
+   * handed over, and it may belong to a deleted advice seeker, a technical account or a colleague
+   * (US#1779). An existing account answers a conflict, so an administrator decides.
+   *
+   * @param consultantId the id of the consultant to repair
+   * @return the consultant, now owning a chat identity
+   * @throws ConflictException if a chat account already exists behind the username
+   * @throws ChatIdentityNotStoredException if the account was minted but could not be stored
+   */
+  public Consultant provisionMissingChatIdentityWithoutAdopting(String consultantId) {
+    return provision(consultantId, false);
+  }
+
+  private Consultant provision(String consultantId, boolean mayAdopt) {
     var consultant =
         consultantChatIdentityWriter
             .find(consultantId)
@@ -115,10 +136,10 @@ public class ConsultantChatIdentityService {
     }
 
     // Outside every database transaction, deliberately. See the class javadoc.
-    var account = provisionOrAdopt(consultant);
+    var account = provisionOrAdopt(consultant, mayAdopt);
     var matrixUserId = account.matrixUserId();
     // On the id that is about to be stored, whichever path produced it.
-    assertNotHeldByAnotherConsultant(matrixUserId, consultant);
+    assertNotHeldBySomebodyElse(matrixUserId, consultant);
     if (account.adopted()) {
       // Only once the account is known to be this consultant's: renaming a colleague's is worse.
       publishDisplayNameOfAdopted(matrixUserId, consultant);
@@ -137,15 +158,20 @@ public class ConsultantChatIdentityService {
               + " rather than provisioned again",
           consultantId,
           e);
-      throw new DistributedTransactionException(
-          e,
-          DistributedTransactionInfo.builder()
-              .name(REPAIR_TRANSACTION)
-              .completedTransactionalOperations(
-                  newArrayList(TransactionalStep.CREATE_ACCOUNT_IN_MATRIX))
-              .failedStep(TransactionalStep.SAVE_CONSULTANT_IN_MARIADB)
-              .build());
+      if (account.adopted()) {
+        throw new DistributedTransactionException(e, notStored());
+      }
+      // Minted just now, so the account is this consultant's: the backfill may adopt this one.
+      throw new ChatIdentityNotStoredException(e, notStored());
     }
+  }
+
+  private static DistributedTransactionInfo notStored() {
+    return DistributedTransactionInfo.builder()
+        .name(REPAIR_TRANSACTION)
+        .completedTransactionalOperations(newArrayList(TransactionalStep.CREATE_ACCOUNT_IN_MATRIX))
+        .failedStep(TransactionalStep.SAVE_CONSULTANT_IN_MARIADB)
+        .build();
   }
 
   /**
@@ -156,7 +182,7 @@ public class ConsultantChatIdentityService {
    * <p>Minting must not reactivate: a localpart is unique only at a point in time, so an account
    * the homeserver still holds for it may belong to a soft-deleted colleague.
    */
-  private ChatAccount provisionOrAdopt(Consultant consultant) {
+  private ChatAccount provisionOrAdopt(Consultant consultant, boolean mayAdopt) {
     var localpart = usernameTranscoder.decodeUsername(consultant.getUsername());
     String matrixUserId;
     boolean adopted = false;
@@ -167,7 +193,7 @@ public class ConsultantChatIdentityService {
               userHelper.getRandomPassword(),
               consultantDisplayNameResolver.resolveMatrixDisplayName(consultant));
     } catch (Exception e) {
-      matrixUserId = adoptExisting(consultant, e);
+      matrixUserId = adoptExisting(consultant, e, mayAdopt);
       adopted = true;
     }
 
@@ -175,7 +201,9 @@ public class ConsultantChatIdentityService {
       // Synapse answering without a user_id is the same hole as Synapse throwing.
       matrixUserId =
           adoptExisting(
-              consultant, new MatrixCreateUserException("Matrix answered without a user_id"));
+              consultant,
+              new MatrixCreateUserException("Matrix answered without a user_id"),
+              mayAdopt);
       adopted = true;
     }
     return new ChatAccount(matrixUserId, adopted);
@@ -207,7 +235,7 @@ public class ConsultantChatIdentityService {
     }
   }
 
-  private String adoptExisting(Consultant consultant, Exception cause) {
+  private String adoptExisting(Consultant consultant, Exception cause, boolean mayAdopt) {
     var localpart = usernameTranscoder.decodeUsername(consultant.getUsername());
     String existing = null;
     try {
@@ -235,6 +263,21 @@ public class ConsultantChatIdentityService {
       }
       throw chatServerFailed(cause, consultant);
     }
+    if (!mayAdopt) {
+      log.error(
+          "Refusing to repair the chat identity of consultant {} unattended: a chat account already"
+              + " exists behind this username and the backfill never adopts an account it did not"
+              + " create. An administrator has to check it and repair with POST"
+              + " /useradmin/consultants/{}/chat-identity",
+          consultant.getId(),
+          consultant.getId());
+      throw new ConflictException(
+          String.format(
+              "A chat account already exists for consultant %s; the unattended repair does not"
+                  + " adopt it",
+              consultant.getId()));
+    }
+    assertNotTechnical(existing, consultant, cause);
     log.warn(
         "Adopting the chat account that already exists for consultant {}; an earlier repair"
             + " provisioned it without storing it",
@@ -255,10 +298,57 @@ public class ConsultantChatIdentityService {
   }
 
   /**
-   * Adoption keys on the localpart, which is not unique over time: a soft-deleted consultant frees
-   * their username while still owning the chat account. Refusing is the only safe answer — an
-   * administrator has to decide which account the identity belongs to.
+   * The homeserver's own admin, a server admin, or a bot or support account is never a person's
+   * chat account. Not knowing fails the repair transiently: unknown is not "no".
    */
+  private void assertNotTechnical(String matrixUserId, Consultant consultant, Exception cause) {
+    boolean technical;
+    try {
+      technical = matrixUserClient.isTechnicalAccount(matrixUserId);
+    } catch (Exception lookupFailure) {
+      log.warn(
+          "Could not establish whether the chat account behind the username of consultant {} is a"
+              + " technical account; not adopting it",
+          consultant.getId(),
+          lookupFailure);
+      throw chatServerFailed(cause, consultant);
+    }
+    if (technical) {
+      log.error(
+          "Refusing to repair the chat identity of consultant {}: the chat account behind this"
+              + " username is a technical account. An administrator has to resolve it",
+          consultant.getId());
+      throw new ConflictException(
+          String.format(
+              "The chat account for consultant %s is a technical account; it cannot be adopted",
+              consultant.getId()));
+    }
+  }
+
+  /**
+   * Adoption keys on the localpart, which is not unique over time: a soft-deleted consultant frees
+   * their username while still owning the chat account. An advice seeker row, soft-deleted or not,
+   * may still own a live account too, because deleting an advice seeker deactivates the chat
+   * account asynchronously and that can be pending or have failed. Refusing is the only safe answer
+   * — an administrator has to decide which account the identity belongs to.
+   */
+  private void assertNotHeldBySomebodyElse(String matrixUserId, Consultant consultant) {
+    if (!userRepository.findAllByMatrixUserId(matrixUserId).isEmpty()) {
+      log.error(
+          "Refusing to repair the chat identity of consultant {}: the chat account behind this"
+              + " username is held by an advice seeker account (possibly deleted, its chat account"
+              + " not deactivated). Adopting it would hand this consultant that person's"
+              + " conversations. Resolve the collision before repeating the repair",
+          consultant.getId());
+      throw new ConflictException(
+          String.format(
+              "The chat account for consultant %s is held by an advice seeker account; it cannot"
+                  + " be adopted",
+              consultant.getId()));
+    }
+    assertNotHeldByAnotherConsultant(matrixUserId, consultant);
+  }
+
   private void assertNotHeldByAnotherConsultant(String matrixUserId, Consultant consultant) {
     var heldByAnother =
         consultantRepository.findByMatrixUserId(matrixUserId).stream()

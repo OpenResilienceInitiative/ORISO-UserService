@@ -19,15 +19,18 @@ import org.springframework.stereotype.Component;
  * before it was stored. Those accounts look complete in the admin but cannot chat.
  *
  * <p>Each run repairs one batch through {@link
- * ConsultantChatIdentityService#provisionMissingChatIdentity}, the same idempotent repair as {@code
- * POST /useradmin/consultants/{id}/chat-identity}: a consultant that meanwhile owns a chat account
- * is left unchanged, and an account an earlier attempt minted is adopted, not minted twice. The
- * repair talks to the chat server outside every database transaction, so the lease is only checked
- * before each consultant, never held open around the call.
+ * ConsultantChatIdentityService#provisionMissingChatIdentityWithoutAdopting}, the repair behind
+ * {@code POST /useradmin/consultants/{id}/chat-identity} without its adoption: a consultant that
+ * meanwhile owns a chat account is left unchanged, and a chat account that already exists behind
+ * the username is never adopted unattended, because it may belong to a deleted advice seeker, a
+ * technical account or a colleague. The only account this job adopts is one it minted itself and
+ * failed to store (this replica, this process). The repair talks to the chat server outside every
+ * database transaction, so the lease is only checked before each consultant, never held open around
+ * the call.
  *
  * <p>A transient failure (chat server down) is retried in a later round; the cursor moves past it
- * so it cannot block the others. A conflict (the chat account behind the username is held by
- * another consultant, or is deactivated because a deleted colleague released the username) needs an
+ * so it cannot block the others. A conflict (a chat account it did not create already exists behind
+ * the username, or it is deactivated because a deleted colleague released the username) needs an
  * administrator and is not retried by this process again. The cursor and that skip list are per
  * replica: another replica that takes the lease starts from the beginning, which costs repeated
  * work but never a wrong result.
@@ -51,6 +54,7 @@ public class ConsultantChatIdentityBackfillScheduler {
   private final ScheduledTaskClaimService claims;
   private final int batchSize;
   private final Set<String> needsAnAdministrator = ConcurrentHashMap.newKeySet();
+  private final Set<String> mintedButNotStored = ConcurrentHashMap.newKeySet();
 
   private String cursor = "";
 
@@ -102,13 +106,27 @@ public class ConsultantChatIdentityBackfillScheduler {
 
   private void repair(String consultantId) {
     try {
-      chatIdentities.provisionMissingChatIdentity(consultantId);
+      if (mintedButNotStored.contains(consultantId)) {
+        // The account behind the username is the one this process minted; adopting it is safe,
+        // and the repair still refuses it if anybody else holds it.
+        chatIdentities.provisionMissingChatIdentity(consultantId);
+      } else {
+        chatIdentities.provisionMissingChatIdentityWithoutAdopting(consultantId);
+      }
+      mintedButNotStored.remove(consultantId);
+    } catch (ChatIdentityNotStoredException notStored) {
+      mintedButNotStored.add(consultantId);
+      log.warn(
+          "Chat account backfill for consultant {} minted an account but could not store it; it"
+              + " adopts that account in a later round",
+          consultantId);
     } catch (ConflictException conflict) {
+      mintedButNotStored.remove(consultantId);
       needsAnAdministrator.add(consultantId);
       log.error(
           "Chat account backfill for consultant {} needs an administrator: the chat account behind"
-              + " its username is held by another consultant or deactivated. Not retried by this"
-              + " process",
+              + " its username already exists and was not created by this job, or is deactivated."
+              + " Not retried by this process",
           consultantId);
     } catch (RuntimeException failure) {
       // The repair service already logged the cause; only the id goes here (no user identifiers).

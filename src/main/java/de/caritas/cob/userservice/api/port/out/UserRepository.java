@@ -25,6 +25,16 @@ public interface UserRepository extends CrudRepository<User, String> {
   Optional<User> findByMatrixUserIdAndDeleteDateIsNull(String matrixUserId);
 
   /**
+   * Every advice seeker row referencing the given chat (Matrix) identity, <em>soft-deleted ones
+   * included</em>: deleting an advice seeker deactivates the chat account asynchronously, and that
+   * can be pending or have failed, so a deleted row may still own a live account (US#1779).
+   *
+   * @param matrixUserId the full Matrix user id
+   * @return the rows holding it, empty when no advice seeker does
+   */
+  List<User> findAllByMatrixUserId(String matrixUserId);
+
+  /**
    * Every not deleted user row holding one of the given Matrix ids, in one query. The call code
    * resolves a whole conversation's members at once (#1656) and decides ambiguity itself.
    */

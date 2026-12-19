@@ -1,8 +1,10 @@
 package de.caritas.cob.userservice.api.adapters.matrix;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
@@ -36,6 +38,7 @@ class MatrixSynapseServiceDeactivatedAccountTest {
   @BeforeEach
   void setUp() {
     var config = new MatrixConfig();
+    config.setAdminUsername("oriso-admin");
     config.setApiUrl("https://matrix.example.com");
     config.setServerName("matrix.example.com");
     service =
@@ -90,5 +93,46 @@ class MatrixSynapseServiceDeactivatedAccountTest {
   @Test
   void isDeactivated_Should_beFalse_When_theLocalpartIsBlank() {
     assertThat(service.isDeactivated(" ")).isFalse();
+  }
+
+  // --- isTechnicalAccount: a repair must never adopt a technical account (US#1779) ---
+
+  @Test
+  void isTechnicalAccount_Should_beTrue_ForTheAdminThisServiceLogsInAs_WithoutAskingTheServer() {
+    assertThat(service.isTechnicalAccount("@Oriso-Admin:matrix.example.com")).isTrue();
+    verifyNoInteractions(rest);
+  }
+
+  @Test
+  void isTechnicalAccount_Should_beTrue_ForAServerAdmin() {
+    adminViewAnswers(ResponseEntity.ok(Map.of("admin", true)));
+
+    assertThat(service.isTechnicalAccount("@otter:matrix.example.com")).isTrue();
+  }
+
+  @Test
+  void isTechnicalAccount_Should_beTrue_ForABotOrSupportAccount() {
+    adminViewAnswers(ResponseEntity.ok(Map.of("admin", false, "user_type", "bot")));
+
+    assertThat(service.isTechnicalAccount("@otter:matrix.example.com")).isTrue();
+  }
+
+  @Test
+  void isTechnicalAccount_Should_beFalse_ForAPersonsAccount() {
+    var person = new java.util.HashMap<String, Object>();
+    person.put("admin", false);
+    person.put("user_type", null);
+    adminViewAnswers(ResponseEntity.ok(person));
+
+    assertThat(service.isTechnicalAccount("@otter:matrix.example.com")).isFalse();
+  }
+
+  @Test
+  void isTechnicalAccount_Should_fail_When_theLookupFails() {
+    when(rest.exchange(any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(new org.springframework.web.client.ResourceAccessException("down"));
+
+    assertThatThrownBy(() -> service.isTechnicalAccount("@otter:matrix.example.com"))
+        .isInstanceOf(IllegalStateException.class);
   }
 }

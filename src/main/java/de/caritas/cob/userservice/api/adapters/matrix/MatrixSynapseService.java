@@ -363,6 +363,30 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     return matrixUserId;
   }
 
+  /**
+   * A technical account: the homeserver admin this service logs in as, a server admin, or a bot or
+   * support account ({@code user_type}). Fails when the homeserver cannot be asked.
+   */
+  @Override
+  public boolean isTechnicalAccount(String matrixUserId) {
+    var adminUsername = matrixConfig.getAdminUsername();
+    if (adminUsername != null
+        && !adminUsername.isBlank()
+        && matrixUserId != null
+        && matrixUserId
+            .toLowerCase(java.util.Locale.ROOT)
+            .startsWith("@" + adminUsername.toLowerCase(java.util.Locale.ROOT) + ":")) {
+      return true;
+    }
+    var account =
+        readAdminUser(matrixUserId)
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "Could not read the homeserver's view of the account"));
+    return Boolean.TRUE.equals(account.get("admin")) || account.get("user_type") != null;
+  }
+
   @Override
   public boolean isDeactivated(String localpart) {
     if (localpart == null || localpart.isBlank()) {

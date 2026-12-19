@@ -13,7 +13,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.admin.service.consultant.TransactionalStep;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
+import de.caritas.cob.userservice.api.exception.httpresponses.DistributedTransactionInfo;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService.ClaimLease;
@@ -70,12 +72,12 @@ class ConsultantChatIdentityBackfillSchedulerTest {
               return null;
             })
         .when(chatIdentities)
-        .provisionMissingChatIdentity(anyString());
+        .provisionMissingChatIdentityWithoutAdopting(anyString());
 
     scheduler.backfill();
 
-    verify(chatIdentities).provisionMissingChatIdentity("a");
-    verify(chatIdentities).provisionMissingChatIdentity("b");
+    verify(chatIdentities).provisionMissingChatIdentityWithoutAdopting("a");
+    verify(chatIdentities).provisionMissingChatIdentityWithoutAdopting("b");
     verify(claims).release(LEASE);
     assertThat(TenantContext.getCurrentTenant()).isNull();
   }
@@ -89,7 +91,7 @@ class ConsultantChatIdentityBackfillSchedulerTest {
 
     var order = inOrder(claims, chatIdentities);
     order.verify(claims).runIfHeld(any(), any());
-    order.verify(chatIdentities).provisionMissingChatIdentity("a");
+    order.verify(chatIdentities).provisionMissingChatIdentityWithoutAdopting("a");
     order.verify(claims).release(LEASE);
   }
 
@@ -108,15 +110,15 @@ class ConsultantChatIdentityBackfillSchedulerTest {
     givenTheLeaseIsHeld();
     when(chatIdentities.findIdsWithoutChatIdentityAfter("", 2)).thenReturn(List.of("a", "b"));
     when(chatIdentities.findIdsWithoutChatIdentityAfter("b", 2)).thenReturn(List.of("c"));
-    when(chatIdentities.provisionMissingChatIdentity("a"))
+    when(chatIdentities.provisionMissingChatIdentityWithoutAdopting("a"))
         .thenThrow(new IllegalStateException("chat server down"));
 
     scheduler.backfill();
     scheduler.backfill();
 
-    verify(chatIdentities).provisionMissingChatIdentity("b");
-    verify(chatIdentities).provisionMissingChatIdentity("c");
-    verify(chatIdentities, times(1)).provisionMissingChatIdentity("a");
+    verify(chatIdentities).provisionMissingChatIdentityWithoutAdopting("b");
+    verify(chatIdentities).provisionMissingChatIdentityWithoutAdopting("c");
+    verify(chatIdentities, times(1)).provisionMissingChatIdentityWithoutAdopting("a");
     verify(claims, times(2)).release(LEASE);
   }
 
@@ -125,14 +127,14 @@ class ConsultantChatIdentityBackfillSchedulerTest {
     givenTheLeaseIsHeld();
     when(chatIdentities.findIdsWithoutChatIdentityAfter("", 2)).thenReturn(List.of("a"));
     when(chatIdentities.findIdsWithoutChatIdentityAfter("a", 2)).thenReturn(List.of());
-    when(chatIdentities.provisionMissingChatIdentity("a"))
+    when(chatIdentities.provisionMissingChatIdentityWithoutAdopting("a"))
         .thenThrow(new IllegalStateException("chat server down"));
 
     scheduler.backfill(); // tries a
     scheduler.backfill(); // end reached, cursor reset
     scheduler.backfill(); // tries a again
 
-    verify(chatIdentities, times(2)).provisionMissingChatIdentity("a");
+    verify(chatIdentities, times(2)).provisionMissingChatIdentityWithoutAdopting("a");
   }
 
   @Test
@@ -140,14 +142,14 @@ class ConsultantChatIdentityBackfillSchedulerTest {
     givenTheLeaseIsHeld();
     when(chatIdentities.findIdsWithoutChatIdentityAfter("", 2)).thenReturn(List.of("a"));
     when(chatIdentities.findIdsWithoutChatIdentityAfter("a", 2)).thenReturn(List.of());
-    when(chatIdentities.provisionMissingChatIdentity("a"))
+    when(chatIdentities.provisionMissingChatIdentityWithoutAdopting("a"))
         .thenThrow(new ConflictException("held by another consultant"));
 
     scheduler.backfill();
     scheduler.backfill();
     scheduler.backfill();
 
-    verify(chatIdentities, times(1)).provisionMissingChatIdentity("a");
+    verify(chatIdentities, times(1)).provisionMissingChatIdentityWithoutAdopting("a");
   }
 
   @Test
@@ -159,7 +161,7 @@ class ConsultantChatIdentityBackfillSchedulerTest {
 
     scheduler.backfill();
 
-    verify(chatIdentities, never()).provisionMissingChatIdentity(anyString());
+    verify(chatIdentities, never()).provisionMissingChatIdentityWithoutAdopting(anyString());
     verify(claims).release(LEASE);
   }
 
@@ -187,11 +189,58 @@ class ConsultantChatIdentityBackfillSchedulerTest {
     when(chatIdentities.findIdsWithoutChatIdentityAfter("a", 2)).thenReturn(List.of("b"));
 
     scheduler.backfill();
-    verify(chatIdentities).provisionMissingChatIdentity("a");
-    verify(chatIdentities, never()).provisionMissingChatIdentity("b");
+    verify(chatIdentities).provisionMissingChatIdentityWithoutAdopting("a");
+    verify(chatIdentities, never()).provisionMissingChatIdentityWithoutAdopting("b");
 
     scheduler.backfill();
-    verify(chatIdentities).provisionMissingChatIdentity("b");
+    verify(chatIdentities).provisionMissingChatIdentityWithoutAdopting("b");
+    verify(chatIdentities, times(1)).provisionMissingChatIdentityWithoutAdopting("a");
+  }
+
+  /**
+   * The backfill runs unattended, so it must never adopt a chat account it did not create: the
+   * account behind a username may belong to a deleted advice seeker, a technical account or a
+   * colleague (US#1779). Such a consultant goes to an administrator.
+   */
+  @Test
+  void backfill_Should_neverAdopt_andLeaveAnExistingAccountToAnAdministrator() {
+    givenTheLeaseIsHeld();
+    when(chatIdentities.findIdsWithoutChatIdentityAfter("", 2)).thenReturn(List.of("a"));
+    when(chatIdentities.findIdsWithoutChatIdentityAfter("a", 2)).thenReturn(List.of());
+    when(chatIdentities.provisionMissingChatIdentityWithoutAdopting("a"))
+        .thenThrow(new ConflictException("an account exists that the backfill did not create"));
+
+    scheduler.backfill();
+    scheduler.backfill();
+    scheduler.backfill();
+
+    verify(chatIdentities, times(1)).provisionMissingChatIdentityWithoutAdopting("a");
+    verify(chatIdentities, never()).provisionMissingChatIdentity(anyString());
+  }
+
+  /** The one account the backfill may adopt: the one it minted itself and failed to store. */
+  @Test
+  void backfill_Should_adoptOnlyTheAccountItMintedItself_When_storingItFailed() {
+    givenTheLeaseIsHeld();
+    when(chatIdentities.findIdsWithoutChatIdentityAfter("", 2)).thenReturn(List.of("a"));
+    when(chatIdentities.findIdsWithoutChatIdentityAfter("a", 2)).thenReturn(List.of());
+    when(chatIdentities.provisionMissingChatIdentityWithoutAdopting("a"))
+        .thenThrow(
+            new ChatIdentityNotStoredException(
+                new IllegalStateException("commit failed"),
+                DistributedTransactionInfo.builder()
+                    .name("repairConsultantChatIdentity")
+                    .completedTransactionalOperations(
+                        new java.util.ArrayList<>(
+                            List.of(TransactionalStep.CREATE_ACCOUNT_IN_MATRIX)))
+                    .failedStep(TransactionalStep.SAVE_CONSULTANT_IN_MARIADB)
+                    .build()));
+
+    scheduler.backfill(); // mints a, storing fails
+    scheduler.backfill(); // end reached, cursor reset
+    scheduler.backfill(); // adopts its own mint
+
+    verify(chatIdentities, times(1)).provisionMissingChatIdentityWithoutAdopting("a");
     verify(chatIdentities, times(1)).provisionMissingChatIdentity("a");
   }
 
