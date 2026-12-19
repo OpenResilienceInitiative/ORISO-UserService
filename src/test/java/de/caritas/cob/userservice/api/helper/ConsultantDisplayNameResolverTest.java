@@ -92,9 +92,7 @@ class ConsultantDisplayNameResolverTest {
     assertThat(resolver.resolveMatrixDisplayName(null, null)).isNull();
   }
 
-  // ---------------------------------------------------------------------------
   // resolveInternalDisplayName — internal surfaces (team lists, supervision marker, #996)
-  // ---------------------------------------------------------------------------
 
   @Test
   @DisplayName("internal surfaces prefer the internal display name")

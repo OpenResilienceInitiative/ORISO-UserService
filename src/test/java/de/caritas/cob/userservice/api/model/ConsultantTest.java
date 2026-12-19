@@ -49,9 +49,7 @@ public class ConsultantTest {
     assertEquals(expectedFullName, result);
   }
 
-  // ---------------------------------------------------------------------------
   // #996 — central internal-display-name fallback rule
-  // ---------------------------------------------------------------------------
 
   @Test
   public void getInternalDisplayNameOrFallback_Should_returnInternalName_When_set() {
