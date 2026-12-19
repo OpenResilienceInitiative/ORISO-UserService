@@ -72,6 +72,43 @@ class LiveChatRetentionTest {
     assertThat(LiveChatRetention.isLiveChat(session)).isTrue();
   }
 
+  @Test
+  void anAcceptedGuestLiveChatEndsInTheArchive() {
+    // Product rule (Frank, Dec 2026): a guest's Live Chat that is over goes to the counsellor's
+    // archive at once, whoever or whatever ended it.
+    var session = liveChat(SessionStatus.IN_PROGRESS);
+    session.setConsultant(new de.caritas.cob.userservice.api.model.Consultant());
+
+    assertThat(LiveChatRetention.endedStatusOf(session)).isEqualTo(SessionStatus.IN_ARCHIVE);
+  }
+
+  @Test
+  void aGuestNoCounsellorAcceptedHasNoArchiveToGoTo() {
+    var session = liveChat(SessionStatus.NEW);
+
+    assertThat(LiveChatRetention.endedStatusOf(session)).isEqualTo(SessionStatus.DONE);
+  }
+
+  @Test
+  void aRegisteredAskerWithoutModalityKeepsTheOrdinaryEnd() {
+    // Invite-link askers are registered accounts stored with postcode 00000: no proof of a guest.
+    var session = liveChat(SessionStatus.IN_PROGRESS);
+    session.setConversationType(null);
+    session.setRegistrationType(RegistrationType.REGISTERED);
+    session.setConsultant(new de.caritas.cob.userservice.api.model.Consultant());
+
+    assertThat(LiveChatRetention.endedStatusOf(session)).isEqualTo(SessionStatus.DONE);
+  }
+
+  @Test
+  void aCounsellingCaseKeepsTheOrdinaryEnd() {
+    var session = liveChat(SessionStatus.IN_PROGRESS);
+    session.setConversationType(ConversationType.AGENCY_COUNSELLING);
+    session.setConsultant(new de.caritas.cob.userservice.api.model.Consultant());
+
+    assertThat(LiveChatRetention.endedStatusOf(session)).isEqualTo(SessionStatus.DONE);
+  }
+
   private static Session liveChat(SessionStatus status) {
     var session = new Session();
     session.setRegistrationType(RegistrationType.ANONYMOUS);
