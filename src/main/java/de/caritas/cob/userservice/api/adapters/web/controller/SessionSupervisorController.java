@@ -126,10 +126,10 @@ public class SessionSupervisorController {
   private void fireSupervisorActivatedNotifications(SessionSupervisor supervisor) {
     String accessToken = authenticatedUser.getAccessToken();
     // ADR-002 §2 / #1201: the added/removed entry below is addressed to the advice seeker, so the
-    // colleague's real name is not a legal fallback here. The e-mail service takes the same value
-    // but never renders it.
+    // colleague's real name is not a legal fallback here. ORISO-Frontend#2934 (Frank, 11 Dec): nor
+    // is the login; without a public display name the entry carries no name.
     String supervisorDisplayName =
-        consultantDisplayNameResolver.resolveMatrixDisplayName(
+        consultantDisplayNameResolver.resolveClientDisplayName(
             supervisor.getSupervisorConsultant());
 
     if (supervisor.getSession() != null
@@ -186,8 +186,8 @@ public class SessionSupervisorController {
               String supervisorDisplayName =
                   supervisorToRemove
                       .map(SessionSupervisor::getSupervisorConsultant)
-                      .map(consultantDisplayNameResolver::resolveMatrixDisplayName)
-                      .orElse("A supervisor");
+                      .map(consultantDisplayNameResolver::resolveClientDisplayName)
+                      .orElse(null);
               if (session.getUser() != null && session.getUser().getUserId() != null) {
                 eventNotificationService.createSupervisorRemovedNotification(
                     session, session.getUser().getUserId(), supervisorDisplayName);
@@ -235,9 +235,46 @@ public class SessionSupervisorController {
             request.getSupervisorConsultantId(),
             currentConsultant,
             request.getReasonCode(),
-            request.getNotes());
+            request.getNotes(),
+            request.temporary);
     fireSupervisorReplacedNotifications(replacement, request.isNotifyClient());
     return ResponseEntity.ok(mapToDTO(replacement.added()));
+  }
+
+  public record ReturnAnswer(
+      @NotNull @jakarta.validation.constraints.Pattern(regexp = "take_back|later|keep_permanent")
+          String decision) {}
+
+  @GetMapping("/supervision/returns")
+  public ResponseEntity<java.util.List<SessionSupervisorFacade.PendingReturn>> pendingReturns() {
+    var actor = userAccountService.retrieveValidatedConsultant();
+    if (actor == null) return ResponseEntity.status(403).build();
+    return ResponseEntity.ok(sessionSupervisorFacade.pendingReturns(actor));
+  }
+
+  @PutMapping("/{sessionId}/supervisors/{supervisorId}/return")
+  public ResponseEntity<Void> answerReturn(
+      @PathVariable("sessionId") Long sessionId,
+      @PathVariable("supervisorId") Long supervisorId,
+      @Valid @RequestBody ReturnAnswer answer) {
+    var actor = userAccountService.retrieveValidatedConsultant();
+    if (actor == null) return ResponseEntity.status(403).build();
+    sessionSupervisorFacade
+        .answerReturn(sessionId, supervisorId, actor, answer.decision())
+        .ifPresent(
+            replacement -> {
+              fireSupervisorReplacedNotifications(replacement, false);
+              var session = replacement.added().getSession();
+              if (session.getConsultant() != null) {
+                eventNotificationService.createSupervisorReplacedNotification(
+                    session,
+                    session.getConsultant().getId(),
+                    consultantDisplayNameResolver.resolveInternalDisplayName(
+                        replacement.replaced().getSupervisorConsultant()),
+                    consultantDisplayNameResolver.resolveInternalDisplayName(actor));
+              }
+            });
+    return ResponseEntity.noContent().build();
   }
 
   private void fireSupervisorReplacedNotifications(
@@ -250,12 +287,13 @@ public class SessionSupervisorController {
     TenantData tenant = TenantContext.getCurrentTenantData();
 
     if (notifyClient && client != null && client.getUserId() != null) {
-      // ADR-002 §2 / #1201: addressed to the advice seeker, so Matrix display names only.
+      // ADR-002 §2 / #1201: addressed to the advice seeker, so public display names only, never
+      // the login (ORISO-Frontend#2934).
       eventNotificationService.createSupervisorReplacedNotification(
           session,
           client.getUserId(),
-          consultantDisplayNameResolver.resolveMatrixDisplayName(old.getSupervisorConsultant()),
-          consultantDisplayNameResolver.resolveMatrixDisplayName(added.getSupervisorConsultant()));
+          consultantDisplayNameResolver.resolveClientDisplayName(old.getSupervisorConsultant()),
+          consultantDisplayNameResolver.resolveClientDisplayName(added.getSupervisorConsultant()));
     }
     Long sessionId = session != null ? session.getId() : null;
     // The supervisors are always told; the advice seeker gets at most the one "joined" mail.
@@ -337,6 +375,8 @@ public class SessionSupervisorController {
 
   /** Request DTO for replacing a supervisor (#2494 *6). */
   public static class ReplaceSupervisorRequestDTO extends AddSupervisorRequestDTO {
+    public boolean temporary;
+
     /** Whether the advice seeker is told; absent means yes. */
     private Boolean notifyClient;
 

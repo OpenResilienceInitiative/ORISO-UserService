@@ -86,6 +86,12 @@ class SessionOwnershipMariaDbIT {
   private static final String OWNER_A_ID = "ownership-proof-owner-a";
   private static final String OWNER_B_ID = "ownership-proof-owner-b";
   private static final String OWNER_C_ID = "ownership-proof-owner-c";
+  // Topics are always on: the case and owner B share one department (agency x topic).
+  private static final Long TOPIC_ID = 1L;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository
+      consultantTopicRepository;
 
   @Autowired private SessionOwnershipService ownershipService;
   @Autowired private SessionRepository sessionRepository;
@@ -165,6 +171,14 @@ class SessionOwnershipMariaDbIT {
                       .createDate(now)
                       .updateDate(now)
                       .build());
+              consultantTopicRepository.save(
+                  de.caritas.cob.userservice.api.model.ConsultantTopic.builder()
+                      .consultant(ownerB)
+                      .topicId(TOPIC_ID)
+                      .agencyId(700L)
+                      .createDate(now)
+                      .updateDate(now)
+                      .build());
               return sessionRepository
                   .save(
                       Session.builder()
@@ -172,6 +186,7 @@ class SessionOwnershipMariaDbIT {
                           .consultant(ownerA)
                           .tenantId(7L)
                           .agencyId(700L)
+                          .mainTopicId(TOPIC_ID)
                           .consultingTypeId(0)
                           .registrationType(REGISTERED)
                           .conversationType(ConversationType.AGENCY_COUNSELLING)
@@ -189,6 +204,16 @@ class SessionOwnershipMariaDbIT {
             });
   }
 
+  /** Loads a counsellor with the topics the department check reads outside this transaction. */
+  private Consultant consultantWithTopics(String consultantId) {
+    return transactions.execute(
+        tx -> {
+          Consultant consultant = consultantRepository.findById(consultantId).orElseThrow();
+          org.hibernate.Hibernate.initialize(consultant.getConsultantTopics());
+          return consultant;
+        });
+  }
+
   @AfterEach
   void removeProofSession() {
     if (sessionId != null) {
@@ -203,6 +228,7 @@ class SessionOwnershipMariaDbIT {
           eventNotificationRepository.deleteByRecipientUserId(OWNER_B_ID);
           consultantAgencyRepository.deleteAll(
               consultantAgencyRepository.findByConsultantIdAndDeleteDateIsNull(OWNER_B_ID));
+          consultantTopicRepository.deleteByConsultantIdAndAgencyId(OWNER_B_ID, 700L);
           consultantRepository.deleteAllById(List.of(OWNER_A_ID, OWNER_B_ID, OWNER_C_ID));
           userRepository.deleteById(USER_ID);
         });
@@ -214,7 +240,7 @@ class SessionOwnershipMariaDbIT {
       int poolSize, boolean extension) throws Exception {
     var accounts = mock(UserAccountService.class);
     when(accounts.retrieveValidatedConsultant())
-        .thenAnswer(ignored -> consultantRepository.findById(OWNER_B_ID).orElseThrow());
+        .thenAnswer(ignored -> consultantWithTopics(OWNER_B_ID));
     var messages = mock(MatrixSessionSystemMessageService.class);
     var handovers =
         handoverService(
@@ -644,10 +670,7 @@ class SessionOwnershipMariaDbIT {
         .thenAnswer(invocation -> caseHandoverRequestRepository.save(invocation.getArgument(0)));
     UserAccountService accounts = mock(UserAccountService.class);
     when(accounts.retrieveValidatedConsultant())
-        .thenAnswer(
-            ignored ->
-                transactions.execute(
-                    tx -> consultantRepository.findById(OWNER_B_ID).orElseThrow()));
+        .thenAnswer(ignored -> consultantWithTopics(OWNER_B_ID));
     MatrixSessionSystemMessageService matrixMessages =
         mock(MatrixSessionSystemMessageService.class);
     AuthenticatedUser caller = mock(AuthenticatedUser.class);
@@ -699,14 +722,10 @@ class SessionOwnershipMariaDbIT {
   void offerNotificationCommitsAfterOfferButNotRollbackAndReplayDoesNotDuplicate() {
     UserAccountService accounts = mock(UserAccountService.class);
     when(accounts.retrieveValidatedConsultant())
-        .thenAnswer(
-            ignored ->
-                transactions.execute(
-                    tx -> consultantRepository.findById(OWNER_A_ID).orElseThrow()));
+        .thenAnswer(ignored -> consultantWithTopics(OWNER_A_ID));
     ConsultantService consultants = mock(ConsultantService.class);
     when(consultants.getConsultant(OWNER_B_ID))
-        .thenAnswer(
-            ignored -> transactions.execute(tx -> consultantRepository.findById(OWNER_B_ID)));
+        .thenAnswer(ignored -> java.util.Optional.of(consultantWithTopics(OWNER_B_ID)));
     AuthenticatedUser actor = mock(AuthenticatedUser.class);
     when(actor.getUserId()).thenReturn(OWNER_A_ID);
     var abortFirstCommit = new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -848,10 +867,7 @@ class SessionOwnershipMariaDbIT {
                     .getId());
     UserAccountService accounts = mock(UserAccountService.class);
     when(accounts.retrieveValidatedConsultant())
-        .thenAnswer(
-            ignored ->
-                transactions.execute(
-                    tx -> consultantRepository.findById(OWNER_B_ID).orElseThrow()));
+        .thenAnswer(ignored -> consultantWithTopics(OWNER_B_ID));
     AuthenticatedUser caller = mock(AuthenticatedUser.class);
     when(caller.getUserId()).thenReturn(OWNER_B_ID);
     when(caller.isConsultant()).thenReturn(true);

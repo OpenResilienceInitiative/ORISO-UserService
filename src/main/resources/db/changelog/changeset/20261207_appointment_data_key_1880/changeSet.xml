@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <changeSet id="20261207-appointment-data-key-1880" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not>
+        <tableExists tableName="appointment_data_key"/>
+      </not>
+    </preConditions>
+    <sqlFile path="migrate.sql" relativeToChangelogFile="true"/>
+    <!-- The wrapped data keys are the only way to open sealed appointment data, and the table
+         may have existed before this changeset (MARK_RAN): a rollback keeps it rather than drop
+         keys nobody can recreate. An unused empty table is harmless to the previous release. -->
+    <rollback><sql>SELECT 1;</sql></rollback>
+  </changeSet>
+</databaseChangeLog>

@@ -71,6 +71,9 @@ public class SessionSupervisor {
   @Column(name = "replaces_session_supervisor_id")
   private Long replacesSessionSupervisorId;
 
+  @Column(name = "is_temporary", nullable = false)
+  private boolean temporary;
+
   /** ORISO-Frontend#2494 *6: who removed or replaced this supervisor; null for older rows. */
   @Column(name = "removed_by_consultant_id")
   private String removedByConsultantId;

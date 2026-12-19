@@ -34,6 +34,7 @@ public class LiveChatAccountClaimService {
   private final @NonNull UserRepository users;
   private final @NonNull SessionRepository sessions;
   private final @NonNull LiveChatAccountClaimRepository records;
+  private final @NonNull ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public LiveChatAccountClaim claimConversion(String userId, String intentId, String password) {
@@ -103,7 +104,8 @@ public class LiveChatAccountClaimService {
                       session ->
                           LiveChatRetention.RETAINED_STATES.contains(session.getStatus())
                               && session.getUpdateDate() != null
-                              && session.getUpdateDate().isBefore(cutoff));
+                              && session.getUpdateDate().isBefore(cutoff)
+                              && !archivedBeforeCleanupStart.keeps(session));
             },
             true)
         .isPresent();
@@ -111,7 +113,9 @@ public class LiveChatAccountClaimService {
 
   /**
    * Brings an archived Live Chat back as ended (product decision, Dec 2026), unless its clean-up
-   * already started: then the guest's data is on its way out and the restore is refused.
+   * already started: then the guest's data is on its way out and the restore is refused. A chat
+   * archived before the clean-up started (#2856) comes back ended as well: no Live Chat reappears
+   * as running (Frank, 11 Dec). Its mark goes, and its 48 hours start again with the restore.
    *
    * @param guestUserId the guest's user id, from the caller's read of the session
    * @param callerStillAllowed checks the caller against the locked row, before anything changes: a
@@ -147,6 +151,8 @@ public class LiveChatAccountClaimService {
     }
     locked.setStatus(SessionStatus.DONE);
     sessions.save(locked);
+    // #2856: restored, it is an ended chat now and goes like one; a later archive is a new one.
+    archivedBeforeCleanupStart.forget(sessionId);
   }
 
   /**

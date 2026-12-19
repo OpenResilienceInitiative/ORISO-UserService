@@ -155,6 +155,9 @@ public class UserDataResponseDTO {
   /** Consultants and askers: the display (Anzeige) item is pinned in the navigation rail. */
   private Boolean displayViaSidebar;
 
+  /** Consultants and askers: the language (Sprache) item is pinned in the navigation rail. */
+  private Boolean languageViaSidebar;
+
   private Set<EmailToggle> emailToggles;
 
   private LanguageCode preferredLanguage;

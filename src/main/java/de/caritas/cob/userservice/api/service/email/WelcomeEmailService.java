@@ -59,7 +59,8 @@ public class WelcomeEmailService {
     Map<String, String> values;
     try {
       values =
-          new LinkedHashMap<>(emailBrand.valuesForTenant(applicationBaseUrl, user.getTenantId()));
+          new LinkedHashMap<>(
+              emailBrand.valuesForTenantOnItsDomain(applicationBaseUrl, user.getTenantId()));
     } catch (RuntimeException brandingFailure) {
       log.warn(
           "Skipping welcome mail for tenant {}: branding failed ({})",

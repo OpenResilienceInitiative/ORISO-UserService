@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <changeSet id="20261202-personal-reminder-1844" author="oriso">
+    <createTable tableName="personal_reminder">
+      <column name="id" type="BIGINT" autoIncrement="true"><constraints primaryKey="true" nullable="false"/></column>
+      <column name="appointment_id" type="CHAR(36)"><constraints nullable="false"/></column>
+      <column name="person_id" type="VARCHAR(255)"><constraints nullable="false"/></column>
+      <column name="lead_minutes" type="INT"><constraints nullable="false"/></column>
+      <column name="push" type="BOOLEAN"><constraints nullable="false"/></column>
+      <column name="email" type="BOOLEAN"><constraints nullable="false"/></column>
+      <column name="mail_start" type="DATETIME(6)"/>
+      <column name="push_start" type="DATETIME(6)"/>
+    </createTable>
+    <addUniqueConstraint tableName="personal_reminder" columnNames="appointment_id,person_id" constraintName="uk_reminder_person"/>
+    <addForeignKeyConstraint baseTableName="personal_reminder" baseColumnNames="appointment_id" referencedTableName="session_appointment" referencedColumnNames="id" constraintName="fk_reminder_appointment" onDelete="CASCADE"/>
+    <rollback><dropTable tableName="personal_reminder"/></rollback>
+  </changeSet>
+</databaseChangeLog>

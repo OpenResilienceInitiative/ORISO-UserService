@@ -279,6 +279,71 @@ class UserServiceMapperTest {
   }
 
   @Test
+  void languageViaSidebarDefaultsToTrueForConsultantAndAdviceSeeker() {
+    assertThat(new Consultant().getLanguageViaSidebar()).isTrue();
+    assertThat(new User().getLanguageViaSidebar()).isTrue();
+    assertThat(new User("u-1", null, "name", "a@b.c", false).getLanguageViaSidebar()).isTrue();
+  }
+
+  @Test
+  void saveLanguageViaSidebarForConsultant() {
+    var consultant = new Consultant();
+
+    userServiceMapper.consultantOf(
+        consultant, new HashMap<>(Map.of("id", "1", "languageViaSidebar", false)));
+
+    assertThat(consultant.getLanguageViaSidebar()).isFalse();
+    assertThat(consultant.getDisplayViaSidebar()).isTrue();
+  }
+
+  @Test
+  void saveLanguageViaSidebarForAdviceSeeker() {
+    var adviceSeeker = new User();
+
+    userServiceMapper.adviceSeekerOf(
+        adviceSeeker, new HashMap<>(Map.of("id", "1", "languageViaSidebar", false)));
+
+    assertThat(adviceSeeker.getLanguageViaSidebar()).isFalse();
+    assertThat(adviceSeeker.getDisplayViaSidebar()).isTrue();
+  }
+
+  @Test
+  void sidebarPatchesKeepTheOtherStoredFalsePreferenceForConsultant() {
+    var consultant = new Consultant();
+    consultant.setDisplayViaSidebar(false);
+    consultant.setLanguageViaSidebar(false);
+
+    userServiceMapper.consultantOf(
+        consultant, new HashMap<>(Map.of("id", "1", "languageViaSidebar", true)));
+    assertThat(consultant.getLanguageViaSidebar()).isTrue();
+    assertThat(consultant.getDisplayViaSidebar()).isFalse();
+
+    consultant.setLanguageViaSidebar(false);
+    userServiceMapper.consultantOf(
+        consultant, new HashMap<>(Map.of("id", "1", "displayViaSidebar", true)));
+    assertThat(consultant.getDisplayViaSidebar()).isTrue();
+    assertThat(consultant.getLanguageViaSidebar()).isFalse();
+  }
+
+  @Test
+  void sidebarPatchesKeepTheOtherStoredFalsePreferenceForAdviceSeeker() {
+    var adviceSeeker = new User();
+    adviceSeeker.setDisplayViaSidebar(false);
+    adviceSeeker.setLanguageViaSidebar(false);
+
+    userServiceMapper.adviceSeekerOf(
+        adviceSeeker, new HashMap<>(Map.of("id", "1", "languageViaSidebar", true)));
+    assertThat(adviceSeeker.getLanguageViaSidebar()).isTrue();
+    assertThat(adviceSeeker.getDisplayViaSidebar()).isFalse();
+
+    adviceSeeker.setLanguageViaSidebar(false);
+    userServiceMapper.adviceSeekerOf(
+        adviceSeeker, new HashMap<>(Map.of("id", "1", "displayViaSidebar", true)));
+    assertThat(adviceSeeker.getDisplayViaSidebar()).isTrue();
+    assertThat(adviceSeeker.getLanguageViaSidebar()).isFalse();
+  }
+
+  @Test
   void saveNotificationsEnabled() {
     Map<String, Object> requestData = new HashMap<>();
     NotificationsSettingsDTO allActiveSettings =

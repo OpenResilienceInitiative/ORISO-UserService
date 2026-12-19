@@ -358,6 +358,14 @@ public class Consultant implements TenantAware, NotificationsAware {
   @Builder.Default
   private Boolean displayViaSidebar = true;
 
+  /**
+   * Whether the language (Sprache) item is pinned in the navigation rail. Stored on the profile so
+   * it follows the counsellor across browsers and devices. Defaults to true.
+   */
+  @Column(name = "language_via_sidebar", nullable = false, columnDefinition = "bit default true")
+  @Builder.Default
+  private Boolean languageViaSidebar = true;
+
   @Column(
       name = "magic_link_login_enabled",
       nullable = false,

@@ -18,6 +18,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.EventNotification;
@@ -43,13 +44,18 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.InjectMocks;
@@ -265,6 +271,22 @@ class EventNotificationServiceTest {
     assertThat(parsed.get("clientConsent").asText()).isEqualTo("OPT_IN");
     assertThat(parsed.has("reasonCode")).isFalse();
     assertThat(parsed.has("reasonLabel")).isFalse();
+  }
+
+  @Test
+  void buildCaseHandBackParams_marksAHandBackAndOmitsAMissingName() throws Exception {
+    // ORISO-Frontend#2934: the notification centre words the case going back, not a new owner.
+    JsonNode named =
+        objectMapper.readTree(
+            eventNotificationService.buildCaseHandBackParams(sessionMock(), "Jacqueline B."));
+    assertThat(named.get("handBack").asBoolean()).isTrue();
+    assertThat(named.get("accessType").asText()).isEqualTo("TAKEOVER");
+    assertThat(named.get("requesterName").asText()).isEqualTo("Jacqueline B.");
+
+    JsonNode nameless =
+        objectMapper.readTree(
+            eventNotificationService.buildCaseHandBackParams(sessionMock(), null));
+    assertThat(nameless.has("requesterName")).isFalse();
   }
 
   @Test
@@ -580,6 +602,8 @@ class EventNotificationServiceTest {
             "caseHandoverRequestId",
             "requesterName",
             "accessType",
+            // ORISO-Frontend#2934: the case went back to a counsellor who had it before.
+            "handBack",
             // #924: opaque Matrix event id, so a timeline card can correlate
             // with the exact message. An identifier, never content.
             "matrixEventId",
@@ -607,7 +631,16 @@ class EventNotificationServiceTest {
             // ORISO-UserService#1874: the absence-cancelled appointment travels as its id; the
             // Frontend loads its time through the appointment endpoint. Never a time here.
             "appointmentId",
-            "reason");
+            "reason",
+            // ADDON_NOTIFICATION (oriso-addon/v1 contract, section 1): AddonNotificationService.
+            // `actions` holds at most two buttons; their params are ids only, never content.
+            "addon",
+            "appId",
+            "slot",
+            "important",
+            "title",
+            "text",
+            "actions");
     Session session = sessionMock();
     User user = mock(User.class);
     when(user.getUserId()).thenReturn("asker-1");
@@ -652,6 +685,7 @@ class EventNotificationServiceTest {
     // Frontend#876: the planned maintenance notice is produced outside this service
     // (ServiceNoticeConfirmation) but lands in the same feed; sweep it too.
     sweepPlannedServiceNoticeFeedEntry();
+    sweepAddonNotificationFeedEntry();
 
     verify(eventNotificationRepository, org.mockito.Mockito.atLeast(9)).save(eventCaptor.capture());
     List<EventNotification> emitted = new java.util.ArrayList<>(eventCaptor.getAllValues());
@@ -677,6 +711,10 @@ class EventNotificationServiceTest {
         emitted.stream()
             .anyMatch(saved -> saved.getParams() != null && saved.getParams().contains("linkId")),
         "the sweep never exercised the direct invitation renewal request producer");
+    assertTrue(
+        emitted.stream()
+            .anyMatch(saved -> saved.getParams() != null && saved.getParams().contains("actions")),
+        "the sweep never exercised the add-on notification actions");
     List<String> emittedParams = new java.util.ArrayList<>();
     for (EventNotification saved : emitted) {
       if (saved.getParams() != null) {
@@ -688,6 +726,9 @@ class EventNotificationServiceTest {
     emittedParams.add(
         eventNotificationService.buildCaseHandoverTakeoverParams(
             session, "Dr. Muster", 88L, "OPT_IN"));
+    // ORISO-Frontend#2934: the hand-back params, named and nameless, go to createEvent too.
+    emittedParams.add(eventNotificationService.buildCaseHandBackParams(session, "Dr. Muster"));
+    emittedParams.add(eventNotificationService.buildCaseHandBackParams(session, null));
     for (String serialized : emittedParams) {
       JsonNode params = objectMapper.readTree(serialized);
       params
@@ -696,6 +737,38 @@ class EventNotificationServiceTest {
               key ->
                   assertTrue(contract.contains(key), "param key outside shared contract: " + key));
     }
+  }
+
+  /** An add-on notification with actions, as AddonNotificationService stores it. */
+  private void sweepAddonNotificationFeedEntry() {
+    var consultant = new Consultant();
+    consultant.setId("consultant-a");
+    consultant.setTenantId(1L);
+    when(consultantRepository.findActiveByIdForUpdate("consultant-a"))
+        .thenReturn(Optional.of(consultant));
+    when(eventNotificationRepository.save(any())).thenAnswer(call -> call.getArgument(0));
+    var target =
+        new de.caritas.cob.userservice.api.adapters.web.dto.AddonNotificationRequestDTO.Target(
+            "documentation", "consultant.session", Map.of("reminder", "r-1", "answer", "yes"));
+    new AddonNotificationService(
+            userRepository,
+            consultantRepository,
+            eventNotificationService,
+            mock(AddonNotificationMailer.class))
+        .create(
+            new de.caritas.cob.userservice.api.adapters.web.dto.AddonNotificationRequestDTO(
+                "consultant-a",
+                1L,
+                "documentation",
+                "documentation",
+                "consultant.session",
+                100L,
+                false,
+                Map.of("de", "Termin dokumentieren"),
+                Map.of("de", "Der Termin ist vorbei."),
+                List.of(
+                    new de.caritas.cob.userservice.api.adapters.web.dto.AddonNotificationRequestDTO
+                        .Action(Map.of("de", "Ja"), target))));
   }
 
   /** Repeats a confirmed planned notice, which re-writes its feed entry through this service. */
@@ -902,9 +975,58 @@ class EventNotificationServiceTest {
     assertEquals("Sam Supervisor", params.get("supervisorName").asText());
   }
 
+  /**
+   * ORISO-Frontend#2934: without a public display name the controller passes no name, so the advice
+   * seeker's entry neither names a login nor reads "null ...".
+   */
+  @Test
+  void supervisorEntries_withoutAName_useTheNeutralWordingAndNoNameParams() throws Exception {
+    eventNotificationService.createSupervisorAddedNotification(sessionMock(), "asker-1", null);
+    eventNotificationService.createSupervisorRemovedNotification(sessionMock(), "asker-1", null);
+    eventNotificationService.createSupervisorReplacedNotification(
+        sessionMock(), "asker-1", null, null);
+
+    verify(eventNotificationRepository, times(3)).save(eventCaptor.capture());
+    for (EventNotification saved : eventCaptor.getAllValues()) {
+      assertTrue(saved.getText().startsWith("A supervisor "), saved.getText());
+      assertFalse(saved.getText().contains("null"), saved.getText());
+      JsonNode params = objectMapper.readTree(saved.getParams());
+      assertFalse(params.has("supervisorName"));
+      assertFalse(params.has("previousSupervisorName"));
+    }
+    assertTrue(eventCaptor.getAllValues().get(2).getText().contains("the previous supervisor"));
+  }
+
   // ---------------------------------------------------------------------------
   // createSupervisorAssignedNotification
   // ---------------------------------------------------------------------------
+
+  @Test
+  void replacementLinksTheAdviceSeekerToTheUserView() {
+    var session = sessionMock();
+    var owner = new de.caritas.cob.userservice.api.model.Consultant();
+    owner.setId("owner");
+    when(session.getConsultant()).thenReturn(owner);
+    eventNotificationService.createSupervisorReplacedNotification(
+        session, "client", "Patty", "Selma");
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    assertEquals(
+        "/sessions/user/view/!room-1:matrix.example/100", eventCaptor.getValue().getActionPath());
+  }
+
+  @Test
+  void replacementLinksTheAssignedCounsellorToTheConsultantView() {
+    var session = sessionMock();
+    var owner = new de.caritas.cob.userservice.api.model.Consultant();
+    owner.setId("owner");
+    when(session.getConsultant()).thenReturn(owner);
+    eventNotificationService.createSupervisorReplacedNotification(
+        session, "owner", "Patty", "Selma");
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    assertEquals(
+        "/sessions/consultant/sessionView/!room-1:matrix.example/100",
+        eventCaptor.getValue().getActionPath());
+  }
 
   @Test
   void createSupervisorAssignedNotification_setsParamsAndConsultantActionPath() throws Exception {
@@ -1888,6 +2010,54 @@ class EventNotificationServiceTest {
 
     verify(eventNotificationRepository).save(eventCaptor.capture());
     assertThat(eventCaptor.getValue().getParams()).contains("carol-user");
+  }
+
+  /*
+   * Frank, 4 Dec 2026: no "Anon"/"User" placeholder. Asker usernames are stored encoded
+   * (enc.<base32>), so the old "looks encoded → User" rule named every advice seeker "User" in
+   * the counsellor's notification. The decoded User-ID handle is the name; an account handle or
+   * an unreadable value is never shown.
+   */
+  @ParameterizedTest
+  @MethodSource("senderUsernames")
+  void resolveSenderName_showsTheUsernameButNeverAnAccountHandle(String stored, String expected) {
+    Session session = sessionMock();
+    User user = mock(User.class);
+    when(user.getUserId()).thenReturn("asker-1");
+    when(session.getUser()).thenReturn(user);
+    when(sessionRepository.findByMatrixRoomId("!room-1:matrix.example"))
+        .thenReturn(Optional.of(session));
+    User senderUser = mock(User.class);
+    when(senderUser.getUsername()).thenReturn(stored);
+    when(consultantRepository.findByIdAndDeleteDateIsNull("asker-sender"))
+        .thenReturn(Optional.empty());
+    when(userRepository.findByUserIdAndDeleteDateIsNull("asker-sender"))
+        .thenReturn(Optional.of(senderUser));
+
+    eventNotificationService.createMessageNotificationFromRoom(
+        "!room-1:matrix.example", "asker-sender", "msg");
+
+    verify(eventNotificationRepository).save(eventCaptor.capture());
+    String params = eventCaptor.getValue().getParams();
+    assertThat(params).contains("\"senderName\":\"" + expected + "\"");
+  }
+
+  static Stream<Arguments> senderUsernames() {
+    UsernameTranscoder transcoder = new UsernameTranscoder();
+    return Stream.of(
+        Arguments.of("anon_7", "anon_7"),
+        Arguments.of(transcoder.encodeUsername("robbe_aven_9676"), "robbe_aven_9676"),
+        Arguments.of(transcoder.encodeUsername("anon_7"), "anon_7"),
+        Arguments.of("Schneeeulewilhelmineausdemnorden", "Schneeeulewilhelmineausdemnorden"),
+        Arguments.of(transcoder.encodeUsername("kim@example.org"), "Someone"),
+        Arguments.of(transcoder.encodeUsername("kim_at_example.org"), "Someone"),
+        Arguments.of(transcoder.encodeUsername("@kim:matrix.example"), "Someone"),
+        Arguments.of(
+            "enc."
+                + transcoder.base32EncodeAndReplacePlaceholder(
+                    transcoder.encodeUsername("kim"), "."),
+            "Someone"),
+        Arguments.of("enc.!!!!", "Someone"));
   }
 
   @Test

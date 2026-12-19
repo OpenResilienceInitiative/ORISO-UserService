@@ -6,7 +6,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.ConsultantAppointmentStat;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Kind;
+import de.caritas.cob.userservice.api.port.out.ConsultantAppointmentStatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantStatisticsRepository.AppointmentKindCount;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -25,6 +27,7 @@ import java.util.Map;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Builds the statistics shown on the consultant's own profile from the application-layer database
@@ -36,6 +39,9 @@ import org.springframework.stereotype.Service;
  * <p>Appointments (ORISO-Frontend#2299) are the 1:1 appointments of the consultant's own sessions:
  * realised ones (scheduled, start in the period and already in the past) per kind, and cancelled
  * ones whose start lies in the period. Appointment periods are calendar days in Berlin time.
+ * Settled appointments are read from the counters of {@link AppointmentStatisticsRecorder}, the
+ * rest from the rows not yet counted (ADR-042 §3, UserService#1880); one read-only transaction sees
+ * both at the same moment, so an appointment is never counted twice or missed.
  *
  * <p>An optional breakdown splits the period into days, Monday-to-Sunday weeks or calendar months,
  * clipped to the period, so the profile can export one CSV row per part.
@@ -50,6 +56,8 @@ public class ConsultantStatisticsService {
   private static final int MAX_BREAKDOWN_PARTS = 31;
 
   private final @NonNull ConsultantStatisticsRepository consultantStatisticsRepository;
+  private final @NonNull ConsultantAppointmentStatRepository appointmentCounters;
+  private final @NonNull ConsultantIdentityHasher consultantIdentityHasher;
   private final @NonNull ConsultantMessageStatService consultantMessageStatService;
   private final @NonNull AuthenticatedUser authenticatedUser;
   private final @NonNull Clock clock;
@@ -76,10 +84,12 @@ public class ConsultantStatisticsService {
       long numberOfCancelledAppointments,
       List<ConsultantStatistics> breakdown) {}
 
+  @Transactional(readOnly = true)
   public ConsultantStatistics buildStatistics(String startDate, String endDate) {
     return buildStatistics(startDate, endDate, null);
   }
 
+  @Transactional(readOnly = true)
   public ConsultantStatistics buildStatistics(String startDate, String endDate, String breakdown) {
     // SecurityConfig already gates this endpoint on CONSULTANT_DEFAULT; this check is
     // defense-in-depth and must therefore mirror the same authority, not the narrower
@@ -118,7 +128,15 @@ public class ConsultantStatisticsService {
     var toDateTime = toInclusive.plusDays(1).atStartOfDay();
     var fromInstant = from.atStartOfDay(STATISTICS_ZONE).toInstant();
     var toInstant = toInclusive.plusDays(1).atStartOfDay(STATISTICS_ZONE).toInstant();
-    var realised = realisedAppointmentsByKind(consultantId, tenantId, fromInstant, toInstant);
+    var appointments = new AppointmentCounts();
+    for (var totals :
+        appointmentCounters.sumInPeriod(
+            consultantIdentityHasher.hash(consultantId), tenantId, from, toInclusive)) {
+      appointments.realised.merge(kindOf(totals.getKind()), totals.getRealised(), Long::sum);
+      appointments.cancelled += totals.getCancelled();
+    }
+    addUnrecorded(appointments, consultantId, tenantId, fromInstant, toInstant);
+    var realised = appointments.realised;
 
     return new ConsultantStatistics(
         from.toString(),
@@ -134,25 +152,47 @@ public class ConsultantStatisticsService {
         realised.getOrDefault(Kind.PHONE, 0L),
         realised.getOrDefault(Kind.ONSITE, 0L),
         realised.getOrDefault(Kind.CHAT, 0L),
-        consultantStatisticsRepository.countCancelledAppointmentsStartingIn(
-            consultantId, tenantId, fromInstant, toInstant),
+        appointments.cancelled,
         null);
   }
 
-  /** Per kind; appointments without a kind are kept under a null key and count in the total. */
-  private Map<Kind, Long> realisedAppointmentsByKind(
-      String consultantId, Long tenantId, Instant from, Instant to) {
+  /** Realised appointments per kind (null: no kind, counts in the total) and cancelled ones. */
+  private static final class AppointmentCounts {
+    private final Map<Kind, Long> realised = new HashMap<>();
+    private long cancelled;
+  }
+
+  /** The counter's kind; {@code UNKNOWN} and names no longer known count in the total only. */
+  private static Kind kindOf(String counterKind) {
+    if (counterKind == null || ConsultantAppointmentStat.UNKNOWN_KIND.equals(counterKind)) {
+      return null;
+    }
+    try {
+      return Kind.valueOf(counterKind);
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
+  }
+
+  /** The appointments not yet in the counters: running ones, and those of the last few minutes. */
+  private void addUnrecorded(
+      AppointmentCounts appointments,
+      String consultantId,
+      Long tenantId,
+      Instant from,
+      Instant to) {
     var now = Instant.now(clock);
     var realisedUntil = to.isBefore(now) ? to : now;
-    var byKind = new HashMap<Kind, Long>();
     if (from.isBefore(realisedUntil)) {
       for (AppointmentKindCount count :
-          consultantStatisticsRepository.countScheduledAppointmentsByKindStartingIn(
+          consultantStatisticsRepository.countUnrecordedRealisedByKindStartingIn(
               consultantId, tenantId, from, realisedUntil)) {
-        byKind.merge(count.getKind(), count.getTotal(), Long::sum);
+        appointments.realised.merge(count.getKind(), count.getTotal(), Long::sum);
       }
     }
-    return byKind;
+    appointments.cancelled +=
+        consultantStatisticsRepository.countUnrecordedCancelledStartingIn(
+            consultantId, tenantId, from, to);
   }
 
   private static ConsultantStatistics withBreakdown(

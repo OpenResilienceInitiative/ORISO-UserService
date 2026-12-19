@@ -154,6 +154,33 @@ class ConversationFeatureGateTest {
   }
 
   @Test
+  void missingAgencyCannotAuthorizeAdditionalSupervisors() {
+    traeger(settings -> settings.featureMultipleSupervisorsEnabled(true));
+    agency(settings -> settings.featureMultipleSupervisorsEnabled(true));
+    var caseWithoutAgency = session(null);
+    caseWithoutAgency.setAgencyId(null);
+    assertThatThrownBy(
+            () -> gate.require(ConversationFeature.MULTIPLE_SUPERVISORS, caseWithoutAgency))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            refusal ->
+                assertThat(refusal.getCustomHttpHeaders().getFirst("X-Reason"))
+                    .isEqualTo("FEATURE_DISABLED"));
+  }
+
+  @Test
+  void multipleSupervisorsRequiresExplicitOptInAtBothLevels() {
+    var feature = ConversationFeature.MULTIPLE_SUPERVISORS;
+    assertRefused(feature, ConversationKind.ONE_ON_ONE);
+    traeger(settings -> settings.featureMultipleSupervisorsEnabled(true));
+    assertRefused(feature, ConversationKind.ONE_ON_ONE);
+    agency(settings -> settings.featureMultipleSupervisorsEnabled(true));
+    assertAllowed(feature, ConversationKind.ONE_ON_ONE);
+    traeger(settings -> settings.featureMultipleSupervisorsEnabled(false));
+    assertRefused(feature, ConversationKind.ONE_ON_ONE);
+  }
+
+  @Test
   void supervisionKnowsNoSwitchPerKindForGroups_OnlyTheMaster() {
     traeger(settings -> settings.featureSupervisionEnabled(true));
     assertAllowed(ConversationFeature.SUPERVISION, ConversationKind.GROUP);

@@ -27,6 +27,7 @@ import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.helper.PasswordPolicy;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.identity.IdentityOtpCredential;
+import de.caritas.cob.userservice.api.identity.IdentityOtpType;
 import de.caritas.cob.userservice.api.port.in.AccountManaging;
 import de.caritas.cob.userservice.api.port.in.IdentityManaging;
 import de.caritas.cob.userservice.api.port.in.IdentityPolicy;
@@ -186,6 +187,23 @@ class UserAccountControllerDelegate {
     }
   }
 
+  /**
+   * The e-mail factor sends its login codes to the account's e-mail address, so changing or
+   * removing that address would move or cut off the factor without its code (ORISO-Admin#940). The
+   * factor is removed first with DELETE /users/2fa. A failed lookup answers 503 and changes
+   * nothing.
+   */
+  private void assertNoActiveEmailSecondFactor() {
+    var credential = retrieveOtpCredentialIfAllowed();
+    if (credential != null
+        && Boolean.TRUE.equals(credential.setup())
+        && credential.type() == IdentityOtpType.EMAIL) {
+      throw new ConflictException(
+          "The e-mail second factor is active",
+          HttpStatusExceptionReason.EMAIL_SECOND_FACTOR_ACTIVE);
+    }
+  }
+
   private boolean isAgencyAdmin() {
     return authenticatedUser.isAgencySuperAdmin() || authenticatedUser.isRestrictedAgencyAdmin();
   }
@@ -314,6 +332,7 @@ class UserAccountControllerDelegate {
   }
 
   ResponseEntity<Void> updateEmailAddress(String emailAddress) {
+    assertNoActiveEmailSecondFactor();
     var lowerCaseEmail = Optional.of(emailAddress.toLowerCase(Locale.ROOT));
     userAccountProvider.changeUserAccountEmailAddress(lowerCaseEmail);
 
@@ -321,6 +340,7 @@ class UserAccountControllerDelegate {
   }
 
   ResponseEntity<Void> deleteEmailAddress() {
+    assertNoActiveEmailSecondFactor();
     userAccountProvider.changeUserAccountEmailAddress(Optional.empty());
 
     return new ResponseEntity<>(HttpStatus.OK);

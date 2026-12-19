@@ -64,7 +64,6 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.HttpClientErrorException;
@@ -82,7 +81,7 @@ public class SessionService {
   private final @NonNull ConsultantService consultantService;
   private final @NonNull UserService userService;
   private final @NonNull ConsultingTypeManager consultingTypeManager;
-  private final @Nullable ConsultantSessionTopicEnrichmentService sessionTopicEnrichmentService;
+  private final @NonNull ConsultantSessionTopicEnrichmentService sessionTopicEnrichmentService;
   private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
   private final @NonNull SessionSupervisionMarkerService supervisionMarkerService;
   private final @NonNull de.caritas.cob.userservice.api.service.enquiry
@@ -93,9 +92,8 @@ public class SessionService {
   private final @NonNull DirectInvitationMemberRepository directInvitationMembers;
   private final @NonNull de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
       liveChatAccountClaims;
-
-  @Value("${feature.topics.enabled}")
-  private boolean topicsFeatureEnabled;
+  private final @NonNull de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
+      archivedBeforeCleanupStart;
 
   @Value("${user.anonymous.deleteworkflow.periodMinutes:2820}")
   private int liveChatDeletionPeriodMinutes;
@@ -1241,18 +1239,14 @@ public class SessionService {
             .counsellingRelation(session.getCounsellingRelation())
             .referer(session.getReferer());
 
-    if (topicsFeatureEnabled) {
-      consultantSessionDTO
-          .mainTopic(new SessionTopicDTO().id(session.getMainTopicId()))
-          .topics(
-              session.getSessionTopics().stream()
-                  .map(topic -> new SessionTopicDTO().id(topic.getTopicId()))
-                  .collect(Collectors.toList()));
-      sessionTopicEnrichmentService.enrichSessionWithMainTopicData(consultantSessionDTO);
-      sessionTopicEnrichmentService.enrichSessionWithTopicsData(consultantSessionDTO);
-    } else {
-      consultantSessionDTO.topics(null);
-    }
+    consultantSessionDTO
+        .mainTopic(new SessionTopicDTO().id(session.getMainTopicId()))
+        .topics(
+            session.getSessionTopics().stream()
+                .map(topic -> new SessionTopicDTO().id(topic.getTopicId()))
+                .collect(Collectors.toList()));
+    sessionTopicEnrichmentService.enrichSessionWithMainTopicData(consultantSessionDTO);
+    sessionTopicEnrichmentService.enrichSessionWithTopicsData(consultantSessionDTO);
 
     return consultantSessionDTO;
   }
@@ -1287,14 +1281,17 @@ public class SessionService {
     final List<Session> sessions =
         withoutExcluded(retrieveArchivedSessions(consultant), consultant);
 
+    var guests =
+        sessions.stream()
+            .filter(LiveChatRetention::isLiveChat)
+            .map(Session::getUser)
+            .filter(java.util.Objects::nonNull)
+            .map(de.caritas.cob.userservice.api.model.User::getUserId)
+            .collect(Collectors.toSet());
     var keptAccounts =
-        liveChatAccountClaims.accountsTheCleanUpKeeps(
-            sessions.stream()
-                .filter(LiveChatRetention::isLiveChat)
-                .map(Session::getUser)
-                .filter(java.util.Objects::nonNull)
-                .map(de.caritas.cob.userservice.api.model.User::getUserId)
-                .collect(Collectors.toSet()));
+        new java.util.HashSet<>(liveChatAccountClaims.accountsTheCleanUpKeeps(guests));
+    // #2856: a guest with a chat archived before the clean-up of archived chats is kept whole.
+    keptAccounts.addAll(archivedBeforeCleanupStart.guestsKept(guests));
     return sessions.stream()
         .map(session -> toArchivedSessionDto(session, keptAccounts))
         .collect(Collectors.toList());
@@ -1302,7 +1299,8 @@ public class SessionService {
 
   /**
    * A Live Chat in the archive tells by when its clean-up removes it. A guest who kept their
-   * account (conversion) is not removed, so their chat gets no date.
+   * account (conversion), or who has a chat archived before the clean-up of archived chats was
+   * deployed (#2856), is not removed, so their chats get no date.
    */
   private ConsultantSessionResponseDTO toArchivedSessionDto(
       Session session, java.util.Set<String> keptAccounts) {

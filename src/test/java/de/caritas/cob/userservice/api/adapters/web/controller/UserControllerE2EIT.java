@@ -151,7 +151,6 @@ import org.springframework.web.util.UriTemplateHandler;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(
     properties = {
-      "feature.topics.enabled=true",
       "keycloak.realm=test",
       "identity.openid-connect-url=http://localhost:8080/auth/realms/test/protocol/openid-connect",
       "identity.otp-allowed-for-users=true",
@@ -1256,6 +1255,38 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     expectDisplayViaSidebar(true);
   }
 
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void getUserDataShouldReturnLanguageViaSidebarTrueByDefaultForConsultant() throws Exception {
+    givenABearerToken();
+    givenAValidConsultant();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(consultant.getUsername());
+
+    expectSidebarFlag("languageViaSidebar", true);
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
+  void patchUserDataShouldStoreLanguageViaSidebarOnConsultantProfile() throws Exception {
+    givenABearerToken();
+    givenAValidConsultant();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(consultant.getUsername());
+
+    patchSidebarFlag("languageViaSidebar", false);
+    // Read back from the database, not the first-level cache.
+    entityManager.flush();
+    entityManager.clear();
+    expectSidebarFlag("languageViaSidebar", false);
+    expectDisplayViaSidebar(true);
+
+    patchSidebarFlag("languageViaSidebar", true);
+    entityManager.flush();
+    entityManager.clear();
+    expectSidebarFlag("languageViaSidebar", true);
+  }
+
   private Map<String, String> storedUiPreferences() {
     return consultantRepository.findById(consultant.getId()).orElseThrow().getUiPreferences();
   }
@@ -1324,7 +1355,43 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     expectDisplayViaSidebar(true);
   }
 
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void getUserDataShouldReturnLanguageViaSidebarTrueByDefaultForAdviceSeeker() throws Exception {
+    givenABearerToken();
+    givenAValidUser();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(user.getUsername());
+
+    expectSidebarFlag("languageViaSidebar", true);
+  }
+
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void patchUserDataShouldStoreLanguageViaSidebarOnAdviceSeekerProfile() throws Exception {
+    givenABearerToken();
+    givenAValidUser();
+    givenConsultingTypeServiceResponse();
+    givenKeycloakRespondsOtpHasNotBeenSetup(user.getUsername());
+
+    patchSidebarFlag("languageViaSidebar", false);
+    // Read back from the database, not the first-level cache.
+    entityManager.flush();
+    entityManager.clear();
+    expectSidebarFlag("languageViaSidebar", false);
+    expectDisplayViaSidebar(true);
+
+    patchSidebarFlag("languageViaSidebar", true);
+    entityManager.flush();
+    entityManager.clear();
+    expectSidebarFlag("languageViaSidebar", true);
+  }
+
   private void expectDisplayViaSidebar(boolean expected) throws Exception {
+    expectSidebarFlag("displayViaSidebar", expected);
+  }
+
+  private void expectSidebarFlag(String field, boolean expected) throws Exception {
     mockMvc
         .perform(
             get("/users/data")
@@ -1332,7 +1399,7 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
                 .header(CSRF_HEADER, CSRF_VALUE)
                 .accept(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("displayViaSidebar", is(expected)));
+        .andExpect(jsonPath(field, is(expected)));
   }
 
   private void expectPatchRejected(String body) throws Exception {
@@ -1348,13 +1415,17 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
   }
 
   private void patchDisplayViaSidebar(boolean value) throws Exception {
+    patchSidebarFlag("displayViaSidebar", value);
+  }
+
+  private void patchSidebarFlag(String field, boolean value) throws Exception {
     mockMvc
         .perform(
             patch("/users/data")
                 .cookie(CSRF_COOKIE)
                 .header(CSRF_HEADER, CSRF_VALUE)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"displayViaSidebar\": " + value + "}")
+                .content("{\"" + field + "\": " + value + "}")
                 .accept(MediaType.APPLICATION_JSON))
         .andExpect(status().isNoContent());
   }
@@ -2405,6 +2476,54 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
   }
 
   @Test
+  void registerUserWithAnAgeBeyondAnyNumberShouldBeRejectedWithoutAnAccount() throws Exception {
+    givenAValidTopicServiceResponse();
+    givenConsultingTypeServiceResponse();
+    givenARealmResource();
+    givenAUserDTO();
+    var body =
+        objectMapper
+            .writeValueAsString(userDTO)
+            .replace("\"age\":\"17\"", "\"age\":\"99999999999999999999\"");
+
+    mockMvc
+        .perform(
+            post("/users/askers/new")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+        .andExpect(status().isBadRequest());
+
+    assertThat(body).contains("99999999999999999999");
+    assertThat(userRepository.findAll())
+        .noneMatch(dbUser -> userDTO.getEmail().equals(dbUser.getEmail()));
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
+  void registerUserWithAnUnknownTopicShouldBeRejectedWithoutAnAccount() throws Exception {
+    givenAValidTopicServiceResponse();
+    givenConsultingTypeServiceResponse();
+    givenARealmResource();
+    givenAUserDTO();
+    userDTO.setTopicIds(List.of(2L, 987654321L));
+
+    mockMvc
+        .perform(
+            post("/users/askers/new")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(userDTO)))
+        .andExpect(status().isBadRequest());
+
+    assertThat(userRepository.findAll())
+        .noneMatch(dbUser -> userDTO.getEmail().equals(dbUser.getEmail()));
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
   @WithMockUser(authorities = {AuthorityValue.USER_DEFAULT})
   void registerNewSession_Should_ReturnCreated_When_ProvidedWithValidRequestBody()
       throws Exception {
@@ -2569,7 +2688,7 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
 
   private void givenAUserDTOWithTopics() {
     givenAUserDTO();
-    userDTO.setTopicIds(List.of(0L, 1L));
+    userDTO.setTopicIds(List.of(1L, 2L));
   }
 
   private long aPositiveLong() {

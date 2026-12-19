@@ -59,6 +59,10 @@ class DirectInvitationRenewalLockIT {
   @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private javax.sql.DataSource dataSource;
 
+  @MockitoBean
+  private de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder
+      statistics;
+
   @MockitoBean private DirectInvitationRoomMembership rooms;
   @MockitoBean private EventNotificationService notifications;
   @MockitoBean private MatrixSessionSystemMessageService systemMessages;

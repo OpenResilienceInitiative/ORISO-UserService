@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -20,13 +21,15 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Selects the anonymous users whose sessions are over and overdue for deletion: ended (DONE) or
  * archived by the counsellor (IN_ARCHIVE). An archived Live Chat stays readable in the archive for
- * the same period as an ended one, then it is removed (product decision, Dec 2026).
+ * the same period as an ended one, then it is removed (product decision, Dec 2026). Chats archived
+ * before that rule was deployed stay ({@link ArchivedBeforeCleanupStart}).
  */
 @Service
 @RequiredArgsConstructor
 public class AnonymousUserDeletionCandidates {
 
   private final @NonNull SessionRepository sessionRepository;
+  private final @NonNull ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
   @Value("${user.anonymous.deleteworkflow.periodMinutes}")
   private int deletionPeriodMinutes;
@@ -62,7 +65,9 @@ public class AnonymousUserDeletionCandidates {
         .findByStatusInAndRegistrationType(
             LiveChatRetention.RETAINED_STATES, RegistrationType.ANONYMOUS)
         .stream()
-        .filter(sessionUsersHavingAllSessionsOverAndOverdue(deletionTime))
+        .filter(
+            sessionUsersHavingAllSessionsOverAndOverdue(
+                deletionTime, archivedBeforeCleanupStart.snapshot()))
         .map(Session::getUser)
         .map(User::getUserId)
         .distinct()
@@ -70,12 +75,14 @@ public class AnonymousUserDeletionCandidates {
   }
 
   private Predicate<Session> sessionUsersHavingAllSessionsOverAndOverdue(
-      LocalDateTime deletionTime) {
+      LocalDateTime deletionTime, Predicate<Session> keptSinceBeforeTheCleanupStarted) {
     return session -> {
       Set<Session> userSessions = session.getUser().getSessions();
       return CollectionUtils.isEmpty(userSessions)
           || (allSessionsAreOver(userSessions)
-              && allSessionsAreBeforeDeletionTime(deletionTime, userSessions));
+              && allSessionsAreBeforeDeletionTime(deletionTime, userSessions)
+              // Chats archived before the clean-up of archived chats started stay (#2856).
+              && userSessions.stream().noneMatch(keptSinceBeforeTheCleanupStarted));
     };
   }
 

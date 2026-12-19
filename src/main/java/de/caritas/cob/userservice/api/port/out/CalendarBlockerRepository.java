@@ -13,14 +13,21 @@ import org.springframework.data.repository.query.Param;
 
 public interface CalendarBlockerRepository extends CrudRepository<CalendarBlocker, UUID> {
 
-  /** The blockers and busy times of one counsellor that overlap the window. */
-  @Query(
-      "SELECT b FROM CalendarBlocker b WHERE b.consultantId = :consultantId "
-          + "AND b.startTime < :to AND b.endTime > :from ORDER BY b.startTime")
-  List<CalendarBlocker> findOverlapping(
-      @Param("consultantId") String consultantId,
-      @Param("from") Instant from,
-      @Param("to") Instant to);
+  @Query("SELECT b FROM CalendarBlocker b WHERE b.consultantId = :consultantId")
+  List<CalendarBlocker> findOfConsultant(@Param("consultantId") String consultantId);
+
+  /**
+   * The blockers and busy times of one counsellor that overlap the window. Times are encrypted
+   * (ADR-042 §4, UserService#1880): the window is checked in memory.
+   */
+  default List<CalendarBlocker> findOverlapping(String consultantId, Instant from, Instant to) {
+    return AppointmentTimeFilter.select(
+        findOfConsultant(consultantId),
+        AppointmentTimeFilter.overlaps(
+            CalendarBlocker::getStartTime, CalendarBlocker::getEndTime, from, to),
+        CalendarBlocker::getStartTime,
+        null);
+  }
 
   Optional<CalendarBlocker> findByIdAndConsultantIdAndSource(
       UUID id, String consultantId, Source source);

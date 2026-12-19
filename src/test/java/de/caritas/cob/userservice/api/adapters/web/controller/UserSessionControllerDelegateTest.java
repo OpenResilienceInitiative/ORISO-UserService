@@ -9,6 +9,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionListResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
@@ -53,6 +56,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 
 @ExtendWith(MockitoExtension.class)
@@ -249,6 +253,58 @@ class UserSessionControllerDelegateTest {
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
     assertThat(response.getBody()).isSameAs(chatSessionList);
     verify(consultantDataFacade).addConsultantDisplayNameToSessionList(chatSessionList);
+  }
+
+  @Test
+  void getSessionForId_Should_notLogTheAdviceSeekersUsername() {
+    // Logs are exported to SigNoz; a username can identify the advice seeker. Log the id only.
+    var adviceSeeker =
+        User.builder().userId("user-id").username("max.mustermann").email("m@example.org").build();
+    var roles = Set.of(UserRole.USER.getValue());
+    when(authenticatedUser.isConsultant()).thenReturn(false);
+    when(authenticatedUser.getRoles()).thenReturn(roles);
+    when(userAccountProvider.retrieveValidatedUser()).thenReturn(adviceSeeker);
+    when(sessionListFacade.retrieveSessionsForAuthenticatedUserBySessionIds(
+            "user-id", List.of(1L), roles))
+        .thenReturn(
+            new GroupSessionListResponseDTO().sessions(List.of(new GroupSessionResponseDTO())));
+
+    var messages = logMessagesOf(() -> delegate.getSessionForId(1L));
+
+    assertThat(messages).anyMatch(message -> message.contains("user-id"));
+    assertThat(messages).noneMatch(message -> message.contains("max.mustermann"));
+  }
+
+  @Test
+  void getSessionForId_Should_notLogTheConsultantsUsername() {
+    var consultant = consultant();
+    consultant.setUsername("erika.beraterin");
+    var roles = Set.of(UserRole.CONSULTANT.getValue());
+    when(authenticatedUser.isConsultant()).thenReturn(true);
+    when(authenticatedUser.getRoles()).thenReturn(roles);
+    when(userAccountProvider.retrieveValidatedConsultant()).thenReturn(consultant);
+    when(sessionListFacade.retrieveSessionsForAuthenticatedConsultantBySessionIds(
+            consultant, List.of(1L), roles))
+        .thenReturn(
+            new GroupSessionListResponseDTO().sessions(List.of(new GroupSessionResponseDTO())));
+
+    var messages = logMessagesOf(() -> delegate.getSessionForId(1L));
+
+    assertThat(messages).anyMatch(message -> message.contains("consultant-id"));
+    assertThat(messages).noneMatch(message -> message.contains("erika.beraterin"));
+  }
+
+  private List<String> logMessagesOf(Runnable action) {
+    var logger = (Logger) LoggerFactory.getLogger(UserSessionControllerDelegate.class);
+    var appender = new ListAppender<ILoggingEvent>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      action.run();
+      return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+    } finally {
+      logger.detachAppender(appender);
+    }
   }
 
   @Test
