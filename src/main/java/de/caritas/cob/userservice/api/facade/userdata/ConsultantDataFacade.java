@@ -1,24 +1,33 @@
 package de.caritas.cob.userservice.api.facade.userdata;
 
-import static java.util.Objects.nonNull;
 import static org.apache.commons.lang3.BooleanUtils.isTrue;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AbsenceDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionListResponseDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionResponseDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.SessionConsultantForConsultantDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.SessionConsultantForUserDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionListResponseDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.mapping.UserDtoMapper;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.helper.Helper;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConsultantPublicName;
 import de.caritas.cob.userservice.api.port.in.AccountManaging;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.sessionappointment.AbsenceAppointmentCancellation;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -78,113 +87,108 @@ public class ConsultantDataFacade {
     }
   }
 
-  public void addConsultantDisplayNameToSessionList(GroupSessionListResponseDTO groupSessionList) {
-    if (groupSessionList == null || groupSessionList.getSessions() == null) {
+  public void addConsultantDisplayNameToSessionList(GroupSessionListResponseDTO response) {
+    if (response == null || response.getSessions() == null) {
       return;
     }
-    // FE#2494 *4: one lookup per counsellor (and chat gate) for the whole response.
-    Map<String, Optional<String>> usernameById = new java.util.HashMap<>();
-    groupSessionList
-        .getSessions()
-        .forEach(
-            session -> {
-              var consultant = session.getConsultant();
-              // The owner of a members-only chat may work for another Traeger than the reader.
-              var chatId = session.getChat() == null ? null : session.getChat().getId();
-              if (nonNull(consultant) && consultant.getUsername() == null) {
-                // FE#2494 *4: the counsellor view of a session carries only the counsellor's id and
-                // real name. A team reader's banner needs the public name, so resolve the username.
-                addUsernameById(consultant, chatId, usernameById);
-              }
-              if (nonNull(consultant) && nonNull(consultant.getUsername())) {
-                try {
-                  membersOnlyChatAccess
-                      .readingAcrossTraegerOfChat(
-                          chatId,
-                          () -> accountManager.findConsultantByUsername(consultant.getUsername()))
-                      .ifPresent(
-                          consultantMap ->
-                              consultant.setDisplayName(
-                                  userDtoMapper.displayNameOf(consultantMap)));
-                } catch (Exception e) {
-                  log.error("Could not enrich consultant display name: {}", e.getMessage());
-                }
-              }
-            });
+    try {
+      membersOnlyChatAccess.readByChatScope(
+          response.getSessions(),
+          row -> row.getChat() == null ? null : row.getChat().getId(),
+          this::addGroupNames);
+    } catch (RuntimeException failure) {
+      // If the scope could not be established, never retry outside the tenant.
+      log.warn("Room list returned without owner names ({})", failure.getClass().getSimpleName());
+    }
+  }
+
+  private void addGroupNames(List<GroupSessionResponseDTO> rows) {
+    addNames(
+        rows.stream().map(GroupSessionResponseDTO::getConsultant).filter(Objects::nonNull).toList(),
+        GroupSessionConsultantDTO::getId,
+        GroupSessionConsultantDTO::getUsername,
+        (owner, name) -> {
+          // FE#2494: a team session may carry just the counsellor id.
+          if (owner.getUsername() == null) {
+            owner.setUsername(name.username());
+          }
+          owner.setDisplayName(name.displayName());
+        });
+  }
+
+  public void addConsultantDisplayNameToSessionList(UserSessionListResponseDTO response) {
+    if (response == null || response.getSessions() == null) {
+      return;
+    }
+    addNames(
+        response.getSessions().stream()
+            .map(UserSessionResponseDTO::getConsultant)
+            .filter(Objects::nonNull)
+            .toList(),
+        SessionConsultantForUserDTO::getConsultantId,
+        SessionConsultantForUserDTO::getUsername,
+        (owner, name) -> owner.setDisplayName(name.displayName()));
+  }
+
+  public void addConsultantDisplayNameToSessionList(List<ConsultantSessionResponseDTO> sessions) {
+    addNames(
+        sessions.stream()
+            .map(ConsultantSessionResponseDTO::getConsultant)
+            .filter(Objects::nonNull)
+            .toList(),
+        SessionConsultantForConsultantDTO::getId,
+        SessionConsultantForConsultantDTO::getUsername,
+        (owner, name) -> owner.setDisplayName(name.displayName()));
   }
 
   /**
-   * Resolves the public username by id, under the same members-only gate as the display-name read,
-   * so an owner from another Traeger is found only where the chat allows it. Never the real name.
+   * One response and one access scope. Never retry a missing or deleted ID under a reused login.
    */
-  private void addUsernameById(
-      de.caritas.cob.userservice.api.adapters.web.dto.GroupSessionConsultantDTO consultant,
-      Long chatId,
-      Map<String, Optional<String>> usernameById) {
-    if (consultant.getId() == null) {
-      return;
+  private <T> void addNames(
+      List<T> owners,
+      Function<T, String> idOf,
+      Function<T, String> usernameOf,
+      BiConsumer<T, ConsultantPublicName> apply) {
+    var ids = owners.stream().map(idOf).filter(Objects::nonNull).distinct().toList();
+    var names = publicNames(ids);
+    var legacy = new HashMap<String, Optional<ConsultantPublicName>>();
+    for (var owner : owners) {
+      var id = idOf.apply(owner);
+      if (id != null) {
+        var name = names.get(id);
+        if (name != null) {
+          apply.accept(owner, name);
+        }
+      } else {
+        var username = usernameOf.apply(owner);
+        if (username != null) {
+          legacy
+              .computeIfAbsent(username, this::legacyName)
+              .ifPresent(name -> apply.accept(owner, name));
+        }
+      }
     }
-    usernameById
-        .computeIfAbsent(
-            consultant.getId() + "/" + chatId,
-            key -> {
-              try {
-                return membersOnlyChatAccess.readingAcrossTraegerOfChat(
-                    chatId,
-                    () ->
-                        consultantService
-                            .getConsultant(consultant.getId())
-                            .map(Consultant::getUsername));
-              } catch (Exception e) {
-                log.error("Could not resolve consultant username: {}", e.getMessage());
-                return Optional.empty();
-              }
-            })
-        .ifPresent(consultant::setUsername);
   }
 
-  public void addConsultantDisplayNameToSessionList(UserSessionListResponseDTO userSessionsDTO) {
-    if (userSessionsDTO == null || userSessionsDTO.getSessions() == null) {
-      return;
+  private Map<String, ConsultantPublicName> publicNames(List<String> ids) {
+    try {
+      return ids.isEmpty() ? Map.of() : consultantService.publicNames(ids);
+    } catch (RuntimeException failure) {
+      log.warn(
+          "Session list returned without owner names ({})", failure.getClass().getSimpleName());
+      return Map.of();
     }
-    userSessionsDTO
-        .getSessions()
-        .forEach(
-            session -> {
-              var consultant = session.getConsultant();
-              if (nonNull(consultant) && nonNull(consultant.getUsername())) {
-                try {
-                  accountManager
-                      .findConsultantByUsername(consultant.getUsername())
-                      .ifPresent(
-                          consultantMap ->
-                              consultant.setDisplayName(
-                                  userDtoMapper.displayNameOf(consultantMap)));
-                } catch (Exception e) {
-                  log.error("Could not enrich consultant display name: {}", e.getMessage());
-                }
-              }
-            });
   }
 
-  public void addConsultantDisplayNameToSessionList(
-      List<ConsultantSessionResponseDTO> consultantSessionResponseDTOs) {
-    consultantSessionResponseDTOs.stream()
-        .forEach(
-            session -> {
-              var chatOwner = session.getConsultant();
-              if (nonNull(chatOwner) && nonNull(chatOwner.getUsername())) {
-                try {
-                  Optional<Map<String, Object>> consultantByUsername =
-                      accountManager.findConsultantByUsername(chatOwner.getUsername());
-                  if (consultantByUsername.isPresent()) {
-                    chatOwner.setDisplayName(
-                        userDtoMapper.displayNameOf(consultantByUsername.get()));
-                  }
-                } catch (Exception e) {
-                  log.error("Error while fetching consultant by username: {}", e.getMessage());
-                }
-              }
-            });
+  private Optional<ConsultantPublicName> legacyName(String username) {
+    try {
+      return accountManager
+          .findConsultantByUsername(username)
+          .map(userDtoMapper::displayNameOf)
+          .map(displayName -> new ConsultantPublicName(null, username, displayName));
+    } catch (RuntimeException failure) {
+      log.warn("Could not resolve a consultant name ({})", failure.getClass().getSimpleName());
+      return Optional.empty();
+    }
   }
 }

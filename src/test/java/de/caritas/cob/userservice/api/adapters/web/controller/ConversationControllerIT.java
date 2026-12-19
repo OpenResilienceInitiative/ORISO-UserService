@@ -7,6 +7,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import de.caritas.cob.userservice.api.adapters.web.dto.EnquiryCountDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.EnquiryCountsDTO;
 import de.caritas.cob.userservice.api.adapters.web.mapping.ConversationDtoMapper;
 import de.caritas.cob.userservice.api.config.auth.RoleAuthorizationAuthorityMapper;
 import de.caritas.cob.userservice.api.config.observability.LiveChatDiagnosticMetrics;
@@ -14,6 +16,7 @@ import de.caritas.cob.userservice.api.conversation.facade.AcceptAnonymousEnquiry
 import de.caritas.cob.userservice.api.conversation.facade.CreateAnonymousEnquiryFacade;
 import de.caritas.cob.userservice.api.conversation.facade.FinishAnonymousConversationFacade;
 import de.caritas.cob.userservice.api.conversation.service.ConversationListResolver;
+import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.port.in.Messaging;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicConsultantRoutingService;
@@ -27,6 +30,8 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+@org.springframework.context.annotation.Import(
+    de.caritas.cob.userservice.api.config.JsonNullableJacksonConfig.class)
 @WebMvcTest(ConversationController.class)
 @AutoConfigureMockMvc(addFilters = false)
 @TestPropertySource(properties = "spring.profiles.active=testing")
@@ -40,6 +45,7 @@ class ConversationControllerIT {
 
   @Autowired private MockMvc mvc;
 
+  @MockitoBean private EnquiryReader enquiries;
   @MockitoBean private ConversationListResolver conversationListResolver;
 
   @MockitoBean private RoleAuthorizationAuthorityMapper roleAuthorizationAuthorityMapper;
@@ -71,6 +77,37 @@ class ConversationControllerIT {
   @SuppressWarnings("unused")
   @MockitoBean
   private LiveChatDiagnosticMetrics liveChatDiagnosticMetrics;
+
+  @Test
+  void enquiryCountsAreAvailableWithoutRequestingAList() throws Exception {
+    org.mockito.Mockito.when(enquiries.currentCounts())
+        .thenReturn(
+            new EnquiryCountsDTO()
+                .registered(new EnquiryCountDTO(true).count(3L))
+                .anonymous(new EnquiryCountDTO(false)));
+    mvc.perform(get(ENQUIRIES_BASE_PATH + "counts"))
+        .andExpect(status().isOk())
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                .string("Cache-Control", "no-store"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.registered.available")
+                .value(true))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.registered.count")
+                .value(3))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.anonymous.available")
+                .value(false))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                    "$.anonymous.count")
+                .doesNotExist());
+    org.mockito.Mockito.verifyNoInteractions(conversationListResolver);
+  }
 
   @Test
   void getAnonymousEnquiries_Should_returnOk_When_requestParamsAreValid() throws Exception {

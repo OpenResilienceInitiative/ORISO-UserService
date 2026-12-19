@@ -33,15 +33,14 @@ class GroupCounsellingMatrixReturnIT extends GroupCounsellingMatrixHistoryHttpFi
   @Test
   void aValidCurrentInviteRestoresAnUnassignedFormerParticipantAfterExpiry() throws Exception {
     Chat chat = activeChat();
-    chat.setInviteToken("synthetic-current-invite");
-    chats.save(chat);
+    assertNotNull(chat.getInviteToken());
     User former = fixtures.adviceSeeker(42L);
     former.setMatrixUserId("@synthetic-former:synthetic.oriso.test");
     Tenants.in(42L, () -> users.save(former));
     var response =
         request(
             "PUT",
-            "/users/chat/" + chat.getId() + "/assign?inviteToken=synthetic-current-invite",
+            "/users/chat/" + chat.getId() + "/assign?inviteToken=" + chat.getInviteToken(),
             former.getUserId(),
             former.getUsername(),
             "user",
@@ -97,20 +96,7 @@ class GroupCounsellingMatrixReturnIT extends GroupCounsellingMatrixHistoryHttpFi
 
   @Test
   void aModeratorCanReadmitAnAuthorizedFormerParticipantAfterExpiry() throws Exception {
-    requestedGroup = activeChat();
-    requestedGroup.setInviteToken("synthetic-current-invite");
-    chats.save(requestedGroup);
-    requester = fixtures.consultant(OWNER);
-    var knock =
-        consultantCall(
-            "POST",
-            "/users/chat-series/"
-                + requestedGroup.getId()
-                + "/join-requests?inviteToken=synthetic-current-invite",
-            requester,
-            "");
-    assertEquals(201, knock.statusCode(), knock.body());
-    long requestId = json.readTree(knock.body()).path("id").asLong();
+    long requestId = knockNewRequest();
     var response =
         consultantCall(
             "POST",
@@ -179,15 +165,14 @@ class GroupCounsellingMatrixReturnIT extends GroupCounsellingMatrixHistoryHttpFi
 
   private long knockNewRequest() throws Exception {
     requestedGroup = activeChat();
-    requestedGroup.setInviteToken("synthetic-current-invite");
-    chats.save(requestedGroup);
     requester = fixtures.consultant(OWNER);
     var knock =
         consultantCall(
             "POST",
             "/users/chat-series/"
                 + requestedGroup.getId()
-                + "/join-requests?inviteToken=synthetic-current-invite",
+                + "/join-requests?inviteToken="
+                + requestedGroup.getInviteToken(),
             requester,
             "");
     assertEquals(201, knock.statusCode(), knock.body());
@@ -463,8 +448,7 @@ class GroupCounsellingMatrixReturnIT extends GroupCounsellingMatrixHistoryHttpFi
   @Test
   void aRevokedInviteAndAnUnassignedActorRemainDeniedBeforeAnyHistoryRead() throws Exception {
     Chat chat = activeChat();
-    chat.setInviteToken("synthetic-current-invite");
-    chats.save(chat);
+    assertNotNull(chat.getInviteToken());
     User actor = fixtures.adviceSeeker(42L);
     var revoked =
         request(

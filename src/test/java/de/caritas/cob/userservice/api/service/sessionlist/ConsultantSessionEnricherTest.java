@@ -1,24 +1,47 @@
 package de.caritas.cob.userservice.api.service.sessionlist;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionDTO;
 import de.caritas.cob.userservice.api.service.session.SessionTopicEnrichmentService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.Date;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.web.client.ResourceAccessException;
 
 @ExtendWith(MockitoExtension.class)
 class ConsultantSessionEnricherTest {
 
   @InjectMocks private ConsultantSessionEnricher consultantSessionEnricher;
   @Mock private SessionTopicEnrichmentService sessionTopicEnrichmentService;
+
+  @Spy private SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+
+  @Test
+  void countsOneDegradedListEvenWhenSeveralRowsNeedTopicDetails() {
+    var first = new SessionDTO().id(1L);
+    var second = new SessionDTO().id(2L);
+    doThrow(new ResourceAccessException("timeout"))
+        .when(sessionTopicEnrichmentService)
+        .enrichSessionsWithTopicData(List.of(first, second));
+
+    consultantSessionEnricher.updateRequiredConsultantSessionValues(
+        List.of(
+            new ConsultantSessionResponseDTO().session(first),
+            new ConsultantSessionResponseDTO().session(second)));
+
+    assertThat(meterRegistry.get("userservice.session.list.topic.failures").counter().count())
+        .isEqualTo(1);
+  }
 
   @Test
   void marksDatabaseBackedSessionEntriesAsRead() {
@@ -51,7 +74,7 @@ class ConsultantSessionEnricherTest {
 
     consultantSessionEnricher.updateRequiredConsultantSessionValues(List.of(response));
 
-    verify(sessionTopicEnrichmentService).enrichSessionWithTopicData(session);
+    verify(sessionTopicEnrichmentService).enrichSessionsWithTopicData(List.of(session));
   }
 
   @Test

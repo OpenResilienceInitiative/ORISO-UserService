@@ -288,9 +288,7 @@ class CreateChatSimplifiedGroupChatFacadeTest {
     return ResponseEntity.ok(body);
   }
 
-  // ---------------------------------------------------------------------------
   // Routing: V1 and V2 both delegate to simplified path when consultantIds set
-  // ---------------------------------------------------------------------------
 
   @Test
   void createChatV1_Should_UseMatrixFlow_When_SelectionIsEmpty() throws Exception {
@@ -322,9 +320,7 @@ class CreateChatSimplifiedGroupChatFacadeTest {
     verify(matrixSynapseService).createRoomAsMatrixUser(any(), any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // createSimplifiedGroupChat — happy path
-  // ---------------------------------------------------------------------------
 
   @Test
   void createSimplifiedGroupChat_Should_ReturnMatrixRoomIdAsGroupId() throws Exception {
@@ -458,9 +454,7 @@ class CreateChatSimplifiedGroupChatFacadeTest {
         .isEqualTo(ConversationType.SELF_HELP);
   }
 
-  // ---------------------------------------------------------------------------
   // createSimplifiedGroupChat — consultant has no Matrix credentials
-  // ---------------------------------------------------------------------------
 
   @Test
   void
@@ -526,9 +520,7 @@ class CreateChatSimplifiedGroupChatFacadeTest {
     verify(chatService).deleteChatRecords(any());
   }
 
-  // ---------------------------------------------------------------------------
   // createSimplifiedGroupChat — per-participant edge cases
-  // ---------------------------------------------------------------------------
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
@@ -647,9 +639,7 @@ class CreateChatSimplifiedGroupChatFacadeTest {
     verify(chatService).deleteChatRecords(savedChat);
   }
 
-  // ---------------------------------------------------------------------------
   // createMembersOnlyChat — a failed strict creation must not claim "nothing was left behind"
-  // ---------------------------------------------------------------------------
 
   private Consultant colleagueWhoseInviteIsRefused() throws Exception {
     when(matrixSynapseService.createMembersOnlyRoomAsMatrixUser(any(), any(), any()))
@@ -751,9 +741,7 @@ class CreateChatSimplifiedGroupChatFacadeTest {
     verify(matrixSynapseService, never()).createRoomAsMatrixUser(any(), any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // resolveOrCreateGroupChatSystemUser — system user resolution
-  // ---------------------------------------------------------------------------
 
   @Test
   void resolveOrCreateGroupChatSystemUser_Should_UseTenantScopedUser_When_Found() throws Exception {

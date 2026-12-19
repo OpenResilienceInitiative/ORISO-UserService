@@ -13,8 +13,33 @@ import statistics
 import time
 from typing import Iterable
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin
-from urllib.request import Request, urlopen
+from urllib.parse import urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+class RejectRedirects(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+HTTP = build_opener(RejectRedirects())
+
+
+def response_error(url: str, status: int, payload: bytes) -> str | None:
+    if not 200 <= status < 300:
+        return f"http-{status}"
+    path = urlsplit(url).path.rstrip("/")
+    if not path.endswith("/actuator/health") and "/actuator/health/" not in path:
+        return None
+    if status != 200:
+        return f"http-{status}"
+    try:
+        body = json.loads(payload)
+    except (ValueError, RecursionError):
+        return "invalid-health-body"
+    if not isinstance(body, dict) or body.get("status") != "UP":
+        return "health-not-up"
+    return None
 
 
 @dataclass(frozen=True)
@@ -51,12 +76,13 @@ def request_once(
 ) -> Sample:
     started = time.perf_counter()
     try:
-        with urlopen(
+        with HTTP.open(
             Request(url, headers=headers), timeout=timeout_seconds
         ) as response:
             payload = response.read()
             return Sample(
                 status=response.status,
+                error=response_error(url, response.status, payload),
                 response_bytes=len(payload),
                 latency_ms=(time.perf_counter() - started) * 1000,
                 operation=operation,
@@ -90,7 +116,7 @@ def summarize_samples(
 ) -> dict[str, float | int]:
     latencies = [sample.latency_ms for sample in samples]
     failures = sum(
-        sample.error is not None or not 200 <= sample.status < 400 for sample in samples
+        sample.error is not None or not 200 <= sample.status < 300 for sample in samples
     )
     return {
         "requests": len(samples),
