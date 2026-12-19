@@ -548,10 +548,12 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    * account is not handed out. An account that was erased before is erased again (Synapse cleared
    * the flag on reactivation); one deactivated without erase is deactivated without erase. A
    * cleanup counts only when the homeserver answers 2xx and the account then reads back as
-   * deactivated. When the homeserver confirms neither, the account may stay active under an earlier
-   * holder's name, so the failure is reported as {@link MatrixAccountLeftActiveException} and
-   * logged for an administrator under a fixed marker, with the localpart only as a pseudonym and no
-   * display name.
+   * deactivated (and erased, where it was erased). This is best effort: a timed-out reactivation
+   * that is still running in Synapse can also land after that read, and nothing on this side can
+   * exclude it. Callers never adopt after this failure, so such an account is at least not attached
+   * to anyone. When no attempt is confirmed, the account may stay active under an earlier holder's
+   * name, so the failure is reported as {@link MatrixAccountLeftActiveException} and logged for an
+   * administrator under a fixed marker, with the localpart only as a pseudonym and no display name.
    */
   private void deactivateAgainAfterFailedReactivation(
       URI userUri, HttpHeaders headers, String matrixUserId, String username, boolean erase)
@@ -580,10 +582,13 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         deactivated = response != null && response.getStatusCode().is2xxSuccessful();
         if (!deactivated) {
           lastFailure = "deactivation answered without success";
-        } else if (!readsBackAsDeactivated(matrixUserId)) {
+        } else if (!readsBackAsDeactivated(matrixUserId, erase)) {
           // A timed-out reactivation keeps running in Synapse and can land after this 200.
           deactivated = false;
-          lastFailure = "account did not read back as deactivated";
+          lastFailure =
+              erase
+                  ? "account did not read back as deactivated and erased"
+                  : "account did not read back as deactivated";
         }
       } catch (RuntimeException deactivationFailure) {
         deactivated = false;
@@ -612,10 +617,12 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
             redactor.pseudonym(username)));
   }
 
-  private boolean readsBackAsDeactivated(String matrixUserId) {
+  private boolean readsBackAsDeactivated(String matrixUserId, boolean erased) {
     try {
       var account = readAdminUserOrFail(matrixUserId);
-      return account != null && Boolean.TRUE.equals(account.get("deactivated"));
+      return account != null
+          && Boolean.TRUE.equals(account.get("deactivated"))
+          && (!erased || Boolean.TRUE.equals(account.get("erased")));
     } catch (IllegalStateException unreadable) {
       return false;
     }

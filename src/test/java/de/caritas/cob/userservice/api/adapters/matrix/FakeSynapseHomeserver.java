@@ -77,6 +77,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private boolean reactivationsLandLate;
   private String lateReactivation;
   private int deactivationRequests;
+  private boolean nextErasureIsLost;
   private final Map<String, Room> rooms = new LinkedHashMap<>();
   private final MatrixConfig config = new MatrixConfig();
   private int roomCounter;
@@ -287,6 +288,15 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
+  /**
+   * The next erasing deactivation answers 200 and deactivates, but the account ends up not erased,
+   * as when a late {@code activate_account} clears the flag between the two steps of the erasure.
+   */
+  public FakeSynapseHomeserver nextErasureIsLost() {
+    nextErasureIsLost = true;
+    return this;
+  }
+
   /** How many deactivating admin requests reached the homeserver, failed ones included. */
   public int deactivationRequests() {
     return deactivationRequests;
@@ -444,7 +454,12 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       String target = path.get(4);
       deactivatedAccounts.add(target);
       if (Boolean.TRUE.equals(asMap(body).get("erase"))) {
-        erasedAccounts.add(target);
+        if (nextErasureIsLost) {
+          nextErasureIsLost = false;
+          erasedAccounts.remove(target);
+        } else {
+          erasedAccounts.add(target);
+        }
         displayNames.remove(target);
       }
       landLateReactivation(target);

@@ -146,6 +146,19 @@ class MatrixSynapseServiceAccountProfileTest {
   }
 
   @Test
+  void anErasedAccountThatReadsBackDeactivatedButNotErasedIsErasedAgain() {
+    synapse.deactivated(mxid("alex.counsellor"));
+    synapse.displayNameUpdatesFail();
+    synapse.nextErasureIsLost();
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(MatrixReactivationFailedException.class)
+        .isNotInstanceOf(MatrixAccountLeftActiveException.class);
+    assertThat(synapse.deactivationRequests()).isEqualTo(2);
+    assertThat(synapse.isErased(mxid("alex.counsellor"))).isTrue();
+  }
+
+  @Test
   void anAccountDeactivatedWithoutEraseIsReactivatedUnderTheNameItWasAskedFor() throws Exception {
     synapse.account(mxid("alex.counsellor"), "Alex Example");
     synapse.deactivatedKeepingProfile(mxid("alex.counsellor"));
