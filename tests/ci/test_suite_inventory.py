@@ -38,6 +38,34 @@ class SuiteInventoryContractTest(unittest.TestCase):
                 text=True,
             )
 
+    def test_ranks_valid_report_times_without_exposing_test_data_or_masking_failures(self):
+        reports = {
+            f"TEST-{index}.xml": report(f"example.Run{index}Test", 1).replace(
+                "/>", f' time="{index}"/>'
+            )
+            for index in range(12)
+        }
+        reports["TEST-error.xml"] = report("example.ErrorIT", 1, errors=1).replace(
+            "/>", ' time="0.5"><testcase name="private"/></testsuite>'
+        )
+        for index, value in enumerate(["NaN", "inf", "-1", "unknown"]):
+            reports[f"TEST-invalid{index}.xml"] = report("example.BadTest", 1).replace(
+                "/>", f' time="{value}"/>'
+            )
+        reports["TEST-invalid-name.xml"] = report("unsafe|name", 1).replace(
+            "/>", ' time="22"/>'
+        )
+        result = self.run_inventory(reports, "--require", "both")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("failures or errors", result.stderr)
+        self.assertIn("12/17", result.stdout)
+        self.assertLess(result.stdout.index("Run11Test"), result.stdout.index("Run10Test"))
+        self.assertNotIn("Run1Test", result.stdout)
+        self.assertIn("example.ErrorIT", result.stdout)
+        self.assertIn("0.500", result.stdout)
+        for hidden in ["unsafe", "BadTest", "private"]:
+            self.assertNotIn(hidden, result.stdout)
+
     def test_separates_integration_reports_from_unit_reports(self):
         result = self.run_inventory(
             {

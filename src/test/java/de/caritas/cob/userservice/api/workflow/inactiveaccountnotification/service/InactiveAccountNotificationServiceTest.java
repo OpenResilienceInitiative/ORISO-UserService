@@ -133,9 +133,7 @@ class InactiveAccountNotificationServiceTest {
     verify(claimWriter).claim(any());
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-10
-  // ---------------------------------------------------------------------------
 
   @Test
   void scanAndNotifyInactiveAccounts_Should_notifyInactiveAdmin() {

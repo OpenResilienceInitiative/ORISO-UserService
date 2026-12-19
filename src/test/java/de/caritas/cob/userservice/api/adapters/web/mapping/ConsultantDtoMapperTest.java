@@ -184,9 +184,7 @@ class ConsultantDtoMapperTest {
     return consultantMap;
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-06
-  // ---------------------------------------------------------------------------
 
   private ConsultantDtoMapper givenAMapper() {
     ConsultantDtoMapper consultantDtoMapper = new ConsultantDtoMapper();

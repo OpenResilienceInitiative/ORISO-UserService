@@ -37,7 +37,13 @@ class SupervisorLogsQueryTest {
             new AdminLogPlaceNames.Names(
                 Map.of(4L, "Caritas Springfield", 5L, "Diakonie Shelbyville"),
                 Map.of(7L, "Beratung Nord", 9L, "Beratung Süd", 11L, "Beratung West")));
-    when(adminScope.legacyRowsBelongToTenantOne()).thenReturn(true);
+    // Multitenancy on: rows without tenant belong to Träger 1.
+    when(adminScope.tenantlessRowsOf(any()))
+        .thenAnswer(
+            call ->
+                Long.valueOf(1L).equals(call.getArgument(0))
+                    ? AdminLogReach.TenantlessRows.ALL
+                    : AdminLogReach.TenantlessRows.NONE);
     service = new SupervisorLogsService(db.named, adminScope, placeNames);
 
     db.consultant("sup", "sup.login", "Sup One");

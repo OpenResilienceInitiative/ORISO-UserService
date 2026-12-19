@@ -35,7 +35,7 @@ ensure_java_21() {
   if [[ -n "${resolver}" && -x "${resolver}" ]]; then
     local java_21_home
     java_21_home="$("${resolver}" -v 21 2>/dev/null || true)"
-    if [[ -x "${java_21_home}/bin/java" ]] &&
+    if [[ -n "${java_21_home}" && -x "${java_21_home}/bin/java" ]] &&
       [[ "$(java_major_version "${java_21_home}/bin/java" || true)" == "21" ]]; then
       export JAVA_HOME="${java_21_home}"
       export PATH="${JAVA_HOME}/bin:${PATH}"
