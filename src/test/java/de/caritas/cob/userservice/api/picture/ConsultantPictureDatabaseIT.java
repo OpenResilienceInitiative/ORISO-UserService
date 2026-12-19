@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.picture;
 
 import static de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue.*;
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 import de.caritas.cob.userservice.api.AccountManager;
@@ -109,12 +110,18 @@ class ConsultantPictureDatabaseIT {
   de.caritas.cob.userservice.api.service.chat.MembersOnlyRevocation membersOnlyRevocation;
 
   @MockitoBean CounsellorOnboardingService onboarding;
+
+  @MockitoBean
+  de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge supervisionRoomPurge;
+
   @MockitoBean DeletionAuditService deletionAudit;
   String id;
   byte[] png;
 
   @BeforeEach
   void setup() throws Exception {
+    org.mockito.Mockito.when(supervisionRoomPurge.prepareConsultantDeletion(any(), any()))
+        .thenReturn(true);
     id = UUID.randomUUID().toString();
     png = PictureIntakeTest.png(2, 2);
     jdbc.update(

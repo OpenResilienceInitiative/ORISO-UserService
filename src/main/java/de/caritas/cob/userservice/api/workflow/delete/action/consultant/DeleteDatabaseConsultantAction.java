@@ -19,6 +19,7 @@ import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import de.caritas.cob.userservice.api.workflow.delete.service.IdentityTombstoneService;
+import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
 import java.util.List;
 import java.util.regex.Pattern;
 import lombok.NonNull;
@@ -47,6 +48,7 @@ public class DeleteDatabaseConsultantAction
   private final @NonNull ConsultantRepository consultantRepository;
   private final @NonNull SessionOwnershipService sessionOwnershipService;
   private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
+  private final @NonNull SupervisionRoomPurge supervisionRoomPurge;
   private final @NonNull ConsultantMobileTokenRepository consultantMobileTokenRepository;
   private final @NonNull IdentityTombstoneService identityTombstoneService;
   private final @NonNull DeletionAuditService deletionAuditService;
@@ -76,6 +78,23 @@ public class DeleteDatabaseConsultantAction
 
     if (UserContentCleanup.failed(actionTarget.getDeletionWorkflowErrors())) {
       log.warn("Keeping consultant account row: unencrypted user content could not be deleted");
+      return;
+    }
+
+    // #1117: the supervision rows below are the only pointer to their side rooms. A side room no
+    // other supervision points at is purged on Synapse first, and a supervisor whose supervision
+    // this counsellor only added is taken out of the rooms first. Until that is done the
+    // counsellor row and their supervisions stay, and the next run retries.
+    try {
+      if (!supervisionRoomPurge.prepareConsultantDeletion(
+          actionTarget.getConsultant().getId(), actionTarget.getDeletionWorkflowErrors())) {
+        log.warn(
+            "Keeping consultant account row: supervision side rooms or members not cleared yet");
+        return;
+      }
+    } catch (Exception e) {
+      handleExceptionWithMessage(
+          actionTarget, e, "Unable to purge the counsellor's supervision side rooms");
       return;
     }
 

@@ -759,6 +759,88 @@ public class SessionSupervisorFacade {
   }
 
   /**
+   * #1117: takes a still-active supervisor out of the client room they observed, just before the
+   * supervision row is deleted together with the session ({@code SupervisionRoomPurge}). The client
+   * room can outlive the session; without this the supervisor would stay in it with no row that
+   * shows them or lets anyone remove them. The side room is purged with the session, so it is not
+   * left here.
+   *
+   * @param sessionSupervisorId the supervision row about to be deleted
+   * @return see {@link #releaseBeforeRowDeletion}
+   */
+  @Transactional
+  public boolean releaseObservedRoomBeforeDeletion(Long sessionSupervisorId) {
+    return releaseBeforeRowDeletion(sessionSupervisorId, false);
+  }
+
+  /**
+   * #1117: takes a still-active supervisor out of the client room, and with {@code includeSideRoom}
+   * also out of their side room, just before their row is deleted while that room stays (counsellor
+   * deletion: a supervision the deleted counsellor added). A kick that does not happen now is
+   * queued durably, as on every other removal; a room whose state already shows the supervisor gone
+   * counts as left.
+   *
+   * @param sessionSupervisorId the supervision row about to be deleted
+   * @param includeSideRoom whether the supervisor's side room stays and must be left as well
+   * @return true when the supervision has ended, or the supervisor is out of each room or a durable
+   *     removal is queued; false otherwise, so the caller must keep the row
+   */
+  @Transactional
+  public boolean releaseBeforeRowDeletion(Long sessionSupervisorId, boolean includeSideRoom) {
+    SessionSupervisor supervisor =
+        sessionSupervisorRepository.findById(sessionSupervisorId).orElse(null);
+    if (supervisor == null || !Boolean.TRUE.equals(supervisor.getIsActive())) {
+      return true;
+    }
+    Consultant supervisorConsultant = supervisor.getSupervisorConsultant();
+    String supervisorMatrixUserId =
+        supervisorConsultant == null ? null : supervisorConsultant.getMatrixUserId();
+    if (supervisorMatrixUserId == null || supervisorMatrixUserId.isEmpty()) {
+      return true;
+    }
+    Session session = supervisor.getSession();
+    List<String> operators = kickOperatorsOf(session, null);
+    // A supervisor who now owns the case keeps their own conversation.
+    boolean ownsTheCase =
+        session.getConsultant() != null
+            && supervisorConsultant.getId() != null
+            && supervisorConsultant.getId().equals(session.getConsultant().getId());
+    boolean released =
+        ownsTheCase
+            || leaveOrConfirmGone(
+                observedRoomOf(session), supervisorMatrixUserId, operators, supervisor, "client");
+    if (includeSideRoom) {
+      released &=
+          leaveOrConfirmGone(
+              supervisor.getMatrixRoomId(),
+              supervisorMatrixUserId,
+              operators,
+              supervisor,
+              "supervision side");
+    }
+    if (released) {
+      // Ended at once, with the kick or the queued removal: the removal worker skips a supervisor
+      // whose row is still active, and a row kept after all must not claim a working supervision.
+      supervisor.setIsActive(false);
+      supervisor.setRemovedDate(LocalDateTime.now());
+      sessionSupervisorRepository.save(supervisor);
+    }
+    return released;
+  }
+
+  private boolean leaveOrConfirmGone(
+      String room,
+      String supervisorMatrixUserId,
+      List<String> operators,
+      SessionSupervisor supervisor,
+      String roomLabel) {
+    return removeFromRoomOrQueue(room, supervisorMatrixUserId, operators, supervisor, roomLabel)
+        // Nobody could act (no operator, the supervisor cannot log in), but the room state may
+        // show them gone already, e.g. a deactivated account: then nothing is left to release.
+        || matrixSynapseService.isOutOfRoom(room, supervisorMatrixUserId).orElse(false);
+  }
+
+  /**
    * Get all active supervisors for a session.
    *
    * @param sessionId the session ID
@@ -1254,15 +1336,17 @@ public class SessionSupervisorFacade {
    * operator in turn, then the supervisor leaves with their own token (always allowed, whatever
    * power levels the room has), and only if all of that fails the removal is queued durably, in the
    * caller's transaction, as the first operator, until it succeeds.
+   *
+   * @return false only when the supervisor is still in the room and no removal could be queued
    */
-  private void removeFromRoomOrQueue(
+  private boolean removeFromRoomOrQueue(
       String roomId,
       String supervisorMatrixUserId,
       List<String> operatorMatrixUserIds,
       SessionSupervisor supervisor,
       String roomLabel) {
     if (roomId == null || roomId.isEmpty()) {
-      return;
+      return true;
     }
     String supervisorName = supervisor.getSupervisorConsultant().getUsername();
     boolean removed = false;
@@ -1281,7 +1365,7 @@ public class SessionSupervisorFacade {
     }
     if (removed) {
       log.info("Removed supervisor {} from {} room {}", supervisorName, roomLabel, roomId);
-      return;
+      return true;
     }
     if (operatorMatrixUserIds.isEmpty()) {
       log.error(
@@ -1289,7 +1373,7 @@ public class SessionSupervisorFacade {
           supervisorName,
           roomLabel,
           roomId);
-      return;
+      return false;
     }
     log.error(
         "Failed to remove supervisor {} from {} room {}; durable removal queued",
@@ -1301,6 +1385,7 @@ public class SessionSupervisorFacade {
         supervisorMatrixUserId,
         operatorMatrixUserIds.get(0),
         supervisor.getSession().getId());
+    return true;
   }
 
   /**

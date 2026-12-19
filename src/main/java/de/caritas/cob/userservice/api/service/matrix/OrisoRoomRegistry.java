@@ -27,13 +27,22 @@ public class OrisoRoomRegistry {
 
   @Transactional(readOnly = true)
   public boolean isKnownConversationRoom(String room) {
+    return isConversationRoomOutsideSupervision(room) || supervisors.existsByMatrixRoomId(room);
+  }
+
+  /**
+   * #1117: whether a session, group chat, team discussion or support room uses the room. The
+   * supervision retention job never purges such a room, even when an old supervision row points at
+   * it (pre-ADR-008 rows stored the client room there).
+   */
+  @Transactional(readOnly = true)
+  public boolean isConversationRoomOutsideSupervision(String room) {
     // Sessions and team discussions carry the tenant filter; this rule does not depend on the
     // tenant, and without a tenant context the filter would match nothing and let the room pass.
     return sessions.countAnyTenantByMatrixRoomId(room) > 0
         || chats.existsByMatrixRoomId(room)
         || chatRooms.existsById(room)
         || discussions.countAnyTenantByMatrixRoomId(room) > 0
-        || supervisors.existsByMatrixRoomId(room)
         || supportRooms.existsByMatrixRoomId(room);
   }
 }

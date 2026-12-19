@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.actions.user.DeactivateKeycloakUserActionC
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Session;
@@ -17,6 +18,7 @@ import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
 import jakarta.validation.constraints.NotNull;
+import java.util.ArrayList;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -67,6 +69,29 @@ public class SessionDeleteService {
     // ORISO-Frontend#2252: the room outlives the deletion; whoever came in by invitation leaves it.
     invitationEnd.requireInvitedOutBeforeDeletion(session);
 
+    var user = session.getUser();
+    boolean lastSession = user.getSessions().size() == 1;
+
+    // ORISO-Frontend#1159: the assigned counsellor keeps a placeholder whoever deletes the chat —
+    // the advice seeker, a colleague or the counsellor themselves (product decision 29 Oct).
+    // Captured now, recorded only once the deletion below has committed.
+    var placeholder = DeletedAskerSessionService.Placeholder.of(session);
+
+    var deleteSession = new SessionDeletionWorkflowDTO(session, new ArrayList<>());
+    actionsRegistry
+        .buildContainerForType(SessionDeletionWorkflowDTO.class)
+        .addActionToExecute(DeleteSingleRoomAndSessionAction.class)
+        .executeActions(deleteSession);
+    if (deleteSession.isSessionKept()) {
+      // #1117: e.g. a supervision side room Synapse has not finished purging. The session stays
+      // (this transaction rolls back) and the user can try again. A side room already purged is
+      // found gone on the retry. The identity, the placeholder and the room's "left" message
+      // only follow a deletion that went through.
+      throw new ServiceUnavailableException(
+          "Session " + sessionId + " could not be deleted completely yet, please try again.");
+    }
+
+    // Only once the session is really going: a retry must not tell the room twice.
     try {
       var endedBy =
           authenticatedUser.isConsultant()
@@ -74,27 +99,16 @@ public class SessionDeleteService {
               : MatrixSessionSystemMessageService.EndedBy.ADVICE_SEEKER;
       matrixSessionSystemMessageService.postUserLeftChatMessage(session, endedBy);
     } catch (Exception e) {
-      log.warn("Could not post Matrix user-left message before deleting session {}", sessionId, e);
+      log.warn("Could not post Matrix user-left message while deleting session {}", sessionId, e);
     }
 
-    var user = session.getUser();
-    if (user.getSessions().size() == 1 && claims.claimIdentityDeactivation(user.getUserId())) {
+    // After the deletion: Keycloak is not rolled back with this transaction.
+    if (lastSession && claims.claimIdentityDeactivation(user.getUserId())) {
       actionsRegistry
           .buildContainerForType(User.class)
           .addActionToExecute(DeactivateKeycloakUserActionCommand.class)
           .executeActions(user);
     }
-
-    // ORISO-Frontend#1159: the assigned counsellor keeps a placeholder whoever deletes the chat —
-    // the advice seeker, a colleague or the counsellor themselves (product decision 29 Oct).
-    // Captured now, recorded only once the deletion below has committed.
-    var placeholder = DeletedAskerSessionService.Placeholder.of(session);
-
-    var deleteSession = new SessionDeletionWorkflowDTO(session, null);
-    actionsRegistry
-        .buildContainerForType(SessionDeletionWorkflowDTO.class)
-        .addActionToExecute(DeleteSingleRoomAndSessionAction.class)
-        .executeActions(deleteSession);
 
     try {
       placeholder.ifPresent(deletedAskerSessionService::recordDeletionAfterCommit);

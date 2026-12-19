@@ -9,6 +9,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -22,13 +23,13 @@ import de.caritas.cob.userservice.api.model.TeamDiscussion;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
+import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
 import de.caritas.cob.userservice.testutils.LogbackCaptor;
 import java.util.ArrayList;
@@ -58,7 +59,7 @@ class DeleteSingleRoomAndSessionActionTest {
 
   @Mock private CaseHandoverRequestRepository caseHandoverRequestRepository;
 
-  @Mock private SessionSupervisorRepository sessionSupervisorRepository;
+  @Mock private SupervisionRoomPurge supervisionRoomPurge;
 
   @Mock private SessionTopicRepository sessionTopicRepository;
 
@@ -72,6 +73,9 @@ class DeleteSingleRoomAndSessionActionTest {
 
   @BeforeEach
   void setup() {
+    org.mockito.Mockito.lenient()
+        .when(supervisionRoomPurge.purgeForSession(any(), any()))
+        .thenReturn(true);
     logCaptor = LogbackCaptor.forClass(DeleteRoomsAndSessionAction.class);
   }
 
@@ -94,7 +98,7 @@ class DeleteSingleRoomAndSessionActionTest {
     verify(this.sessionDataRepository, times(1)).findBySessionId(session.getId());
     verify(this.sessionDataRepository, times(1)).deleteAll(any());
     verify(this.caseHandoverRequestRepository, times(1)).deleteAllBySessionId(session.getId());
-    verify(this.sessionSupervisorRepository, times(1)).deleteAllBySessionId(session.getId());
+    verify(this.supervisionRoomPurge, times(1)).purgeForSession(eq(session), any());
     verify(this.sessionTopicRepository, times(1)).deleteAllBySessionId(session.getId());
     verify(this.sessionRepository, times(1)).delete(session);
   }
@@ -107,9 +111,6 @@ class DeleteSingleRoomAndSessionActionTest {
     doThrow(new RuntimeException())
         .when(this.caseHandoverRequestRepository)
         .deleteAllBySessionId(any());
-    doThrow(new RuntimeException())
-        .when(this.sessionSupervisorRepository)
-        .deleteAllBySessionId(any());
     doThrow(new RuntimeException()).when(this.sessionRepository).delete(any());
     SessionDeletionWorkflowDTO workflowDTO =
         new SessionDeletionWorkflowDTO(session, new ArrayList<>());
@@ -117,8 +118,8 @@ class DeleteSingleRoomAndSessionActionTest {
     this.deleteSingleRoomAndSessionAction.execute(workflowDTO);
     List<DeletionWorkflowError> workflowErrors = workflowDTO.getDeletionWorkflowErrors();
 
-    assertThat(workflowErrors, hasSize(4));
-    assertThat(logCaptor.count(Level.ERROR)).isEqualTo(4);
+    assertThat(workflowErrors, hasSize(3));
+    assertThat(logCaptor.count(Level.ERROR)).isEqualTo(3);
   }
 
   @Test
@@ -166,9 +167,7 @@ class DeleteSingleRoomAndSessionActionTest {
   @Test
   void execute_Should_returnExpectedWorkflowError_When_sessionSupervisorDeletionFails() {
     Session session = new EasyRandom().nextObject(Session.class);
-    doThrow(new RuntimeException())
-        .when(this.sessionSupervisorRepository)
-        .deleteAllBySessionId(any());
+    doThrow(new RuntimeException()).when(this.supervisionRoomPurge).purgeForSession(any(), any());
     SessionDeletionWorkflowDTO workflowDTO =
         new SessionDeletionWorkflowDTO(session, new ArrayList<>());
 
@@ -178,6 +177,45 @@ class DeleteSingleRoomAndSessionActionTest {
     assertThat(
         workflowDTO.getDeletionWorkflowErrors().get(0).getReason(),
         is("Unable to delete supervisors for session"));
+    // #1117: supervision rows never outlive their session, nor the session its supervision rows.
+    verify(this.sessionRepository, never()).delete(any());
+  }
+
+  /**
+   * #1117 (Frank, 14 Dec): the supervision side room goes with the chat. While Synapse has not
+   * finished purging it, the session stays, even on a path that otherwise deletes it regardless, so
+   * the retry finds the room again.
+   */
+  @Test
+  void execute_Should_keepSession_When_supervisionRoomIsNotPurgedYet() {
+    Session session = new EasyRandom().nextObject(Session.class);
+    when(this.supervisionRoomPurge.purgeForSession(eq(session), any())).thenReturn(false);
+    SessionDeletionWorkflowDTO workflowDTO =
+        new SessionDeletionWorkflowDTO(session, new ArrayList<>(), false);
+
+    this.deleteSingleRoomAndSessionAction.execute(workflowDTO);
+
+    verify(this.sessionRepository, never()).delete(any());
+    verify(this.lifecycleEventPublisher, never()).sessionDeleted(any());
+    assertThat(workflowDTO.isSessionKept()).isTrue();
+    // Nothing else of the session is touched until its supervision is gone.
+    verify(this.sessionDataRepository, never()).deleteAll(any());
+    verify(this.teamDiscussionRepository, never()).findBySessionId(any());
+  }
+
+  @Test
+  void execute_Should_purgeSupervisionBeforeDeletingSession() {
+    Session session = new EasyRandom().nextObject(Session.class);
+    SessionDeletionWorkflowDTO workflowDTO =
+        new SessionDeletionWorkflowDTO(session, new ArrayList<>());
+
+    this.deleteSingleRoomAndSessionAction.execute(workflowDTO);
+
+    InOrder order = inOrder(this.supervisionRoomPurge, this.sessionRepository);
+    order
+        .verify(this.supervisionRoomPurge)
+        .purgeForSession(session, workflowDTO.getDeletionWorkflowErrors());
+    order.verify(this.sessionRepository).delete(session);
   }
 
   @Test

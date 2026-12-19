@@ -28,7 +28,6 @@ import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
@@ -38,6 +37,7 @@ import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetT
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -67,7 +67,8 @@ public class ConsultantAdminService {
       membersOnlyRevocation;
   private final @NonNull SessionOwnershipService sessionOwnershipService;
   private final @NonNull CaseHandoverRequestRepository caseHandoverRequestRepository;
-  private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
+  private final @NonNull de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge
+      supervisionRoomPurge;
   private final @NonNull de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure
       callIdentityErasure;
   private final @NonNull LifecycleEventPublisher lifecycleEventPublisher;
@@ -321,9 +322,20 @@ public class ConsultantAdminService {
                   && membersOnlyRevocation.keepCaseOnDeletionOf(session, consultant)) {
                 return;
               }
+              // #1117: the supervision side room goes with the session, purged on Synapse
+              // before its rows. A session whose supervision is not done yet is kept, like the
+              // sessions this deletion does not force: Matrix changes cannot be rolled back, so
+              // failing the whole request would leave the other sessions half-deleted.
+              if (!supervisionRoomPurge.purgeForSession(session, new ArrayList<>())) {
+                log.warn(
+                    "Session {} kept on deletion of consultant {}: its supervision side room is"
+                        + " not purged yet",
+                    session.getId(),
+                    consultant.getId());
+                return;
+              }
               var deletedSession = DeletedSession.of(session);
               caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
-              sessionSupervisorRepository.deleteAllBySessionId(session.getId());
               // #1627: call observations have no foreign key on the session; its call bindings
               // go with the session row (ON DELETE CASCADE).
               callIdentityErasure.eraseSessionCalls(java.util.List.of(session.getId()));

@@ -96,6 +96,40 @@ class SessionDeleteServiceTest {
     org.mockito.Mockito.verifyNoInteractions(matrixSessionSystemMessageService);
   }
 
+  /**
+   * #1117: the supervision side room goes with the chat. While Synapse has not finished purging it
+   * the session stays; the request fails so the user can try again, and nothing that cannot be
+   * rolled back (the identity deactivation, the counsellor's placeholder) has happened yet.
+   */
+  @Test
+  void deleteSession_Should_failAndKeepTheIdentity_When_theSessionWasNotDeletedCompletely() {
+    var sessionId = givenAPresentSession(true);
+    var delete = givenActionRegistryDeletesSession();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              SessionDeletionWorkflowDTO dto = invocation.getArgument(0);
+              dto.setSessionKept(true);
+              dto.getDeletionWorkflowErrors()
+                  .add(
+                      de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
+                          .builder()
+                          .reason("Supervision side room not purged yet")
+                          .build());
+              return null;
+            })
+        .when(delete)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
+
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+    // The counsellor is not told the advice seeker left a chat that still exists.
+    org.mockito.Mockito.verifyNoInteractions(matrixSessionSystemMessageService);
+  }
+
   @Test
   void deleteSessionAndInactiveUser_Should_ReturnOK_When_SessionIdIsKnown() {
     var sessionId = givenAPresentSession(false);

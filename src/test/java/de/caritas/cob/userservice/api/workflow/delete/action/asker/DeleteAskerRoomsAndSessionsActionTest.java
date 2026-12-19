@@ -10,6 +10,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -26,13 +27,13 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
 import de.caritas.cob.userservice.testutils.LogbackCaptor;
 import java.util.ArrayList;
@@ -63,7 +64,7 @@ class DeleteAskerRoomsAndSessionsActionTest {
 
   @Mock private CaseHandoverRequestRepository caseHandoverRequestRepository;
 
-  @Mock private SessionSupervisorRepository sessionSupervisorRepository;
+  @Mock private SupervisionRoomPurge supervisionRoomPurge;
 
   @Mock private SessionTopicRepository sessionTopicRepository;
 
@@ -81,6 +82,9 @@ class DeleteAskerRoomsAndSessionsActionTest {
 
   @BeforeEach
   void setup() {
+    org.mockito.Mockito.lenient()
+        .when(supervisionRoomPurge.purgeForSession(any(), any()))
+        .thenReturn(true);
     logCaptor = LogbackCaptor.forClass(DeleteRoomsAndSessionAction.class);
   }
 
@@ -116,7 +120,7 @@ class DeleteAskerRoomsAndSessionsActionTest {
     verify(this.sessionDataRepository, times(1)).findBySessionId(session.getId());
     verify(this.sessionDataRepository, times(1)).deleteAll(any());
     verify(this.caseHandoverRequestRepository, times(1)).deleteAllBySessionId(session.getId());
-    verify(this.sessionSupervisorRepository, times(1)).deleteAllBySessionId(session.getId());
+    verify(this.supervisionRoomPurge, times(1)).purgeForSession(eq(session), any());
     verify(this.sessionTopicRepository, times(1)).deleteAllBySessionId(session.getId());
     verify(this.sessionRepository, times(1)).delete(session);
     InOrder dependencyOrder = inOrder(this.sessionTopicRepository, this.sessionRepository);
@@ -183,9 +187,6 @@ class DeleteAskerRoomsAndSessionsActionTest {
     doThrow(new RuntimeException())
         .when(this.caseHandoverRequestRepository)
         .deleteAllBySessionId(any());
-    doThrow(new RuntimeException())
-        .when(this.sessionSupervisorRepository)
-        .deleteAllBySessionId(any());
     doThrow(new RuntimeException()).when(this.sessionTopicRepository).deleteAllBySessionId(any());
     doThrow(new RuntimeException()).when(this.sessionRepository).delete(any());
     AskerDeletionWorkflowDTO workflowDTO =
@@ -194,8 +195,8 @@ class DeleteAskerRoomsAndSessionsActionTest {
     this.deleteAskerRoomsAndSessionsAction.execute(workflowDTO);
     List<DeletionWorkflowError> workflowErrors = workflowDTO.getDeletionWorkflowErrors();
 
-    assertThat(workflowErrors, hasSize(5));
-    assertThat(logCaptor.count(Level.ERROR)).isEqualTo(5);
+    assertThat(workflowErrors, hasSize(4));
+    assertThat(logCaptor.count(Level.ERROR)).isEqualTo(4);
   }
 
   @Test
@@ -208,9 +209,6 @@ class DeleteAskerRoomsAndSessionsActionTest {
     doThrow(new RuntimeException())
         .when(this.caseHandoverRequestRepository)
         .deleteAllBySessionId(any());
-    doThrow(new RuntimeException())
-        .when(this.sessionSupervisorRepository)
-        .deleteAllBySessionId(any());
     doThrow(new RuntimeException()).when(this.sessionTopicRepository).deleteAllBySessionId(any());
     doThrow(new RuntimeException()).when(this.sessionRepository).delete(any());
     AskerDeletionWorkflowDTO workflowDTO =
@@ -219,8 +217,26 @@ class DeleteAskerRoomsAndSessionsActionTest {
     this.deleteAskerRoomsAndSessionsAction.execute(workflowDTO);
     List<DeletionWorkflowError> workflowErrors = workflowDTO.getDeletionWorkflowErrors();
 
-    assertThat(workflowErrors, hasSize(15));
-    assertThat(logCaptor.count(Level.ERROR)).isEqualTo(15);
+    assertThat(workflowErrors, hasSize(12));
+    assertThat(logCaptor.count(Level.ERROR)).isEqualTo(12);
+  }
+
+  /**
+   * #1117: account deletion keeps a session whose supervision side room is not purged yet; the
+   * account row then stays as well and the next deletion run retries.
+   */
+  @Test
+  void execute_Should_keepSession_When_supervisionRoomIsNotPurgedYet() {
+    Session session = new EasyRandom().nextObject(Session.class);
+    when(this.sessionRepository.findByUser(any())).thenReturn(singletonList(session));
+    when(this.supervisionRoomPurge.purgeForSession(eq(session), any())).thenReturn(false);
+    AskerDeletionWorkflowDTO workflowDTO =
+        new AskerDeletionWorkflowDTO(new User(), new ArrayList<>());
+
+    this.deleteAskerRoomsAndSessionsAction.execute(workflowDTO);
+
+    verify(this.sessionRepository, never()).delete(any());
+    verify(this.lifecycleEventPublisher, never()).sessionDeleted(any());
   }
 
   @Test
