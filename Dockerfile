@@ -7,10 +7,11 @@ RUN rm -f /usr/bin/pebble
 # curl/libcurl4t64 need the Ubuntu fix for CVE-2026-92392, libbrotli1 the one for
 # CVE-2026-111497; apt/libapt-pkg7.0 need the fix for CVE-2026-109518; the glibc
 # packages (libc6, libc-bin, libc-gconv-modules-extra, locales) the one for
-# CVE-2026-136270.
+# CVE-2026-136270; the shadow packages (login.defs, passwd) the one for
+# CVE-2026-150246.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade libssl3t64 openssl openssl-provider-legacy curl libcurl4t64 libbrotli1 apt libapt-pkg7.0 \
-       libc6 libc-bin libc-gconv-modules-extra locales \
+       libc6 libc-bin libc-gconv-modules-extra locales login.defs passwd \
     && rm -rf /var/lib/apt/lists/*
 VOLUME ["/tmp","/log"]
 EXPOSE 8082
