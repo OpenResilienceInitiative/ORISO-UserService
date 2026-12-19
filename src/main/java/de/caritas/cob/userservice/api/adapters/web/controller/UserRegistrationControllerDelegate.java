@@ -32,7 +32,6 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -58,9 +57,6 @@ class UserRegistrationControllerDelegate {
   private final @NonNull MagicLinkLoginService magicLinkLoginService;
   private final @NonNull PasswordResetService passwordResetService;
   private final @NonNull SessionDeleteService sessionDeleteService;
-
-  @Value("${feature.topics.enabled}")
-  private boolean featureTopicsEnabled;
 
   ResponseEntity<Void> userExists(String username) {
     val usernameAvailable = identityManager.isUsernameAvailable(username);
@@ -108,7 +104,7 @@ class UserRegistrationControllerDelegate {
   }
 
   ResponseEntity<Void> registerUser(UserDTO user) {
-    validateUserHasChosenTopicIfTopicsFeatureIsEnabled(user);
+    validateUserHasChosenMainTopic(user);
     if (!userHelper.isUsernameValid(user.getUsername())) {
       throw new BadRequestException("Username is invalid");
     }
@@ -125,8 +121,8 @@ class UserRegistrationControllerDelegate {
     return ResponseEntity.status(status).build();
   }
 
-  private void validateUserHasChosenTopicIfTopicsFeatureIsEnabled(UserDTO user) {
-    if (featureTopicsEnabled && user.getMainTopicId() == null) {
+  private void validateUserHasChosenMainTopic(UserDTO user) {
+    if (user.getMainTopicId() == null) {
       throw new BadRequestException("Main topic id is required");
     }
   }

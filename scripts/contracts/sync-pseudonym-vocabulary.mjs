@@ -12,10 +12,6 @@ const marker = 'export const LANGUAGE_DATA: Record<string, NickLang> = ';
 if (!source.includes(marker)) throw new Error('Frontend dictionary export shape changed');
 const literal = source.slice(source.indexOf(marker) + marker.length).trim().replace(/;$/, '');
 const data = vm.runInNewContext(`(${literal})`, Object.create(null), {timeout: 1000});
-const languages = Object.fromEntries(Object.entries(data).map(([locale, value]) => [locale, {
-  groups: value.groups.map(group => ({adjectives: group.adjectives, animals: group.animals.map(animal => animal.label)})),
-  names: value.names
-}]));
 const usernamePath = 'src/components/registration/accountData/registrationUsername.ts';
 const usernameSource = fs.readFileSync(path.join(root, usernamePath), 'utf8');
 const validation = fs.readFileSync(path.join(root, 'src/components/registration/registrationDataValidation.ts'), 'utf8');
@@ -32,10 +28,26 @@ const slugEnd = askerNameSource.indexOf(';\n', slugExport);
 if (slugStart < 0 || slugExport < slugStart || slugEnd < 0) throw new Error('Frontend slug helper shape changed');
 const slugBlock = askerNameSource.slice(slugStart, slugEnd + 2);
 const runnable = stripTypeScriptTypes(slugBlock + usernameSource.replace(/^import[^\n]*\n/gm, '')).replace(/export const /g, 'const ');
-const convert = vm.runInNewContext(runnable + '\ntoRegistrationUsername;', {
+// ORISO-Frontend#2986: the username module also reads the animal's artwork from LANGUAGE_DATA. Its
+// import is stripped above, so hand it the dictionary parsed from the same checkout.
+const {convert, slugify} = vm.runInNewContext(
+  runnable + '\n({convert: toRegistrationUsername, slugify: slugifyNameFragment});', {
   USERNAME_MAX_LENGTH: max,
+  LANGUAGE_DATA: data,
   Math: Object.assign(Object.create(Math), {random: () => 0})
 }, {timeout: 1000});
+// A label the slug cannot spell (Cyrillic) is written with its artwork's stem: "Сова" -> "owl".
+const stemsOf = value => Object.fromEntries(value.groups.flatMap(group => group.animals)
+  .filter(animal => !slugify(animal.label))
+  .map(animal => [animal.label, animal.svg.replace(/\.svg$/i, '')]));
+const languages = Object.fromEntries(Object.entries(data).map(([locale, value]) => {
+  const animalStems = stemsOf(value);
+  return [locale, {
+    groups: value.groups.map(group => ({adjectives: group.adjectives, animals: group.animals.map(animal => animal.label)})),
+    names: value.names,
+    ...(Object.keys(animalStems).length ? {animalStems} : {})
+  }];
+}));
 const bases = new Set();
 for (const language of Object.values(data)) for (const group of language.groups)
   for (const animal of group.animals) for (const name of language.names) {

@@ -1,6 +1,8 @@
 package de.caritas.cob.userservice.api.model;
 
 import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectInvitationAccessMode;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.EncryptedColumn;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.FieldEncrypted;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -8,9 +10,15 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
+import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -32,7 +40,23 @@ import org.hibernate.type.SqlTypes;
 @AllArgsConstructor
 @Builder
 @ToString
-public class AgencyInviteLink {
+public class AgencyInviteLink implements FieldEncrypted {
+
+  /** Free text a counsellor types (UserService#1947): sealed like the appointment values. */
+  private static final List<EncryptedColumn<?>> ENCRYPTED =
+      List.of(
+          EncryptedColumn.<AgencyInviteLink>text(
+              "name",
+              "storedName",
+              "nameEncrypted",
+              e -> current(e.storedName, e.nameEncrypted, e.name),
+              (e, v) -> e.name = v),
+          EncryptedColumn.<AgencyInviteLink>text(
+              "notes",
+              "storedNotes",
+              "notesEncrypted",
+              e -> current(e.storedNotes, e.notesEncrypted, e.notes),
+              (e, v) -> e.notes = v));
 
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -68,8 +92,20 @@ public class AgencyInviteLink {
   @Column(name = "anonymity", nullable = false, length = 16)
   private String anonymity;
 
+  @Transient private String notes;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @ToString.Exclude
   @Column(name = "notes", length = 500)
-  private String notes;
+  private String storedNotes;
+
+  /** UTF-8 can take 4 bytes a character: 500 characters plus key version, nonce and tag. */
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @ToString.Exclude
+  @Column(name = "notes_enc", length = 2100)
+  private byte[] notesEncrypted;
 
   /** Required only when {@link #linkKind} = {@code COUNSELLOR}. */
   @Column(name = "consultant_id", length = 36)
@@ -113,8 +149,37 @@ public class AgencyInviteLink {
   private String status;
 
   /** Counsellor-chosen label of a direct link, e.g. "Flyer Schule" (#1475). */
+  @Transient private String name;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @ToString.Exclude
   @Column(name = "name", length = 100)
-  private String name;
+  private String storedName;
+
+  @Getter(AccessLevel.NONE)
+  @Setter(AccessLevel.NONE)
+  @ToString.Exclude
+  @Column(name = "name_enc", length = 450)
+  private byte[] nameEncrypted;
+
+  /**
+   * Bound into the sealed values in place of the id: the database assigns the id only on insert,
+   * after the values are sealed, and the token can be replaced.
+   */
+  @Setter(AccessLevel.NONE)
+  @ToString.Exclude
+  @Column(name = "crypto_row_id", length = 36)
+  private String cryptoRowId;
+
+  /** The data key name and notes are sealed with; empty while they are stored in plaintext. */
+  @Setter(AccessLevel.NONE)
+  @Column(name = "key_tenant_id")
+  private Long keyTenantId;
+
+  @Setter(AccessLevel.NONE)
+  @Column(name = "key_version")
+  private Integer keyVersion;
 
   /**
    * Optional date and time a counsellor noted for a direct link, in UTC (ORISO-Frontend#2142).
@@ -195,6 +260,73 @@ public class AgencyInviteLink {
   private java.util.Set<String> replacedTokens = new java.util.HashSet<>();
 
   /** The link's guest account mode; a row without one reads as the #1662 migration sets it. */
+  /** Clearing the sealed copy too makes a change to null reach the database. */
+  public void setName(String name) {
+    this.name = name;
+    this.storedName = name;
+    this.nameEncrypted = null;
+  }
+
+  /** Clearing the sealed copy too makes a change to null reach the database. */
+  public void setNotes(String notes) {
+    this.notes = notes;
+    this.storedNotes = notes;
+    this.notesEncrypted = null;
+  }
+
+  /**
+   * JPA callbacks run before the encryption listener reads the row. The builder sets only the
+   * values the code uses, so a new row copies them to the plaintext columns; the listener empties
+   * those again while encryption is on.
+   */
+  @PrePersist
+  void beforeInsert() {
+    assignCryptoRowId();
+    storedName = name;
+    storedNotes = notes;
+  }
+
+  /** A row an older release inserted after the migration filled the existing rows. */
+  @PreUpdate
+  void assignCryptoRowId() {
+    if (cryptoRowId == null) {
+      cryptoRowId = UUID.randomUUID().toString();
+    }
+  }
+
+  @PostLoad
+  void loadStoredValues() {
+    name = storedName;
+    notes = storedNotes;
+  }
+
+  /**
+   * The value to seal: what a setter or a merge put in the mapped column, or, for a row loaded
+   * sealed and not changed since, the opened value. A merge copies only mapped columns, not the
+   * transient value the code reads.
+   */
+  private static <V> V current(V stored, byte[] sealed, V opened) {
+    return stored != null || sealed == null ? stored : opened;
+  }
+
+  @Override
+  public String cryptoRowId() {
+    if (cryptoRowId == null) {
+      throw new IllegalStateException("Invite link " + id + " has no crypto_row_id");
+    }
+    return cryptoRowId;
+  }
+
+  @Override
+  public Long cryptoTenantId() {
+    return tenantId;
+  }
+
+  @Override
+  public List<EncryptedColumn<?>> encryptedColumns() {
+    return ENCRYPTED;
+  }
+
   public GuestAccountMode effectiveGuestAccountMode() {
     if (guestAccountMode != null) {
       return guestAccountMode;

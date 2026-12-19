@@ -3,10 +3,9 @@ package de.caritas.cob.userservice.api.service.sessionlist;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.service.session.SessionTopicEnrichmentService;
 import java.util.List;
+import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
@@ -19,11 +18,7 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class ConsultantSessionEnricher {
 
-  @Autowired(required = false)
-  private SessionTopicEnrichmentService sessionTopicEnrichmentService;
-
-  @Value("${feature.topics.enabled}")
-  private boolean topicsFeatureEnabled;
+  private final @NonNull SessionTopicEnrichmentService sessionTopicEnrichmentService;
 
   public List<ConsultantSessionResponseDTO> updateRequiredConsultantSessionValues(
       List<ConsultantSessionResponseDTO> consultantSessionResponseDTOs) {
@@ -52,9 +47,7 @@ public class ConsultantSessionEnricher {
   }
 
   private void enrichSessionWithTopic(ConsultantSessionResponseDTO consultantSessionResponseDTO) {
-    if (topicsFeatureEnabled) {
-      sessionTopicEnrichmentService.enrichSessionWithTopicData(
-          consultantSessionResponseDTO.getSession());
-    }
+    sessionTopicEnrichmentService.enrichSessionWithTopicData(
+        consultantSessionResponseDTO.getSession());
   }
 }
