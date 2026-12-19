@@ -14,11 +14,16 @@ import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.service.session.SessionMapper;
 import jakarta.persistence.EntityManager;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -83,6 +88,116 @@ abstract class GuestRegistrationTypeQueriesContract {
   }
 
   @Test
+  void registeredCountsAndWindowsShareAgencyTopicConsentAndDraftRules() {
+    var agencies = Set.of(846_101L);
+    var topics = Set.of(TOPIC);
+    var now = nowInUtc().withNano(0);
+    regularAsker.setAgencyId(846_101L);
+    regularAsker.setEnquiryMessageDate(now);
+    regularAsker.setCreateDate(now);
+    regularAskerWithGuestLookingName.setEnquiryMessageDate(now);
+    timestampGuest.setAgencyId(846_101L);
+    timestampGuest.setCreateDate(now);
+    timestampGuest.getUser().setDataPrivacyConfirmation(null);
+    var draft = session(user("registered-draft"), REGISTERED, "12345", null);
+    draft.setAgencyId(846_101L);
+    var topicOnly = session(user("registered-invite"), REGISTERED, "00000", null);
+    topicOnly.getUser().setDataPrivacyConfirmation(now);
+    topicOnly.setCreateDate(now);
+    var waiting = session(user("registered-waiting"), REGISTERED, "12345", null);
+    waiting.setAgencyId(846_101L);
+    waiting.setEnquiryMessageDate(now);
+    waiting.setStatus(IN_PROGRESS);
+    entityManager.flush();
+
+    var cutoff = now.minusMinutes(15);
+    assertThat(sessionRepository.countRegisteredEnquiries(agencies, topics, cutoff, ANONYMOUS))
+        .isEqualTo(new RegisteredEnquiryCounts(2, 1));
+    assertThat(sessionRepository.countRegisteredEnquiries(Set.of(), topics, cutoff, ANONYMOUS))
+        .isEqualTo(new RegisteredEnquiryCounts(1, 1));
+    assertThat(sessionRepository.countRegisteredEnquiries(agencies, Set.of(), cutoff, ANONYMOUS))
+        .isEqualTo(new RegisteredEnquiryCounts(1, 0));
+
+    // A consented invitation matching both sources still contributes only one row.
+    timestampGuest.getUser().setDataPrivacyConfirmation(now);
+    entityManager.flush();
+    var expected =
+        java.util.stream.Stream.of(timestampGuest.getId(), regularAsker.getId(), topicOnly.getId())
+            .sorted()
+            .toList();
+    entityManager.clear();
+    withStatistics(
+        stats -> {
+          long before = stats.getEntityLoadCount();
+          var counts =
+              sessionRepository.countRegisteredEnquiries(agencies, topics, cutoff, ANONYMOUS);
+          assertThat(counts).isEqualTo(new RegisteredEnquiryCounts(3, 2));
+          var queue = sessionRepository.countAnonymousEnquiries(topics, NEW, cutoff, ANONYMOUS);
+          assertThat(counts.uniqueWith(queue)).isEqualTo(6L);
+          assertThat(
+                  sessionRepository.countRegisteredEnquiries(
+                      agencies, topics, now.plusDays(1), ANONYMOUS))
+              .isEqualTo(new RegisteredEnquiryCounts(3, 0));
+          assertThat(stats.getEntityLoadCount()).isEqualTo(before);
+        });
+    var all = sessionRepository.findRegisteredEnquiries(agencies, topics, PageRequest.of(0, 20));
+    assertThat(ids(all.getContent())).containsExactlyElementsOf(expected);
+    var range =
+        de.caritas.cob.userservice.api.conversation.model.PageableListRequest.builder()
+            .offset(1)
+            .count(2)
+            .build();
+    var page = sessionRepository.findRegisteredEnquiries(agencies, topics, range.pageable());
+    assertThat(ids(page.getContent())).containsExactlyElementsOf(expected.subList(1, 3));
+    assertThat(page.getTotalElements()).isEqualTo(3L);
+    assertThat(sessionRepository.findRegisteredEnquiries(agencies, topics, PageRequest.of(2, 2)))
+        .isEmpty();
+  }
+
+  @Test
+  void anonymousCountAndExactWindowUseTheSameQueueAndHoldCutoff() {
+    var cutoff = nowInUtc().minusMinutes(15).withNano(0);
+    // MariaDB's session_update trigger always replaces update_date on UPDATE. Set the
+    // boundary values on INSERT so H2 and the production schema exercise the same data.
+    var expired = session(user("expired-guest"), ANONYMOUS, "00000", null, cutoff.minusSeconds(1));
+    var atCutoff = session(user("at-cutoff"), REGISTERED, "00000", null, cutoff);
+    animalGuest.getUser().setDataPrivacyConfirmation(null);
+    entityManager.flush();
+    entityManager.clear();
+    var topics = Set.of(TOPIC);
+    var all =
+        sessionRepository.findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly(
+            topics, NEW, cutoff, ANONYMOUS, PageRequest.of(0, 50));
+    assertThat(ids(all.getContent()))
+        .containsExactlyInAnyOrder(
+            animalGuest.getId(),
+            animalGuestWithoutModality.getId(),
+            counterGuest.getId(),
+            timestampGuest.getId(),
+            atCutoff.getId());
+    var count = sessionRepository.countAnonymousEnquiries(topics, NEW, cutoff, ANONYMOUS);
+    assertThat(count).isEqualTo(all.getTotalElements()).isEqualTo(5L);
+    var range =
+        de.caritas.cob.userservice.api.conversation.model.PageableListRequest.builder()
+            .offset(1)
+            .count(2)
+            .build();
+    var page =
+        sessionRepository.findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly(
+            topics, NEW, cutoff, ANONYMOUS, range.pageable());
+    assertThat(ids(page.getContent()))
+        .containsExactlyElementsOf(ids(all.getContent()).subList(1, 3));
+    assertThat(page.getTotalElements()).isEqualTo(count);
+
+    // Time alone cannot revoke a request that left the queue between display and click.
+    var selected = Set.of(expired.getId(), atCutoff.getId());
+    var opened =
+        sessionRepository.findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
+            selected, topics, NEW, ANONYMOUS);
+    assertThat(ids(opened)).containsExactlyInAnyOrderElementsOf(selected);
+  }
+
+  @Test
   void theAnonymousQueue_Should_listEveryGuest_AndNoRegularAsker() {
     var queue =
         ids(
@@ -98,12 +213,21 @@ abstract class GuestRegistrationTypeQueriesContract {
 
   @Test
   void openingAQueueEntry_Should_findEveryGuest_AndNoRegularAsker() {
-    var opened =
-        ids(
-            sessionRepository.findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
-                Set.copyOf(allIds()), Set.of(TOPIC), NEW, ANONYMOUS));
-
-    assertThat(opened).containsExactlyInAnyOrderElementsOf(guestIds());
+    var requested = Set.copyOf(allIds());
+    entityManager.clear();
+    withStatistics(
+        stats -> {
+          long before = stats.getPrepareStatementCount();
+          var opened =
+              sessionRepository.findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
+                  requested, Set.of(TOPIC), NEW, ANONYMOUS);
+          assertThat(ids(opened)).containsExactlyInAnyOrderElementsOf(guestIds());
+          var mapper = new SessionMapper();
+          opened.forEach(mapper::toConsultantSessionDto);
+          assertThat(stats.getPrepareStatementCount() - before)
+              .as("One lookup including all guest profiles and at most one session data batch")
+              .isLessThanOrEqualTo(2L);
+        });
   }
 
   @Test
@@ -155,6 +279,18 @@ abstract class GuestRegistrationTypeQueriesContract {
         .doesNotContain(regularAsker.getId(), regularAskerWithGuestLookingName.getId());
   }
 
+  private void withStatistics(Consumer<Statistics> check) {
+    var stats =
+        entityManager.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+    var wasEnabled = stats.isStatisticsEnabled();
+    stats.setStatisticsEnabled(true);
+    try {
+      check.accept(stats);
+    } finally {
+      stats.setStatisticsEnabled(wasEnabled);
+    }
+  }
+
   private List<Long> guestIds() {
     return List.of(
         animalGuest.getId(),
@@ -189,6 +325,15 @@ abstract class GuestRegistrationTypeQueriesContract {
 
   private Session session(
       User user, RegistrationType type, String postcode, ConversationType conversationType) {
+    return session(user, type, postcode, conversationType, nowInUtc());
+  }
+
+  private Session session(
+      User user,
+      RegistrationType type,
+      String postcode,
+      ConversationType conversationType,
+      LocalDateTime updated) {
     var session = new Session();
     session.setUser(user);
     session.setConsultingTypeId(CONSULTING_TYPE);
@@ -201,7 +346,7 @@ abstract class GuestRegistrationTypeQueriesContract {
     session.setRegistrationType(type);
     session.setConversationType(conversationType);
     session.setCreateDate(nowInUtc().minusMinutes(1));
-    session.setUpdateDate(nowInUtc());
+    session.setUpdateDate(updated);
     entityManager.persist(session);
     return session;
   }

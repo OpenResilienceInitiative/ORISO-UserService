@@ -50,9 +50,7 @@ class DeletionLifecycleServiceTest {
         .build();
   }
 
-  // ---------------------------------------------------------------------------
   // beginUserDeletion
-  // ---------------------------------------------------------------------------
 
   @Test
   void beginUserDeletion_Should_doNothing_When_userIsNull() {
@@ -123,9 +121,7 @@ class DeletionLifecycleServiceTest {
     assertThatCode(() -> service.cancelUserDeletion(null)).doesNotThrowAnyException();
   }
 
-  // ---------------------------------------------------------------------------
   // cancelConsultantDeletion
-  // ---------------------------------------------------------------------------
 
   private Consultant consultantInWindow(DeletionLifecycleState state) {
     Consultant consultant = newConsultant();
@@ -213,9 +209,7 @@ class DeletionLifecycleServiceTest {
     assertThatCode(() -> service.cancelConsultantDeletion(null)).doesNotThrowAnyException();
   }
 
-  // ---------------------------------------------------------------------------
   // beginConsultantDeletion
-  // ---------------------------------------------------------------------------
 
   @Test
   void beginConsultantDeletion_Should_doNothing_When_consultantIsNull() {
@@ -246,9 +240,7 @@ class DeletionLifecycleServiceTest {
     assertThat(consultant.getDeleteDate()).isEqualTo(existing);
   }
 
-  // ---------------------------------------------------------------------------
   // normalizeUserLifecycle
-  // ---------------------------------------------------------------------------
 
   @Test
   void normalizeUserLifecycle_Should_returnNull_When_userNull() {
@@ -447,9 +439,7 @@ class DeletionLifecycleServiceTest {
     assertThat(user.getDeletionReadOnlyUntil()).isAfter(before.plusHours(47));
   }
 
-  // ---------------------------------------------------------------------------
   // normalizeConsultantLifecycle
-  // ---------------------------------------------------------------------------
 
   @Test
   void normalizeConsultantLifecycle_Should_returnNull_When_consultantNull() {
@@ -537,9 +527,7 @@ class DeletionLifecycleServiceTest {
     service.normalizeConsultantLifecycle(consultant);
   }
 
-  // ---------------------------------------------------------------------------
   // isReadyForHardDelete
-  // ---------------------------------------------------------------------------
 
   @Test
   void isReadyForHardDeleteUser_Should_returnFalse_When_userNull() {
@@ -635,9 +623,7 @@ class DeletionLifecycleServiceTest {
     assertThat(service.isReadyForHardDelete(consultant)).isFalse();
   }
 
-  // ---------------------------------------------------------------------------
   // pauseUserDeletion
-  // ---------------------------------------------------------------------------
 
   @Test
   void pauseUserDeletion_Should_doNothing_When_userNull() {
@@ -721,9 +707,7 @@ class DeletionLifecycleServiceTest {
     assertThat(user.getDeletionLifecycleState()).isEqualTo(DeletionLifecycleState.PENDING_DELETION);
   }
 
-  // ---------------------------------------------------------------------------
   // pauseConsultantDeletion
-  // ---------------------------------------------------------------------------
 
   @Test
   void pauseConsultantDeletion_Should_doNothing_When_consultantNull() {

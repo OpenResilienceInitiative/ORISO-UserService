@@ -40,4 +40,19 @@ public interface MatrixCallObservationEndRepository
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query("delete from MatrixCallObservationEnd e where e.endedAt < :cutoff")
   int deleteEndedBefore(@Param("cutoff") long cutoffMillis);
+
+  /** #1627: the ends a deleted account recorded. */
+  @Modifying(flushAutomatically = true)
+  @Query("delete from MatrixCallObservationEnd e where e.actorMatrixId = :matrixId")
+  int deleteByActorMatrixId(@Param("matrixId") String matrixId);
+
+  /** #1627: the ends of the calls of a deleted internal group. */
+  @Modifying(flushAutomatically = true)
+  @Query("delete from MatrixCallObservationEnd e where e.chatId = :chatId")
+  int deleteByChatId(@Param("chatId") Long chatId);
+
+  /** #1627: the ends of the calls of deleted sessions. */
+  @Modifying(flushAutomatically = true)
+  @Query("delete from MatrixCallObservationEnd e where e.sessionId in :sessionIds")
+  int deleteBySessionIdIn(@Param("sessionIds") java.util.Collection<Long> sessionIds);
 }

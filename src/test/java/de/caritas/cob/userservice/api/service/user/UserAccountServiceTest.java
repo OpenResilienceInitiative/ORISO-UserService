@@ -477,9 +477,7 @@ public class UserAccountServiceTest {
     assertThat(notificationsSettingsDTO.getNewChatMessageNotificationEnabled()).isTrue();
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-03
-  // ---------------------------------------------------------------------------
 
   @Test
   public void

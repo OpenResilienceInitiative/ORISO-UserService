@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.session;
 
+import static de.caritas.cob.userservice.api.helper.BatchLookup.inBatches;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.toIsoTime;
 import static java.util.Collections.emptyList;
@@ -18,6 +19,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.SessionTopicDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionResponseDTO;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
+import de.caritas.cob.userservice.api.exception.httpresponses.AskerSessionNotVisibleException;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
@@ -27,18 +29,14 @@ import de.caritas.cob.userservice.api.model.CaseSharingModel;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConversationType;
-import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
-import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.model.SessionTopic;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository;
-import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.LogService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
@@ -51,15 +49,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
-import java.util.stream.StreamSupport;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -74,19 +69,19 @@ import org.springframework.web.client.HttpClientErrorException;
 @Slf4j
 public class SessionService {
 
+  private static final Comparator<Session> ARCHIVE_ORDER =
+      Comparator.comparing(Session::getUpdateDate, Comparator.nullsLast(Comparator.reverseOrder()))
+          .thenComparing(Session::getId);
+
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull ConsultantTopicRepository consultantTopicRepository;
-  private final @NonNull GroupChatParticipantRepository groupChatParticipantRepository;
+  private final @NonNull ConsultantSessionReadAccess readAccess;
   private final @NonNull AgencyService agencyService;
   private final @NonNull ConsultantService consultantService;
   private final @NonNull UserService userService;
   private final @NonNull ConsultingTypeManager consultingTypeManager;
   private final @NonNull ConsultantSessionTopicEnrichmentService sessionTopicEnrichmentService;
-  private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
   private final @NonNull SessionSupervisionMarkerService supervisionMarkerService;
-  private final @NonNull de.caritas.cob.userservice.api.service.enquiry
-          .EnquiryRejectionPendingReadAccess
-      rejectionReadAccess;
   private final @NonNull SessionOwnershipService sessionOwnershipService;
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
   private final @NonNull DirectInvitationMemberRepository directInvitationMembers;
@@ -232,7 +227,7 @@ public class SessionService {
               .map(Session::getAgencyId)
               .filter(Objects::nonNull)
               .collect(Collectors.toList());
-      List<AgencyDTO> agencies = getAgenciesSafely(agencyIds, "user " + userId);
+      List<AgencyDTO> agencies = getAgenciesSafely(agencyIds);
       sessionResponseDTOs = convertToUserSessionResponseDTO(sessions, agencies);
     }
     return sessionResponseDTOs;
@@ -252,7 +247,7 @@ public class SessionService {
       return new ArrayList<>();
     }
     var sessions =
-        StreamSupport.stream(sessionRepository.findAllById(memberSessionIds).spliterator(), false)
+        detailsByIds(memberSessionIds).stream()
             .filter(session -> !isOwnedBy(session, userId))
             .collect(Collectors.toList());
     if (sessions.isEmpty()) {
@@ -468,236 +463,9 @@ public class SessionService {
     }
   }
 
-  /**
-   * Returns a list of {@link ConsultantSessionResponseDTO} containing team sessions excluding
-   * sessions which are taken by the consultant.
-   *
-   * @param consultant the consultant
-   * @return A list of {@link ConsultantSessionResponseDTO}
-   */
-  @Transactional(readOnly = true)
-  public List<ConsultantSessionResponseDTO> getTeamSessionsForConsultant(Consultant consultant) {
-
-    List<Session> sessions = new ArrayList<>();
-
-    Set<ConsultantAgency> consultantAgencies = consultant.getConsultantAgencies();
-    if (nonNull(consultantAgencies)) {
-      List<Long> consultantAgencyIds =
-          consultantAgencies.stream()
-              .map(ConsultantAgency::getAgencyId)
-              .collect(Collectors.toList());
-
-      // Get traditional team sessions (where consultant is NOT the owner)
-      List<Session> teamSessions =
-          sessionRepository
-              .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionOrderByCreateDateAsc(
-                  consultantAgencyIds, consultant, SessionStatus.IN_PROGRESS, true);
-      if (teamSessions != null) {
-        sessions.addAll(teamSessions);
-      }
-
-      // MATRIX MIGRATION: Also get group chat sessions where consultant is the creator
-      List<Session> ownedGroupChats =
-          sessionRepository.findByConsultantAndTeamSessionAndStatus(
-              consultant, true, SessionStatus.IN_PROGRESS);
-      if (ownedGroupChats != null) {
-        sessions.addAll(ownedGroupChats);
-      }
-
-      // MATRIX MIGRATION: Also get group chat sessions where consultant is a participant
-      List<GroupChatParticipant> participations =
-          groupChatParticipantRepository.findByConsultantId(consultant.getId());
-      if (participations != null && !participations.isEmpty()) {
-        List<Long> participantSessionIds =
-            participations.stream()
-                .map(GroupChatParticipant::getChatId)
-                .collect(Collectors.toList());
-        Iterable<Session> participantSessionsIterable =
-            sessionRepository.findAllById(participantSessionIds);
-        List<Session> participantSessions = new ArrayList<>();
-        participantSessionsIterable.forEach(participantSessions::add);
-        if (!participantSessions.isEmpty()) {
-          sessions.addAll(participantSessions);
-        }
-      }
-
-      // SUPERVISION: Also get sessions where consultant is a supervisor
-      List<SessionSupervisor> supervisions =
-          sessionSupervisorRepository.findActiveSupervisionsByConsultantId(consultant.getId());
-      if (supervisions != null && !supervisions.isEmpty()) {
-        List<Session> supervisedSessions =
-            supervisions.stream()
-                .map(ss -> ss.getSession())
-                .filter(s -> s.getStatus() == SessionStatus.IN_PROGRESS)
-                .collect(Collectors.toList());
-        if (!supervisedSessions.isEmpty()) {
-          sessions.addAll(supervisedSessions);
-        }
-      }
-    }
-
-    return mapSessionsToConsultantSessionDto(withoutExcluded(sessions, consultant));
-  }
-
-  /**
-   * Retrieves all related registered enquiries of given {@link Consultant}.
-   *
-   * @param consultant the consultant
-   * @return the related {@link ConsultantSessionResponseDTO}s
-   */
-  @Transactional(readOnly = true)
-  public List<ConsultantSessionResponseDTO> getRegisteredEnquiriesForConsultant(
-      Consultant consultant) {
-    List<Session> mergedSessions = new ArrayList<>();
-
-    Set<ConsultantAgency> consultantAgencies = consultant.getConsultantAgencies();
-    if (isNotEmpty(consultantAgencies)) {
-      List<Long> consultantAgencyIds =
-          consultantAgencies.stream()
-              .map(ConsultantAgency::getAgencyId)
-              .collect(Collectors.toList());
-      mergedSessions.addAll(retrieveRegisteredSessions(consultantAgencyIds));
-    }
-
-    List<Long> consultantTopicIds =
-        consultantTopicRepository.findTopicIdsByConsultantId(consultant.getId());
-    if (isNotEmpty(consultantTopicIds)) {
-      mergedSessions.addAll(retrieveRegisteredSessionsByMainTopicIds(consultantTopicIds));
-    }
-
-    if (mergedSessions.isEmpty()) {
-      return emptyList();
-    }
-
-    List<Session> dedupedSessions =
-        mergedSessions.stream()
-            .filter(Objects::nonNull)
-            .collect(
-                Collectors.collectingAndThen(
-                    Collectors.toMap(
-                        Session::getId,
-                        session -> session,
-                        (left, right) -> left,
-                        LinkedHashMap::new),
-                    map -> new ArrayList<>(map.values())));
-
-    dedupedSessions.sort(
-        Comparator.comparing(
-                Session::getCreateDate, Comparator.nullsLast(Comparator.naturalOrder()))
-            .reversed());
-
-    return mapSessionsToConsultantSessionDto(dedupedSessions);
-  }
-
-  private List<Session> retrieveRegisteredSessions(List<Long> consultantAgencyIds) {
-    return this.sessionRepository
-        .findByAgencyIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-            consultantAgencyIds, SessionStatus.NEW, RegistrationType.REGISTERED)
-        .stream()
-        // Anonymous-style registrations can be created via /users/askers/new and therefore have
-        // registrationType REGISTERED. Keep them hidden in consultant inquiries until consent.
-        .filter(this::isVisibleRegisteredEnquiryForConsultant)
-        .collect(Collectors.toList());
-  }
-
-  private List<Session> retrieveRegisteredSessionsByMainTopicIds(List<Long> topicIds) {
-    return this.sessionRepository
-        .findByMainTopicIdInAndConsultantIsNullAndStatusAndRegistrationTypeOrderByCreateDateDesc(
-            topicIds, SessionStatus.NEW, RegistrationType.REGISTERED)
-        .stream()
-        .filter(this::isAnonymousStyleRegistration)
-        .filter(this::isVisibleRegisteredEnquiryForConsultant)
-        .collect(Collectors.toList());
-  }
-
-  private boolean isVisibleRegisteredEnquiryForConsultant(Session session) {
-    if (!isAnonymousStyleRegistration(session)) {
-      return nonNull(session.getEnquiryMessageDate());
-    }
-    return nonNull(session.getUser()) && nonNull(session.getUser().getDataPrivacyConfirmation());
-  }
-
   /** Returns true for invite-link / live-chat style registrations stored as REGISTERED. */
   public boolean isAnonymousStyleRegistration(Session session) {
     return AnonymousSessionRegistration.matches(session);
-  }
-
-  /**
-   * Retrieves all related active sessions of given {@link Consultant}.
-   *
-   * @param consultant the consultant
-   * @return the related {@link ConsultantSessionResponseDTO}s
-   */
-  @Transactional(readOnly = true)
-  public List<ConsultantSessionResponseDTO> getActiveAndDoneSessionsForConsultant(
-      Consultant consultant) {
-    return Stream.of(
-            getSessionsForConsultantByStatus(consultant, SessionStatus.IN_PROGRESS),
-            getSessionsForConsultantByStatus(consultant, SessionStatus.DONE))
-        .flatMap(Collection::stream)
-        .map(session -> new SessionMapper().toConsultantSessionDto(session))
-        .collect(Collectors.toList());
-  }
-
-  private List<Session> getSessionsForConsultantByStatus(
-      Consultant consultant, SessionStatus sessionStatus) {
-    // Get sessions where consultant is assigned
-    List<Session> assignedSessions =
-        withAcceptedLiveChatsOfOtherTenants(
-            sessionRepository.findByConsultantAndStatus(consultant, sessionStatus),
-            consultant,
-            sessionStatus);
-
-    // Get sessions where consultant is a supervisor
-    List<SessionSupervisor> supervisions =
-        sessionSupervisorRepository.findActiveSupervisionsByConsultantId(consultant.getId());
-    List<Session> supervisedSessions =
-        supervisions.stream()
-            .map(ss -> ss.getSession())
-            .filter(s -> s.getStatus() == sessionStatus)
-            .collect(Collectors.toList());
-
-    // Combine and deduplicate
-    List<Session> allSessions = new ArrayList<>(assignedSessions);
-    for (Session supervised : supervisedSessions) {
-      if (!allSessions.stream().anyMatch(s -> s.getId().equals(supervised.getId()))) {
-        allSessions.add(supervised);
-      }
-    }
-
-    return withoutExcluded(allSessions, consultant);
-  }
-
-  /**
-   * Adds the anonymous Live Chats the consultant accepted from another Träger's queue.
-   *
-   * <p>#774 follow-up: the Live Chat queue is cross-tenant by topic, and an accepted chat keeps the
-   * guest's tenant. The tenant-filtered list query above therefore never returned it: the chat was
-   * gone from the queue (no longer NEW) and missing from the counsellor's own conversations, so it
-   * disappeared from the list while it was still running. Only sessions this consultant is the
-   * directly assigned advisor of are added, and only anonymous ones — the same narrow scope as
-   * {@link #getDirectlyAssignedSessionsByIdsCrossTenant}, which already opens them by id.
-   */
-  private List<Session> withAcceptedLiveChatsOfOtherTenants(
-      List<Session> ownTenantSessions, Consultant consultant, SessionStatus sessionStatus) {
-    if (TenantContext.isTechnicalOrSuperAdminContext()) {
-      return ownTenantSessions;
-    }
-    List<Session> acceptedLiveChats =
-        TenantContext.supplyAcrossTenants(
-            () ->
-                sessionRepository.findByConsultantAndStatusAndRegistrationType(
-                    consultant, sessionStatus, RegistrationType.ANONYMOUS));
-    if (acceptedLiveChats == null || acceptedLiveChats.isEmpty()) {
-      return ownTenantSessions;
-    }
-    var knownIds = ownTenantSessions.stream().map(Session::getId).collect(Collectors.toSet());
-    List<Session> all = new ArrayList<>(ownTenantSessions);
-    acceptedLiveChats.stream()
-        .filter(session -> session.isAdvisedBy(consultant.getId()))
-        .filter(session -> knownIds.add(session.getId()))
-        .forEach(all::add);
-    return all;
   }
 
   /**
@@ -794,7 +562,7 @@ public class SessionService {
   public List<UserSessionResponseDTO> getSessionsByUserAndRoomIds(
       String userId, Set<String> matrixRoomIds, Set<String> roles) {
     checkForAskerRoles(roles);
-    var sessions = sessionRepository.findByMatrixRoomIdIn(matrixRoomIds);
+    var sessions = detailsByRoom(matrixRoomIds);
     checkAskerReadPermissionForSessions(sessions, userId, roles);
     List<AgencyDTO> agencies = fetchAgencies(sessions);
     return convertToUserSessionResponseDTO(sessions, agencies, userId);
@@ -813,9 +581,7 @@ public class SessionService {
   public List<UserSessionResponseDTO> getSessionsByUserAndSessionIds(
       String userId, Set<Long> sessionIds, Set<String> roles) {
     checkForAskerRoles(roles);
-    var sessions =
-        StreamSupport.stream(sessionRepository.findAllById(sessionIds).spliterator(), false)
-            .collect(Collectors.toList());
+    var sessions = detailsByIds(sessionIds);
     checkAskerReadPermissionForSessions(sessions, userId, roles);
     List<AgencyDTO> agencies = fetchAgencies(sessions);
     return convertToUserSessionResponseDTO(sessions, agencies, userId);
@@ -827,10 +593,10 @@ public class SessionService {
             .map(Session::getAgencyId)
             .filter(Objects::nonNull)
             .collect(Collectors.toSet());
-    return getAgenciesSafely(new ArrayList<>(agencyIds), "session list lookup");
+    return getAgenciesSafely(new ArrayList<>(agencyIds));
   }
 
-  private List<AgencyDTO> getAgenciesSafely(List<Long> agencyIds, String context) {
+  private List<AgencyDTO> getAgenciesSafely(List<Long> agencyIds) {
     if (agencyIds == null || agencyIds.isEmpty()) {
       return emptyList();
     }
@@ -838,7 +604,7 @@ public class SessionService {
       return agencyService.getAgencies(agencyIds);
     } catch (HttpClientErrorException.Forbidden e) {
       // Do not break login/session bootstrap when agency service denies access for this token.
-      log.warn("Forbidden while loading agencies for {}: {}", context, e.getMessage());
+      log.warn("Agency details unavailable for the session list (forbidden)");
       return emptyList();
     }
   }
@@ -855,14 +621,39 @@ public class SessionService {
   public List<ConsultantSessionResponseDTO> getAllowedSessionsByConsultantAndRoomIds(
       Consultant consultant, Set<String> matrixRoomIds, Set<String> roles) {
     checkForUserOrConsultantRole(roles);
-    var sessions = sessionRepository.findByMatrixRoomIdIn(matrixRoomIds);
+    var sessions = detailsByRoom(matrixRoomIds);
+    if (TenantContext.contextIsSet() && !TenantContext.isTechnicalOrSuperAdminContext()) {
+      var missing = new HashSet<>(matrixRoomIds);
+      sessions.stream().map(Session::getMatrixRoomId).forEach(missing::remove);
+      if (!missing.isEmpty()) {
+        // Only missing rooms qualify for the same deliberate exceptions as direct id lookups.
+        var linked =
+            TenantContext.supplyAcrossTenants(
+                () ->
+                    inBatches(
+                            missing.stream(),
+                            batch ->
+                                sessionRepository.findCrossTenantRoomsForConsultant(
+                                    Set.copyOf(batch),
+                                    consultant.getId(),
+                                    RegistrationType.ANONYMOUS))
+                        .toList());
+        sessions.addAll(linked);
+      }
+    }
+    return mapSessionsToConsultantSessionDto(readAccess.visibleTo(consultant, sessions));
+  }
 
-    List<Session> allowedSessions =
-        sessions.stream()
-            .filter(session -> isConsultantPermittedToSession(consultant, session))
-            .collect(Collectors.toList());
+  private List<Session> detailsByRoom(Set<String> rooms) {
+    return inBatches(
+            rooms.stream(), batch -> sessionRepository.findByMatrixRoomIdIn(Set.copyOf(batch)))
+        .collect(Collectors.toCollection(ArrayList::new));
+  }
 
-    return mapSessionsToConsultantSessionDto(allowedSessions);
+  private List<Session> detailsByIds(Set<Long> ids) {
+    return inBatches(
+            ids.stream(), batch -> sessionRepository.findListDetailsByIds(Set.copyOf(batch)))
+        .toList();
   }
 
   /**
@@ -877,11 +668,8 @@ public class SessionService {
   public List<ConsultantSessionResponseDTO> getSessionsByIds(
       Consultant consultant, Set<Long> sessionIds, Set<String> roles) {
     checkForUserOrConsultantRole(roles);
-    var sessions =
-        StreamSupport.stream(sessionRepository.findAllById(sessionIds).spliterator(), false)
-            .filter(session -> isConsultantPermittedToSession(consultant, session))
-            .collect(Collectors.toList());
-    return mapSessionsToConsultantSessionDto(sessions);
+    var sessions = detailsByIds(sessionIds);
+    return mapSessionsToConsultantSessionDto(readAccess.visibleTo(consultant, sessions));
   }
 
   /**
@@ -899,6 +687,17 @@ public class SessionService {
   @Transactional(readOnly = true)
   public List<ConsultantSessionResponseDTO> getVisibleAnonymousLiveChatEnquiriesByIds(
       Consultant consultant, Set<Long> sessionIds) {
+    return mapSessionsToConsultantSessionDto(visibleLiveChatEnquiries(consultant, sessionIds));
+  }
+
+  /** Return the same visible live chat as the open-by-ID path for assignment. */
+  @Transactional(readOnly = true)
+  public Optional<Session> findVisibleAnonymousLiveChatEnquiry(
+      Consultant consultant, Long sessionId) {
+    return visibleLiveChatEnquiries(consultant, Set.of(sessionId)).stream().findFirst();
+  }
+
+  private List<Session> visibleLiveChatEnquiries(Consultant consultant, Set<Long> sessionIds) {
     if (!isNotEmpty(sessionIds)) {
       return emptyList();
     }
@@ -906,38 +705,18 @@ public class SessionService {
     if (topicIds == null || topicIds.isEmpty()) {
       return emptyList();
     }
-    var sessions =
-        TenantContext.supplyAcrossTenants(
-            () ->
-                sessionRepository.findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
-                    sessionIds,
-                    new HashSet<>(topicIds),
-                    SessionStatus.NEW,
-                    RegistrationType.ANONYMOUS));
-    return mapSessionsToConsultantSessionDto(sessions);
-  }
-
-  /**
-   * The anonymous Live Chat enquiry with this id, if the anonymous queue shows it to the
-   * consultant: same topic-based, cross-tenant visibility as {@link
-   * #getVisibleAnonymousLiveChatEnquiriesByIds}, returned as the entity.
-   */
-  @Transactional(readOnly = true)
-  public Optional<Session> findVisibleAnonymousLiveChatEnquiry(
-      Consultant consultant, Long sessionId) {
-    var topicIds = consultantTopicRepository.findTopicIdsByConsultantId(consultant.getId());
-    if (topicIds == null || topicIds.isEmpty()) {
-      return Optional.empty();
-    }
+    var topics = Set.copyOf(topicIds);
     return TenantContext.supplyAcrossTenants(
-            () ->
-                sessionRepository.findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
-                    Set.of(sessionId),
-                    new HashSet<>(topicIds),
-                    SessionStatus.NEW,
-                    RegistrationType.ANONYMOUS))
-        .stream()
-        .findFirst();
+        () ->
+            inBatches(
+                    sessionIds.stream(),
+                    batch ->
+                        sessionRepository.findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
+                            Set.copyOf(batch),
+                            topics,
+                            SessionStatus.NEW,
+                            RegistrationType.ANONYMOUS))
+                .toList());
   }
 
   /**
@@ -961,14 +740,7 @@ public class SessionService {
     }
     var sessions =
         TenantContext.supplyAcrossTenants(
-            () ->
-                StreamSupport.stream(sessionRepository.findAllById(sessionIds).spliterator(), false)
-                    .filter(
-                        session ->
-                            session.isAdvisedBy(consultant)
-                                || membersOnlyChatAccess.admits(session, consultant))
-                    .filter(session -> !membersOnlyChatAccess.excludes(session, consultant))
-                    .collect(Collectors.toList()));
+            () -> readAccess.directlyAssignedOrMember(consultant, detailsByIds(sessionIds)));
     return mapSessionsToConsultantSessionDto(sessions);
   }
 
@@ -1022,12 +794,10 @@ public class SessionService {
     if ((roles.contains(UserRole.USER.getValue())
             || session.getRegistrationType() == RegistrationType.ANONYMOUS
                 && roles.contains(UserRole.ANONYMOUS.getValue()))
-        && session.getUser().getUserId().equals(userId)) {
+        && isOwnedBy(session, userId)) {
       return;
     }
-    throw new ForbiddenException(
-        String.format("Asker %s not allowed to access session with ID %s", userId, session.getId()),
-        LogService::logForbidden);
+    throw new AskerSessionNotVisibleException();
   }
 
   /**
@@ -1075,10 +845,8 @@ public class SessionService {
   }
 
   private void checkIfUserAndNotOwnerOfSession(Session session, String userId, Set<String> roles) {
-    if (roles.contains(UserRole.USER.getValue()) && !session.getUser().getUserId().equals(userId)) {
-      throw new ForbiddenException(
-          String.format("User %s has no permission to access session %s", userId, session.getId()),
-          LogService::logForbidden);
+    if (roles.contains(UserRole.USER.getValue()) && !isOwnedBy(session, userId)) {
+      throw new AskerSessionNotVisibleException();
     }
   }
 
@@ -1086,92 +854,13 @@ public class SessionService {
       Session session, String userId, Set<String> roles) {
     if (roles.contains(UserRole.CONSULTANT.getValue())) {
       var consultant = loadConsultantOrThrow(userId);
-      checkPermissionForConsultantSession(session, consultant);
+      readAccess.requireDetails(consultant, session);
     }
   }
 
   /** Whether {@code consultant} advises, supervises or may take on {@code session}. */
   public boolean isConsultantPermittedToSession(Consultant consultant, Session session) {
-    try {
-      checkConsultantAssignment(consultant, session);
-    } catch (ForbiddenException e) {
-      log.info(e.getMessage());
-      return false;
-    }
-    return true;
-  }
-
-  private void checkConsultantAssignment(Consultant consultant, Session session) {
-    membersOnlyChatAccess.requireAccess(session, consultant);
-    if (session.getStatus() == SessionStatus.REJECTED) {
-      if (rejectionReadAccess.canRead(session, consultant)) return;
-      throw new ForbiddenException("No current access to rejected enquiry");
-    }
-    if (session.isAdvisedBy(consultant)
-        || isSupervisor(consultant, session)
-        || isAllowedToAdvise(consultant, session)
-        || isMemberOfGroupChat(consultant, session)
-        || isAllowedToAdviseByTopic(consultant, session)
-        || isAnonymousEnquiryAndAllowedToAdviseConsultingType(consultant, session)) {
-      return;
-    }
-    throw new ForbiddenException(
-        String.format(
-            "No permission for session %s by consultant %s", session.getId(), consultant.getId()));
-  }
-
-  private boolean isSupervisor(Consultant consultant, Session session) {
-    return sessionSupervisorRepository
-        .findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
-            session.getId(), consultant.getId())
-        .isPresent();
-  }
-
-  /**
-   * A member of the group chat of this session. A members-only chat's session is no team session,
-   * so membership is what opens it to a colleague who is not its creator; {@link
-   * MembersOnlyChatAccess} has already refused everyone who is not a member.
-   */
-  private boolean isMemberOfGroupChat(Consultant consultant, Session session) {
-    return session.getId() != null
-        && groupChatParticipantRepository.existsByChatIdAndConsultantId(
-            session.getId(), consultant.getId());
-  }
-
-  private boolean isAllowedToAdvise(Consultant consultant, Session session) {
-    return isTeamSessionOrNew(session)
-        && session.getAgencyId() != null
-        && consultant.isInAgency(session.getAgencyId());
-  }
-
-  /**
-   * Topic-based external-inbound enquiries are routed by topic rather than agency, so a consultant
-   * with the session's main topic may advise it even without sharing the (fallback) agency.
-   */
-  private boolean isAllowedToAdviseByTopic(Consultant consultant, Session session) {
-    return isTeamSessionOrNew(session)
-        && isAnonymousStyleRegistration(session)
-        && nonNull(session.getMainTopicId())
-        && consultantTopicRepository
-            .findTopicIdsByConsultantId(consultant.getId())
-            .contains(session.getMainTopicId());
-  }
-
-  private boolean isAnonymousEnquiryAndAllowedToAdviseConsultingType(
-      Consultant consultant, Session session) {
-    if (session.getStatus() != SessionStatus.NEW
-        || session.getRegistrationType() != RegistrationType.ANONYMOUS) {
-      return false;
-    }
-    var agencyIdsOfConsultant =
-        consultant.getConsultantAgencies().stream()
-            .map(ConsultantAgency::getAgencyId)
-            .collect(Collectors.toList());
-    var consultingTypes =
-        agencyService.getAgencies(agencyIdsOfConsultant).stream()
-            .map(AgencyDTO::getConsultingType)
-            .collect(Collectors.toSet());
-    return consultingTypes.contains(session.getConsultingTypeId());
+    return readAccess.permits(consultant, session);
   }
 
   /**
@@ -1197,12 +886,8 @@ public class SessionService {
     }
     var session = visible.get();
 
-    checkPermissionForConsultantSession(session, consultant);
+    readAccess.requireDetails(consultant, session);
     return toConsultantSessionDTO(session, consultant);
-  }
-
-  private boolean isTeamSessionOrNew(Session session) {
-    return session.isTeamSession() || SessionStatus.NEW == session.getStatus();
   }
 
   private Consultant loadConsultantOrThrow(String userId) {
@@ -1249,24 +934,6 @@ public class SessionService {
     sessionTopicEnrichmentService.enrichSessionWithTopicsData(consultantSessionDTO);
 
     return consultantSessionDTO;
-  }
-
-  private void checkPermissionForConsultantSession(Session session, Consultant consultant) {
-    membersOnlyChatAccess.requireAccess(session, consultant);
-    if (session.getStatus() == SessionStatus.REJECTED) {
-      checkConsultantAssignment(consultant, session);
-      return;
-    }
-    if (!session.isAdvisedBy(consultant)
-        && !isSupervisor(consultant, session)
-        && !(session.isTeamSession() && consultant.isInAgency(session.getAgencyId()))
-        && !isMemberOfGroupChat(consultant, session)
-        && !isAllowedToAdviseByTopic(consultant, session)) {
-      throw new ForbiddenException(
-          String.format(
-              "No permission for session %s by consultant %s",
-              session.getId(), consultant.getId()));
-    }
   }
 
   /**
@@ -1343,9 +1010,7 @@ public class SessionService {
             session ->
                 session.getStatus() == SessionStatus.IN_ARCHIVE
                     || LiveChatRetention.isEndedLiveChat(session))
-        .sorted(
-            Comparator.comparing(
-                Session::getUpdateDate, Comparator.nullsLast(Comparator.reverseOrder())))
+        .sorted(ARCHIVE_ORDER)
         .toList();
   }
 
@@ -1371,7 +1036,10 @@ public class SessionService {
               .collect(Collectors.toList());
       return this.sessionRepository
           .findByAgencyIdInAndConsultantNotAndStatusAndTeamSessionIsTrueOrderByUpdateDateDesc(
-              consultantAgencyIds, consultant, SessionStatus.IN_ARCHIVE);
+              consultantAgencyIds, consultant, SessionStatus.IN_ARCHIVE)
+          .stream()
+          .sorted(ARCHIVE_ORDER)
+          .toList();
     }
     return emptyList();
   }
@@ -1379,9 +1047,8 @@ public class SessionService {
   private List<ConsultantSessionResponseDTO> mapSessionsToConsultantSessionDto(
       List<Session> sessions) {
     if (nonNull(sessions)) {
-      return sessions.stream()
-          .map(session -> new SessionMapper().toConsultantSessionDto(session))
-          .collect(Collectors.toList());
+      var mapper = new SessionMapper();
+      return sessions.stream().map(mapper::toConsultantSessionDto).collect(Collectors.toList());
     }
     return emptyList();
   }

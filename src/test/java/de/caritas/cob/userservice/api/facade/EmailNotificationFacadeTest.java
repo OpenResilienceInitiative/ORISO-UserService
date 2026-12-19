@@ -844,9 +844,7 @@ class EmailNotificationFacadeTest {
         });
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-06
-  // ---------------------------------------------------------------------------
 
   @Test
   void sendNewDirectEnquiryEmailNotification_Should_SendEmail_When_MailsGenerated() {
@@ -1011,9 +1009,7 @@ class EmailNotificationFacadeTest {
         .noneSatisfy(item -> assertThat(item.getKey()).isIn("subject", "text", "name"));
   }
 
-  // ---------------------------------------------------------------------------
   // The mailbox subject and preview must reveal neither the counsellor nor the case.
-  // ---------------------------------------------------------------------------
 
   @Test
   void sendInquiryAcceptedNotification_Should_NotExposeAnyConsultantName() {

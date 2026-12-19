@@ -16,9 +16,11 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
 
 /** The one rule for a members-only chat: current participation is decisive, nothing else. */
@@ -30,6 +32,39 @@ class MembersOnlyChatAccessTest {
   private final GroupChatParticipantRepository participants =
       mock(GroupChatParticipantRepository.class);
   private final MembersOnlyChatAccess guard = new MembersOnlyChatAccess(chats, participants);
+
+  @Test
+  void membershipChecksDoNotLoadTheViewersEntireParticipationHistory() {
+    var restricted = membersOnlySession(7L);
+    when(chats.findMembersOnlyMatrixRoomIds(any())).thenReturn(Set.of(ROOM));
+
+    assertThat(guard.excludedSessionIds(List.of(restricted), consultant("member")))
+        .containsExactly(7L);
+    org.mockito.Mockito.verify(participants, org.mockito.Mockito.never())
+        .findByConsultantId("member");
+  }
+
+  @Test
+  void aLargeListBoundsTheNumberOfRoomParameters() {
+    var cases =
+        LongStream.rangeClosed(1, 1000)
+            .mapToObj(
+                id -> {
+                  var session = membersOnlySession(id);
+                  session.setMatrixRoomId("!room" + id + ":oriso");
+                  return session;
+                })
+            .toList();
+    when(chats.findMembersOnlyMatrixRoomIds(any()))
+        .thenAnswer(
+            call -> {
+              var rooms = call.<Collection<String>>getArgument(0);
+              assertThat(rooms).hasSizeLessThanOrEqualTo(200);
+              return Set.copyOf(rooms);
+            });
+
+    assertThat(guard.excludedSessionIds(cases, consultant("member"))).hasSize(1000);
+  }
 
   @Test
   void aFormerMemberIsExcludedEvenWhenTheSessionIsStillAssignedToThem() {
@@ -194,7 +229,7 @@ class MembersOnlyChatAccessTest {
   }
 
   @Test
-  void aListIsFilteredWithOneLookupPerKindWhateverItsLength() {
+  void aShortListIsFilteredWithOneLookupPerKind() {
     var inside = membersOnlySession(7L);
     var outside = membersOnlySession(8L);
     outside.setMatrixRoomId("!other:oriso");
@@ -202,9 +237,10 @@ class MembersOnlyChatAccessTest {
     ordinary.setId(9L);
     ordinary.setMatrixRoomId("!ordinary:oriso");
     when(chats.findMembersOnlyMatrixRoomIds(any())).thenReturn(Set.of(ROOM, "!other:oriso"));
-    when(participants.findByConsultantId("member"))
-        .thenReturn(
-            List.of(GroupChatParticipant.builder().chatId(7L).consultantId("member").build()));
+    when(participants.findMemberSessionIds(
+            org.mockito.Mockito.eq("member"),
+            org.mockito.Mockito.argThat(ids -> ids.size() == 2 && ids.containsAll(Set.of(7L, 8L)))))
+        .thenReturn(List.of(7L));
 
     var excluded =
         guard.excludedSessionIds(List.of(inside, outside, ordinary), consultant("member"));

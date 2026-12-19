@@ -132,9 +132,7 @@ class MatrixSynapseServiceIdentifierRedactionTest {
         .isEmpty();
   }
 
-  // -------------------------------------------------------------------------
   // The net above is static. These prove it sits over something real.
-  // -------------------------------------------------------------------------
 
   private static final String MATRIX_BASE_URL = "https://matrix.example.com";
   private static final String USERNAME = "anna.beispiel";

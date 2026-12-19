@@ -92,6 +92,15 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
   List<SessionSupervisorMarkerRow> findActiveMarkerRowsBySessionIdIn(
       @Param("sessionIds") Collection<Long> sessionIds);
 
+  @Query(
+      """
+      select ss.session.id from SessionSupervisor ss
+        where ss.supervisorConsultant.id = :viewer and ss.isActive = true
+          and ss.session.id in :sessionIds
+      """)
+  List<Long> findSupervisedSessionIds(
+      @Param("viewer") String viewer, @Param("sessionIds") Collection<Long> sessionIds);
+
   /**
    * Find active supervisor relationship for a session and consultant.
    *
