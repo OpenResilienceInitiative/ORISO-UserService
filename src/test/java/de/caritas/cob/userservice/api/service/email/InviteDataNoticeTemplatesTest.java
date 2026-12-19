@@ -106,19 +106,21 @@ class InviteDataNoticeTemplatesTest {
   }
 
   /**
-   * The invitation notice promises deletion of unaccepted invitations after a number of days that
-   * is a setting ({@code account-invite.retention.days}). The copy and the shipped default must
-   * agree; an environment that changes the setting must change the copy too.
+   * The invitation notice promises deletion of unaccepted invitations after a fixed number of days
+   * (pinned kit text, no placeholder). {@link InviteDataNoticeRetentionGuard} holds the purge
+   * setting {@code account-invite.retention.days} to that number at startup; the copy of every
+   * language and the shipped default must state the same number.
    */
   @ParameterizedTest
   @MethodSource("tones")
-  void theRetentionTheNoticePromisesIsTheShippedDefault(String tone) throws IOException {
+  void theRetentionTheNoticePromisesIsTheOneTheServiceEnforces(String tone) throws IOException {
     var properties = new java.util.Properties();
     try (var in = Files.newInputStream(Path.of("src/main/resources/application.properties"))) {
       properties.load(in);
     }
-    String days = properties.getProperty("account-invite.retention.days");
-    assertThat(days).isEqualTo("90");
-    assertThat(read("fragments/data-notice." + tone + ".txt")).contains(days);
+    String days = String.valueOf(InviteDataNoticeRetentionGuard.NOTICE_RETENTION_DAYS);
+    assertThat(properties.getProperty("account-invite.retention.days")).isEqualTo(days);
+    assertThat(read("fragments/data-notice." + tone + ".txt")).contains(" " + days + " ");
+    assertThat(read("fragments/data-notice." + tone + ".html")).contains(" " + days + " ");
   }
 }
