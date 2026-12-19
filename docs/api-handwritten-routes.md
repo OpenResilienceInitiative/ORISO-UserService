@@ -86,6 +86,9 @@ POST /useradmin/askers/deletion/reactivate
 POST /useradmin/askers/{askerId}/deletion/pause
 POST /useradmin/consultants/{consultantId}/deletion/cancel
 POST /useradmin/consultants/{consultantId}/deletion/pause
+GET /useradmin/configuration-changes
+GET /useradmin/deletion-settings
+PUT /useradmin/deletion-settings
 POST /useradmin/dpa-invites/email
 POST /useradmin/dpa-invites/preview
 GET /useradmin/erstantwort/agencies/{agencyId}
@@ -143,6 +146,7 @@ GET /users/admin/temporary-account-settings
 PUT /users/admin/temporary-account-settings
 GET /users/availability/{username}
 GET /users/deletion-audit-logs
+GET /users/deletion-windows
 DELETE /users/drafts
 GET /users/drafts
 PATCH /users/drafts

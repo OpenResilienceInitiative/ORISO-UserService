@@ -262,6 +262,69 @@ class LiveChatAccountClaimServiceTest {
   }
 
   /**
+   * Review on #1936: an account deletion committed after the caller's first read is seen on the
+   * locked guest row and refuses the restore; the chat stays in the archive.
+   */
+  @Test
+  void restoringAnArchivedLiveChat_isRefused_whenTheLockedGuestRowShowsAnAccountDeletion() {
+    var user = guest();
+    user.setDeleteDate(java.time.LocalDateTime.now());
+    // CodeRabbit on #1936: the session carries the stale user of the first read, with no deletion;
+    // only the freshly locked guest row shows it, and that row has to decide.
+    var staleUser = new User();
+    staleUser.setUserId("guest");
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(staleUser);
+    lenient().when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+
+    var thrown =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> claims.restoreArchivedLiveChat(7L, "guest", ignored -> {}));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.ACCOUNT_DELETED
+                .name());
+    assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessions, never()).save(any());
+    verify(archivedBeforeStart, never()).forget(any());
+  }
+
+  /**
+   * CodeRabbit on #1936: a chat deletion committed after the caller's first read is seen on the
+   * locked session row and refuses the restore with the reason the first check gives; the chat
+   * stays in the archive, pending its deletion.
+   */
+  @Test
+  void restoringAnArchivedLiveChat_isRefused_whenTheLockedSessionIsPendingDeletion() {
+    var user = guest();
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(user);
+    archived.setDeletionDueAt(java.time.LocalDateTime.now().plusDays(14));
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+
+    var thrown =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> claims.restoreArchivedLiveChat(7L, "guest", ignored -> {}));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.SESSION_DELETION_PENDING
+                .name());
+    assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessions, never()).save(any());
+    verify(archivedBeforeStart, never()).forget(any());
+  }
+
+  /**
    * CodeRabbit on #1879: the clean-up claim must be read with a current, locking read. A plain read
    * sees the snapshot of the first read and misses a claim committed just before the guest lock.
    */

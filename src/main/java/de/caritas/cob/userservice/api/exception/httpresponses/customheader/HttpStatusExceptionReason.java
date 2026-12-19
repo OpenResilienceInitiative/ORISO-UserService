@@ -99,6 +99,13 @@ public enum HttpStatusExceptionReason {
   INTERNAL_CHAT_NOT_INVITABLE,
   /** The session of a members-only chat ends with its chat; stop the chat instead. */
   MEMBERS_ONLY_CHAT_STOP_REQUIRED,
+  /**
+   * The advice seeker deleted this chat: it waits read-only in the archive and only the advice
+   * seeker can take it back out (ADR-049 D3).
+   */
+  SESSION_DELETION_PENDING,
+  /** The advice seeker's account is deleted: the chat stays read-only and cannot be restored. */
+  ACCOUNT_DELETED,
   /** The case owner changed after the case handover request or offer was created. */
   CASE_OWNER_CHANGED,
   /** A moderator banned the caller from this group chat; joining again is refused. */

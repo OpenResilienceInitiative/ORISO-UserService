@@ -93,6 +93,10 @@ class RealNameDisplayGuardTest {
           Map.entry(
               "service/contactperson/ContactPersonResolver.java",
               "an admin named as contact person to the counsellors of their centre"),
+          Map.entry(
+              "service/deletionsettings/DeletionSettingsService.java",
+              "the admin who changed a deletion setting, in the configuration change log that"
+                  + " only admins read (/useradmin/configuration-changes, ADR-049)"),
           // Colleague-only surfaces: internal display name, else the real name (#996 legacy).
           // No advice seeker reaches them; they are not Matrix profile fields.
           Map.entry(
