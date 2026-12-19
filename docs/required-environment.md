@@ -233,9 +233,20 @@ held, the counter keeps it as held and the cancellation is never counted.
    deletes every uncounted appointment past its period at once, and its count is
    lost with the row.
 2. Once no pod of the old release is running, set `APPOINTMENT_STATISTICS_ENABLED`
-   to `true` (or remove it). A scheduled run stops after one minute and the next
-   one carries on, so counting the stored appointments can take several runs. At
-   start-up with `APPOINTMENT_RETENTION_RUN_ON_STARTUP=true`, a real
+   to `true` (or remove it). The backfill then walks all settled appointments
+   not counted yet (cancelled, or scheduled and already ended; later ones are
+   counted once they end), over one or more runs. Appointments of tenants with
+   statistics switched off, and of sessions without a tenant, are only marked and
+   never get a counter. Appointments of a tenant whose switch cannot be read stay
+   uncounted, are marked as held back (`stat_held_since`) and are retried by
+   later runs: while the TenantService is unreachable, when a page runs out of
+   its tenant-lookup budget (`appointment.statistics.switch-lookup-budget`,
+   default 20 s), and for good for a tenant the TenantService no longer knows. A
+   scheduled run stops after `appointment.statistics.max-run-duration` (default
+   one minute) or 500 pages of up to 200 appointments, and the next one carries
+   on. The time limit is checked between pages, not during a page, so a slow
+   page can take a run past it. At start-up with
+   `APPOINTMENT_RETENTION_RUN_ON_STARTUP=true`, a real
    (`APPOINTMENT_RETENTION_DRY_RUN=false`) retention run first walks the settled
    appointments without that time limit (up to 100,000 pages), before the pod
    reports ready: a large backlog delays readiness accordingly. If the start-up
@@ -285,7 +296,11 @@ held, the counter keeps it as held and the cancellation is never counted.
    Without sealed rows, the old release ignores the counters and counts the
    rows, so its statistics are right. Before rolling forward again, reset the
    counting, because the old release changed appointments without updating their
-   marks:
+   marks. First make sure no recorder is running: no pod with
+   `APPOINTMENT_STATISTICS_ENABLED=true` (or unset) may be up during the reset.
+   Otherwise such a pod can count an appointment right after the reset, an old
+   pod can then cancel it, and that counter stays wrong, because repeating steps
+   1 and 2 does not reset it again.
 
    ```sql
    START TRANSACTION;
