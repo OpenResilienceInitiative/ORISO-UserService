@@ -115,6 +115,39 @@ class SessionRepositoryDirectRoomFanOutIT {
     assertThat(dueAt(session)).isNull();
   }
 
+  /**
+   * #1850 review: the sweep's completion keeps its room and agency guards. A wrong room, another
+   * agency, or a null on only one side leaves the marker due.
+   */
+  @Test
+  void completingASweptCheckLeavesTheMarkerOfAnotherRoomOrAgencyDue() {
+    var session = room("!checked:x", NOW);
+    var withoutAgency = room("!other:x", NOW);
+    withoutAgency.setAgencyId(null);
+    entityManager.flush();
+
+    assertThat(
+            sessionRepository.completeSweptDirectRoomFanOutCheck(
+                session.getId(), "!wrong:x", AGENCY, NOW))
+        .isZero();
+    assertThat(
+            sessionRepository.completeSweptDirectRoomFanOutCheck(
+                session.getId(), "!checked:x", AGENCY + 1, NOW))
+        .isZero();
+    assertThat(
+            sessionRepository.completeSweptDirectRoomFanOutCheck(
+                session.getId(), "!checked:x", null, NOW))
+        .isZero();
+    assertThat(
+            sessionRepository.completeSweptDirectRoomFanOutCheck(
+                withoutAgency.getId(), "!other:x", AGENCY, NOW))
+        .isZero();
+    entityManager.clear();
+
+    assertThat(dueAt(session)).isEqualTo(NOW);
+    assertThat(dueAt(withoutAgency)).isEqualTo(NOW);
+  }
+
   /** #1850 review: a due room without an agency is checked with an empty roster and completed. */
   @Test
   void completingASweptCheckClearsTheMarkerOfARoomWithoutAnAgency() {
