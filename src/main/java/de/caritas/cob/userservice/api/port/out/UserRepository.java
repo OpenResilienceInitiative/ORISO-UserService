@@ -155,17 +155,19 @@ public interface UserRepository extends CrudRepository<User, String> {
   List<User> findAllByDeleteDateNullAndNoRunningSessionsAndCreateDateOlderThan(LocalDateTime date);
 
   /**
-   * An advice seeker who registered between {@code :registeredSince} and {@code :cutoff} and never
-   * sent a first message (ORISO-Frontend#1605). An account whose deletion failed at or after {@code
-   * :retryBefore} (the deadline on the UTC clock that records the failure) waits for the next
-   * deadline instead of being tried in every run. {@code firstMessageDate} keeps the account even
-   * after the session with that message was deleted or purged. Only a plain registered account
-   * qualifies: any session with a first message, any session past the registered draft (status,
-   * counsellor, appointment, live chat, anonymous, direct link or invitation) and any other kind of
-   * participation (group chat, Beratungsstelle membership, join request, invitation, live chat
-   * claim) keeps the account, as do temporary guests, technical group-chat users, identities that
-   * are also a counsellor or an administrator, and accounts already marked for deletion, paused or
-   * read-only.
+   * An advice seeker who registered between {@code :registeredSince} (when the rule was deployed)
+   * and {@code :cutoff} and never sent a first message (ORISO-Frontend#1605). The postcode plays no
+   * part: an account registered with 00000 (direct link, invite link) is a normal registration
+   * (product decision of 19 Dec 2026); a real live chat is registered ANONYMOUS. An account whose
+   * deletion failed at or after {@code :retryBefore} (the deadline on the UTC clock that records
+   * the failure) waits for the next deadline instead of being tried in every run. {@code
+   * firstMessageDate} keeps the account even after the session with that message was deleted or
+   * purged. Only a plain registered account qualifies: any session with a first message, any
+   * session past the registered draft (status, counsellor, appointment, live chat, anonymous,
+   * direct link or invitation) and any other kind of participation (group chat, Beratungsstelle
+   * membership, join request, invitation, live chat claim) keeps the account, as do temporary
+   * guests, technical group-chat users, identities that are also a counsellor or an administrator,
+   * and accounts already marked for deletion, paused or read-only.
    */
   String REGISTRATION_WITHOUT_FIRST_MESSAGE =
       "u.deleteDate IS NULL"
@@ -187,9 +189,6 @@ public interface UserRepository extends CrudRepository<User, String> {
           + "     <> de.caritas.cob.userservice.api.model.Session.RegistrationType.REGISTERED"
           + "   OR (s.conversationType IS NOT NULL AND s.conversationType"
           + "     <> de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING)"
-          // A legacy live chat without modality, as SessionRepository.LIVE_CHAT_MODALITY reads
-          // it. The postcode alone is no proof: invite-link askers are stored with it too.
-          + "   OR (s.conversationType IS NULL AND s.postcode = '00000')"
           + "   OR s.consultant IS NOT NULL"
           + "   OR s.directInvitationConversation = true"
           + "   OR s.directLinkMedium IS NOT NULL"

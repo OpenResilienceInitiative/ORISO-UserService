@@ -9,13 +9,13 @@ import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivi
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionFailureSummary;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,6 +32,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * registration (ORISO-Frontend#1605; deadline counted from registration, no warning, product
  * decision of 10 Dec 2026).
  *
+ * <p>Only accounts registered since the rule was deployed qualify (product decision of 19 Dec
+ * 2026). The Liquibase changeset {@code 20261219_registration_deletion_activation_1605} records the
+ * time it ran in {@code feature_activation}, once and for good; without that row no account is due.
+ * An account from before the deployment, such as one whose message-bearing session was deleted
+ * before {@code user.first_message_date} existed, can therefore never be deleted by this rule.
+ *
  * <p>Which accounts qualify is {@link UserRepository#REGISTRATION_WITHOUT_FIRST_MESSAGE}. Each
  * account is deleted in a transaction of its own through the ordinary asker deletion ({@link
  * DeleteUserAccountService#performUserDeletion}), so Keycloak, Matrix, drafts and the database are
@@ -45,8 +51,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Slf4j
 public class DeleteRegistrationsWithoutFirstMessageService {
 
-  /** Used when no registration floor is configured: older than every account. */
-  private static final LocalDateTime NO_FLOOR = LocalDateTime.of(1970, 1, 1, 0, 0);
+  /** The feature_activation key the activation changeset writes. */
+  static final String FEATURE = "registration-without-first-message-deletion";
+
+  static final String ACTIVATION_QUERY =
+      "SELECT active_since FROM feature_activation WHERE feature=?";
 
   /** What happened to one account. */
   public enum Outcome {
@@ -72,7 +81,6 @@ public class DeleteRegistrationsWithoutFirstMessageService {
   private final TransactionTemplate perAccount;
   private final int hours;
   private final int batchSize;
-  private final LocalDateTime registeredSince;
 
   @SuppressWarnings("java:S107") // Spring wiring: every collaborator is used by the deletion.
   public DeleteRegistrationsWithoutFirstMessageService(
@@ -85,8 +93,7 @@ public class DeleteRegistrationsWithoutFirstMessageService {
       JdbcTemplate jdbc,
       PlatformTransactionManager transactionManager,
       @Value("${user.nofirstmessage.deleteWorkflow.hours:24}") int hours,
-      @Value("${user.nofirstmessage.deleteWorkflow.batch-size:200}") int batchSize,
-      @Value("${user.nofirstmessage.deleteWorkflow.registered-since:}") String registeredSince) {
+      @Value("${user.nofirstmessage.deleteWorkflow.batch-size:200}") int batchSize) {
     this.userRepository = userRepository;
     this.deleteUserAccountService = deleteUserAccountService;
     this.failureRecorder = failureRecorder;
@@ -101,26 +108,26 @@ public class DeleteRegistrationsWithoutFirstMessageService {
     this.perAccount.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     this.hours = hours;
     this.batchSize = Math.max(1, batchSize);
-    this.registeredSince = parseFloor(registeredSince);
   }
 
-  /** A local date-time, or a date meaning its start; empty means no floor. */
-  static LocalDateTime parseFloor(String value) {
-    if (StringUtils.isBlank(value)) {
-      return NO_FLOOR;
+  /**
+   * When the rule was deployed, on the JVM's local clock. The changeset records the database's UTC
+   * clock; the user's create date is written by JPA auditing on the JVM's local clock, so the time
+   * is moved to that clock before it is compared. Empty while the activation is not recorded.
+   */
+  Optional<LocalDateTime> registeredSince() {
+    var recorded =
+        jdbc.query(
+            ACTIVATION_QUERY, (row, number) -> row.getObject(1, LocalDateTime.class), FEATURE);
+    if (recorded.isEmpty() || recorded.getFirst() == null) {
+      return Optional.empty();
     }
-    var stripped = value.strip();
-    try {
-      return stripped.contains("T")
-          ? LocalDateTime.parse(stripped)
-          : LocalDate.parse(stripped).atStartOfDay();
-    } catch (DateTimeParseException invalid) {
-      throw new IllegalArgumentException(
-          "user.nofirstmessage.deleteWorkflow.registered-since (ASKER_NO_FIRST_MESSAGE_DELETE_"
-              + "REGISTERED_SINCE) must be a date (2026-12-10) or a local date-time"
-              + " (2026-12-10T00:00:00), or empty",
-          invalid);
-    }
+    return Optional.of(
+        recorded
+            .getFirst()
+            .atOffset(ZoneOffset.UTC)
+            .atZoneSameInstant(ZoneId.systemDefault())
+            .toLocalDateTime());
   }
 
   /** A deadline of 0 or less switches the deletion off. */
@@ -153,6 +160,14 @@ public class DeleteRegistrationsWithoutFirstMessageService {
     if (!isEnabled()) {
       return List.of();
     }
+    var floor = registeredSince();
+    if (floor.isEmpty()) {
+      log.warn(
+          "Registrations without first message: activation not recorded in feature_activation,"
+              + " nothing is deleted");
+      return List.of();
+    }
+    var registeredSince = floor.get();
     var retryBefore = retryBefore();
     var afterCreateDate = registeredSince.minusSeconds(1);
     var afterUserId = "";
@@ -235,8 +250,10 @@ public class DeleteRegistrationsWithoutFirstMessageService {
       return Result.kept();
     }
     lockSessions(userId);
-    if (!userRepository.isRegistrationWithoutFirstMessage(
-        userId, cutoff, retryBefore, registeredSince)) {
+    var registeredSince = registeredSince();
+    if (registeredSince.isEmpty()
+        || !userRepository.isRegistrationWithoutFirstMessage(
+            userId, cutoff, retryBefore, registeredSince.get())) {
       return Result.kept();
     }
     if (mayHoldAMessage(userId)) {

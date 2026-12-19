@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivi
 import de.caritas.cob.userservice.api.workflow.delete.service.DeleteRegistrationsWithoutFirstMessageService.Outcome;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -38,6 +39,7 @@ import org.springframework.transaction.annotation.Transactional;
 class DeleteRegistrationsWithoutFirstMessageServiceDatabaseTest {
 
   private static final String USER_ID = "fe1605-database";
+  private static final String FEATURE = DeleteRegistrationsWithoutFirstMessageService.FEATURE;
 
   @Autowired private UserRepository users;
   @Autowired private DataSource dataSource;
@@ -67,8 +69,9 @@ class DeleteRegistrationsWithoutFirstMessageServiceDatabaseTest {
             jdbc,
             transactionManager,
             24,
-            200,
-            "");
+            200);
+    // The rule was activated (the changeset ran) two days ago, before the account registered.
+    activate(LocalDateTime.now(ZoneOffset.UTC).minusHours(48));
     users.save(new User(USER_ID, null, USER_ID, USER_ID + "@example.invalid", false));
     jdbc.update(
         "UPDATE user SET create_date=? WHERE user_id=?",
@@ -158,6 +161,40 @@ class DeleteRegistrationsWithoutFirstMessageServiceDatabaseTest {
     assertThat(service.dueAccountIds(service.cutoff())).doesNotContain(USER_ID);
     assertThat(service.delete(USER_ID, service.cutoff()).outcome()).isEqualTo(Outcome.KEPT);
     assertThat(users.findById(USER_ID)).isPresent();
+  }
+
+  /**
+   * Frank, 19 Dec 2026: an account registered before the rule was deployed never qualifies, even
+   * long after its deadline (its message-bearing session may have been deleted before the
+   * deployment).
+   */
+  @Test
+  void keepsAnAccountRegisteredBeforeTheRuleWasActivated() {
+    enrol("ACTIVE");
+    activate(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+
+    assertThat(service.dueAccountIds(service.cutoff())).doesNotContain(USER_ID);
+    assertThat(service.delete(USER_ID, service.cutoff()).outcome()).isEqualTo(Outcome.KEPT);
+    assertThat(users.findById(USER_ID)).isPresent();
+    verify(deletion, never()).performUserDeletion(any());
+  }
+
+  @Test
+  void keepsEveryAccount_When_TheActivationIsNotRecorded() {
+    enrol("ACTIVE");
+    jdbc.update("DELETE FROM feature_activation WHERE feature=?", FEATURE);
+
+    assertThat(service.dueAccountIds(service.cutoff())).isEmpty();
+    assertThat(service.delete(USER_ID, service.cutoff()).outcome()).isEqualTo(Outcome.KEPT);
+    assertThat(users.findById(USER_ID)).isPresent();
+  }
+
+  private void activate(LocalDateTime activeSinceUtc) {
+    jdbc.update("DELETE FROM feature_activation WHERE feature=?", FEATURE);
+    jdbc.update(
+        "INSERT INTO feature_activation(feature,active_since) VALUES (?,?)",
+        FEATURE,
+        Timestamp.valueOf(activeSinceUtc));
   }
 
   private int count(String table) {

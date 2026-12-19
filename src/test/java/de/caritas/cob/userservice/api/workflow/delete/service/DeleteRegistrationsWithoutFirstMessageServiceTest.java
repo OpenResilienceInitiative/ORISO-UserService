@@ -18,8 +18,11 @@ import de.caritas.cob.userservice.api.workflow.accountinactivity.AccountInactivi
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeleteRegistrationsWithoutFirstMessageService.Outcome;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.Pageable;
@@ -41,15 +44,33 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
   private final AccountInactivityService lifecycle = mock(AccountInactivityService.class);
   private final MatrixSynapseService matrix = mock(MatrixSynapseService.class);
 
-  private static final LocalDateTime NO_FLOOR = LocalDateTime.of(1970, 1, 1, 0, 0);
+  /** When the activation changeset ran, as the database recorded it (UTC). */
+  private static final LocalDateTime ACTIVE_SINCE_UTC = LocalDateTime.of(2026, 12, 1, 6, 0);
 
-  private DeleteRegistrationsWithoutFirstMessageService service(int hours) {
-    return service(hours, "");
+  /** The same instant on the JVM's local clock, the clock that writes user.create_date. */
+  private static final LocalDateTime FLOOR =
+      ACTIVE_SINCE_UTC
+          .atOffset(ZoneOffset.UTC)
+          .atZoneSameInstant(ZoneId.systemDefault())
+          .toLocalDateTime();
+
+  @BeforeEach
+  void givenTheRuleWasActivated() {
+    givenActivation(ACTIVE_SINCE_UTC);
   }
 
-  private DeleteRegistrationsWithoutFirstMessageService service(int hours, String since) {
+  @SuppressWarnings("unchecked")
+  private void givenActivation(LocalDateTime... activeSinceUtc) {
+    when(jdbc.query(
+            eq(DeleteRegistrationsWithoutFirstMessageService.ACTIVATION_QUERY),
+            any(RowMapper.class),
+            eq(DeleteRegistrationsWithoutFirstMessageService.FEATURE)))
+        .thenReturn(List.of(activeSinceUtc));
+  }
+
+  private DeleteRegistrationsWithoutFirstMessageService service(int hours) {
     return new DeleteRegistrationsWithoutFirstMessageService(
-        users, deletion, failures, lifecycle, matrix, mail, jdbc, transactions, hours, 50, since);
+        users, deletion, failures, lifecycle, matrix, mail, jdbc, transactions, hours, 50);
   }
 
   @SuppressWarnings("unchecked")
@@ -64,7 +85,7 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
   private User givenADueAccount() {
     givenLifecycleStatus("ACTIVE");
     var user = givenLockedUser();
-    when(users.isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(NO_FLOOR)))
+    when(users.isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(FLOOR)))
         .thenReturn(true);
     return user;
   }
@@ -116,7 +137,7 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
   @Test
   void dueAccountIds_readsTheMatchingAccountsOfOnePage() {
     when(users.findRegistrationsWithoutFirstMessage(
-            eq(CUTOFF), any(), eq(NO_FLOOR), any(), any(), any()))
+            eq(CUTOFF), any(), eq(FLOOR), any(), any(), any()))
         .thenReturn(List.of(key("a", CUTOFF.minusDays(2)), key("b", CUTOFF.minusDays(1))));
 
     assertThat(service(24).dueAccountIds(CUTOFF)).containsExactly("a", "b");
@@ -124,7 +145,7 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
     var page = ArgumentCaptor.forClass(Pageable.class);
     verify(users)
         .findRegistrationsWithoutFirstMessage(
-            eq(CUTOFF), any(), eq(NO_FLOOR), eq(NO_FLOOR.minusSeconds(1)), eq(""), page.capture());
+            eq(CUTOFF), any(), eq(FLOOR), eq(FLOOR.minusSeconds(1)), eq(""), page.capture());
     assertThat(page.getValue().getPageSize()).isEqualTo(50);
     assertThat(page.getValue().getPageNumber()).isZero();
   }
@@ -137,10 +158,10 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
     }
     var last = full.getLast();
     when(users.findRegistrationsWithoutFirstMessage(
-            eq(CUTOFF), any(), eq(NO_FLOOR), eq(NO_FLOOR.minusSeconds(1)), eq(""), any()))
+            eq(CUTOFF), any(), eq(FLOOR), eq(FLOOR.minusSeconds(1)), eq(""), any()))
         .thenReturn(full);
     when(users.findRegistrationsWithoutFirstMessage(
-            eq(CUTOFF), any(), eq(NO_FLOOR), eq(last.getCreateDate()), eq(last.getUserId()), any()))
+            eq(CUTOFF), any(), eq(FLOOR), eq(last.getCreateDate()), eq(last.getUserId()), any()))
         .thenReturn(List.of(key("newer", CUTOFF.minusHours(1))));
 
     var due = service(24).dueAccountIds(CUTOFF);
@@ -157,7 +178,7 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
     var retryBefore = ArgumentCaptor.forClass(LocalDateTime.class);
     verify(users)
         .findRegistrationsWithoutFirstMessage(
-            eq(CUTOFF), retryBefore.capture(), eq(NO_FLOOR), any(), any(), any());
+            eq(CUTOFF), retryBefore.capture(), eq(FLOOR), any(), any(), any());
     assertThat(retryBefore.getValue())
         .isBetween(before, LocalDateTime.now(java.time.ZoneOffset.UTC).minusHours(24));
   }
@@ -252,23 +273,10 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
   }
 
   @Test
-  void parseFloor_acceptsADateADateTimeOrNothing() {
-    assertThat(DeleteRegistrationsWithoutFirstMessageService.parseFloor("2026-12-10"))
-        .isEqualTo(LocalDateTime.of(2026, 12, 10, 0, 0));
-    assertThat(DeleteRegistrationsWithoutFirstMessageService.parseFloor(" 2026-12-10T06:30:00 "))
-        .isEqualTo(LocalDateTime.of(2026, 12, 10, 6, 30));
-    assertThat(DeleteRegistrationsWithoutFirstMessageService.parseFloor(" ")).isEqualTo(NO_FLOOR);
-    org.assertj.core.api.Assertions.assertThatThrownBy(
-            () -> DeleteRegistrationsWithoutFirstMessageService.parseFloor("10.12.2026"))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("ASKER_NO_FIRST_MESSAGE_DELETE_REGISTERED_SINCE");
-  }
-
-  @Test
   void delete_deletesThroughTheAccountDeletionWorkflow_When_TheRuleStillHoldsUnderTheLocks() {
     givenLifecycleStatus("ACTIVE");
     var user = givenLockedUser();
-    when(users.isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(NO_FLOOR)))
+    when(users.isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(FLOOR)))
         .thenReturn(true);
     when(deletion.performUserDeletion(user)).thenReturn(List.of());
 
@@ -289,7 +297,7 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
         .query(eq("SELECT id FROM session WHERE user_id=?"), any(RowMapper.class), eq(USER_ID));
     order
         .verify(users)
-        .isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(NO_FLOOR));
+        .isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(FLOOR));
     order.verify(deletion).performUserDeletion(user);
     order.verify(lifecycle).closeAfterExternalDeletion(USER_ID);
     verifyNoInteractions(failures);
@@ -345,21 +353,43 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
     assertThat(service(24).delete(USER_ID, CUTOFF).outcome()).isEqualTo(Outcome.DELETED);
   }
 
+  /**
+   * Frank, 19 Dec 2026: only accounts registered since this change was deployed qualify. The floor
+   * is the time the activation changeset ran, moved from the database's UTC clock to the JVM clock
+   * that writes the create date.
+   */
   @Test
-  void dueAccountIds_passesTheConfiguredRegistrationFloor() {
-    var floor = LocalDateTime.of(2026, 12, 10, 0, 0);
-
-    service(24, "2026-12-10T00:00:00").dueAccountIds(CUTOFF);
+  void dueAccountIds_onlyReadsAccountsRegisteredSinceTheRuleWasActivated() {
+    service(24).dueAccountIds(CUTOFF);
 
     verify(users)
-        .findRegistrationsWithoutFirstMessage(eq(CUTOFF), any(), eq(floor), any(), any(), any());
+        .findRegistrationsWithoutFirstMessage(
+            eq(CUTOFF), any(), eq(FLOOR), eq(FLOOR.minusSeconds(1)), eq(""), any());
+  }
+
+  /** Without the recorded activation nothing is due: the rule never reaches older accounts. */
+  @Test
+  void dueAccountIds_isEmpty_When_TheActivationIsNotRecorded() {
+    givenActivation();
+
+    assertThat(service(24).dueAccountIds(CUTOFF)).isEmpty();
+    verifyNoInteractions(users);
+  }
+
+  @Test
+  void delete_keepsTheAccount_When_TheActivationIsNotRecorded() {
+    givenADueAccount();
+    givenActivation();
+
+    assertThat(service(24).delete(USER_ID, CUTOFF).outcome()).isEqualTo(Outcome.KEPT);
+    verifyNoInteractions(deletion);
   }
 
   @Test
   void delete_deletesALegacyIdentityWithoutLifecycleRow() {
     givenLifecycleStatus();
     var user = givenLockedUser();
-    when(users.isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(NO_FLOOR)))
+    when(users.isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(FLOOR)))
         .thenReturn(true);
     when(deletion.performUserDeletion(user)).thenReturn(List.of());
 
@@ -382,7 +412,7 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
   void delete_keepsTheAccount_When_AFirstMessageArrivedMeanwhile() {
     givenLifecycleStatus("ACTIVE");
     givenLockedUser();
-    when(users.isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(NO_FLOOR)))
+    when(users.isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(FLOOR)))
         .thenReturn(false);
 
     assertThat(service(24).delete(USER_ID, CUTOFF).outcome()).isEqualTo(Outcome.KEPT);
@@ -402,7 +432,7 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
   void delete_reportsTheWorkflowErrors_When_AStepFails() {
     givenLifecycleStatus("ACTIVE");
     var user = givenLockedUser();
-    when(users.isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(NO_FLOOR)))
+    when(users.isRegistrationWithoutFirstMessage(eq(USER_ID), eq(CUTOFF), any(), eq(FLOOR)))
         .thenReturn(true);
     var error = DeletionWorkflowError.builder().identifier(USER_ID).reason("matrix").build();
     when(deletion.performUserDeletion(user)).thenReturn(List.of(error));

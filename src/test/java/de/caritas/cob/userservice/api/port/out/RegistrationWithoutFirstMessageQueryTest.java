@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.port.out;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.neovisionaries.i18n.LanguageCode;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
@@ -131,17 +132,43 @@ class RegistrationWithoutFirstMessageQueryTest {
   }
 
   /**
-   * A legacy live chat stored as REGISTERED with the live-chat postcode and no conversation type
-   * counts as live chat ({@code SessionRepository.LIVE_CHAT_MODALITY}), so it keeps the account.
+   * Frank, 19 Dec 2026: an account registered with the postcode 00000 (direct link or invite link)
+   * is a normal registration. Without a first message it is due, whether or not its session carries
+   * a conversation type. A real legacy live chat is ANONYMOUS and stays out through the
+   * registration type ({@link #keepsAnonymousAndLiveChatAccounts}).
    */
   @Test
-  void keepsALegacyLiveChatWithoutConversationType() {
-    var legacy = registered("fe1605-legacy-live-chat", cutoff.minusDays(2));
-    session(legacy, session -> session.setPostcode("00000"));
+  void findsARegistrationWithThePostcode00000LikeAnyOther() {
+    var untyped = registered("fe1605-00000-untyped", cutoff.minusDays(2));
+    session(
+        untyped,
+        session -> {
+          session.setPostcode("00000");
+          session.setConversationType(null);
+        });
+    var typed = registered("fe1605-00000-typed", cutoff.minusDays(2));
+    session(
+        typed,
+        session -> {
+          session.setPostcode("00000");
+          session.setConversationType(ConversationType.AGENCY_COUNSELLING);
+        });
     flush();
 
-    assertThat(dueIds()).doesNotContain(legacy.getUserId());
-    assertThat(qualifies(legacy.getUserId(), NO_FLOOR)).isFalse();
+    assertThat(dueIds()).contains(untyped.getUserId(), typed.getUserId());
+    assertThat(qualifies(untyped.getUserId(), NO_FLOOR)).isTrue();
+    assertThat(qualifies(typed.getUserId(), NO_FLOOR)).isTrue();
+  }
+
+  /** The registration floor (when the rule was activated) keeps every older account. */
+  @Test
+  void keepsAnAccountRegisteredBeforeTheRuleWasActivated() {
+    var older = registered("fe1605-before-activation", cutoff.minusDays(3));
+    var activatedAt = cutoff.minusDays(2);
+
+    assertThat(due(activatedAt, 10_000)).doesNotContain(older.getUserId());
+    assertThat(qualifies(older.getUserId(), activatedAt)).isFalse();
+    assertThat(qualifies(older.getUserId(), NO_FLOOR)).isTrue();
   }
 
   @Test
