@@ -1,5 +1,7 @@
 package de.caritas.cob.userservice.api.service.addon;
 
+import static de.caritas.cob.userservice.api.model.SessionData.SessionDataType.REGISTRATION;
+
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonClientProfileDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonClientProfileDTO.Topic;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
@@ -52,6 +54,9 @@ public class AddonClientProfileService {
             .findById(sessionId)
             .filter(found -> found.getUser() != null)
             .filter(found -> userId.equals(found.getUser().getUserId()))
+            // A client or session with pending deletion is gone for add-ons, as in contextOf.
+            .filter(found -> found.getUser().getDeleteDate() == null)
+            .filter(found -> found.getDeleteDate() == null)
             .filter(found -> inTenant(found.getTenantId(), tenantId))
             // Not 403: the caller must not learn that the session exists for someone else.
             .orElseThrow(() -> new NotFoundException("Session not found"));
@@ -89,6 +94,7 @@ public class AddonClientProfileService {
       return null;
     }
     return session.getSessionData().stream()
+        .filter(data -> REGISTRATION == data.getSessionDataType())
         .filter(data -> key.getValue().equals(data.getKey()))
         .map(SessionData::getValue)
         .filter(Objects::nonNull)

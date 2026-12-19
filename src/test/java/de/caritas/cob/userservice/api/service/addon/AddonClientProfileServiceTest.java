@@ -17,6 +17,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -135,6 +136,37 @@ class AddonClientProfileServiceTest {
     session.setTenantId(null);
 
     assertThat(service.profileOf(ASKER_ID, 16L, 1L).sessionId()).isEqualTo(16L);
+  }
+
+  @Test
+  void clientWithPendingDeletionIsNotFound() {
+    session.getUser().setDeleteDate(LocalDateTime.now());
+
+    assertThatThrownBy(() -> service.profileOf(ASKER_ID, 16L, 1L))
+        .isInstanceOf(NotFoundException.class);
+    verifyNoInteractions(topicService);
+  }
+
+  @Test
+  void sessionWithPendingDeletionIsNotFound() {
+    session.setDeleteDate(LocalDateTime.now());
+
+    assertThatThrownBy(() -> service.profileOf(ASKER_ID, 16L, 1L))
+        .isInstanceOf(NotFoundException.class);
+  }
+
+  @Test
+  void readsOnlyRegistrationDataEvenWhenAnotherTypeHasTheSameKey() {
+    session.getSessionData().clear();
+    // A row without the registration type (only REGISTRATION exists today) must not be read.
+    var foreign = new SessionData();
+    foreign.setSession(session);
+    foreign.setKey("age");
+    foreign.setValue("7");
+    session.getSessionData().add(foreign);
+    addData("age", "3");
+
+    assertThat(service.profileOf(ASKER_ID, 16L, 1L).age()).isEqualTo("3");
   }
 
   @Test
