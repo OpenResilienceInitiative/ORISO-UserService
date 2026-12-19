@@ -21,7 +21,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * its expiry recorded), not when it was created.
  *
  * <p>Works in batches, each in its own transaction; a run stops after {@code max-batches}, the next
- * night continues. {@code account-invite.retention.days=0} switches the purge off.
+ * night continues. {@code account-invite.retention.days=0} would switch the purge off, but the
+ * invitation's data-protection notice promises deletion after a fixed period, so {@link
+ * de.caritas.cob.userservice.api.service.email.InviteDataNoticeRetentionGuard} refuses to start
+ * with any value other than that period (US#1029).
  */
 @Service
 @RequiredArgsConstructor

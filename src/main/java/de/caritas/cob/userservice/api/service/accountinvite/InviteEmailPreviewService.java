@@ -2,11 +2,14 @@ package de.caritas.cob.userservice.api.service.accountinvite;
 
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
+import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.AccountInvite;
 import de.caritas.cob.userservice.api.model.InviteEmailTemplate;
 import de.caritas.cob.userservice.api.port.out.InviteEmailTemplateRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteMailDispatchService;
+import de.caritas.cob.userservice.api.service.email.DataControllerMissingException;
 import de.caritas.cob.userservice.api.service.email.layout.BrandedEmail;
 import de.caritas.cob.userservice.api.service.notification.AdminPanelUrl;
 import de.caritas.cob.userservice.api.service.notification.DpaSignedNoticeService;
@@ -121,9 +124,22 @@ public class InviteEmailPreviewService {
 
     // the signed notice links to the Admin panel, not to an invite accept route
     String primaryAction = kind == InviteEmailTemplateKind.DPA_SIGNED_NOTICE ? null : acceptUrl;
-    BrandedEmail mail =
-        inviteMailDispatchService.renderBrandedMail(
-            renderedSubject, renderedBody, primaryAction, safe.tenantId(), language);
+    // Only the invitation kinds carry the data-protection notice (US#1029); the DPA forward is
+    // sent as avv-unterschrift, and the signed notice is not an invitation either.
+    boolean invitation =
+        kind != InviteEmailTemplateKind.DPA_FORWARD
+            && kind != InviteEmailTemplateKind.DPA_SIGNED_NOTICE;
+    BrandedEmail mail;
+    try {
+      mail =
+          inviteMailDispatchService.renderBrandedMail(
+              renderedSubject, renderedBody, primaryAction, safe.tenantId(), language, invitation);
+    } catch (DataControllerMissingException noController) {
+      // An unconfigured controller is a state the operator can fix in the Admin, not a server
+      // fault: answer 409 with a reason instead of 500 (docs/api-error-contract.md).
+      throw new ConflictException(
+          noController.getMessage(), HttpStatusExceptionReason.DATA_CONTROLLER_NOT_ENTERED);
+    }
 
     return new InviteEmailPreview(
         template == null ? null : template.getId(),

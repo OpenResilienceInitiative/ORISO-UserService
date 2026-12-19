@@ -144,6 +144,23 @@ class ApiResponseEntityExceptionHandlerTest {
   }
 
   @Test
+  void handleSmtpSendFailure_answersConflict_When_noDataControllerIsEntered() {
+    // US#1029: missing master data is a state the operator fixes in the Admin, not a gateway fault.
+    var ex =
+        new de.caritas.cob.userservice.api.exception.SmtpSendException(
+            de.caritas.cob.userservice.api.exception.SmtpSendException.Category
+                .DATA_CONTROLLER_NOT_ENTERED,
+            "Invite mail not sent: the notice names no controller");
+    var response = handler.handleSmtpSendFailure(ex, request);
+
+    assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
+    assertEquals("DATA_CONTROLLER_NOT_ENTERED", response.getHeaders().getFirst("X-Reason"));
+    var body = assertInstanceOf(Map.class, response.getBody());
+    assertEquals("DATA_CONTROLLER_NOT_ENTERED", body.get("reason"));
+    org.junit.jupiter.api.Assertions.assertFalse(body.toString().contains("names no controller"));
+  }
+
+  @Test
   void handleSmtpSendFailure_carriesTheCoarseCategoryOfTheFailure() {
     // #1006: the Admin UI companion surfaces the detail field, so it must follow the category.
     var ex =
