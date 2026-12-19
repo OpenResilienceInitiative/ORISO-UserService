@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionData;
+import de.caritas.cob.userservice.api.model.TemporaryAccountSnapshot;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
@@ -145,6 +146,38 @@ class AddonClientProfileServiceTest {
     assertThatThrownBy(() -> service.profileOf(ASKER_ID, 16L, 1L))
         .isInstanceOf(NotFoundException.class);
     verifyNoInteractions(topicService);
+  }
+
+  @Test
+  void deletedDirectLinkGuestIsNotFound() {
+    session.getUser().setTemporaryAccount(true);
+    session
+        .getUser()
+        .setTemporaryAccountSnapshot(
+            TemporaryAccountSnapshot.builder().deletedAt(LocalDateTime.now()).build());
+
+    assertThatThrownBy(() -> service.profileOf(ASKER_ID, 16L, 1L))
+        .isInstanceOf(NotFoundException.class);
+  }
+
+  @Test
+  void directLinkGuestWhoseDeletionStartedIsNotFound() {
+    session.getUser().setTemporaryAccount(true);
+    session
+        .getUser()
+        .setTemporaryAccountSnapshot(
+            TemporaryAccountSnapshot.builder().deletionStartedAt(LocalDateTime.now()).build());
+
+    assertThatThrownBy(() -> service.profileOf(ASKER_ID, 16L, 1L))
+        .isInstanceOf(NotFoundException.class);
+  }
+
+  @Test
+  void activeDirectLinkGuestKeepsTheProfile() {
+    session.getUser().setTemporaryAccount(true);
+    session.getUser().setTemporaryAccountSnapshot(TemporaryAccountSnapshot.builder().build());
+
+    assertThat(service.profileOf(ASKER_ID, 16L, 1L).sessionId()).isEqualTo(16L);
   }
 
   @Test

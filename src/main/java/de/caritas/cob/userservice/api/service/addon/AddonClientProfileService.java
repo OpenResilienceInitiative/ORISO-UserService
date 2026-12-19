@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.helper.SessionDataKeyRegistration;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionData;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import java.util.Objects;
@@ -55,7 +56,7 @@ public class AddonClientProfileService {
             .filter(found -> found.getUser() != null)
             .filter(found -> userId.equals(found.getUser().getUserId()))
             // A client or session with pending deletion is gone for add-ons, as in contextOf.
-            .filter(found -> found.getUser().getDeleteDate() == null)
+            .filter(found -> !isPendingDeletion(found.getUser()))
             .filter(found -> found.getDeleteDate() == null)
             .filter(found -> inTenant(found.getTenantId(), tenantId))
             // Not 403: the caller must not learn that the session exists for someone else.
@@ -101,6 +102,20 @@ public class AddonClientProfileService {
         .filter(value -> !value.isBlank() && !"null".equals(value))
         .findFirst()
         .orElse(null);
+  }
+
+  /**
+   * A client waiting for deletion, or a direct-link guest whose cleanup started or finished (the
+   * row stays as the "Gast (gelöscht)" tombstone without a delete date).
+   */
+  private static boolean isPendingDeletion(User user) {
+    if (user.getDeleteDate() != null) {
+      return true;
+    }
+    var snapshot = user.getTemporaryAccountSnapshot();
+    return user.isTemporaryAccount()
+        && snapshot != null
+        && (snapshot.getDeletedAt() != null || snapshot.getDeletionStartedAt() != null);
   }
 
   private static boolean inTenant(Long rowTenantId, Long requestedTenantId) {
