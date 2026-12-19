@@ -52,6 +52,10 @@ public interface CalendarGroupRepository extends JpaRepository<CalendarGroupAppo
       "select s from Session s join fetch s.user join fetch s.consultant where s.tenantId=:tenant and s.id in :ids")
   List<Session> rosterSessions(Set<Long> ids, Long tenant);
 
+  @Query(
+      "select distinct g from CalendarGroupAppointment g left join fetch g.seats where g.chatId in :chatIds")
+  List<CalendarGroupAppointment> findForChatIds(List<Long> chatIds);
+
   Optional<CalendarGroupAppointment> findByChatId(Long chatId);
 
   @Query("select g.id from CalendarGroupAppointment g where g.matrixRoomId is not null")

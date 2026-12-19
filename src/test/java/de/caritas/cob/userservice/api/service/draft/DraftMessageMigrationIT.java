@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.model.DraftMessage;
 import de.caritas.cob.userservice.api.port.out.DraftMessageRepository;
+import de.caritas.cob.userservice.api.port.out.TransactionNamedLock;
 import de.caritas.cob.userservice.api.service.draft.DraftMessageService.DraftMessageItem;
 import de.caritas.cob.userservice.api.service.draft.DraftMessageService.MigrateDraftRequest;
 import de.caritas.cob.userservice.api.service.draft.DraftMessageService.UpsertDraftRequest;
@@ -38,7 +39,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({DraftMessageService.class, LegacyDraftWriteLock.class})
+@Import({DraftMessageService.class, LegacyDraftWriteLock.class, TransactionNamedLock.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class DraftMessageMigrationIT {
 
