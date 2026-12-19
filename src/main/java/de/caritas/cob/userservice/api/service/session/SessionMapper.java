@@ -45,11 +45,11 @@ public class SessionMapper {
         .session(convertToSessionDTO(session))
         .user(convertToSessionUserDTO(session))
         .consultant(convertToSessionConsultantForConsultantDTO(session.getConsultant()))
-        .latestMessage(extractEnquiryMessageDate(session));
+        .latestMessage(enquiryMessageDate(session.getEnquiryMessageDate()));
   }
 
-  private Date extractEnquiryMessageDate(Session session) {
-    LocalDateTime enquiryMessageDate = session.getEnquiryMessageDate();
+  /** The API exposes the enquiry day. Use the same value when sorting lightweight candidates. */
+  public static Date enquiryMessageDate(LocalDateTime enquiryMessageDate) {
     return nonNull(enquiryMessageDate) ? Date.valueOf(enquiryMessageDate.toLocalDate()) : null;
   }
 

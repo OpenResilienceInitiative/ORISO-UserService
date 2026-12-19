@@ -1548,9 +1548,10 @@ paths:
             type: integer
         - name: count
           in: query
-          description: Number of items which are being returned
+          description: Number of items to return, at most 1000. Larger requests return HTTP 400.
           required: true
           schema:
+            maximum: 1000
             minimum: 1
             type: integer
         - name: filter
@@ -1611,9 +1612,10 @@ paths:
             type: integer
         - name: count
           in: query
-          description: Number of items which are being returned
+          description: Number of items to return, at most 1000. Larger requests return HTTP 400.
           required: true
           schema:
+            maximum: 1000
             minimum: 1
             type: integer
         - name: filter
@@ -1751,8 +1753,9 @@ paths:
             minimum: 1
         - name: perPage
           in: query
-          description: Number of items returned per page
+          description: Number of items to return, at most 10000. Larger requests return HTTP 400.
           schema:
+            maximum: 10000
             type: integer
             default: 10
             minimum: 1
@@ -3023,6 +3026,56 @@ paths:
           description: The counsellor has no such placeholder
       security:
         - Bearer: []
+  /users/case-handover/candidates:
+    get:
+      tags: [case-handover-controller]
+      summary: Search colleagues' cases in the current counsellor's departments
+      description: >-
+        Also available with the /service prefix. A case must match the counsellor's agency
+        and a topic assigned there. Members-only chats and the counsellor's own cases are
+        excluded. Results are ordered by last update descending, then session ID ascending.
+        Each row contains session metadata and a caseHandoverStatus snapshot. Team read access
+        requires confirmed room membership. Recheck status before opening protected content.
+        Agency names may be absent when the directory is unavailable.
+      operationId: searchCaseHandoverCandidates
+      # The handwritten CaseHandoverController owns both prefixes. Avoid a duplicate UsersApi route.
+      x-internal: true
+      parameters:
+        - name: query
+          in: query
+          description: >-
+            Case-insensitive substring in IDs (session, agency, main topic), postcode,
+            usernames or counsellor names. Blank searches all eligible cases.
+          schema: {type: string, default: ''}
+        - name: offset
+          in: query
+          description: Number of eligible matches to skip
+          schema: {type: integer, format: int32, minimum: 0, default: 0}
+        - name: count
+          in: query
+          description: Maximum number of matches to return
+          schema: {type: integer, format: int32, minimum: 1, maximum: 200, default: 15}
+        - name: archived
+          in: query
+          description: True selects archived cases only. False selects in-progress and done cases.
+          schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: >-
+            The page and total eligible matches. An offset beyond the last match returns
+            an empty sessions array, count zero and the same total.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsultantSessionListResponseDTO'
+        '400':
+          description: Invalid parameter or page size outside the allowed range
+        '401':
+          description: Authentication required
+        '403':
+          description: Counsellor authority required
+      security:
+        - Bearer: []
   /users/sessions/{sessionId}/case-handover/consent-preference:
     get:
       tags: [case-handover-controller]
@@ -3612,8 +3665,9 @@ paths:
           schema: { type: string, format: date-time }
         - name: limit
           in: query
+          description: Number of items to return, at most 100. Larger requests return HTTP 400.
           required: false
-          schema: { type: integer, minimum: 1, default: 50 }
+          schema: { type: integer, minimum: 1, default: 50, maximum: 100 }
       responses:
         '200':
           description: Bounded virtual occurrence projection
@@ -4390,13 +4444,13 @@ components:
           description: true removes the date and time; must not be combined with scheduledAt
         appointment:
           allOf: [{$ref: '#/components/schemas/DirectInvitationAppointmentInputDTO'}]
-          description: Moves the appointment of an invitation that has one (409 otherwise); expiresAt follows.
+          description: Moves the appointment of an invitation that has one. A link without one gets this as its first appointment, which needs start and end (400 otherwise), and from then on ends validityAfterEndMinutes after it (ORISO-Frontend#2926); expiresAt follows.
         validityAfterEndMinutes:
           type: integer
           format: int32
           minimum: 0
           maximum: 2880
-          description: With an appointment only (409 otherwise); expiresAt follows.
+          description: With an appointment, or together with a first appointment for a link without one (400 otherwise); expiresAt follows.
         accessMode: {$ref: '#/components/schemas/DirectInvitationAccessMode'}
         guestAccountMode:
           allOf: [{$ref: '#/components/schemas/GuestAccountMode'}]
@@ -4695,9 +4749,7 @@ components:
 
     ConsultantSessionResponseDTO:
       type: object
-      required:
-        - SessionDTO
-        - UserChatDTO
+      # Candidates have a session, while chat-only rows in other lists can omit it.
       properties:
         session:
           $ref: '#/components/schemas/SessionDTO'
