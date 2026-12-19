@@ -98,7 +98,7 @@ class CalendarGroupAppointmentControllerIT {
   @Autowired
   private de.caritas.cob.userservice.api.service.calendar.CalendarGroupRooms calendarRooms;
 
-  @Autowired private de.caritas.cob.userservice.api.service.ChatService chatService;
+  @Autowired private de.caritas.cob.userservice.api.service.sessionlist.ChatListService chatService;
   @Autowired private MockMvc mockMvc;
   @Autowired private CalendarColleagueAppointmentRepository meetings;
   @Autowired private CalendarAutoAcceptRepository autoAccept;

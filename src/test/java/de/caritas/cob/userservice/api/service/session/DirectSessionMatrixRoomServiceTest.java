@@ -83,9 +83,44 @@ class DirectSessionMatrixRoomServiceTest {
     when(sessionRoomGateway.joinRoom(any(), any())).thenReturn(true);
   }
 
-  // ---------------------------------------------------------------------------
   // provisionRoomForDirectSession — guard clauses
-  // ---------------------------------------------------------------------------
+
+  @Test
+  void provisioningNeverLogsIdentitiesRoomNamesOrGatewayMessages() throws Exception {
+    user.setUsername("synthetic-asker-name");
+    consultant.setUsername("synthetic-owner-name");
+    session.setId(739246025L);
+    var logger =
+        (ch.qos.logback.classic.Logger)
+            org.slf4j.LoggerFactory.getLogger(DirectSessionMatrixRoomService.class);
+    var events =
+        new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    events.start();
+    logger.addAppender(events);
+    try {
+      org.mockito.Mockito.doThrow(new IllegalStateException("synthetic-private-upstream"))
+          .when(sessionRoomGateway)
+          .inviteUser(ROOM_ID, USER_MXID, "con-tok");
+      service.provisionRoomForDirectSession(session, consultant);
+      assertThat(session.getMatrixRoomId()).isEqualTo(ROOM_ID);
+      service.provisionRoomForDirectSession(session, consultant);
+      session.setMatrixRoomId(null);
+      when(sessionRoomGateway.createRoomAsUser(any(), any(), eq(CONSULTANT_MXID)))
+          .thenThrow(new IllegalStateException("synthetic-private-upstream"));
+      service.provisionRoomForDirectSession(session, consultant);
+      assertThat(events.list)
+          .anyMatch(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+          .anyMatch(e -> e.getLevel() == ch.qos.logback.classic.Level.ERROR);
+      for (var event : events.list) {
+        assertThat(event.getFormattedMessage())
+            .doesNotContain("synthetic-", "739246025", ROOM_ID, USER_MXID, CONSULTANT_MXID);
+        assertThat(event.getThrowableProxy()).isNull();
+      }
+    } finally {
+      logger.detachAppender(events);
+      events.stop();
+    }
+  }
 
   @Test
   void missingConsultantIdentityUsesDecodedStoredUsername() throws Exception {
@@ -131,9 +166,7 @@ class DirectSessionMatrixRoomServiceTest {
     verify(sessionRoomGateway).createRoomAsUser(any(), any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // ensureConsultantMatrixAccount (private, exercised via provisionRoomForDirectSession)
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionRoomForDirectSession_Should_skipAccountCreation_When_consultantAlreadyHasMatrixId()
@@ -188,9 +221,7 @@ class DirectSessionMatrixRoomServiceTest {
     verify(sessionService, never()).saveSession(any());
   }
 
-  // ---------------------------------------------------------------------------
   // Post-account guards
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionRoomForDirectSession_Should_warnAndReturn_When_userIsNull() throws Exception {
@@ -211,9 +242,7 @@ class DirectSessionMatrixRoomServiceTest {
     verify(sessionRoomGateway, never()).createRoomAsUser(any(), any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // Room creation guards
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionRoomForDirectSession_Should_logErrorAndReturn_When_createRoomResponseNull()
@@ -244,9 +273,7 @@ class DirectSessionMatrixRoomServiceTest {
     verify(sessionService, never()).saveSession(any());
   }
 
-  // ---------------------------------------------------------------------------
   // Happy path + token/invite/join branches
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionRoomForDirectSession_Should_saveSessionAndInviteBoth_When_happyPath()
@@ -321,9 +348,7 @@ class DirectSessionMatrixRoomServiceTest {
     assertThat(session.getMatrixRoomId()).isEqualTo(ROOM_ID);
   }
 
-  // ---------------------------------------------------------------------------
   // Outer catch-all
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionRoomForDirectSession_Should_swallowUnexpectedException_When_createRoomThrows()
@@ -346,9 +371,7 @@ class DirectSessionMatrixRoomServiceTest {
     // no assertion beyond "did not throw" — the outer catch is the contract under test
   }
 
-  // ---------------------------------------------------------------------------
   // FE#2710: the department as silent members of a direct room
-  // ---------------------------------------------------------------------------
 
   private AgencySilentMembershipService.DepartmentFanOut fanOut(
       int joined, java.util.List<Consultant> deferred, long retryAfterMs) {

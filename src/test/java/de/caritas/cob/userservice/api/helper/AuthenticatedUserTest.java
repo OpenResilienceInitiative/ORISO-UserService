@@ -59,9 +59,7 @@ public class AuthenticatedUserTest {
         });
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-06
-  // ---------------------------------------------------------------------------
 
   private AuthenticatedUser givenAuthenticatedUserWithRoles(String... roles) {
     AuthenticatedUser authenticatedUser = new AuthenticatedUser();

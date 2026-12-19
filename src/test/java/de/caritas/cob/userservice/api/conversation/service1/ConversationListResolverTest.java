@@ -64,4 +64,16 @@ class ConversationListResolverTest {
           this.conversationListResolver.resolveConversations(0, 1, ANONYMOUS_ENQUIRY);
         });
   }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"0,1001", "0,2147483647", "0,0", "-1,1"})
+  void invalidOrOversizedWindowsAreRejectedBeforeProviderSelection(int offset, int count) {
+    for (var type :
+        de.caritas.cob.userservice.api.conversation.model.ConversationListType.values()) {
+      org.junit.jupiter.api.Assertions.assertThrows(
+          de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class,
+          () -> conversationListResolver.resolveConversations(offset, count, type));
+    }
+    org.mockito.Mockito.verifyNoInteractions(conversationListProviderRegistry);
+  }
 }

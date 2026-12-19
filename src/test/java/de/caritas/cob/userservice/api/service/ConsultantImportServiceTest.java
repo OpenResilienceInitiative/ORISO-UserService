@@ -65,9 +65,7 @@ class ConsultantImportServiceTest {
     ReflectionTestUtils.setField(consultantImportService, "multiTenancyEnabled", false);
   }
 
-  // ---------------------------------------------------------------------------
   // startImport — file read
-  // ---------------------------------------------------------------------------
 
   @Test
   void startImport_Should_ThrowInternalServerError_When_ImportFileDoesNotExist() {
@@ -77,9 +75,7 @@ class ConsultantImportServiceTest {
     assertThrows(InternalServerErrorException.class, () -> consultantImportService.startImport());
   }
 
-  // ---------------------------------------------------------------------------
   // startImport — username validation
-  // ---------------------------------------------------------------------------
 
   @Test
   void startImport_Should_SkipRecord_When_UsernameIsInvalid() throws IOException {
@@ -92,9 +88,7 @@ class ConsultantImportServiceTest {
     verify(agencyService, never()).getAgencyWithoutCaching(any());
   }
 
-  // ---------------------------------------------------------------------------
   // startImport — agency validation
-  // ---------------------------------------------------------------------------
 
   @Test
   void startImport_Should_BreakOnImportException_When_AgencyRoleSetHasNoDelimiter()
@@ -135,9 +129,7 @@ class ConsultantImportServiceTest {
     verify(createConsultantSaga, never()).createNewConsultant(any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // startImport — consultant existence check (consultantId null branch)
-  // ---------------------------------------------------------------------------
 
   @Test
   void startImport_Should_SkipRecord_When_ConsultantAlreadyExistsByUsername() throws IOException {
@@ -172,9 +164,7 @@ class ConsultantImportServiceTest {
     verify(createConsultantSaga, never()).createNewConsultant(any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // startImport — consultant existence check (consultantId present branch)
-  // ---------------------------------------------------------------------------
 
   @Test
   void startImport_Should_SkipRecord_When_ConsultantIdProvidedButNotFound() throws IOException {
@@ -190,9 +180,7 @@ class ConsultantImportServiceTest {
     verify(createConsultantSaga, never()).createNewConsultant(any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // startImport — formalLanguage resolution
-  // ---------------------------------------------------------------------------
 
   @Test
   void startImport_Should_CreateConsultant_When_AllValidationsPass() throws IOException {
@@ -216,9 +204,7 @@ class ConsultantImportServiceTest {
         .createConsultantAgencyRelations(eq("new-id-456"), any(), any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // startImport — email validation
-  // ---------------------------------------------------------------------------
 
   @Test
   void startImport_Should_BreakOnImportException_When_EmailIsInvalid() throws IOException {
@@ -231,9 +217,7 @@ class ConsultantImportServiceTest {
     verify(agencyService, never()).getAgencyWithoutCaching(any());
   }
 
-  // ---------------------------------------------------------------------------
   // startImport — multitenancy
-  // ---------------------------------------------------------------------------
 
   @Test
   void startImport_Should_ReadTenantId_When_MultitenancyEnabled() throws IOException {
@@ -256,9 +240,7 @@ class ConsultantImportServiceTest {
     verify(createConsultantSaga).createNewConsultant(any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // helpers
-  // ---------------------------------------------------------------------------
 
   private void writeCsv(String content) throws IOException {
     Files.writeString(importFile, content);

@@ -171,6 +171,26 @@ public class CounsellorDirectLinkService {
     return repository.save(link);
   }
 
+  /**
+   * ORISO-Frontend#2926: a date set on a link without an appointment books a real appointment, as
+   * {@link #create} does. From then on the link is an invitation that ends {@code
+   * validityAfterEndMinutes} after the appointment. Its informational {@code scheduledAt} stays as
+   * it is.
+   */
+  private void attachFirstAppointment(AgencyInviteLink link, UpdateCommand cmd) {
+    if (cmd.appointmentStart() == null && cmd.appointmentEnd() == null) {
+      if (cmd.validityAfterEndMinutes() != null) {
+        throw new BadRequestException("validityAfterEndMinutes needs an appointment");
+      }
+      return;
+    }
+    if (cmd.appointmentStart() == null || cmd.appointmentEnd() == null) {
+      throw new BadRequestException("A new appointment needs a start and an end");
+    }
+    invitations.attachAppointment(
+        link, cmd.appointmentStart(), cmd.appointmentEnd(), cmd.validityAfterEndMinutes());
+  }
+
   private AgencyInviteLink newLink(
       Consultant owner, Long tenantId, Long agencyId, Integer consultingTypeId, Long topicId) {
     return AgencyInviteLink.builder()
@@ -270,7 +290,9 @@ public class CounsellorDirectLinkService {
     if (cmd.knock() != null) {
       link.setKnock(cmd.knock());
     }
-    if (cmd.appointmentStart() != null
+    if (link.getAppointmentId() == null) {
+      attachFirstAppointment(link, cmd);
+    } else if (cmd.appointmentStart() != null
         || cmd.appointmentEnd() != null
         || cmd.validityAfterEndMinutes() != null) {
       // An invitation whose end passed before the sweep ran ends now, as the sweep would end it,

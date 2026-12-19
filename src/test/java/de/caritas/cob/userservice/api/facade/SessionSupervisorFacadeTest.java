@@ -292,9 +292,7 @@ class SessionSupervisorFacadeTest {
     verify(matrixSynapseService, never()).inviteUserToRoom(eq(SIDE_ROOM), eq(CLIENT_MXID), any());
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-008 item 4 (DRAFT): reason + justification + consent + authority flag
-  // ---------------------------------------------------------------------------
 
   @Test
   void addSupervisor_Should_throwBadRequest_when_reasonCodeIsPresentButInvalid() {
@@ -530,9 +528,7 @@ class SessionSupervisorFacadeTest {
     return other;
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-10
-  // ---------------------------------------------------------------------------
 
   private SessionSupervisor activeSupervisorRow(Long id) {
     return SessionSupervisor.builder()

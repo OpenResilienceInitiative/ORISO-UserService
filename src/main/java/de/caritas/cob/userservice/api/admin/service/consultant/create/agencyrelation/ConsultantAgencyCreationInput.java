@@ -20,6 +20,14 @@ public interface ConsultantAgencyCreationInput {
   }
 
   /**
+   * The centres the counsellor held before the request started, for a request that marks centres
+   * deleted before it adds new ones (ORISO-UserService#1420).
+   */
+  default Collection<Long> getAgencyIdsHeldBeforeRequest() {
+    return Set.of();
+  }
+
+  /**
    * Whether the caller writes the identity roles itself, later (see {@code identityRolesOf}). Used
    * by a caller that has a refusable step of its own and wants the roles to follow it, so a refusal
    * leaves the identity provider as it was.
