@@ -4,6 +4,7 @@ import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.over
 import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.select;
 import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.startsIn;
 
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
@@ -438,4 +439,57 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
           + "', a.statRecorded = true, a.statHeldSince = NULL "
           + "WHERE a.statRecorded = false AND a.id IN :ids")
   int markUncountedForDeletedCounsellor(@Param("ids") List<UUID> ids);
+
+  /**
+   * #1837: candidates of the appointment interaction announcement, a page in id order: the
+   * scheduled appointments of 1:1 conversations with a counsellor not yet announced nor passed
+   * over. The end is encrypted (ADR-042 §4), so whether one has ended is checked in memory by the
+   * caller, as for the statistics; an appointment that ended before the lookback is marked passed
+   * over ({@link #markInteractionPassedOver}), so the candidates stay those still to end and those
+   * ended lately.
+   */
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN FETCH a.session s JOIN FETCH s.consultant "
+          + "JOIN FETCH s.user WHERE a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL "
+          + "AND (s.conversationType IS NULL OR s.conversationType NOT IN :groupTypes) "
+          + "ORDER BY a.id")
+  List<SessionAppointment> findUnannouncedScheduled(
+      @Param("groupTypes") Collection<ConversationType> groupTypes, Pageable pageable);
+
+  /** Like {@link #findUnannouncedScheduled}, the page after the given id (keyset cursor). */
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN FETCH a.session s JOIN FETCH s.consultant "
+          + "JOIN FETCH s.user "
+          + "WHERE a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL AND a.id > :after "
+          + "AND (s.conversationType IS NULL OR s.conversationType NOT IN :groupTypes) "
+          + "ORDER BY a.id")
+  List<SessionAppointment> findUnannouncedScheduledAfter(
+      @Param("after") UUID after,
+      @Param("groupTypes") Collection<ConversationType> groupTypes,
+      Pageable pageable);
+
+  /** #1837: marks an ended appointment as announced; 1 for the one caller that got it. */
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.interactionAnnouncedAt = :now "
+          + "WHERE a.id = :id AND a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL")
+  int claimInteractionAnnouncement(@Param("id") UUID id, @Param("now") Instant now);
+
+  /**
+   * #1837: marks appointments that ended before the announcement's lookback as passed over, without
+   * an event, so they are not read as candidates again. One already marked stays as it is.
+   */
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.interactionAnnouncedAt = :now "
+          + "WHERE a.id IN :ids AND a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL")
+  int markInteractionPassedOver(@Param("ids") Collection<UUID> ids, @Param("now") Instant now);
+
+  /**
+   * #1837: these appointments, locked in id order, so the announcement checks their end again on
+   * the current row before it claims or passes one over. The session is not locked with them.
+   */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT a FROM SessionAppointment a WHERE a.id IN :ids ORDER BY a.id")
+  List<SessionAppointment> lockAllByIdForUpdate(@Param("ids") Collection<UUID> ids);
 }
