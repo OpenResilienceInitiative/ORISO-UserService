@@ -151,6 +151,12 @@ public class LiveChatAccountClaimService {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.ACCOUNT_DELETED, HttpStatus.CONFLICT);
     }
+    // CodeRabbit on #1936: a chat deletion committed since the caller's first read refuses the
+    // restore with the reason the first check gives (ADR-049 D3); the chat stays in the archive.
+    if (locked.isDeletionPending()) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
     if (claim.isPresent()
         && claim.get().getLifecycle() == LiveChatAccountLifecycle.CLEANUP_STARTED) {
       throw new ConflictException("The clean-up of this Live Chat has started");

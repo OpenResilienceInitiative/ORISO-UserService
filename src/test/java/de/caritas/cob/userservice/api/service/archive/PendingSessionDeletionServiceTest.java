@@ -44,6 +44,9 @@ class PendingSessionDeletionServiceTest {
 
   private PendingSessionDeletionService service;
 
+  /** The stored row the schedule locks; the last session a test built, unless it stubs its own. */
+  private Session row;
+
   @BeforeEach
   void setUp() {
     service =
@@ -67,6 +70,9 @@ class PendingSessionDeletionServiceTest {
               seeker.setUserId("asker-1");
               return java.util.Optional.of(seeker);
             });
+    org.mockito.Mockito.lenient()
+        .when(sessionRepository.lockFresh(7L))
+        .thenAnswer(invocation -> java.util.Optional.ofNullable(row));
   }
 
   /** The undo reads the row again under a lock; here the stored row is the same object. */
@@ -263,7 +269,7 @@ class PendingSessionDeletionServiceTest {
     assertThat(requested.isDeletionPending()).isTrue();
   }
 
-  private static Session session(SessionStatus status) {
+  private Session session(SessionStatus status) {
     var user = new User();
     user.setUserId("asker-1");
     var session = new Session();
@@ -271,7 +277,69 @@ class PendingSessionDeletionServiceTest {
     session.setTenantId(3L);
     session.setUser(user);
     session.setStatus(status);
+    row = session;
     return session;
+  }
+
+  /**
+   * CodeRabbit on #1941: two deletion requests can both read the chat before either commits. The
+   * schedule decides on the locked, latest committed row, so the second one returns the stored
+   * deletion date instead of failing on the stale copy, and changes nothing.
+   */
+  @Test
+  void schedule_returnsTheStoredDate_whenARacingRequestCommittedSinceTheFirstRead() {
+    var requested = session(SessionStatus.IN_PROGRESS);
+    var committed = session(SessionStatus.IN_ARCHIVE);
+    committed.setStatusBeforeDeletion(SessionStatus.IN_PROGRESS);
+    committed.setDeletionDueAt(NOW_UTC.plusDays(3));
+    committed.setDeletionRequestedBy(SessionDeletionRequester.ADVICE_SEEKER);
+
+    assertThat(service.schedule(requested)).isEqualTo(NOW_UTC.plusDays(3));
+
+    verify(sessionRepository, never()).save(any());
+    verify(deletionAuditService, never()).recordAsCurrentActor(any(), any(), any(), any());
+    assertThat(requested.isDeletionPending()).isFalse();
+  }
+
+  /** The chat is gone since the first read: nothing to schedule. */
+  @Test
+  void schedule_isRefused_whenTheStoredRowIsGone() {
+    var requested = session(SessionStatus.IN_PROGRESS);
+    row = null;
+
+    assertThatThrownBy(() -> service.schedule(requested))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException.class);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  /**
+   * CodeRabbit on #1941: an advice seeker row that is gone counts as a deleted account; the undo is
+   * refused with that reason and records no cancellation.
+   */
+  @Test
+  void undo_isRefused_whenTheAdviceSeekerRowIsGone() {
+    var requested = session(SessionStatus.IN_PROGRESS);
+    service.schedule(requested);
+    stored(requested);
+    org.mockito.Mockito.when(userRepository.lockFresh("asker-1"))
+        .thenReturn(java.util.Optional.empty());
+    org.mockito.Mockito.clearInvocations(sessionRepository, deletionAuditService);
+
+    var thrown =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> service.undoByAdviceSeeker(requested, "asker-1"));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.ACCOUNT_DELETED
+                .name());
+    verify(sessionRepository, never()).save(any());
+    verify(deletionAuditService, never())
+        .recordAsCurrentActor(any(), any(), any(), eq(DeletionAuditOutcome.CANCELLED));
+    assertThat(requested.isDeletionPending()).isTrue();
   }
 
   /** The undo works on the row it locked, so a purge running at the same instant cannot win too. */
