@@ -77,9 +77,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 @AutoConfigureMockMvc
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-// Q6 (ORISO-Frontend#2337): encryption is now on by default; this setup keeps internal chats
-// unavailable on purpose (colleagues_Should_ListThoseInScope expects internalChat=false).
-@TestPropertySource(properties = {"multitenancy.enabled=true", "matrix.encryptionEnabled=false"})
+@TestPropertySource(properties = "multitenancy.enabled=true")
 @Import(TenantFixtures.class)
 @WithTenant(CalendarControllerIT.TENANT)
 @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT, AuthorityValue.USER_DEFAULT})
@@ -338,6 +336,10 @@ class CalendarControllerIT {
   void colleagues_Should_ListThoseInScope() throws Exception {
     actAsCounsellor(counsellor);
     colleague.setInternalDisplayName("Synthetic Colleague");
+    // ORISO-Frontend#2305: a colleague without a Matrix account cannot be added to a chat. Room
+    // encryption can no longer be switched off (ORISO-Frontend#2337), so this is how the test keeps
+    // the "no chat possible" case.
+    colleague.setMatrixUserId(null);
     Tenants.in(TENANT, () -> consultants.save(colleague));
 
     var agencyScope = body(get("/users/calendar/colleagues"));
@@ -357,8 +359,8 @@ class CalendarControllerIT {
                 new UsernameTranscoder().decodeUsername(colleague.getUsername()),
                 "relation",
                 "SAME_AGENCY",
-                // ORISO-Frontend#2305: internal chats are not available in this test setup, so no
-                // chat is possible and the calendar offers an on-site appointment only.
+                // ORISO-Frontend#2305: no chat is possible with this colleague, so the calendar
+                // offers an on-site appointment only.
                 "internalChat",
                 false));
 
