@@ -1,7 +1,6 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
 import static java.util.Collections.singletonList;
-import static java.util.Objects.nonNull;
 import static org.apache.commons.collections4.CollectionUtils.isNotEmpty;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionDTO;
@@ -13,13 +12,17 @@ import de.caritas.cob.userservice.api.adapters.web.mapping.ConsultantDtoMapper;
 import de.caritas.cob.userservice.api.adapters.web.mapping.UserDtoMapper;
 import de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue;
 import de.caritas.cob.userservice.api.container.SessionListQueryParameter;
+import de.caritas.cob.userservice.api.exception.httpresponses.AskerSessionNotVisibleException;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignEnquiryFacade;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignSessionFacade;
 import de.caritas.cob.userservice.api.facade.sessionlist.SessionListFacade;
 import de.caritas.cob.userservice.api.facade.userdata.ConsultantDataFacade;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.helper.PageBounds;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.in.AccountManaging;
@@ -32,9 +35,9 @@ import de.caritas.cob.userservice.api.service.session.SessionConsentService;
 import de.caritas.cob.userservice.api.service.session.SessionFilter;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
-import jakarta.ws.rs.InternalServerErrorException;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -113,7 +116,7 @@ class UserSessionControllerDelegate {
   }
 
   ResponseEntity<GroupSessionListResponseDTO> getSessionForId(Long sessionId) {
-    log.info("GET /users/sessions/room/{} - sessionId: {}", sessionId, sessionId);
+    long started = System.nanoTime();
 
     try {
       GroupSessionListResponseDTO groupSessionList;
@@ -125,12 +128,23 @@ class UserSessionControllerDelegate {
 
       consultantDataFacade.addConsultantDisplayNameToSessionList(groupSessionList);
 
-      return isNotEmpty(groupSessionList.getSessions())
+      var rows = groupSessionList.getSessions();
+      logList("room", started, rows);
+      return isNotEmpty(rows)
           ? new ResponseEntity<>(groupSessionList, HttpStatus.OK)
           : new ResponseEntity<>(HttpStatus.NO_CONTENT);
-    } catch (Exception e) {
-      log.error("Failed to load session room {}: {}", sessionId, e.getMessage(), e);
-      return new ResponseEntity<>(HttpStatus.NO_CONTENT);
+    } catch (AskerSessionNotVisibleException hidden) {
+      // A foreign session and a missing room must look alike. Do not fall back to a chat by ID.
+      return ResponseEntity.noContent().build();
+    } catch (CustomHttpStatusException
+        | de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException
+        | org.springframework.security.access.AccessDeniedException
+        | org.springframework.security.core.AuthenticationException ex) {
+      throw ex;
+    } catch (RuntimeException ex) {
+      // The gateway's message can contain a room id, a username or a response body.
+      throw new InternalServerErrorException(
+          "Session room lookup failed (" + ex.getClass().getSimpleName() + ")");
     }
   }
 
@@ -167,6 +181,8 @@ class UserSessionControllerDelegate {
 
   ResponseEntity<ConsultantSessionListResponseDTO> getSessionsForAuthenticatedConsultant(
       Integer offset, Integer count, String filter, Integer status) {
+    PageBounds.conversations(offset, count);
+    long started = System.nanoTime();
     var consultant = this.userAccountProvider.retrieveValidatedConsultant();
 
     ConsultantSessionListResponseDTO consultantSessionListResponseDTO = null;
@@ -185,14 +201,13 @@ class UserSessionControllerDelegate {
               consultant, sessionListQueryParameter);
     }
 
-    return nonNull(consultantSessionListResponseDTO)
-            && isNotEmpty(consultantSessionListResponseDTO.getSessions())
-        ? new ResponseEntity<>(consultantSessionListResponseDTO, HttpStatus.OK)
-        : new ResponseEntity<>(HttpStatus.NO_CONTENT);
+    return listResponse("consultant", started, consultantSessionListResponseDTO);
   }
 
   ResponseEntity<ConsultantSessionListResponseDTO> getTeamSessionsForAuthenticatedConsultant(
       Integer offset, Integer count, String filter) {
+    PageBounds.conversations(offset, count);
+    long started = System.nanoTime();
     var consultant = this.userAccountProvider.retrieveValidatedTeamConsultant();
 
     ConsultantSessionListResponseDTO teamSessionListDTO = null;
@@ -210,15 +225,12 @@ class UserSessionControllerDelegate {
               consultant, sessionListQueryParameter);
     }
 
-    return nonNull(teamSessionListDTO) && isNotEmpty(teamSessionListDTO.getSessions())
-        ? new ResponseEntity<>(teamSessionListDTO, HttpStatus.OK)
-        : new ResponseEntity<>(HttpStatus.NO_CONTENT);
+    return listResponse("team", started, teamSessionListDTO);
   }
 
   ResponseEntity<Void> assignSession(Long sessionId, String consultantId) {
     var session = sessionService.getSession(sessionId);
     if (session.isEmpty()) {
-      log.info("Session with id {} not found for assignment.", sessionId);
 
       return new ResponseEntity<>(HttpStatus.NOT_FOUND);
     }
@@ -278,7 +290,7 @@ class UserSessionControllerDelegate {
       var message =
           String.format(
               "Could not remove consultant (%s) from session (%s)", consultantId, sessionId);
-      throw new InternalServerErrorException(message);
+      throw new jakarta.ws.rs.InternalServerErrorException(message);
     }
 
     return ResponseEntity.noContent().build();
@@ -321,18 +333,28 @@ class UserSessionControllerDelegate {
     return new ResponseEntity<>(HttpStatus.OK);
   }
 
+  private static ResponseEntity<ConsultantSessionListResponseDTO> listResponse(
+      String route, long started, ConsultantSessionListResponseDTO page) {
+    var rows = page == null ? null : page.getSessions();
+    logList(route, started, rows);
+    return isNotEmpty(rows) ? ResponseEntity.ok(page) : ResponseEntity.noContent().build();
+  }
+
+  // The logging pattern adds the request correlation id from MDC. Keep identifiers out of messages.
+  private static void logList(String route, long started, List<?> rows) {
+    log.info(
+        "Session list {} returned {} rows in {} ms",
+        route,
+        rows == null ? 0 : rows.size(),
+        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+  }
+
   private GroupSessionListResponseDTO getSessionOrChatForConsultant(Long sessionId) {
     var consultant = userAccountProvider.retrieveValidatedConsultant();
-    log.info("User is CONSULTANT, id: {}", consultant.getId());
 
-    log.info("Step 1: Trying to find as SESSION with ID: {}", sessionId);
     var groupSessionList =
         sessionListFacade.retrieveSessionsForAuthenticatedConsultantBySessionIds(
             consultant, singletonList(sessionId), authenticatedUser.getRoles());
-
-    log.info(
-        "Step 1 result: {} sessions found",
-        groupSessionList.getSessions() != null ? groupSessionList.getSessions().size() : 0);
 
     // Step 1b (#774): an anonymous Live Chat request is made visible to the consultant by topic
     // across tenants, but Step 1 only resolves sessions the consultant is assigned to or shares an
@@ -340,17 +362,12 @@ class UserSessionControllerDelegate {
     // the queue but gets 204 opening it, so it can never be accepted. Same topic-based visibility
     // as the queue itself.
     if (groupSessionList.getSessions() == null || groupSessionList.getSessions().isEmpty()) {
-      log.info(
-          "Step 1b: No assigned session found, trying anonymous Live Chat queue for ID: {}",
-          sessionId);
       var anonymousLiveChat =
           sessionListFacade.retrieveAnonymousLiveChatEnquiriesForConsultantBySessionIds(
               consultant, singletonList(sessionId));
       if (anonymousLiveChat != null
           && anonymousLiveChat.getSessions() != null
           && !anonymousLiveChat.getSessions().isEmpty()) {
-        log.info(
-            "Step 1b result: anonymous Live Chat enquiry {} resolved for consultant", sessionId);
         return anonymousLiveChat;
       }
     }
@@ -363,53 +380,35 @@ class UserSessionControllerDelegate {
     // assigned
     // advisor — no agency/topic widening, and tenant ownership is unchanged.
     if (groupSessionList.getSessions() == null || groupSessionList.getSessions().isEmpty()) {
-      log.info("Step 1c: Trying cross-tenant directly-assigned session for ID: {}", sessionId);
       var assignedCrossTenant =
           sessionListFacade.retrieveDirectlyAssignedSessionsForConsultantBySessionIds(
               consultant, singletonList(sessionId));
       if (assignedCrossTenant != null
           && assignedCrossTenant.getSessions() != null
           && !assignedCrossTenant.getSessions().isEmpty()) {
-        log.info("Step 1c result: cross-tenant assigned session {} resolved", sessionId);
         return assignedCrossTenant;
       }
     }
 
     if (groupSessionList.getSessions() == null || groupSessionList.getSessions().isEmpty()) {
-      log.info("Step 2: No session found, trying to find as CHAT with ID: {}", sessionId);
       groupSessionList =
           sessionListFacade.retrieveChatsForConsultantByChatIds(
               consultant, singletonList(sessionId));
-
-      log.info(
-          "Step 2 result: {} chats found",
-          groupSessionList.getSessions() != null ? groupSessionList.getSessions().size() : 0);
     }
     return groupSessionList;
   }
 
   private GroupSessionListResponseDTO getSessionOrChatForUser(Long sessionId) {
     var user = userAccountProvider.retrieveValidatedUser();
-    log.info("User is USER/ASKER, id: {}", user.getUserId());
 
-    log.info("Step 1: Trying to find as SESSION with ID: {}", sessionId);
     var groupSessionList =
         sessionListFacade.retrieveSessionsForAuthenticatedUserBySessionIds(
             user.getUserId(), singletonList(sessionId), authenticatedUser.getRoles());
 
-    log.info(
-        "Step 1 result: {} sessions found",
-        groupSessionList.getSessions() != null ? groupSessionList.getSessions().size() : 0);
-
     if (groupSessionList.getSessions() == null || groupSessionList.getSessions().isEmpty()) {
-      log.info("Step 2: No session found, trying to find as CHAT with ID: {}", sessionId);
       groupSessionList =
           sessionListFacade.retrieveChatsForUserByChatIds(
               user.getUserId(), singletonList(sessionId));
-
-      log.info(
-          "Step 2 result: {} chats found",
-          groupSessionList.getSessions() != null ? groupSessionList.getSessions().size() : 0);
     }
     return groupSessionList;
   }

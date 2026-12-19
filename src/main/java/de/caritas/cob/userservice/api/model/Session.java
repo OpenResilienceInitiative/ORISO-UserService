@@ -183,6 +183,7 @@ public class Session implements TenantAware, SessionRoom {
   private String matrixRoomId;
 
   @OneToMany(fetch = FetchType.LAZY, cascade = CascadeType.ALL, mappedBy = "session")
+  @org.hibernate.annotations.BatchSize(size = 200)
   @Exclude
   private List<SessionData> sessionData;
 

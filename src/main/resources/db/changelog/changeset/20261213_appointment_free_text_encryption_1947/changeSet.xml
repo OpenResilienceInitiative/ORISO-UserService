@@ -6,7 +6,10 @@
     <sqlFile path="migrate.sql" relativeToChangelogFile="true"/>
     <!-- No destructive rollback, as for 20261207-appointment-field-encryption-1880: once
          encryption is on, the *_enc columns hold the only copy of these texts, and crypto_row_id
-         is needed to open them. The previous release ignores the extra columns. -->
+         is needed to open them. No mixed versions, no rollback past this: the previous release
+         does not read the new columns, so for calendar_group_appointment it leaves sealed rows
+         (start_time, end_time and kind empty) out of its lists and may fail on an empty kind or
+         start. Deploy with no old pod running alongside, and roll forward only. -->
     <rollback><sql>SELECT 1;</sql></rollback>
   </changeSet>
 </databaseChangeLog>

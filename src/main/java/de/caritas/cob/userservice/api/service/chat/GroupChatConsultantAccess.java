@@ -123,14 +123,18 @@ public class GroupChatConsultantAccess {
 
   /** Whether the Träger's recipient scope admits a non-member to this (ordinary) internal chat. */
   private boolean scopeAdmits(Chat chat, Consultant consultant) {
-    if (chat.getChatOwner() == null) {
-      return false;
-    }
-    // Every wider scope contains the colleagues of the chat's own centre: ask the TenantService
-    // only for a counsellor that rule does not admit.
-    if (isSameTenantAsOwner(chat, consultant) && sharesAgency(chat, consultant)) {
-      return true;
-    }
+    return chat.getChatOwner() != null
+        && (isSameTenantAsOwner(chat, consultant) && sharesAgency(chat, consultant)
+            || widerScopeAdmits(chat, consultant));
+  }
+
+  /** For unrostered list entries whose active agency link was already verified by the query. */
+  public boolean admitsAgencyChat(Chat chat, Consultant consultant) {
+    return chat.getChatOwner() != null
+        && (isSameTenantAsOwner(chat, consultant) || widerScopeAdmits(chat, consultant));
+  }
+
+  private boolean widerScopeAdmits(Chat chat, Consultant consultant) {
     // The setting is about internal group chats among colleagues. A conversation circle (clients
     // inside) or any other client-facing chat keeps the centre rule whatever the scope.
     if (ChatConverter.conversationTypeOf(chat) != ConversationType.INTERNAL_GROUP) {
@@ -159,7 +163,10 @@ public class GroupChatConsultantAccess {
     if (chat.getChatOwner() == null) {
       return false;
     }
-    var ownerTenantId = chat.getChatOwner().getTenantId();
+    return sameTenant(chat.getChatOwner().getTenantId(), consultant);
+  }
+
+  public boolean sameTenant(Long ownerTenantId, Consultant consultant) {
     // With multitenancy an unknown tenant must not match another unknown tenant.
     if (multitenancy && (ownerTenantId == null || consultant.getTenantId() == null)) {
       return false;

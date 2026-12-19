@@ -7,12 +7,14 @@ import static de.caritas.cob.userservice.api.conversation.model.ConversationList
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AnonymousEnquiry;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionListResponseDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.EnquiryCountsDTO;
 import de.caritas.cob.userservice.api.adapters.web.mapping.ConversationDtoMapper;
 import de.caritas.cob.userservice.api.config.observability.LiveChatDiagnosticMetrics;
 import de.caritas.cob.userservice.api.config.observability.LiveChatDiagnosticMetrics.AvailabilityEndpoint;
 import de.caritas.cob.userservice.api.conversation.facade.AcceptAnonymousEnquiryFacade;
 import de.caritas.cob.userservice.api.conversation.facade.FinishAnonymousConversationFacade;
 import de.caritas.cob.userservice.api.conversation.service.ConversationListResolver;
+import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -42,6 +44,14 @@ public class ConversationController implements ConversationsApi {
   private final TopicConsultantRoutingService topicConsultantRoutingService;
   private final AuthenticatedUser authenticatedUser;
   private final LiveChatDiagnosticMetrics liveChatDiagnosticMetrics;
+  private final EnquiryReader enquiries;
+
+  @Override
+  public ResponseEntity<EnquiryCountsDTO> getEnquiryCounts() {
+    return ResponseEntity.ok()
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(enquiries.currentCounts());
+  }
 
   /**
    * Entry point to retrieve all anonymous enquiries for current authenticated consultant.
