@@ -68,6 +68,11 @@ class SessionDeleteServiceTest {
 
   @Mock PendingSessionDeletionService pendingSessionDeletionService;
 
+  @Mock
+  de.caritas.cob.userservice.api.service.sessionappointment
+          .SeekerChatDeletionAppointmentCancellation
+      appointmentCancellation;
+
   @Mock de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService matrixSynapseService;
 
   /**
@@ -264,6 +269,24 @@ class SessionDeleteServiceTest {
     org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
   }
 
+  /**
+   * Frank's decision of 19 Dec 2026 ("Sofort absagen + Mail"): the chat's open appointments are
+   * cancelled in the same transaction that archives it, after the deletion is scheduled.
+   */
+  @Test
+  void deleteSession_Should_cancelTheChatsOpenAppointments_When_theAskerDeletes() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    givenARegisteredAdviceSeekersChat(session);
+    givenTheAdviceSeekerDeletes(session);
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    var order = org.mockito.Mockito.inOrder(pendingSessionDeletionService, appointmentCancellation);
+    order.verify(pendingSessionDeletionService).schedule(session);
+    order.verify(appointmentCancellation).cancelOpenOf(session);
+  }
+
   /** Scheduling changes nothing else: nobody leaves the room and no "ended" card is posted. */
   @Test
   void deleteSession_Should_leaveTheRoomAsItIs_When_theAskersDeletionIsOnlyScheduled() {
@@ -348,6 +371,7 @@ class SessionDeleteServiceTest {
     sessionDeleteService.deleteSession(sessionId);
 
     org.mockito.Mockito.verifyNoInteractions(pendingSessionDeletionService);
+    org.mockito.Mockito.verifyNoInteractions(appointmentCancellation);
   }
 
   /**
