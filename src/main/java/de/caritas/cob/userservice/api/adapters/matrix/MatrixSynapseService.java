@@ -557,24 +557,34 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     String lastFailure = null;
     for (int attempt = 1; attempt <= REDEACTIVATION_ATTEMPTS; attempt++) {
       boolean deactivated;
-      if (erase) {
-        // Never throws; it logs its own failure under the pseudonym.
-        deactivated = deactivateUser(matrixUserId, true);
-        lastFailure = deactivated ? null : "erasing deactivation not acknowledged";
-      } else {
-        try {
-          restTemplate.exchange(
-              userUri,
-              org.springframework.http.HttpMethod.PUT,
-              new HttpEntity<>(java.util.Map.of("deactivated", true), headers),
-              java.util.Map.class);
-          deactivated = true;
-        } catch (RuntimeException deactivationFailure) {
-          deactivated = false;
-          lastFailure = redactor.scrub(deactivationFailure.toString());
+      try {
+        // Not deactivateUser(): it counts any 404 as "already gone", and this account was just
+        // read and reactivated, so here a 404 can only be a route that did not reach Synapse.
+        var response =
+            erase
+                ? restTemplate.exchange(
+                    MatrixUrlBuilder.buildUrl(
+                        matrixConfig,
+                        ENDPOINT_DEACTIVATE_USER,
+                        java.util.Map.of("userId", matrixUserId)),
+                    org.springframework.http.HttpMethod.POST,
+                    new HttpEntity<>(java.util.Map.of("erase", true), headers),
+                    java.util.Map.class)
+                : restTemplate.exchange(
+                    userUri,
+                    org.springframework.http.HttpMethod.PUT,
+                    new HttpEntity<>(java.util.Map.of("deactivated", true), headers),
+                    java.util.Map.class);
+        deactivated = response != null && response.getStatusCode().is2xxSuccessful();
+        if (!deactivated) {
+          lastFailure = "deactivation answered without success";
         }
+      } catch (RuntimeException deactivationFailure) {
+        deactivated = false;
+        lastFailure = redactor.scrub(deactivationFailure.toString());
       }
       if (deactivated) {
+        evictUserAccessTokens(matrixUserId);
         throw new MatrixReactivationFailedException(
             String.format(
                 "Could not reactivate Matrix user (%s) under its new display name; deactivated it"

@@ -71,6 +71,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private boolean userLookupsFail;
   private boolean displayNameUpdatesFail;
   private boolean deactivationRequestsFail;
+  private boolean deactivateRouteMissing;
   private boolean reactivationAnswersAreLost;
   private final Map<String, Room> rooms = new LinkedHashMap<>();
   private final MatrixConfig config = new MatrixConfig();
@@ -243,6 +244,15 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return erasedAccounts.contains(mxid);
   }
 
+  /**
+   * {@code POST /_synapse/admin/v1/deactivate/...} answers a bare 404, as a proxy without that
+   * route would: not Synapse's own M_NOT_FOUND, and the account is untouched.
+   */
+  public FakeSynapseHomeserver deactivateRouteMissing() {
+    deactivateRouteMissing = true;
+    return this;
+  }
+
   /** Every admin request that deactivates an account answers 500 and changes nothing. */
   public FakeSynapseHomeserver deactivationRequestsFail() {
     deactivationRequestsFail = true;
@@ -399,6 +409,10 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     }
     // /_synapse/admin/v1/deactivate/{userId}
     if (method == HttpMethod.POST && path.size() == 5 && path.get(3).equals("deactivate")) {
+      if (deactivateRouteMissing) {
+        throw HttpClientErrorException.create(
+            HttpStatus.NOT_FOUND, "Not Found", null, new byte[0], StandardCharsets.UTF_8);
+      }
       if (deactivationRequestsFail) {
         throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
       }

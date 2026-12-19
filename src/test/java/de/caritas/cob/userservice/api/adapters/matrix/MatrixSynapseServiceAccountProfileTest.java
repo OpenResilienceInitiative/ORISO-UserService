@@ -99,6 +99,19 @@ class MatrixSynapseServiceAccountProfileTest {
   }
 
   @Test
+  void aBare404FromTheEraseRouteIsNotTakenForAnAccountThatIsGone() {
+    // The account was just read and reactivated, so a 404 here is a routing failure, not proof
+    // that nobody can sign in with it.
+    synapse.deactivated(mxid("alex.counsellor"));
+    synapse.displayNameUpdatesFail();
+    synapse.deactivateRouteMissing();
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(MatrixAccountLeftActiveException.class);
+    assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isFalse();
+  }
+
+  @Test
   void anAccountDeactivatedWithoutEraseIsReactivatedUnderTheNameItWasAskedFor() throws Exception {
     synapse.account(mxid("alex.counsellor"), "Alex Example");
     synapse.deactivatedKeepingProfile(mxid("alex.counsellor"));
