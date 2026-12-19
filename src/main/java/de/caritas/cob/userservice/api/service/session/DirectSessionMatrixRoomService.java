@@ -303,14 +303,11 @@ public class DirectSessionMatrixRoomService {
           try {
             revocations.stageAfterDirectRoomFanOut(session, fanOut.contacts());
           } catch (RuntimeException ex) {
-            log.error(
-                "Could not reconcile roster departures for direct-session room {} of session {}"
-                    + " now; the revocation sweep repeats it: {}",
-                session.getMatrixRoomId(),
-                session.getId(),
-                ex.getClass().getSimpleName());
-            // The sweep may have cleared the marker before this fan-out finished (review C).
+            // The sweep may have cleared the marker before this fan-out finished (review C), so
+            // the check is made due again and the revocation sweep repeats it.
             revocations.restoreDirectRoomFanOutCheck(session);
+            log.error(
+                "Direct-session roster reconciliation failed ({})", ex.getClass().getSimpleName());
           }
         };
     if (!TransactionSynchronizationManager.isSynchronizationActive()) {
