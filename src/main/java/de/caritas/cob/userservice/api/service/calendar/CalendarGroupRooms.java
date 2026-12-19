@@ -85,14 +85,26 @@ public class CalendarGroupRooms {
     if (!owner && users.findByChatAndUser(chat, session.getUser()).isEmpty()) {
       users.save(UserChat.builder().chat(chat).user(session.getUser()).build());
     }
-    // The host's consultation supplies the agency for call settings. The appointment roster
-    // remains the only source of admission, and reopening an older room repairs its missing link.
-    if (owner
-        && session.getAgencyId() != null
-        && chatAgencies.findByChat_Id(chat.getId()).isEmpty()) {
-      chatAgencies.save(new ChatAgency(chat, session.getAgencyId()));
-    }
+    if (owner) linkAgency(g, chat);
     return new CalendarRoomDTO().chatId(g.getChatId()).matrixRoomId(room);
+  }
+
+  /**
+   * Links the room to the one agency whose call settings apply, chosen by {@link
+   * CalendarRoomAccess#hostAgency}: the current link stays while a seat that still counts holds its
+   * agency; otherwise accepted seats come first, then the most recently created session, then the
+   * higher session id. Each opening by the host applies the rule under the appointment lock, so a
+   * room created before #1951, or one whose agency no longer holds a seat, is corrected then; share
+   * links issued for a replaced agency end. Without a seat that counts the link stays as it is. The
+   * appointment roster remains the only source of admission.
+   */
+  private void linkAgency(CalendarGroupAppointment g, Chat chat) {
+    var links = chatAgencies.findByChat_Id(chat.getId());
+    var linked = links.size() == 1 ? links.getFirst().getAgencyId() : null;
+    var agency = access.hostAgency(g, chat, linked);
+    if (agency.isEmpty() || agency.get().equals(linked)) return;
+    if (!links.isEmpty()) chatAgencies.deleteAll(links);
+    chatAgencies.save(new ChatAgency(chat, agency.get()));
   }
 
   private Chat create(CalendarGroupAppointment g, Session session) {
