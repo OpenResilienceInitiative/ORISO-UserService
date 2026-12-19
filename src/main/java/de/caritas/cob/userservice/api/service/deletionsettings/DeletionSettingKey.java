@@ -9,10 +9,11 @@ import lombok.RequiredArgsConstructor;
 /**
  * The deletion values of the "Löschen" card (ADR-049 D7). Each has a stable key (the log and the
  * "Gilt seit" link use it), its default (the DSGVO-Defaults column), its allowed range, whom a
- * change affects (D2), and whether a deletion job reads it yet. Only the two read windows after an
- * advice seeker's deletion are applied today (mail for 1:1 counselling, group chat for self-help
- * groups); the others are stored and logged so the card and the log are complete, and are wired to
- * their jobs in follow-ups.
+ * change affects (D2), and whether a deletion job reads it yet. Only the mail read window after an
+ * advice seeker's deletion is applied today. The group-chat read window is looked up by chat type,
+ * but no deletion reaches it yet: an advice seeker deletes only their own 1:1 chats, and a
+ * self-help group's session belongs to no advice seeker. The others are stored and logged so the
+ * card and the log are complete, and are wired to their jobs in follow-ups.
  */
 @Getter
 @RequiredArgsConstructor
@@ -44,13 +45,14 @@ public enum DeletionSettingKey {
       Duration.ofDays(30),
       AppliesTo.NEW_ADVICE_SEEKERS,
       false),
+  /** Not in effect until a self-help member's deletion reaches it (review on #1941). */
   GROUP_CHAT_READ_WINDOW(
       "deletion.chatType.GROUP_CHAT.readWindow",
       Duration.ofDays(14),
       Duration.ofMinutes(1),
       Duration.ofDays(30),
       AppliesTo.NEW_ADVICE_SEEKERS,
-      true),
+      false),
   GROUP_CHAT_RETENTION(
       "deletion.chatType.GROUP_CHAT.retention",
       Duration.ofDays(30),

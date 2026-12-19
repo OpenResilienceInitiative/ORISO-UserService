@@ -104,20 +104,20 @@ class DeletionSettingsServiceTest {
   }
 
   /**
-   * "In effect" means a deletion reads the value today: both read windows do, by the chat's type
-   * (readWindowForAdviceSeekerDeletion); everything else is only stored and logged so far.
+   * "In effect" means a deletion reads the value today. Only the mail read window does: an advice
+   * seeker deletes only their own 1:1 chats, and a self-help group's session belongs to no advice
+   * seeker, so no deletion reaches the group-chat window yet (review on #1941). Everything else is
+   * only stored and logged so far.
    */
   @Test
-  void current_marksExactlyTheTwoReadWindowsAsInEffect() {
+  void current_marksOnlyTheMailReadWindowAsInEffect() {
     var inEffect =
         service.current().stream()
             .filter(DeletionSettingsService.SettingView::inEffect)
             .map(DeletionSettingsService.SettingView::key)
             .toList();
 
-    assertThat(inEffect)
-        .containsExactlyInAnyOrder(
-            "deletion.chatType.MAIL.readWindow", "deletion.chatType.GROUP_CHAT.readWindow");
+    assertThat(inEffect).containsExactly("deletion.chatType.MAIL.readWindow");
   }
 
   @Test
