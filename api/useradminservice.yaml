@@ -95,9 +95,10 @@ paths:
             type: integer
         - name: perPage
           in: query
-          description: Number of items which are being returned per page
+          description: Number of items to return, at most 10000. Larger requests return HTTP 400.
           required: true
           schema:
+            maximum: 10000
             type: integer
       responses:
         200:
@@ -136,9 +137,10 @@ paths:
             type: integer
         - name: perPage
           in: query
-          description: Number of items which are being returned per page
+          description: Number of items to return, at most 10000. Larger requests return HTTP 400.
           required: true
           schema:
+            maximum: 10000
             type: integer
         - name: sort
           in: query
@@ -853,9 +855,10 @@ paths:
             type: integer
         - name: perPage
           in: query
-          description: Number of items which are being returned per page (at most 100)
+          description: Number of items to return, at most 100. Larger requests are capped.
           required: true
           schema:
+            x-server-maximum: 100
             type: integer
       responses:
         200:
@@ -1167,9 +1170,10 @@ paths:
             type: integer
         - name: perPage
           in: query
-          description: Number of items which are being returned per page
+          description: Number of items to return, at most 10000. Larger requests return HTTP 400.
           required: true
           schema:
+            maximum: 10000
             type: integer
         - name: sort
           in: query
@@ -1244,8 +1248,9 @@ paths:
             minimum: 1
         - name: perPage
           in: query
-          description: Number of items returned per page
+          description: Number of items to return, at most 10000. Larger requests return HTTP 400.
           schema:
+            maximum: 10000
             type: integer
             default: 10
             minimum: 1
@@ -1638,8 +1643,9 @@ paths:
               minimum: 1
           - name: perPage
             in: query
-            description: Number of items returned per page
+            description: Number of items to return, at most 10000. Larger requests return HTTP 400.
             schema:
+              maximum: 10000
               type: integer
               default: 10
               minimum: 1
@@ -1972,7 +1978,9 @@ paths:
             default: 0
         - name: size
           in: query
+          description: Number of items to return, at most 100. Larger requests are capped.
           schema:
+            x-server-maximum: 100
             type: integer
             default: 20
       responses:

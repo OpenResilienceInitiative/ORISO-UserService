@@ -65,6 +65,49 @@ class FailingHandler(BaseHTTPRequestHandler):
 
 
 class LoadSmokeContractTest(unittest.TestCase):
+    def test_actuator_requires_up_and_does_not_follow_login_redirects(self):
+        replies = {
+            "/actuator/health": b'{"status":"DOWN","details":"private"}',
+            "/actuator/health/liveness": b"<html>Login</html>",
+            "/actuator/health/readiness": b'{"status":"UP"}',
+            "/other": b'[]',
+        }
+        paths = []
+
+        class Handler(HealthHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/other")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(replies[self.path])
+
+        with LoadFixtureServer(("127.0.0.1", 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                summary, samples = LOAD_SMOKE.run_workload(
+                    base,
+                    [LOAD_SMOKE.RequestSpec(path, path) for path in [*replies, "/redirect"]],
+                    requests=5, concurrency=1, timeout_seconds=2,
+                )
+            finally:
+                server.shutdown()
+                thread.join(timeout=2)
+
+        self.assertEqual(3, summary["failures"])
+        self.assertEqual(1, paths.count("/other"))
+        self.assertEqual(
+            ["health-not-up", "invalid-health-body", None, None, "http-302"],
+            [sample.error for sample in samples],
+        )
+        self.assertNotIn("private", str(samples))
+
     def test_java_runtime_selects_available_jdk_21(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary_path = Path(temporary_directory)
@@ -112,6 +155,55 @@ class LoadSmokeContractTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(str(java_21_home), result.stdout.strip())
         self.assertIn('openjdk version "21.0.11"', result.stderr)
+
+    def test_java_runtime_uses_the_version_line_and_keeps_vm_options_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "java"
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
+                       JAVA_21_HOME_RESOLVER=str(Path(directory) / "absent"))
+            for version, expected in [("21.0.11", 0), ("25.0.3", 1)]:
+                with self.subTest(version=version):
+                    binary.write_text(
+                        "#!/usr/bin/env bash\n"
+                        "echo 'Picked up JAVA_TOOL_OPTIONS: -Dmarker=local-private-value' >&2\n"
+                        f"echo 'openjdk version \"{version}\"' >&2\n",
+                        encoding="utf-8",
+                    )
+                    binary.chmod(0o755)
+                    result = subprocess.run(
+                        ["bash", "-euo", "pipefail", "-c", 'source "$1"; ensure_java_21',
+                         "_", str(JAVA_21_RUNTIME)],
+                        capture_output=True, check=False, env=env, text=True,
+                    )
+                    self.assertEqual(expected, result.returncode)
+                    self.assertNotIn("local-private-value", result.stderr)
+                    if expected:
+                        self.assertIn(version, result.stderr)
+
+    def test_failed_home_resolver_cannot_select_a_jdk_even_if_it_prints_a_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "java"
+            fallback = root / "bin" / "java"
+            fallback.parent.mkdir()
+            resolver = root / "resolver"
+            for java, version in [(binary, "25"), (fallback, "21")]:
+                java.write_text(
+                    f"#!/usr/bin/env bash\necho 'openjdk version \"{version}\"' >&2\n",
+                    encoding="utf-8",
+                )
+                java.chmod(0o755)
+            resolver.write_text('#!/usr/bin/env bash\ndirname "$0"\nexit 1\n', encoding="utf-8")
+            resolver.chmod(0o755)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
+                       JAVA_21_HOME_RESOLVER=str(resolver))
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", 'source "$1"; ensure_java_21',
+                 "_", str(JAVA_21_RUNTIME)],
+                capture_output=True, check=False, env=env, text=True,
+            )
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("UserService requires Java 21", result.stderr)
 
     def test_java_runtime_rejects_an_unsupported_jdk_before_work_starts(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

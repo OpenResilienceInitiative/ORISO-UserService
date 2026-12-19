@@ -718,4 +718,20 @@ class UserAdminControllerTest {
     assertEquals(HttpStatus.OK, response.getStatusCode());
     verify(consultantAdminFacade).cancelConsultantDeletion("c-1");
   }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"1,10001", "1,2147483647", "1073741825,4"})
+  void oversizedOrUnrepresentableAdminPagesAreRejectedBeforeQuerying(int page, int size) {
+    assertThrows(BadRequestException.class, () -> controller.getSessions(page, size, null));
+    assertThrows(
+        BadRequestException.class, () -> controller.getConsultants(page, size, null, null));
+    assertThrows(
+        BadRequestException.class, () -> controller.getAgencyAdmins(page, size, null, null));
+    assertThrows(
+        BadRequestException.class,
+        () -> controller.searchAgencyAdmins("term", page, size, "name", "asc", null, null));
+    assertThrows(
+        BadRequestException.class,
+        () -> controller.searchTenantAdmins("term", page, size, "name", "asc", null));
+  }
 }

@@ -158,10 +158,10 @@ class GroupChatInviteTokenServiceIT {
                               Thread.currentThread().interrupt();
                               throw new IllegalStateException(exception);
                             }
-                            return tokenService.tokenFor(chatId);
+                            return tokenService.tokensFor(List.of(chatId)).get(chatId);
                           }));
       assertThat(staleRead.await(10, TimeUnit.SECONDS)).isTrue();
-      var committed = tokenService.tokenFor(chatId);
+      var committed = tokenService.tokensFor(List.of(chatId)).get(chatId);
       tokenCommitted.countDown();
 
       assertThat(committed).isNotBlank().isEqualTo(staleReader.get(10, TimeUnit.SECONDS));

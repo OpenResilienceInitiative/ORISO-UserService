@@ -22,7 +22,11 @@ public final class MariaDbNamedLock {
   public static void release(Connection connection, String name) throws SQLException {
     try (var statement = connection.prepareStatement("SELECT RELEASE_LOCK(?)")) {
       statement.setString(1, name);
-      statement.executeQuery().close();
+      try (var result = statement.executeQuery()) {
+        if (!result.next() || result.getInt(1) != 1) {
+          throw new SQLException("Database did not confirm release of a named lock");
+        }
+      }
     }
   }
 

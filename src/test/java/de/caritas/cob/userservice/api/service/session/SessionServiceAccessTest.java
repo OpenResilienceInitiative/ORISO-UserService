@@ -2,8 +2,6 @@ package de.caritas.cob.userservice.api.service.session;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -73,26 +71,24 @@ class SessionServiceAccessTest {
         new SessionService(
             sessionRepository,
             consultantTopicRepository,
-            groupChatParticipantRepository,
+            new ConsultantSessionReadAccess(
+                membersOnlyChatAccess,
+                groupChatParticipantRepository,
+                sessionSupervisorRepository,
+                consultantTopicRepository,
+                agencyService,
+                rejectionReadAccess),
             agencyService,
             consultantService,
             userService,
             consultingTypeManager,
             sessionTopicEnrichmentService,
-            sessionSupervisorRepository,
             supervisionMarkerService,
-            rejectionReadAccess,
             sessionOwnershipService,
             membersOnlyChatAccess,
             directInvitationMembers,
             liveChatAccountClaims,
             mock(de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart.class));
-
-    lenient()
-        .when(
-            sessionSupervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
-                any(), anyString()))
-        .thenReturn(Optional.empty());
   }
 
   @Test
@@ -109,9 +105,12 @@ class SessionServiceAccessTest {
   void assertUserHasAccess_ShouldThrowForbiddenException_WhenUserDoesNotOwnSession() {
     when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(sessionOwnedBy(OWNER_ID)));
 
-    assertThrows(
-        ForbiddenException.class,
-        () -> sessionService.assertUserHasAccess(SESSION_ID, user(OTHER_USER_ID)));
+    var denied =
+        assertThrows(
+            ForbiddenException.class,
+            () -> sessionService.assertUserHasAccess(SESSION_ID, user(OTHER_USER_ID)));
+    org.assertj.core.api.Assertions.assertThat(denied.getMessage())
+        .doesNotContain(OTHER_USER_ID, OWNER_ID, SESSION_ID.toString());
   }
 
   @Test
@@ -231,7 +230,8 @@ class SessionServiceAccessTest {
   @Test
   void getSessionsByUserAndSessionIds_ShouldOpenSharedConversation_WhenAskerIsConfirmedMember() {
     var session = sessionOwnedBy(OWNER_ID);
-    when(sessionRepository.findAllById(Set.of(SESSION_ID))).thenReturn(java.util.List.of(session));
+    when(sessionRepository.findListDetailsByIds(Set.of(SESSION_ID)))
+        .thenReturn(java.util.List.of(session));
     when(directInvitationMembers.findByUserIdAndSessionIdIn(OTHER_USER_ID, Set.of(SESSION_ID)))
         .thenReturn(java.util.List.of(memberRow(null, null)));
 
@@ -261,21 +261,26 @@ class SessionServiceAccessTest {
   @Test
   void getSessionsByUserAndSessionIds_ShouldRefuse_WhenAskerIsNeitherOwnerNorMember() {
     var session = sessionOwnedBy(OWNER_ID);
-    when(sessionRepository.findAllById(Set.of(SESSION_ID))).thenReturn(java.util.List.of(session));
+    when(sessionRepository.findListDetailsByIds(Set.of(SESSION_ID)))
+        .thenReturn(java.util.List.of(session));
     when(directInvitationMembers.findByUserIdAndSessionIdIn(OTHER_USER_ID, Set.of(SESSION_ID)))
         .thenReturn(java.util.List.of());
 
-    assertThrows(
-        ForbiddenException.class,
-        () ->
-            sessionService.getSessionsByUserAndSessionIds(
-                OTHER_USER_ID, Set.of(SESSION_ID), Set.of(UserRole.USER.getValue())));
+    var denied =
+        assertThrows(
+            ForbiddenException.class,
+            () ->
+                sessionService.getSessionsByUserAndSessionIds(
+                    OTHER_USER_ID, Set.of(SESSION_ID), Set.of(UserRole.USER.getValue())));
+    org.assertj.core.api.Assertions.assertThat(denied.getMessage())
+        .doesNotContain(OTHER_USER_ID, OWNER_ID, SESSION_ID.toString());
   }
 
   @Test
   void getSessionsByUserAndSessionIds_ShouldRefuse_WhenMembershipIsBeingRemoved() {
     var session = sessionOwnedBy(OWNER_ID);
-    when(sessionRepository.findAllById(Set.of(SESSION_ID))).thenReturn(java.util.List.of(session));
+    when(sessionRepository.findListDetailsByIds(Set.of(SESSION_ID)))
+        .thenReturn(java.util.List.of(session));
     when(directInvitationMembers.findByUserIdAndSessionIdIn(OTHER_USER_ID, Set.of(SESSION_ID)))
         .thenReturn(java.util.List.of(memberRow(java.time.LocalDateTime.now(), null)));
 
@@ -289,7 +294,8 @@ class SessionServiceAccessTest {
   @Test
   void getSessionsByUserAndSessionIds_ShouldRefuse_WhenMemberWasRemoved() {
     var session = sessionOwnedBy(OWNER_ID);
-    when(sessionRepository.findAllById(Set.of(SESSION_ID))).thenReturn(java.util.List.of(session));
+    when(sessionRepository.findListDetailsByIds(Set.of(SESSION_ID)))
+        .thenReturn(java.util.List.of(session));
     when(directInvitationMembers.findByUserIdAndSessionIdIn(OTHER_USER_ID, Set.of(SESSION_ID)))
         .thenReturn(java.util.List.of(memberRow(null, java.time.LocalDateTime.now())));
 
@@ -320,7 +326,7 @@ class SessionServiceAccessTest {
     owned.setId(43L);
     when(directInvitationMembers.findMemberSessionIdsByUserId(OTHER_USER_ID))
         .thenReturn(java.util.List.of(SESSION_ID, 43L));
-    when(sessionRepository.findAllById(Set.of(SESSION_ID, 43L)))
+    when(sessionRepository.findListDetailsByIds(Set.of(SESSION_ID, 43L)))
         .thenReturn(java.util.List.of(shared, owned));
 
     var result = sessionService.getInvitationMemberSessionsForUserId(OTHER_USER_ID);
@@ -342,7 +348,8 @@ class SessionServiceAccessTest {
     var session = sessionOwnedBy(OWNER_ID);
     var pending = memberRow(null, null);
     pending.setJoinAttempt("attempt-1");
-    when(sessionRepository.findAllById(Set.of(SESSION_ID))).thenReturn(java.util.List.of(session));
+    when(sessionRepository.findListDetailsByIds(Set.of(SESSION_ID)))
+        .thenReturn(java.util.List.of(session));
     when(directInvitationMembers.findByUserIdAndSessionIdIn(OTHER_USER_ID, Set.of(SESSION_ID)))
         .thenReturn(java.util.List.of(pending));
 
@@ -358,7 +365,8 @@ class SessionServiceAccessTest {
   void aMemberNeverReceivesTheOwnersIdentityOrPostcode() {
     var session = sessionOwnedBy(OWNER_ID);
     session.setPostcode("10965");
-    when(sessionRepository.findAllById(Set.of(SESSION_ID))).thenReturn(java.util.List.of(session));
+    when(sessionRepository.findListDetailsByIds(Set.of(SESSION_ID)))
+        .thenReturn(java.util.List.of(session));
     when(sessionRepository.findByMatrixRoomIdIn(Set.of("!room:matrix")))
         .thenReturn(java.util.List.of(session));
     when(directInvitationMembers.findByUserIdAndSessionIdIn(OTHER_USER_ID, Set.of(SESSION_ID)))
@@ -389,7 +397,8 @@ class SessionServiceAccessTest {
   void theOwnerStillReceivesTheirOwnIdentityAndPostcode() {
     var session = sessionOwnedBy(OWNER_ID);
     session.setPostcode("10965");
-    when(sessionRepository.findAllById(Set.of(SESSION_ID))).thenReturn(java.util.List.of(session));
+    when(sessionRepository.findListDetailsByIds(Set.of(SESSION_ID)))
+        .thenReturn(java.util.List.of(session));
 
     var view =
         sessionService

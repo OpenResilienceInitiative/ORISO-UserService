@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.tenant;
 
 import de.caritas.cob.userservice.api.config.auth.KeycloakRoles;
+import de.caritas.cob.userservice.api.config.auth.StatisticsReaderAccess;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Collections;
@@ -27,13 +28,13 @@ public class AccessTokenTenantResolver implements TenantResolver {
     Map<String, Object> claimMap = getClaimMap(request);
     // Never log the full claim map: it carries the complete JWT payload (subject, roles, e-mail,
     // session ids). Only the resolved tenant is of diagnostic value here.
-    var tenantId = getUserTenantIdAttribute(claimMap).filter(id -> mayClaim(id, claimMap));
+    var tenantId = getUserTenantIdAttribute(claimMap).filter(id -> mayClaim(id, claimMap, request));
     log.debug("Resolved tenantId from access token claims: {}", tenantId.orElse(null));
     return tenantId;
   }
 
-  /** Tenant 0 switches the tenant filter off, so only the platform admin may claim it. */
-  private static boolean mayClaim(Long tenantId, Map<String, Object> claimMap) {
+  private static boolean mayClaim(
+      Long tenantId, Map<String, Object> claimMap, HttpServletRequest request) {
     if (!TenantContext.TECHNICAL_TENANT_ID.equals(tenantId)) {
       return true;
     }
@@ -42,10 +43,11 @@ public class AccessTokenTenantResolver implements TenantResolver {
     boolean platformAdmin =
         roles.contains(UserRole.AGENCY_ADMIN.getValue())
             && roles.contains(UserRole.TENANT_ADMIN.getValue());
-    if (!platformAdmin) {
-      log.warn("Refused tenant 0 from the access token of a caller who is no platform admin");
+    if (platformAdmin || StatisticsReaderAccess.allowsPlatformTenant(claimMap, request)) {
+      return true;
     }
-    return platformAdmin;
+    log.warn("Refused tenant 0 for a request without platform scope");
+    return false;
   }
 
   private Optional<Long> getUserTenantIdAttribute(Map<String, Object> claimMap) {

@@ -12,343 +12,127 @@ import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionListResponseDT
 import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionResponseDTO;
 import de.caritas.cob.userservice.api.container.SessionListQueryParameter;
 import de.caritas.cob.userservice.api.model.Consultant;
-import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.service.session.SessionMapper;
-import de.caritas.cob.userservice.api.service.session.SessionTopicEnrichmentService;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionListService;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionOrder;
 import de.caritas.cob.userservice.api.service.sessionlist.UserSessionListService;
-import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
-import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.collections4.CollectionUtils;
+import java.util.stream.Stream;
 import org.springframework.stereotype.Service;
 
 /** Facade to load and sort database-backed user and consultant session lists. */
-@Slf4j
 @Service
 public class SessionListFacade {
 
+  private static final Comparator<UserSessionResponseDTO> USER_ORDER =
+      comparing(UserSessionResponseDTO::getLatestMessage, nullsLast(reverseOrder()));
+
+  private final SessionMapper mapper = new SessionMapper();
   private final UserSessionListService userSessionListService;
   private final ConsultantSessionListService consultantSessionListService;
-  private final SessionTopicEnrichmentService sessionTopicEnrichmentService;
 
   public SessionListFacade(
       UserSessionListService userSessionListService,
-      ConsultantSessionListService consultantSessionListService,
-      SessionTopicEnrichmentService sessionTopicEnrichmentService) {
+      ConsultantSessionListService consultantSessionListService) {
     this.userSessionListService = requireNonNull(userSessionListService);
     this.consultantSessionListService = requireNonNull(consultantSessionListService);
-    this.sessionTopicEnrichmentService = requireNonNull(sessionTopicEnrichmentService);
   }
 
-  /**
-   * Returns a list of {@link UserSessionListResponseDTO} for the specified user ID with the session
-   * list sorted by last message date descending.
-   *
-   * @param userId the user ID
-   * @return {@link UserSessionListResponseDTO}
-   */
   public UserSessionListResponseDTO retrieveSortedSessionsForAuthenticatedUser(String userId) {
-
-    List<UserSessionResponseDTO> userSessions =
-        userSessionListService.retrieveSessionsForAuthenticatedUser(userId);
-    userSessions.sort(
-        comparing(UserSessionResponseDTO::getLatestMessage, nullsLast(reverseOrder())));
-    TopicDuplicateMarker.mark(userSessions);
-
-    return new UserSessionListResponseDTO().sessions(userSessions);
+    var rows =
+        userSessionListService.retrieveSessionsForAuthenticatedUser(userId).stream()
+            .sorted(USER_ORDER)
+            .toList();
+    TopicDuplicateMarker.mark(rows);
+    return new UserSessionListResponseDTO().sessions(rows);
   }
 
-  /**
-   * Returns a list of {@link UserSessionListResponseDTO} for the specified user ID and room IDs,
-   * with the session list sorted by last message date descending.
-   *
-   * @param userId the user ID
-   * @param roomIds the room IDs
-   * @param roles the roles of given user
-   * @return {@link UserSessionListResponseDTO}
-   */
   public GroupSessionListResponseDTO retrieveSessionsForAuthenticatedUserByRoomIds(
       String userId, List<String> roomIds, Set<String> roles) {
-    List<UserSessionResponseDTO> userSessions =
+    return userGroups(
         userSessionListService.retrieveSessionsForAuthenticatedUserAndRoomIds(
-            userId, roomIds, roles);
-    userSessions.sort(
-        comparing(UserSessionResponseDTO::getLatestMessage, nullsLast(reverseOrder())));
-
-    SessionMapper sessionMapper = new SessionMapper();
-    var sessions =
-        userSessions.stream()
-            .map(sessionMapper::toGroupSessionResponse)
-            .collect(Collectors.toList());
-
-    return new GroupSessionListResponseDTO().sessions(sessions);
+            userId, roomIds, roles));
   }
 
-  /**
-   * Returns a list of {@link UserSessionListResponseDTO} for the specified user ID and session Ids,
-   * with the session list sorted by last message date descending.
-   *
-   * @param userId the user ID
-   * @param sessionIds the session IDs
-   * @param roles the roles of given user
-   * @return {@link UserSessionListResponseDTO}
-   */
   public GroupSessionListResponseDTO retrieveSessionsForAuthenticatedUserBySessionIds(
       String userId, List<Long> sessionIds, Set<String> roles) {
-    List<UserSessionResponseDTO> userSessions =
+    return userGroups(
         userSessionListService.retrieveSessionsForAuthenticatedUserAndSessionIds(
-            userId, sessionIds, roles);
-    userSessions.sort(
-        comparing(UserSessionResponseDTO::getLatestMessage, nullsLast(reverseOrder())));
-
-    SessionMapper sessionMapper = new SessionMapper();
-    var sessions =
-        userSessions.stream()
-            .map(sessionMapper::toGroupSessionResponse)
-            .collect(Collectors.toList());
-
-    return new GroupSessionListResponseDTO().sessions(sessions);
+            userId, sessionIds, roles));
   }
 
   public GroupSessionListResponseDTO retrieveChatsForUserByChatIds(
       String userId, List<Long> chatIds) {
-    // A copy: the service may hand back an unmodifiable list, and sorting that was a 500.
-    var userChatSessions =
-        new ArrayList<>(userSessionListService.retrieveChatsForUserAndChatIds(userId, chatIds));
-    userChatSessions.sort(
-        comparing(UserSessionResponseDTO::getLatestMessage, nullsLast(reverseOrder())));
-
-    SessionMapper sessionMapper = new SessionMapper();
-    var sessions =
-        userChatSessions.stream()
-            .map(sessionMapper::toGroupSessionResponse)
-            .collect(Collectors.toList());
-
-    return new GroupSessionListResponseDTO().sessions(sessions);
+    return userGroups(userSessionListService.retrieveChatsForUserAndChatIds(userId, chatIds));
   }
 
-  /**
-   * @param consultant the authenticated consultant
-   * @param roomIds the room IDs
-   * @param roles the roles of given consultant
-   * @return {@link GroupSessionListResponseDTO}
-   */
+  private GroupSessionListResponseDTO userGroups(List<UserSessionResponseDTO> rows) {
+    return new GroupSessionListResponseDTO()
+        .sessions(rows.stream().sorted(USER_ORDER).map(mapper::toGroupSessionResponse).toList());
+  }
+
   public GroupSessionListResponseDTO retrieveSessionsForAuthenticatedConsultantByRoomIds(
       Consultant consultant, List<String> roomIds, Set<String> roles) {
-    List<ConsultantSessionResponseDTO> consultantSessions =
-        consultantSessionListService.retrieveSessionsForConsultantAndRoomIds(
-            consultant, roomIds, roles);
-    consultantSessions.sort(ConsultantSessionOrder.LATEST_ACTIVITY_FIRST);
-
-    SessionMapper sessionMapper = new SessionMapper();
-    var sessions =
-        consultantSessions.stream()
-            .map(sessionMapper::toGroupSessionResponse)
-            .collect(Collectors.toList());
-
-    return new GroupSessionListResponseDTO().sessions(sessions);
+    return consultantGroups(
+        consultantSessionListService
+            .retrieveSessionsForConsultantAndRoomIds(consultant, roomIds, roles)
+            .stream()
+            .sorted(ConsultantSessionOrder.LATEST_ACTIVITY_FIRST));
   }
 
-  /**
-   * @param consultant the authenticated consultant
-   * @param sessionIds the session IDs
-   * @param roles the roles of given consultant
-   * @return {@link GroupSessionListResponseDTO}
-   */
   public GroupSessionListResponseDTO retrieveSessionsForAuthenticatedConsultantBySessionIds(
       Consultant consultant, List<Long> sessionIds, Set<String> roles) {
-    List<ConsultantSessionResponseDTO> consultantSessions =
-        consultantSessionListService.retrieveSessionsForConsultantAndSessionIds(
-            consultant, sessionIds, roles);
-    consultantSessions.sort(ConsultantSessionOrder.LATEST_ACTIVITY_FIRST);
-
-    SessionMapper sessionMapper = new SessionMapper();
-    var sessions =
-        consultantSessions.stream()
-            .map(sessionMapper::toGroupSessionResponse)
-            .collect(Collectors.toList());
-
-    return new GroupSessionListResponseDTO().sessions(sessions);
+    return consultantGroups(
+        consultantSessionListService
+            .retrieveSessionsForConsultantAndSessionIds(consultant, sessionIds, roles)
+            .stream()
+            .sorted(ConsultantSessionOrder.LATEST_ACTIVITY_FIRST));
   }
 
-  /**
-   * Resolves anonymous Live Chat queue entries by id (#774), applying the queue's topic-based,
-   * cross-tenant visibility. Used as the open-path fallback so a live chat request the consultant
-   * can see in the queue can also be opened and accepted.
-   */
+  /** #774. Apply queue visibility and retain the queue order for anonymous live chat requests. */
   public GroupSessionListResponseDTO retrieveAnonymousLiveChatEnquiriesForConsultantBySessionIds(
       Consultant consultant, List<Long> sessionIds) {
-    List<ConsultantSessionResponseDTO> consultantSessions =
-        consultantSessionListService.retrieveAnonymousLiveChatEnquiriesForConsultantBySessionIds(
-            consultant, sessionIds);
-
-    SessionMapper sessionMapper = new SessionMapper();
-    var sessions =
-        consultantSessions.stream()
-            .map(sessionMapper::toGroupSessionResponse)
-            .collect(Collectors.toList());
-
-    return new GroupSessionListResponseDTO().sessions(sessions);
+    return consultantGroups(
+        consultantSessionListService
+            .retrieveAnonymousLiveChatEnquiriesForConsultantBySessionIds(consultant, sessionIds)
+            .stream());
   }
 
-  /**
-   * Resolves a cross-tenant session the consultant is directly assigned to (#774 follow-up). Used
-   * as the open-path fallback after a cross-tenant live chat is accepted, so routing to the
-   * accepted conversation resolves it instead of 204-ing.
-   */
+  /** #774. The assigned consultant can reopen an accepted live chat from another tenant. */
   public GroupSessionListResponseDTO retrieveDirectlyAssignedSessionsForConsultantBySessionIds(
       Consultant consultant, List<Long> sessionIds) {
-    List<ConsultantSessionResponseDTO> consultantSessions =
-        consultantSessionListService.retrieveDirectlyAssignedSessionsForConsultantBySessionIds(
-            consultant, sessionIds);
-
-    SessionMapper sessionMapper = new SessionMapper();
-    var sessions =
-        consultantSessions.stream()
-            .map(sessionMapper::toGroupSessionResponse)
-            .collect(Collectors.toList());
-
-    return new GroupSessionListResponseDTO().sessions(sessions);
+    return consultantGroups(
+        consultantSessionListService
+            .retrieveDirectlyAssignedSessionsForConsultantBySessionIds(consultant, sessionIds)
+            .stream());
   }
 
   public GroupSessionListResponseDTO retrieveChatsForConsultantByChatIds(
       Consultant consultant, List<Long> chatIds) {
-    List<ConsultantSessionResponseDTO> consultantChatSessions =
-        consultantSessionListService.retrieveChatsForConsultantAndChatIds(consultant, chatIds);
-    consultantChatSessions.sort(
-        comparing(ConsultantSessionResponseDTO::getLatestMessage, nullsLast(reverseOrder())));
-
-    SessionMapper sessionMapper = new SessionMapper();
-    var sessions =
-        consultantChatSessions.stream()
-            .map(sessionMapper::toGroupSessionResponse)
-            .collect(Collectors.toList());
-
-    return new GroupSessionListResponseDTO().sessions(sessions);
+    return consultantGroups(
+        consultantSessionListService
+            .retrieveChatsForConsultantAndChatIds(consultant, chatIds)
+            .stream()
+            .sorted(ConsultantSessionOrder.LATEST_ACTIVITY_FIRST));
   }
 
-  /**
-   * Returns a {@link ConsultantSessionResponseDTO} with the session list for the specified
-   * consultant with consideration of the query parameters.
-   *
-   * @param consultant {@link Consultant}
-   * @param sessionListQueryParameter session list query parameters as {@link
-   *     SessionListQueryParameter}
-   * @return the response dto
-   */
+  private GroupSessionListResponseDTO consultantGroups(Stream<ConsultantSessionResponseDTO> rows) {
+    return new GroupSessionListResponseDTO()
+        .sessions(rows.map(mapper::toGroupSessionResponse).toList());
+  }
+
   public ConsultantSessionListResponseDTO retrieveSessionsDtoForAuthenticatedConsultant(
       Consultant consultant, SessionListQueryParameter sessionListQueryParameter) {
 
-    List<ConsultantSessionResponseDTO> consultantSessions =
-        consultantSessionListService.retrieveSessionsForAuthenticatedConsultant(
-            consultant, sessionListQueryParameter);
-
-    /* Sort the session list by latest message if session is in progress (no enquiry).
-     * The latest answer is on top.
-     *
-     * Please note: Enquiry message sessions are being sorted by the repository (via
-     * SessionService). Here the latest enquiry message is on the bottom.
-     */
-    if (SessionStatus.isStatusValueInProgress(sessionListQueryParameter.getSessionStatus())) {
-      sortSessionsByLastMessageDateDesc(consultantSessions);
-    }
-
-    List<ConsultantSessionResponseDTO> consultantSessionsSublist = new ArrayList<>();
-    if (areMoreConsultantSessionsAvailable(
-        sessionListQueryParameter.getOffset(), consultantSessions)) {
-      consultantSessionsSublist =
-          retrieveConsultantSessionsSublist(sessionListQueryParameter, consultantSessions);
-    }
-    consultantSessionListService.enrichWithSupervision(consultantSessionsSublist, consultant);
-
-    return new ConsultantSessionListResponseDTO()
-        .sessions(consultantSessionsSublist)
-        .offset(sessionListQueryParameter.getOffset())
-        .count(consultantSessionsSublist.size())
-        .total(consultantSessions.size());
+    return consultantSessionListService.retrieveSessionsForAuthenticatedConsultant(
+        consultant, sessionListQueryParameter);
   }
 
-  private void enrichWithTopicData(List<ConsultantSessionResponseDTO> consultantSessionsSublist) {
-    if (consultantSessionsSublist != null) {
-      // A chat entry carries no session; only sessions have topics.
-      consultantSessionsSublist.stream()
-          .map(ConsultantSessionResponseDTO::getSession)
-          .filter(Objects::nonNull)
-          .forEach(sessionTopicEnrichmentService::enrichSessionWithTopicData);
-    }
-  }
-
-  private List<ConsultantSessionResponseDTO> retrieveConsultantSessionsSublist(
-      SessionListQueryParameter sessionListQueryParameter,
-      List<ConsultantSessionResponseDTO> consultantSessions) {
-    int queryParameterOffset = sessionListQueryParameter.getOffset();
-    int queryParameterCount = sessionListQueryParameter.getCount();
-    int queryParameterSum = queryParameterOffset + queryParameterCount;
-    int consultantSessionSize = consultantSessions.size();
-    int subListMax = Math.min(queryParameterSum, consultantSessionSize);
-
-    try {
-      return consultantSessions.subList(queryParameterOffset, subListMax);
-    } catch (Exception e) {
-      log.error(
-          "Internal Server Error: Error while processing retrieveConsultantSessionsSublist with "
-              + "Parameters (queryParameterOffset: {}) - (queryParameterCount: {}) - "
-              + "(queryParameterSum: {}) - (consultantSessionSize: {}) - (subListMax: {})",
-          queryParameterOffset,
-          queryParameterCount,
-          queryParameterSum,
-          consultantSessionSize,
-          subListMax,
-          e);
-      return Collections.emptyList();
-    }
-  }
-
-  /**
-   * Returns a list of {@link ConsultantSessionResponseDTO} with team sessions for the specified
-   * consultant id.
-   *
-   * @param consultant the {@link Consultant}
-   * @param sessionListQueryParameter session list query parameters as {@link
-   *     SessionListQueryParameter}
-   * @return a {@link ConsultantSessionListResponseDTO} with a {@link List} of {@link
-   *     ConsultantSessionResponseDTO}
-   */
   public ConsultantSessionListResponseDTO retrieveTeamSessionsDtoForAuthenticatedConsultant(
       Consultant consultant, SessionListQueryParameter sessionListQueryParameter) {
-
-    List<ConsultantSessionResponseDTO> teamSessions =
-        consultantSessionListService.retrieveTeamSessionsForAuthenticatedConsultant(
-            consultant, sessionListQueryParameter);
-
-    List<ConsultantSessionResponseDTO> teamSessionsSublist = new ArrayList<>();
-    if (areMoreConsultantSessionsAvailable(sessionListQueryParameter.getOffset(), teamSessions)) {
-      teamSessionsSublist =
-          retrieveConsultantSessionsSublist(sessionListQueryParameter, teamSessions);
-    }
-
-    enrichWithTopicData(teamSessionsSublist);
-    consultantSessionListService.enrichWithSupervision(teamSessionsSublist, consultant);
-
-    return new ConsultantSessionListResponseDTO()
-        .sessions(teamSessionsSublist)
-        .offset(sessionListQueryParameter.getOffset())
-        .count(teamSessionsSublist.size())
-        .total(teamSessions.size());
-  }
-
-  private void sortSessionsByLastMessageDateDesc(List<ConsultantSessionResponseDTO> sessions) {
-    sessions.sort(ConsultantSessionOrder.LATEST_ACTIVITY_FIRST);
-  }
-
-  private boolean areMoreConsultantSessionsAvailable(
-      int offset, List<ConsultantSessionResponseDTO> consultantSessions) {
-    return CollectionUtils.isNotEmpty(consultantSessions) && offset < consultantSessions.size();
+    return consultantSessionListService.retrieveTeamSessionsForAuthenticatedConsultant(
+        consultant, sessionListQueryParameter);
   }
 }

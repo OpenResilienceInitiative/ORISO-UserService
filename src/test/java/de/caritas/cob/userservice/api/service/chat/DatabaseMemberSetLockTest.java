@@ -20,6 +20,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The in-JVM half of the member-set lock (the database half runs in ChatMembersOnlyMariaDbIT). */
 class DatabaseMemberSetLockTest {
@@ -95,9 +97,9 @@ class DatabaseMemberSetLockTest {
     }
   }
 
-  @Test
-  void aLockThatCannotBeReleasedEndsTheDatabaseSessionSoItCannotStayHeldOnAPooledConnection()
-      throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void unconfirmedReleasesRetireThePooledConnection(boolean statementFails) throws Exception {
     var metadata = mock(DatabaseMetaData.class);
     when(metadata.getDatabaseProductName()).thenReturn("MariaDB");
     var taken = mock(ResultSet.class);
@@ -108,8 +110,17 @@ class DatabaseMemberSetLockTest {
     var connection = mock(Connection.class);
     when(connection.getMetaData()).thenReturn(metadata);
     when(connection.prepareStatement("SELECT GET_LOCK(?, ?)")).thenReturn(getLock);
-    when(connection.prepareStatement("SELECT RELEASE_LOCK(?)"))
-        .thenThrow(new SQLException("statement cancelled"));
+    if (statementFails) {
+      when(connection.prepareStatement("SELECT RELEASE_LOCK(?)"))
+          .thenThrow(new SQLException("statement cancelled"));
+    } else {
+      var release = mock(PreparedStatement.class);
+      var unconfirmed = mock(ResultSet.class);
+      when(unconfirmed.next()).thenReturn(true);
+      when(unconfirmed.getInt(1)).thenReturn(0);
+      when(release.executeQuery()).thenReturn(unconfirmed);
+      when(connection.prepareStatement("SELECT RELEASE_LOCK(?)")).thenReturn(release);
+    }
     var dataSource = mock(DataSource.class);
     when(dataSource.getConnection()).thenReturn(connection);
 

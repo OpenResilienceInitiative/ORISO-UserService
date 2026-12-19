@@ -1,7 +1,10 @@
 package de.caritas.cob.userservice.api.service.sessionlist;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
+import de.caritas.cob.userservice.api.model.ConsultantSessionCandidate;
+import de.caritas.cob.userservice.api.service.session.SessionMapper;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.Comparator;
 
@@ -22,6 +25,16 @@ public final class ConsultantSessionOrder {
       Comparator.comparingLong(ConsultantSessionOrder::latestActivityMillis).reversed();
 
   private ConsultantSessionOrder() {}
+
+  static long sessionActivityMillis(ConsultantSessionCandidate session) {
+    var enquiryDay = SessionMapper.enquiryMessageDate(session.getEnquiryMessageDate());
+    if (enquiryDay != null) {
+      return enquiryDay.getTime();
+    }
+    return session.getCreateDate() == null
+        ? NEVER
+        : session.getCreateDate().withNano(0).toInstant(ZoneOffset.UTC).toEpochMilli();
+  }
 
   static long latestActivityMillis(ConsultantSessionResponseDTO conversation) {
     if (conversation.getLatestMessage() != null) {
