@@ -2,7 +2,9 @@ package de.caritas.cob.userservice.api.service.sessionlist;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.service.session.SessionTopicEnrichmentService;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
+import java.util.Objects;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,35 +21,25 @@ import org.springframework.stereotype.Service;
 public class ConsultantSessionEnricher {
 
   private final @NonNull SessionTopicEnrichmentService sessionTopicEnrichmentService;
+  private final @NonNull MeterRegistry meterRegistry;
 
   public List<ConsultantSessionResponseDTO> updateRequiredConsultantSessionValues(
-      List<ConsultantSessionResponseDTO> consultantSessionResponseDTOs) {
-    consultantSessionResponseDTOs.forEach(
-        consultantSessionResponseDTO -> {
-          try {
-            enrichConsultantSession(consultantSessionResponseDTO);
-          } catch (Exception e) {
-            var sessionId =
-                consultantSessionResponseDTO.getSession() != null
-                    ? consultantSessionResponseDTO.getSession().getId()
-                    : null;
-            log.error(
-                "Failed to enrich session {} with database metadata — returning it un-enriched",
-                sessionId,
-                e);
-          }
-        });
-    return consultantSessionResponseDTOs;
-  }
-
-  private void enrichConsultantSession(ConsultantSessionResponseDTO consultantSessionResponseDTO) {
-    var session = consultantSessionResponseDTO.getSession();
-    session.setMessagesRead(true);
-    enrichSessionWithTopic(consultantSessionResponseDTO);
-  }
-
-  private void enrichSessionWithTopic(ConsultantSessionResponseDTO consultantSessionResponseDTO) {
-    sessionTopicEnrichmentService.enrichSessionWithTopicData(
-        consultantSessionResponseDTO.getSession());
+      List<ConsultantSessionResponseDTO> entries) {
+    var sessions =
+        entries.stream()
+            .map(ConsultantSessionResponseDTO::getSession)
+            .filter(Objects::nonNull)
+            .toList();
+    sessions.forEach(session -> session.setMessagesRead(true));
+    try {
+      sessionTopicEnrichmentService.enrichSessionsWithTopicData(sessions);
+    } catch (RuntimeException failure) {
+      // Names are optional. Keep the authorised entries and their topic IDs, including the
+      // live-chat queue. A failed catalogue read must not be retried for every row.
+      meterRegistry.counter("userservice.session.list.topic.failures").increment();
+      log.warn(
+          "Session list returned without topic details ({})", failure.getClass().getSimpleName());
+    }
+    return entries;
   }
 }

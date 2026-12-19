@@ -10,7 +10,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionListResp
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.conversation.model.ConversationListType;
 import de.caritas.cob.userservice.api.conversation.model.PageableListRequest;
-import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
+import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.service.session.SessionSupervisionMarkerService;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionEnricher;
@@ -53,47 +53,45 @@ class DefaultConversationListProviderTest {
         };
   }
 
-  // ---------------------------------------------------------------------------
-  // obtainPageByOffsetAndCount — default interface method
-  // ---------------------------------------------------------------------------
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "5,10,5,15",
+    "18,10,18,23",
+    "30,10,23,23",
+    "5,2147483647,5,23"
+  })
+  void aWindowStartsAtTheRequestedItemAndNeverRepeatsTheLastPage(
+      int offset, int count, int start, int end) {
+    var rows =
+        java.util.stream.LongStream.range(0, 23)
+            .mapToObj(
+                id ->
+                    new ConsultantSessionResponseDTO()
+                        .session(
+                            new de.caritas.cob.userservice.api.adapters.web.dto.SessionDTO()
+                                .id(id)))
+            .toList();
+    var view =
+        provider.buildConversations(
+            PageableListRequest.builder().offset(offset).count(count).build(),
+            new Consultant(),
+            rows);
+    assertThat(view.getSessions()).containsExactlyElementsOf(rows.subList(start, end));
+    assertThat(view.getOffset()).isEqualTo(offset);
+    assertThat(view.getCount()).isEqualTo(end - start);
+    assertThat(view.getTotal()).isEqualTo(23);
+  }
 
-  @Test
-  void obtainPageByOffsetAndCount_Should_ThrowException_When_CountIsZero() {
-    PageableListRequest request = PageableListRequest.builder().offset(0).count(0).build();
-
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"0,0", "0,-1", "-1,1"})
+  void malformedRequestsAreClientErrors(int offset, int count) {
+    var request = PageableListRequest.builder().offset(offset).count(count).build();
     assertThrows(
-        InternalServerErrorException.class, () -> provider.obtainPageByOffsetAndCount(request));
+        BadRequestException.class,
+        () -> provider.buildConversations(request, new Consultant(), List.of()));
   }
 
-  @Test
-  void obtainPageByOffsetAndCount_Should_ThrowException_When_CountIsNegative() {
-    PageableListRequest request = PageableListRequest.builder().offset(0).count(-1).build();
-
-    assertThrows(
-        InternalServerErrorException.class, () -> provider.obtainPageByOffsetAndCount(request));
-  }
-
-  @Test
-  void obtainPageByOffsetAndCount_Should_ReturnCorrectPage_When_OffsetAndCountAreValid() {
-    PageableListRequest request = PageableListRequest.builder().offset(20).count(10).build();
-
-    int page = provider.obtainPageByOffsetAndCount(request);
-
-    assertThat(page).isEqualTo(2);
-  }
-
-  @Test
-  void obtainPageByOffsetAndCount_Should_ReturnZero_When_OffsetIsZero() {
-    PageableListRequest request = PageableListRequest.builder().offset(0).count(10).build();
-
-    int page = provider.obtainPageByOffsetAndCount(request);
-
-    assertThat(page).isEqualTo(0);
-  }
-
-  // ---------------------------------------------------------------------------
   // buildConversations (protected)
-  // ---------------------------------------------------------------------------
 
   @Test
   void buildConversations_Should_ReturnResponseWithSessions_When_SessionsProvided() {

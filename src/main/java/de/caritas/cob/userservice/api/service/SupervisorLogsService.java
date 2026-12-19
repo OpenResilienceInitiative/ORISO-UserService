@@ -61,7 +61,7 @@ public class SupervisorLogsService {
     MapSqlParameterSource params =
         new MapSqlParameterSource().addValue("limit", safePerPage).addValue("offset", offset);
     final String scopeFilter =
-        AdminLogSql.scopeFilter(rows, "s", adminScope.legacyRowsBelongToTenantOne(), params);
+        AdminLogSql.scopeFilter(rows, "s", adminScope.tenantlessRowsOf(rows.tenantId()), params);
     final String eventFilter = AdminLogSql.eventFilter(filter, "e.eventDate", "e.action", params);
 
     // ORISO-Frontend#2494 *6: a swap is ONE event. The new row (it carries

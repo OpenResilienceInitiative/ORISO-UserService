@@ -639,9 +639,7 @@ class MatrixSynapseServiceTest {
         .thenReturn(ResponseEntity.ok(Map.of("access_token", MATRIX_ADMIN_TOKEN)));
   }
 
-  // -------------------------------------------------------------------------
   // findUserId
-  // -------------------------------------------------------------------------
 
   @Test
   void findUserIdShouldAnswerTheIdForAnActiveHomeserverAccount() {
@@ -759,9 +757,7 @@ class MatrixSynapseServiceTest {
         nowSupplier);
   }
 
-  // -------------------------------------------------------------------------
   // findJoinedRoomsForMatrixUser: a lookup that can tell "no rooms" from "could not ask"
-  // -------------------------------------------------------------------------
 
   @Test
   void findJoinedRoomsForMatrixUser_returnsTheRoomsTheUserSitsIn() {
@@ -829,9 +825,7 @@ class MatrixSynapseServiceTest {
     return REDACTOR.pseudonym("newuser");
   }
 
-  // -------------------------------------------------------------------------
   // createUser
-  // -------------------------------------------------------------------------
 
   @Test
   void createUser_success_buildsRegistrationRequestWithNonceAndMac() throws Exception {
@@ -1118,9 +1112,7 @@ class MatrixSynapseServiceTest {
         .hasMessageNotContaining("newuser");
   }
 
-  // -------------------------------------------------------------------------
   // getAdminToken / getAdminAccessToken
-  // -------------------------------------------------------------------------
 
   @Test
   void getAdminToken_createsAdminUserWhenInitialLoginFails() {
@@ -1173,9 +1165,7 @@ class MatrixSynapseServiceTest {
     verifyNoInteractions(restTemplate);
   }
 
-  // -------------------------------------------------------------------------
   // loginAsUser / loginAsUserAccessToken
-  // -------------------------------------------------------------------------
 
   @Test
   void loginAsUser_blankMatrixUserId_returnsNullWithoutCallingSynapse() {
@@ -1512,9 +1502,7 @@ class MatrixSynapseServiceTest {
     }
   }
 
-  // -------------------------------------------------------------------------
   // updateUserDisplayName
-  // -------------------------------------------------------------------------
 
   @Test
   void updateUserDisplayName_success_returnsTrue() {
@@ -1551,9 +1539,7 @@ class MatrixSynapseServiceTest {
     assertThat(matrixSynapseService().updateUserDisplayName(MATRIX_USER_ID, "Seeker")).isFalse();
   }
 
-  // -------------------------------------------------------------------------
   // getRoomMembers
-  // -------------------------------------------------------------------------
 
   @Test
   void getRoomHistoryVisibility_readsTheLatestHistoryEventOfTheRoomState() {
@@ -2109,9 +2095,7 @@ class MatrixSynapseServiceTest {
         .thenReturn(ResponseEntity.ok(Map.of("access_token", MATRIX_USER_TOKEN)));
   }
 
-  // -------------------------------------------------------------------------
   // getCallRoomOrigin: decides who may register a call for observation (#1624)
-  // -------------------------------------------------------------------------
 
   private static final String CREATOR = "@creator:matrix.example.com";
   private static final String ATTACKER = "@attacker:matrix.example.com";
@@ -2295,9 +2279,7 @@ class MatrixSynapseServiceTest {
                     any());
   }
 
-  // -------------------------------------------------------------------------
   // sendMessage
-  // -------------------------------------------------------------------------
 
   @Test
   void sendMessage_success_returnsSynapseResponseBody() {
@@ -2405,9 +2387,7 @@ class MatrixSynapseServiceTest {
         .isInstanceOf(MatrixSynapseService.RoomEventUnavailableException.class);
   }
 
-  // -------------------------------------------------------------------------
   // findOnlineMatrixUserIds
-  // -------------------------------------------------------------------------
 
   @Test
   void findOnlineMatrixUserIds_presenceDisabled_returnsEmptyOptional() {
@@ -2487,9 +2467,7 @@ class MatrixSynapseServiceTest {
         .isEmpty();
   }
 
-  // -------------------------------------------------------------------------
   // loginUserViaAdmin cache
-  // -------------------------------------------------------------------------
 
   @Test
   void loginUserViaAdmin_cacheHitWithinTtl_reusesImpersonationToken() {
@@ -2593,9 +2571,7 @@ class MatrixSynapseServiceTest {
     verifyNoInteractions(matrixRoomClient);
   }
 
-  // -------------------------------------------------------------------------
   // forceJoinUserToRoom / makeRoomAdmin — takeover without the previous owner (#1422)
-  // -------------------------------------------------------------------------
 
   private static final String COLLEAGUE_ID = "@colleague:matrix.example.com";
 

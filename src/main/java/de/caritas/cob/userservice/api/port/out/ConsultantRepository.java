@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.port.out;
 
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Consultant.ConsultantBase;
+import de.caritas.cob.userservice.api.model.ConsultantPublicName;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -75,6 +76,27 @@ public interface ConsultantRepository
   @Query("select c from Consultant c where c.id = :id and c.deleteDate is null")
   Optional<Consultant> findActiveByIdForUpdate(@Param("id") String id);
 
+  /**
+   * #1627 (CodeRabbit 4891567423): the id of the counsellor admitting a call guest while they may
+   * still admit, read with a shared lock on their row; empty once the row is marked for deletion,
+   * its hard deletion runs or it is gone. The admission calls it last, right before its seat
+   * commits, and the account deletion takes the row exclusively ({@link #lockConsultant}) before it
+   * erases the Matrix id, so a seat either commits before the erasure reads the calls or is never
+   * written. Selects the id, not the entity: an entity loaded earlier in the transaction would come
+   * back with its old state.
+   */
+  @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_READ)
+  @Query(
+      "select c.id from Consultant c where c.id = :id and c.deleteDate is null"
+          + " and (c.deletionLifecycleState is null or c.deletionLifecycleState not in ("
+          + "de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState"
+          + ".HARD_DELETE_IN_PROGRESS,"
+          + " de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState"
+          + ".HARD_DELETE_PARTIAL_FAILURE,"
+          + " de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState"
+          + ".HARD_DELETED))")
+  Optional<String> lockActiveCallAdmitter(@Param("id") String id);
+
   @EntityGraph(attributePaths = {"consultantAgencies", "languages"})
   Optional<Consultant> findByIdAndDeleteDateIsNull(String id);
 
@@ -93,6 +115,8 @@ public interface ConsultantRepository
 
   /** Active selection only; scalar identity fields suffice, so no association fetch graph. */
   List<Consultant> findByIdInAndDeleteDateIsNull(Collection<String> ids);
+
+  List<ConsultantPublicName> findPublicNamesByIdInAndDeleteDateIsNull(Collection<String> ids);
 
   Optional<Consultant> findByEmailAndDeleteDateIsNull(String email);
 
@@ -193,6 +217,15 @@ public interface ConsultantRepository
   List<Consultant> findByConsultantAgenciesAgencyIdInAndDeleteDateIsNull(List<Long> agencyIds);
 
   List<Consultant> findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(Long agencyId);
+
+  @Query(
+      """
+      select new de.caritas.cob.userservice.api.port.out.ChatModeratorRow(a.agencyId, c.matrixUserId)
+      from Consultant c join c.consultantAgencies a
+      where c.deleteDate is null and a.agencyId in :agencyIds
+      order by a.agencyId, c.id
+      """)
+  List<ChatModeratorRow> findChatModerators(@Param("agencyIds") Collection<Long> agencyIds);
 
   List<Consultant> findAllByDeleteDateNotNull();
 

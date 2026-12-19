@@ -1,7 +1,6 @@
 package de.caritas.cob.userservice.api.service;
 
 import static de.caritas.cob.userservice.api.testHelper.TestConstants.AGENCY_ID;
-import static de.caritas.cob.userservice.api.testHelper.TestConstants.CHAT_AGENCIES;
 import static de.caritas.cob.userservice.api.testHelper.TestConstants.CONSULTANT;
 import static de.caritas.cob.userservice.api.testHelper.TestConstants.CONSULTANT_ID;
 import static de.caritas.cob.userservice.api.testHelper.TestConstants.EMAIL;
@@ -17,7 +16,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -27,11 +25,15 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantMobileToken;
+import de.caritas.cob.userservice.api.model.ConsultantPublicName;
 import de.caritas.cob.userservice.api.port.out.ConsultantMobileTokenRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.jeasy.random.EasyRandom;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -53,6 +55,26 @@ class ConsultantServiceTest {
   @Mock private UserAccountService userAccountService;
 
   @Mock private AuthenticatedUser authenticatedUser;
+
+  @Test
+  void aThousandDifferentOwnerIdsNeedFiveSmallQueriesAndOneRepeatedIdAddsNone() {
+    var ids = IntStream.range(0, 1000).mapToObj(i -> "owner-" + i).toList();
+    when(consultantRepository.findPublicNamesByIdInAndDeleteDateIsNull(
+            org.mockito.Mockito.anyList()))
+        .thenAnswer(
+            call ->
+                call.<List<String>>getArgument(0).stream()
+                    .map(id -> new ConsultantPublicName(id, "login-" + id, "Public " + id))
+                    .toList());
+
+    var names = consultantService.publicNames(Stream.concat(ids.stream(), ids.stream()).toList());
+
+    assertEquals(1000, names.size());
+    assertEquals("Public owner-999", names.get("owner-999").displayName());
+    org.mockito.Mockito.verify(consultantRepository, org.mockito.Mockito.times(5))
+        .findPublicNamesByIdInAndDeleteDateIsNull(
+            org.mockito.Mockito.argThat(batch -> batch.size() == 200));
+  }
 
   @Test
   void getConsultant_Should_ReturnConsultantWhenFound() {
@@ -162,18 +184,6 @@ class ConsultantServiceTest {
 
     assertTrue(result.isPresent());
     assertEquals(CONSULTANT, result.get());
-  }
-
-  @Test
-  void findConsultantsByAgencyIds_Should_ReturnListOfConsultants() {
-    when(consultantRepository.findByConsultantAgenciesAgencyIdInAndDeleteDateIsNull(anyList()))
-        .thenReturn(Collections.singletonList(CONSULTANT));
-
-    var result = consultantService.findConsultantsByAgencyIds(CHAT_AGENCIES);
-
-    assertNotNull(result);
-    assertEquals(1, result.size());
-    assertEquals(CONSULTANT, result.get(0));
   }
 
   @Test

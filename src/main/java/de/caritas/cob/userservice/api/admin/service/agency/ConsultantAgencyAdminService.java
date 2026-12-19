@@ -82,6 +82,17 @@ public class ConsultantAgencyAdminService {
   }
 
   /**
+   * Locks the consultant row until the surrounding transaction ends, so a caller that reads the
+   * consultant's centres first reads them as no concurrent change can leave them.
+   *
+   * @param consultantId id of the consultant
+   */
+  @Transactional
+  public void lockConsultant(String consultantId) {
+    consultantRepository.lockConsultant(consultantId);
+  }
+
+  /**
    * Returns the ids of all active (not soft-deleted) agencies of the given consultant.
    *
    * @param consultantId id of the consultant
