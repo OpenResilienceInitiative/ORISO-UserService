@@ -127,12 +127,69 @@ class AgencySilentMembershipServiceTest {
         .thenThrow(new MatrixCreateUserException("already exists"));
     when(sessionRoomGateway.userIdFor("c-known")).thenReturn("@c-known:example.org");
     when(sessionRoomGateway.loginAsUser("@c-known:example.org")).thenReturn("token-known");
+    when(consultantDisplayNameResolver.resolveMatrixDisplayName(any(Consultant.class)))
+        .thenReturn("pseudonym");
+    when(sessionRoomGateway.updateUserDisplayName("@c-known:example.org", "pseudonym"))
+        .thenReturn(true);
     when(sessionRoomGateway.joinRoom(ROOM_ID, "token-known")).thenReturn(true);
 
     var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
 
     assertEquals(1, joined);
     assertEquals("@c-known:example.org", fresh.getMatrixUserId());
+    // ORISO-UserService#1203: renamed before it is attached, never under an earlier holder's name.
+    verify(sessionRoomGateway).updateUserDisplayName("@c-known:example.org", "pseudonym");
+  }
+
+  @Test
+  @DisplayName("an existing Matrix account whose name cannot be set is not adopted")
+  void joinAgencyConsultants_doesNotAdoptAnAccountItCannotRename() throws Exception {
+    var fresh = consultantWithAccount("c-known", null);
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(fresh));
+    when(usernameTranscoder.decodeUsername("c-known")).thenReturn("c-known");
+    when(consultantDisplayNameResolver.resolveMatrixDisplayName(any(Consultant.class)))
+        .thenReturn("pseudonym");
+    when(sessionRoomGateway.createUser(eq("c-known"), anyString(), anyString()))
+        .thenThrow(new MatrixCreateUserException("already exists"));
+    when(sessionRoomGateway.userIdFor("c-known")).thenReturn("@c-known:example.org");
+    lenient()
+        .when(sessionRoomGateway.loginAsUser("@c-known:example.org"))
+        .thenReturn("token-known");
+    when(sessionRoomGateway.updateUserDisplayName("@c-known:example.org", "pseudonym"))
+        .thenReturn(false);
+
+    var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
+
+    assertEquals(0, joined);
+    assertEquals(null, fresh.getMatrixUserId());
+    verify(consultantRepository, never()).save(fresh);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  @DisplayName("an account whose reactivation failed is not probed or adopted, active or not")
+  void joinAgencyConsultants_doesNotAdoptAnAccountWhoseReactivationFailed(boolean leftActive)
+      throws Exception {
+    var fresh = consultantWithAccount("c-known", null);
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(fresh));
+    when(usernameTranscoder.decodeUsername("c-known")).thenReturn("c-known");
+    when(sessionRoomGateway.createUser(eq("c-known"), anyString(), any()))
+        .thenThrow(
+            leftActive
+                ? new de.caritas.cob.userservice.api.exception.matrix
+                    .MatrixAccountLeftActiveException("left active")
+                : new de.caritas.cob.userservice.api.exception.matrix
+                    .MatrixReactivationFailedException("deactivated again"));
+    lenient().when(sessionRoomGateway.userIdFor("c-known")).thenReturn("@c-known:example.org");
+
+    var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
+
+    assertEquals(0, joined);
+    assertEquals(null, fresh.getMatrixUserId());
+    verify(sessionRoomGateway, never()).loginAsUser(any());
+    verify(consultantRepository, never()).save(fresh);
   }
 
   @Test
