@@ -14,7 +14,7 @@ class MatrixEncryptionConfigPropertiesTest {
       Path.of("src/main/resources/application.properties");
 
   @Test
-  void matrixEncryptionShouldBeEnabledUnlessExplicitlyDisabledByEnvironment() throws IOException {
+  void matrixEncryptionShouldBeEnabledByDefault() throws IOException {
     assertThat(new MatrixConfig().isEncryptionEnabled()).isTrue();
 
     var properties = new Properties();
