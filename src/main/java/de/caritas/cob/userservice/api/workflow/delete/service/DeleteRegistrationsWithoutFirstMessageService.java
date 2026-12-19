@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
@@ -194,39 +195,28 @@ public class DeleteRegistrationsWithoutFirstMessageService {
   /** Deletes one account if it still qualifies; a failure is returned, never thrown. */
   public Result delete(String userId, LocalDateTime cutoff) {
     Result result;
+    var workflowStarted = new AtomicBoolean();
     try {
       var retryBefore = retryBefore();
-      result = perAccount.execute(status -> deleteLocked(userId, cutoff, retryBefore));
+      result =
+          perAccount.execute(status -> deleteLocked(userId, cutoff, retryBefore, workflowStarted));
       result = result == null ? Result.kept() : result;
     } catch (PessimisticLockingFailureException busy) {
-      // Another workflow holds the account (a lock wait timed out or a deadlock was resolved):
-      // nothing failed, so try again in the next run instead of reporting a failure.
-      log.info(
-          "Registration without first message is busy and was skipped. Lock type: {}",
-          busy.getClass().getSimpleName());
-      result = Result.kept();
+      if (workflowStarted.get()) {
+        // The workflow may already have removed the Keycloak user, the Matrix account and the
+        // call identities (#1627) before the lock failure rolled the transaction back: that is a
+        // failed deletion to report and record, not a busy account.
+        result = failed(userId, busy);
+      } else {
+        // Another workflow holds the account (a lock wait timed out or a deadlock was resolved):
+        // nothing failed, so try again in the next run instead of reporting a failure.
+        log.info(
+            "Registration without first message is busy and was skipped. Lock type: {}",
+            busy.getClass().getSimpleName());
+        result = Result.kept();
+      }
     } catch (RuntimeException exception) {
-      log.error(
-          "Deletion of a registration without first message failed and was isolated from the"
-              + " rest. Failure type: {}",
-          exception.getClass().getSimpleName());
-      result =
-          new Result(
-              Outcome.FAILED,
-              List.of(
-                  DeletionWorkflowError.builder()
-                      .deletionSourceType(ASKER)
-                      .deletionTargetType(DeletionTargetType.ALL)
-                      .identifier(userId)
-                      .reason(
-                          DeletionFailureSummary.blockingReference(exception)
-                              .map(
-                                  reference ->
-                                      "Unable to delete registration without first message: "
-                                          + reference)
-                              .orElse("Unable to delete registration without first message"))
-                      .timestamp(nowInUtc())
-                      .build()));
+      result = failed(userId, exception);
     }
     if (result.outcome() == Outcome.FAILED) {
       recordFailure(userId, result.errors());
@@ -234,7 +224,33 @@ public class DeleteRegistrationsWithoutFirstMessageService {
     return result;
   }
 
-  private Result deleteLocked(String userId, LocalDateTime cutoff, LocalDateTime retryBefore) {
+  private Result failed(String userId, RuntimeException exception) {
+    log.error(
+        "Deletion of a registration without first message failed and was isolated from the"
+            + " rest. Failure type: {}",
+        exception.getClass().getSimpleName());
+    return new Result(
+        Outcome.FAILED,
+        List.of(
+            DeletionWorkflowError.builder()
+                .deletionSourceType(ASKER)
+                .deletionTargetType(DeletionTargetType.ALL)
+                .identifier(userId)
+                .reason(
+                    DeletionFailureSummary.blockingReference(exception)
+                        .map(
+                            reference ->
+                                "Unable to delete registration without first message: " + reference)
+                        .orElse("Unable to delete registration without first message"))
+                .timestamp(nowInUtc())
+                .build()));
+  }
+
+  private Result deleteLocked(
+      String userId,
+      LocalDateTime cutoff,
+      LocalDateTime retryBefore,
+      AtomicBoolean workflowStarted) {
     // Lock order as in the inactivity lifecycle: its row first, then the user row. An account it
     // is suspending, deleting or reactivating belongs to it; a missing row is a legacy identity.
     var lifecycle =
@@ -259,6 +275,7 @@ public class DeleteRegistrationsWithoutFirstMessageService {
     if (mayHoldAMessage(userId)) {
       return Result.kept();
     }
+    workflowStarted.set(true);
     var errors = deleteUserAccountService.performUserDeletion(user.get());
     // The asker workflow deletes the account row even when an earlier step (Keycloak, Matrix)
     // failed. Once the row is gone, close the lifecycle row in the same transaction anyway, so no

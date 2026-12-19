@@ -211,6 +211,39 @@ class DeleteRegistrationsWithoutFirstMessageServiceTest {
     verifyNoInteractions(failures, deletion);
   }
 
+  /**
+   * Once the deletion workflow has started, Keycloak, Matrix and the call identities may already be
+   * gone: a lock failure there (the session's call observations, #1627, rethrown in the
+   * transaction) is a failed deletion, not a busy account.
+   */
+  @Test
+  void delete_reportsALockFailure_When_TheDeletionWorkflowHasStarted() {
+    var user = givenADueAccount();
+    when(deletion.performUserDeletion(user))
+        .thenThrow(new org.springframework.dao.CannotAcquireLockException("lock wait timeout"));
+
+    var result = service(24).delete(USER_ID, CUTOFF);
+
+    assertThat(result.outcome()).isEqualTo(Outcome.FAILED);
+    assertThat(result.errors()).singleElement().extracting("identifier").isEqualTo(USER_ID);
+    verify(failures).recordFailure(eq(USER_ID), anyString());
+  }
+
+  @Test
+  void delete_reportsADeadlockAtCommit_When_TheDeletionWorkflowHasRun() {
+    var user = givenADueAccount();
+    when(deletion.performUserDeletion(user)).thenReturn(List.of());
+    org.mockito.Mockito.doThrow(
+            new org.springframework.dao.PessimisticLockingFailureException("deadlock"))
+        .when(transactions)
+        .commit(any());
+
+    var result = service(24).delete(USER_ID, CUTOFF);
+
+    assertThat(result.outcome()).isEqualTo(Outcome.FAILED);
+    verify(failures).recordFailure(eq(USER_ID), anyString());
+  }
+
   @Test
   void delete_closesTheLifecycle_When_AStepFailedButTheAccountRowIsGone() {
     var user = givenADueAccount();
