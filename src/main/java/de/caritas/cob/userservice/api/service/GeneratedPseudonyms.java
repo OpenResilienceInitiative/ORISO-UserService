@@ -15,37 +15,44 @@ public final class GeneratedPseudonyms {
   private final JsonNode languages;
   private final Set<String> handleBases;
 
+  /**
+   * Handles of Frontends before ORISO-Frontend#2986, which dropped a Cyrillic animal: {@code
+   * alex_7009} instead of {@code swallow_alex_7009}. Tabs opened before the update still send them.
+   */
+  private final Set<String> legacyHandleBases;
+
   public GeneratedPseudonyms() {
     try (var input =
         GeneratedPseudonyms.class.getResourceAsStream("/identity/pseudonym-vocabulary.json")) {
       if (input == null) throw new IllegalStateException("Missing pseudonym vocabulary");
       languages = new ObjectMapper().readTree(input).get("languages");
       Set<String> bases = new HashSet<>();
-      languages.forEach(
-          language ->
-              language
-                  .get("groups")
-                  .forEach(
-                      group ->
-                          group
-                              .get("animals")
-                              .forEach(
-                                  animal ->
-                                      language
-                                          .get("names")
-                                          .forEach(
-                                              name -> {
-                                                String base =
-                                                    slug(animal.asText() + " " + name.asText());
-                                                if (base.isEmpty()) base = "oriso";
-                                                bases.add(
-                                                    base.substring(0, Math.min(25, base.length()))
-                                                        .replaceAll("_+$", ""));
-                                              }))));
+      Set<String> legacyBases = new HashSet<>();
+      for (JsonNode language : languages) {
+        JsonNode stems = language.path("animalStems");
+        for (JsonNode group : language.get("groups")) {
+          for (JsonNode animal : group.get("animals")) {
+            String label = animal.asText();
+            // The generator writes a label its slug cannot spell with the artwork's stem.
+            String word = stems.path(label).asText(label);
+            for (JsonNode name : language.get("names")) {
+              bases.add(handleBase(word, name.asText()));
+              if (!word.equals(label)) legacyBases.add(handleBase(label, name.asText()));
+            }
+          }
+        }
+      }
       handleBases = Set.copyOf(bases);
+      legacyHandleBases = Set.copyOf(legacyBases);
     } catch (IOException invalid) {
       throw new IllegalStateException("Invalid pseudonym vocabulary", invalid);
     }
+  }
+
+  private static String handleBase(String animal, String name) {
+    String base = slug(animal + " " + name);
+    if (base.isEmpty()) base = "oriso";
+    return base.substring(0, Math.min(25, base.length())).replaceAll("_+$", "");
   }
 
   /** Package-local immutable view for the cross-repository exact-set contract. */
@@ -78,9 +85,9 @@ public final class GeneratedPseudonyms {
   }
 
   public boolean containsHandle(String candidate) {
-    return candidate != null
-        && candidate.matches("[a-z0-9_]{1,25}_[1-9][0-9]{3}")
-        && handleBases.contains(candidate.substring(0, candidate.length() - 5));
+    if (candidate == null || !candidate.matches("[a-z0-9_]{1,25}_[1-9][0-9]{3}")) return false;
+    String base = candidate.substring(0, candidate.length() - 5);
+    return handleBases.contains(base) || legacyHandleBases.contains(base);
   }
 
   private static String slug(String value) {

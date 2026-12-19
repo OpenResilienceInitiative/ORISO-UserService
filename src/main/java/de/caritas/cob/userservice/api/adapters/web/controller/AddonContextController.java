@@ -1,6 +1,8 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
+import de.caritas.cob.userservice.api.adapters.web.dto.AddonClientProfileDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO;
+import de.caritas.cob.userservice.api.service.addon.AddonClientProfileService;
 import de.caritas.cob.userservice.api.service.addon.AddonContextService;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -15,11 +17,20 @@ import org.springframework.web.bind.annotation.RestController;
 public class AddonContextController {
 
   private final @NonNull AddonContextService addonContextService;
+  private final @NonNull AddonClientProfileService addonClientProfileService;
 
   @GetMapping("/users/addon-context")
   public ResponseEntity<AddonContextDTO> getAddonContext(
       @RequestParam(required = false) String userId,
       @RequestParam(required = false) Long tenantId) {
     return ResponseEntity.ok(addonContextService.contextOf(userId, tenantId));
+  }
+
+  @GetMapping("/users/addon-context/client-profile")
+  public ResponseEntity<AddonClientProfileDTO> getAddonClientProfile(
+      @RequestParam(required = false) String userId,
+      @RequestParam(required = false) Long sessionId,
+      @RequestParam(required = false) Long tenantId) {
+    return ResponseEntity.ok(addonClientProfileService.profileOf(userId, sessionId, tenantId));
   }
 }

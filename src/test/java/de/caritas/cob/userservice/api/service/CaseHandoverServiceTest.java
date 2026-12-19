@@ -395,6 +395,9 @@ class CaseHandoverServiceTest {
         .caseHandoverPolicies(defaultTenantPolicies());
   }
 
+  /** The topic every default fixture case and the requester share. */
+  private static final Long DEFAULT_TOPIC_ID = 1L;
+
   @BeforeEach
   void setUp() {
     // MatrixSynapseService also implements the lookup, so @InjectMocks may pick either mock.
@@ -432,6 +435,7 @@ class CaseHandoverServiceTest {
     session.setTenantId(7L);
     session.setPostcode("12345");
     session.setLanguageCode(LanguageCode.de);
+    session.setMainTopicId(DEFAULT_TOPIC_ID);
     session.setCreateDate(LocalDateTime.now());
     session.setUpdateDate(LocalDateTime.now());
 
@@ -5340,7 +5344,6 @@ class CaseHandoverServiceTest {
   @Test
   void resolveClientConsent_rejectsRecipientWhoseLiveTopicChanged() {
     CaseHandoverRequest request = pendingConsentRequest();
-    ReflectionTestUtils.setField(caseHandoverService, "topicsEnabled", true);
     givenRequesterTopics(99L);
     session.setMainTopicId(5L);
     when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
@@ -5898,21 +5901,7 @@ class CaseHandoverServiceTest {
   }
 
   @Test
-  void searchCandidates_keepsAgencyWideViewWhenRequesterHasNoTopics() {
-    // Deployments without topics (feature.topics.enabled=false) have no department dimension, so
-    // the scope degenerates to the agency rather than emptying the feature.
-    requester.setConsultantTopics(new HashSet<>());
-    givenCandidates(
-        candidateSession(209L, 10L, null, false), candidateSession(210L, 10L, 5L, true));
-
-    var response = caseHandoverService.searchCandidates("asker", 0, 15, false);
-
-    assertEquals(2, response.getTotal());
-  }
-
-  @Test
-  void searchCandidates_returnsNothingWhenTopicsEnabledAndRequesterHasNoTopics() {
-    ReflectionTestUtils.setField(caseHandoverService, "topicsEnabled", true);
+  void searchCandidates_returnsNothingWhenRequesterHasNoTopics() {
     requester.setConsultantTopics(new HashSet<>());
     givenCandidates(candidateSession(211L, 10L, 5L, true));
 
@@ -6195,7 +6184,6 @@ class CaseHandoverServiceTest {
   }
 
   private void givenOwnerAsksForRecipients() {
-    ReflectionTestUtils.setField(caseHandoverService, "topicsEnabled", true);
     session.setConsultant(requester);
     session.setMainTopicId(5L);
   }
@@ -6352,7 +6340,6 @@ class CaseHandoverServiceTest {
 
   @Test
   void listEligibleRecipients_rejectsEveryoneButTheActiveOwner() {
-    ReflectionTestUtils.setField(caseHandoverService, "topicsEnabled", true);
     session.setConsultant(previous);
 
     assertThrows(ForbiddenException.class, () -> caseHandoverService.listEligibleRecipients(123L));
@@ -6421,6 +6408,12 @@ class CaseHandoverServiceTest {
     consultant.setLastName("User");
     consultant.setEmail(id + "@example.org");
     consultant.setDisplayName(displayName);
+    // Topics are always on: a department is agency x topic, so fixture counsellors share the
+    // default case topic unless a test narrows it.
+    ConsultantTopic defaultTopic = new ConsultantTopic();
+    defaultTopic.setConsultant(consultant);
+    defaultTopic.setTopicId(DEFAULT_TOPIC_ID);
+    consultant.setConsultantTopics(new HashSet<>(Set.of(defaultTopic)));
     return consultant;
   }
 

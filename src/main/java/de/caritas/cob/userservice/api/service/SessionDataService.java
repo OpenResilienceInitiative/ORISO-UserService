@@ -196,7 +196,30 @@ public class SessionDataService {
                     SessionDataKeyRegistration.DISPLAY_NAME.getValue().equals(value.getKey())
                         && alias.equals(value.getValue()))) return;
     AskerIdentityPolicy.requireDisplayNameChangeAllowed(session.getUser());
-    validateAliasValue(
-        alias, aliasTenant(session), AskerNotificationChannelPolicy.conversationType(session));
+    ConversationType type = AskerNotificationChannelPolicy.conversationType(session);
+    boolean customNames =
+        AskerIdentityPolicy.customNamesAllowed(tenantService, aliasTenant(session), type);
+    if (!customNames && type == ConversationType.LIVE_CHAT) {
+      requireOwnLogin(session.getUser(), alias);
+      return;
+    }
+    validateAliasValue(alias, customNames);
+  }
+
+  /**
+   * ORISO-Frontend#2988: without free names, a live-chat guest has exactly one name, their login. A
+   * second generated phrase ("mitfühlende Maus Rio") would give the counsellor two names for one
+   * person, so it is refused even though the vocabulary knows every word of it.
+   */
+  private void requireOwnLogin(User owner, String alias) {
+    String login =
+        owner.getUsername() == null
+            ? null
+            : new UsernameTranscoder().decodeUsername(owner.getUsername());
+    // Exact match: handles are lowercase `[a-z0-9_]`, and the stored alias must be the login as is.
+    if (login == null || !login.equals(alias)) {
+      throw new ForbiddenException(
+          "A live-chat guest keeps their login as their name when free names are disabled");
+    }
   }
 }
