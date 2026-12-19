@@ -102,9 +102,7 @@ class UpdateAdminServiceTest {
     verify(adminRepository).save(admin);
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-06
-  // ---------------------------------------------------------------------------
 
   @Test
   void updateTenantAdmin_Should_updateAdmin_When_validDataIsGiven() {

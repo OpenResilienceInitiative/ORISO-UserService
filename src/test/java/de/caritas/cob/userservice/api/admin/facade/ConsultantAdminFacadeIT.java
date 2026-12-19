@@ -322,9 +322,7 @@ class ConsultantAdminFacadeIT {
     assertThat(newList.size(), is(1));
   }
 
-  // ---------------------------------------------------------------------------
   // changeAgencyType (regression test for #1069)
-  // ---------------------------------------------------------------------------
 
   /**
    * Reproduces the original bug behind issue #1069: converting a team agency to a default (single)

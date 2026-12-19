@@ -51,6 +51,14 @@ public class MatrixCallGuest {
     lastRevokeAttemptAt = timestamp;
   }
 
+  /**
+   * #1627: the admitting account was deleted. The seat stays, so the guest is still taken out of
+   * the call room at its end; only the admitter's Matrix id goes.
+   */
+  public void forgetAdmitter() {
+    admittedByMatrixId = MatrixCallBinding.ERASED_IDENTITY;
+  }
+
   public void revoke(long timestamp) {
     if (revokedAt == null) revokedAt = timestamp;
   }

@@ -24,6 +24,16 @@ public interface MatrixCallGuestRepository extends JpaRepository<MatrixCallGuest
 
   List<MatrixCallGuest> findByBindingId(Long bindingId);
 
+  /**
+   * #1627: every seat of a call, revoked or not, as a locking read under the binding's row lock, so
+   * a seat committed while the caller waited for that lock is seen too.
+   */
+  @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+  @org.springframework.data.jpa.repository.Query(
+      "select g from MatrixCallGuest g where g.bindingId = :bindingId order by g.id")
+  List<MatrixCallGuest> lockByBindingId(
+      @org.springframework.data.repository.query.Param("bindingId") Long bindingId);
+
   boolean existsByBindingIdAndMatrixUserIdAndRevokedAtIsNull(Long bindingId, String matrixUserId);
 
   /**
