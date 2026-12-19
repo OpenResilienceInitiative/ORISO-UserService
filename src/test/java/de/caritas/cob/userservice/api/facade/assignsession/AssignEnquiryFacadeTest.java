@@ -296,6 +296,32 @@ class AssignEnquiryFacadeTest {
   }
 
   @Test
+  void assignEnquiry_Should_NotProbeForAnAccount_WhoseReactivationFailed()
+      throws MatrixCreateUserException {
+    // The adapter deactivated the account again; Synapse's admin login and rename still work on
+    // a deactivated account, so a probe would attach an account nobody can use.
+    TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
+    USER_WITH_MATRIX_ID.setMatrixUserId(null);
+    USER_WITH_MATRIX_ID.setUsername("asker");
+    when(sessionRoomGateway.createUser(eq("asker"), anyString(), eq("asker")))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.matrix.MatrixReactivationFailedException(
+                "deactivated again"));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                assignEnquiryFacade.assignRegisteredEnquiry(
+                    SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException
+                .class);
+
+    assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(sessionRoomGateway, never()).loginAsUser("@asker:matrix.example.com");
+    verify(userRepository, never()).save(USER_WITH_MATRIX_ID);
+  }
+
+  @Test
   void assignEnquiry_Should_NotProbeForAnAccount_ThatAFailedReactivationMayHaveLeftActive()
       throws MatrixCreateUserException {
     TenantContext.setCurrentTenant(CURRENT_TENANT_ID);

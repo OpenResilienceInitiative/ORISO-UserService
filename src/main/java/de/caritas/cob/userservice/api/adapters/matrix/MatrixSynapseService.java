@@ -21,6 +21,7 @@ import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException
 import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteUserException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinRateLimitedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinTemporarilyUnavailableException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixReactivationFailedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixRoomRuleException;
 import de.caritas.cob.userservice.api.helper.MatrixIds;
 import de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup;
@@ -449,7 +450,8 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    * erase clears the profile, and an account deactivated without erase keeps whatever name it was
    * registered under, possibly the real name of an earlier provisioning (ORISO-UserService#1203).
    * So the account is reactivated first and renamed right after; when either step fails or goes
-   * unanswered, the account is deactivated again (without erase) and not handed out.
+   * unanswered, the account is deactivated again (erased again if it was erased) and not handed
+   * out.
    */
   private ResponseEntity<MatrixCreateUserResponseDTO> reactivateDeletedUser(
       String username, String password, String displayName) throws MatrixCreateUserException {
@@ -476,6 +478,9 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         throw new MatrixCreateUserException(
             String.format("Matrix user (%s) is already active", redactor.pseudonym(username)));
       }
+      // Synapse's activate_account clears the GDPR erasure flag, so an erased account that is not
+      // handed out after all must be erased again, not only deactivated.
+      boolean wasErased = Boolean.TRUE.equals(existingUser.getBody().get("erased"));
 
       // Reactivate without the display name: erasure deleted the profile row, and Synapse's admin
       // PUT applies a display name before it reactivates, so a name in this request fails for an
@@ -514,7 +519,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         renamed = false;
       }
       if (!renamed) {
-        deactivateAgainAfterFailedReactivation(userUri, headers, username);
+        deactivateAgainAfterFailedReactivation(userUri, headers, matrixUserId, username, wasErased);
       }
 
       var body = new MatrixCreateUserResponseDTO();
@@ -539,37 +544,51 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   }
 
   /**
-   * Puts an account whose reactivation did not complete back to deactivated (without erase) and
-   * always throws: the account is not handed out. When the homeserver does not confirm the
-   * deactivation either, the account may stay active under an earlier holder's name, so the failure
-   * is reported as {@link MatrixAccountLeftActiveException} and logged for an administrator under a
-   * fixed marker, with the localpart only as a pseudonym and no display name.
+   * Puts an account whose reactivation did not complete back to deactivated and always throws: the
+   * account is not handed out. An account that was erased before is erased again (Synapse cleared
+   * the flag on reactivation); one deactivated without erase is deactivated without erase. When the
+   * homeserver confirms neither, the account may stay active under an earlier holder's name, so the
+   * failure is reported as {@link MatrixAccountLeftActiveException} and logged for an administrator
+   * under a fixed marker, with the localpart only as a pseudonym and no display name.
    */
   private void deactivateAgainAfterFailedReactivation(
-      URI userUri, HttpHeaders headers, String username) throws MatrixCreateUserException {
+      URI userUri, HttpHeaders headers, String matrixUserId, String username, boolean erase)
+      throws MatrixReactivationFailedException {
     String lastFailure = null;
     for (int attempt = 1; attempt <= REDEACTIVATION_ATTEMPTS; attempt++) {
-      try {
-        restTemplate.exchange(
-            userUri,
-            org.springframework.http.HttpMethod.PUT,
-            new HttpEntity<>(java.util.Map.of("deactivated", true), headers),
-            java.util.Map.class);
-        throw new MatrixCreateUserException(
+      boolean deactivated;
+      if (erase) {
+        // Never throws; it logs its own failure under the pseudonym.
+        deactivated = deactivateUser(matrixUserId, true);
+        lastFailure = deactivated ? null : "erasing deactivation not acknowledged";
+      } else {
+        try {
+          restTemplate.exchange(
+              userUri,
+              org.springframework.http.HttpMethod.PUT,
+              new HttpEntity<>(java.util.Map.of("deactivated", true), headers),
+              java.util.Map.class);
+          deactivated = true;
+        } catch (RuntimeException deactivationFailure) {
+          deactivated = false;
+          lastFailure = redactor.scrub(deactivationFailure.toString());
+        }
+      }
+      if (deactivated) {
+        throw new MatrixReactivationFailedException(
             String.format(
                 "Could not reactivate Matrix user (%s) under its new display name; deactivated it"
                     + " again",
                 redactor.pseudonym(username)));
-      } catch (RuntimeException deactivationFailure) {
-        lastFailure = redactor.scrub(deactivationFailure.toString());
       }
     }
     log.error(
         "MATRIX_REACTIVATION_LEFT_ACTIVE: Matrix user ({}) was possibly reactivated but neither"
             + " renamed nor deactivated again; it may show an earlier holder's display name. It is"
-            + " not handed out. An administrator must deactivate it (Synapse admin API, without"
-            + " erase) or a later provisioning must rename it before reuse. Last failure: {}",
+            + " not handed out. An administrator must deactivate it (Synapse admin API{}) or a"
+            + " later provisioning must rename it before reuse. Last failure: {}",
         redactor.pseudonym(username),
+        erase ? ", with erase" : ", without erase",
         lastFailure);
     throw new MatrixAccountLeftActiveException(
         String.format(

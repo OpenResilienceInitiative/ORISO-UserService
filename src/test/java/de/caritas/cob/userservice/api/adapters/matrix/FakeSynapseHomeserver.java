@@ -236,7 +236,14 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
-  /** An admin PUT that deactivates an account answers 500 and changes nothing. */
+  /**
+   * Whether Synapse holds the account as erased (GDPR erasure, {@code erased} in the admin API).
+   */
+  public boolean isErased(String mxid) {
+    return erasedAccounts.contains(mxid);
+  }
+
+  /** Every admin request that deactivates an account answers 500 and changes nothing. */
   public FakeSynapseHomeserver deactivationRequestsFail() {
     deactivationRequestsFail = true;
     return this;
@@ -390,6 +397,19 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     if (path.size() == 5 && path.get(2).equals("v2") && path.get(3).equals("users")) {
       return adminUser(method, path.get(4), json(body));
     }
+    // /_synapse/admin/v1/deactivate/{userId}
+    if (method == HttpMethod.POST && path.size() == 5 && path.get(3).equals("deactivate")) {
+      if (deactivationRequestsFail) {
+        throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
+      }
+      String target = path.get(4);
+      deactivatedAccounts.add(target);
+      if (Boolean.TRUE.equals(asMap(body).get("erase"))) {
+        erasedAccounts.add(target);
+        displayNames.remove(target);
+      }
+      return ResponseEntity.ok(Map.of("id_server_unbind_result", "success"));
+    }
     // /_synapse/admin/v1/rooms/{room}/members
     if (method == HttpMethod.GET && path.get(3).equals("rooms") && path.get(5).equals("members")) {
       var members = new ArrayList<>(room(path.get(4)).joined);
@@ -457,6 +477,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       user.put("name", mxid);
       user.put("displayname", displayNames.get(mxid));
       user.put("deactivated", deactivatedAccounts.contains(mxid));
+      user.put("erased", erasedAccounts.contains(mxid));
       return ResponseEntity.ok(user);
     }
     if (method == HttpMethod.PUT) {

@@ -166,9 +166,10 @@ class AgencySilentMembershipServiceTest {
     verify(consultantRepository, never()).save(fresh);
   }
 
-  @Test
-  @DisplayName("an account a failed reactivation may have left active is not probed or adopted")
-  void joinAgencyConsultants_doesNotAdoptAnAccountLeftActiveByAFailedReactivation()
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  @DisplayName("an account whose reactivation failed is not probed or adopted, active or not")
+  void joinAgencyConsultants_doesNotAdoptAnAccountWhoseReactivationFailed(boolean leftActive)
       throws Exception {
     var fresh = consultantWithAccount("c-known", null);
     when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
@@ -176,14 +177,18 @@ class AgencySilentMembershipServiceTest {
     when(usernameTranscoder.decodeUsername("c-known")).thenReturn("c-known");
     when(sessionRoomGateway.createUser(eq("c-known"), anyString(), any()))
         .thenThrow(
-            new de.caritas.cob.userservice.api.exception.matrix.MatrixAccountLeftActiveException(
-                "left active"));
+            leftActive
+                ? new de.caritas.cob.userservice.api.exception.matrix
+                    .MatrixAccountLeftActiveException("left active")
+                : new de.caritas.cob.userservice.api.exception.matrix
+                    .MatrixReactivationFailedException("deactivated again"));
+    lenient().when(sessionRoomGateway.userIdFor("c-known")).thenReturn("@c-known:example.org");
 
     var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
 
     assertEquals(0, joined);
     assertEquals(null, fresh.getMatrixUserId());
-    verify(sessionRoomGateway, never()).loginAsUser(anyString());
+    verify(sessionRoomGateway, never()).loginAsUser(any());
     verify(consultantRepository, never()).save(fresh);
   }
 

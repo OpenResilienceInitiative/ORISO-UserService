@@ -6,7 +6,7 @@ package de.caritas.cob.userservice.api.exception.matrix;
  * not adopt the account on the strength of this failure; it stays unusable until an administrator
  * deactivates it or a later provisioning renames it before reuse.
  */
-public class MatrixAccountLeftActiveException extends MatrixCreateUserException {
+public class MatrixAccountLeftActiveException extends MatrixReactivationFailedException {
 
   public MatrixAccountLeftActiveException(String message) {
     super(message);

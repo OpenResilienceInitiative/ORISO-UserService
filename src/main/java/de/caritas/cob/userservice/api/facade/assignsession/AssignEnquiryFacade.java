@@ -704,13 +704,11 @@ public class AssignEnquiryFacade {
           "Matrix user creation returned no userId for localpart {}, skipping fallback",
           matrixLocalpart);
       return null;
-    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixAccountLeftActiveException e) {
-      // A reactivation failed part-way and the account could not be deactivated again: it may
-      // show an earlier holder's name (#1203). Fail closed; the adapter logged it for an admin.
-      log.warn(
-          "Matrix account for localpart {} is not usable after a failed reactivation; not adopting"
-              + " it",
-          matrixLocalpart);
+    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixReactivationFailedException e) {
+      // An existing account was being reactivated for this localpart and the reactivation did not
+      // complete (#1203). It was deactivated again, or it may still show an earlier holder's name
+      // (the adapter logged that for an admin). Either way there is nothing usable to adopt.
+      log.warn("A Matrix account reactivation did not complete; not adopting the account");
       return null;
     } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException e) {
       // The server rejected the registration, most likely because the account already exists.
@@ -736,9 +734,7 @@ public class AssignEnquiryFacade {
         // The account behind the localpart may still show an earlier holder's name (#1203): it is
         // only attached once it carries the name this provisioning asked for.
         if (!sessionRoomGateway.updateUserDisplayName(candidateUserId, displayName)) {
-          log.warn(
-              "Existing Matrix account for localpart {} could not be renamed; not adopting it",
-              matrixLocalpart);
+          log.warn("An existing Matrix account could not be renamed; not adopting it");
           return null;
         }
         log.info(
