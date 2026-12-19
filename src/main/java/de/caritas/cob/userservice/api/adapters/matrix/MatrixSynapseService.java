@@ -1569,10 +1569,15 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     } catch (HttpClientErrorException.NotFound ex) {
       return RoomDeletionStatus.NO_TASK;
     } catch (Exception ex) {
+      // Not the message: an I/O error names the request URL, which carries the room id, and scrub
+      // only replaces user ids.
       log.warn(
-          "Could not read the deletion status of Matrix room {}: {}",
+          "Could not read the deletion status of Matrix room {}: {}{}",
           redactor.roomPseudonym(matrixRoomId),
-          redactor.scrub(ex.getMessage()));
+          ex.getClass().getSimpleName(),
+          ex instanceof org.springframework.web.client.RestClientResponseException response
+              ? " " + response.getStatusCode().value()
+              : "");
       return RoomDeletionStatus.UNKNOWN;
     }
   }
