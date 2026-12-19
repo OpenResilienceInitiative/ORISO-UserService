@@ -66,7 +66,10 @@ class MatrixSynapseServiceReactivationDisplayNameTest {
                 HttpHeaders.EMPTY,
                 "{\"errcode\":\"M_USER_IN_USE\"}".getBytes(StandardCharsets.UTF_8),
                 StandardCharsets.UTF_8));
-    when(rest.exchange(any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+    // Lenient: the technical-account cases answer this lookup differently.
+    org.mockito.Mockito.lenient()
+        .when(
+            rest.exchange(any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
         .thenReturn(ResponseEntity.ok(Map.of("deactivated", true)));
   }
 
@@ -143,5 +146,66 @@ class MatrixSynapseServiceReactivationDisplayNameTest {
     // the account stays deactivated and a retry can reactivate it again.
     verify(rest, times(1))
         .exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class));
+  }
+
+  /** A technical account (server admin, bot or support) never becomes a person's (US#1779). */
+  @Test
+  void createUserId_Should_refuseToReactivateATechnicalAccount() {
+    when(rest.exchange(any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenReturn(ResponseEntity.ok(Map.of("deactivated", true, "user_type", "bot")));
+
+    assertThatThrownBy(() -> service.createUserId("otter", "pw", "Beratung 7"))
+        .isInstanceOf(MatrixCreateUserException.class);
+    verify(rest, org.mockito.Mockito.never())
+        .exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class));
+  }
+
+  @Test
+  void createUserId_Should_refuseToReactivateAServerAdmin() {
+    when(rest.exchange(any(URI.class), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenReturn(ResponseEntity.ok(Map.of("deactivated", true, "admin", true)));
+
+    assertThatThrownBy(() -> service.createUserId("otter", "pw", "Beratung 7"))
+        .isInstanceOf(MatrixCreateUserException.class);
+    verify(rest, org.mockito.Mockito.never())
+        .exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class));
+  }
+
+  /**
+   * Reactivated but without the new password, nobody can log in to the account and every later
+   * create for the username answers "already active". It goes back to deactivated instead.
+   */
+  @Test
+  void createUserId_Should_deactivateAgain_When_thePasswordCannotBeSet() {
+    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class)))
+        .thenReturn(ResponseEntity.ok(Map.of()))
+        .thenThrow(new org.springframework.web.client.ResourceAccessException("timeout"))
+        .thenReturn(ResponseEntity.ok(Map.of()));
+
+    assertThatThrownBy(() -> service.createUserId("otter", "pw", "Beratung 7"))
+        .isInstanceOf(MatrixCreateUserException.class);
+    @SuppressWarnings("rawtypes")
+    ArgumentCaptor<HttpEntity> puts = ArgumentCaptor.forClass(HttpEntity.class);
+    verify(rest, times(3))
+        .exchange(any(URI.class), eq(HttpMethod.PUT), puts.capture(), eq(Map.class));
+    var again = (MatrixReactivateUserRequestDTO) puts.getAllValues().get(2).getBody();
+    assertThat(again.isDeactivated()).isTrue();
+  }
+
+  /** Without a name of its own the account shows its localpart, never an earlier holder's. */
+  @Test
+  void createUserId_Should_publishTheLocalpart_When_noDisplayNameIsGiven() throws Exception {
+    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(Map.class)))
+        .thenReturn(ResponseEntity.ok(Map.of()));
+    when(rest.exchange(any(URI.class), eq(HttpMethod.PUT), any(HttpEntity.class), eq(String.class)))
+        .thenReturn(ResponseEntity.ok("{}"));
+
+    service.createUserId("Otter", "pw", null);
+
+    @SuppressWarnings("rawtypes")
+    ArgumentCaptor<HttpEntity> nameUpdate = ArgumentCaptor.forClass(HttpEntity.class);
+    verify(rest)
+        .exchange(any(URI.class), eq(HttpMethod.PUT), nameUpdate.capture(), eq(String.class));
+    assertThat(((Map<?, ?>) nameUpdate.getValue().getBody()).get("displayname")).isEqualTo("otter");
   }
 }

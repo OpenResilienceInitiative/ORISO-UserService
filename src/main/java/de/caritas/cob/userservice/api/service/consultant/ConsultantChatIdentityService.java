@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixUserClient;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import java.util.List;
 import lombok.NonNull;
@@ -333,7 +334,11 @@ public class ConsultantChatIdentityService {
    * — an administrator has to decide which account the identity belongs to.
    */
   private void assertNotHeldBySomebodyElse(String matrixUserId, Consultant consultant) {
-    if (!userRepository.findAllByMatrixUserId(matrixUserId).isEmpty()) {
+    // Matrix localparts are shared by every tenant: look at the rows of all of them.
+    var heldByAnAdviceSeeker =
+        TenantContext.supplyAcrossTenants(
+            () -> !userRepository.findAllByMatrixUserId(matrixUserId).isEmpty());
+    if (heldByAnAdviceSeeker) {
       log.error(
           "Refusing to repair the chat identity of consultant {}: the chat account behind this"
               + " username is held by an advice seeker account (possibly deleted, its chat account"
@@ -351,7 +356,9 @@ public class ConsultantChatIdentityService {
 
   private void assertNotHeldByAnotherConsultant(String matrixUserId, Consultant consultant) {
     var heldByAnother =
-        consultantRepository.findByMatrixUserId(matrixUserId).stream()
+        TenantContext.supplyAcrossTenants(
+                () -> consultantRepository.findByMatrixUserId(matrixUserId))
+            .stream()
             .filter(other -> !consultant.getId().equals(other.getId()))
             // A deleted counsellor whose username was released no longer holds the account: the
             // name is only released after the account was deactivated and erased (left its rooms),

@@ -733,4 +733,45 @@ class ConsultantChatIdentityServiceTest {
                     CONSULTANT_ID))
         .isInstanceOf(ChatIdentityNotStoredException.class);
   }
+
+  /**
+   * Matrix localparts are shared by every tenant, so the holder lookups must see the rows of every
+   * tenant, not only the calling admin's.
+   */
+  @Test
+  void provisionMissingChatIdentity_Should_lookForHoldersAcrossAllTenants() throws Exception {
+    givenAnExistingAccountBehindTheUsername();
+    var tenantsSeen = new java.util.ArrayList<Long>();
+    when(userRepository.findAllByMatrixUserId(ANNA_MATRIX_ID))
+        .thenAnswer(
+            ignored -> {
+              tenantsSeen.add(
+                  de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant());
+              return List.of();
+            });
+    when(consultantRepository.findByMatrixUserId(ANNA_MATRIX_ID))
+        .thenAnswer(
+            ignored -> {
+              tenantsSeen.add(
+                  de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant());
+              return List.of();
+            });
+    when(matrixUserClient.updateUserDisplayName(anyString(), anyString())).thenReturn(true);
+    when(consultantChatIdentityWriter.attachChatIdentity(CONSULTANT_ID, ANNA_MATRIX_ID))
+        .thenReturn(incompleteConsultant);
+
+    de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(5L);
+    try {
+      consultantChatIdentityService.provisionMissingChatIdentity(CONSULTANT_ID);
+      assertThat(de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant())
+          .isEqualTo(5L);
+    } finally {
+      de.caritas.cob.userservice.api.tenant.TenantContext.clear();
+    }
+
+    assertThat(tenantsSeen)
+        .containsExactly(
+            de.caritas.cob.userservice.api.tenant.TenantContext.TECHNICAL_TENANT_ID,
+            de.caritas.cob.userservice.api.tenant.TenantContext.TECHNICAL_TENANT_ID);
+  }
 }

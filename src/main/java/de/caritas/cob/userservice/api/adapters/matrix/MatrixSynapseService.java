@@ -510,6 +510,14 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         throw new MatrixCreateUserException(
             String.format("Matrix user (%s) is already active", redactor.pseudonym(username)));
       }
+      // A technical account (server admin, bot or support) never becomes a person's (US#1779).
+      if (Boolean.TRUE.equals(existingUser.getBody().get("admin"))
+          || existingUser.getBody().get("user_type") != null) {
+        throw new MatrixCreateUserException(
+            String.format(
+                "Matrix user (%s) is a technical account; not reactivated",
+                redactor.pseudonym(username)));
+      }
 
       // Reactivate without the display name: Synapse's admin PUT sets a display name before it
       // reactivates, and erasure deleted the profile row, so a name in this request fails on the
@@ -525,17 +533,29 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       var passwordRequest = new MatrixPasswordUpdateRequestDTO();
       passwordRequest.setPassword(password);
       passwordRequest.setLogoutDevices(false);
-      restTemplate.exchange(
-          userUri,
-          org.springframework.http.HttpMethod.PUT,
-          new HttpEntity<>(passwordRequest, headers),
-          java.util.Map.class);
+      try {
+        restTemplate.exchange(
+            userUri,
+            org.springframework.http.HttpMethod.PUT,
+            new HttpEntity<>(passwordRequest, headers),
+            java.util.Map.class);
+      } catch (RuntimeException passwordFailure) {
+        // Active without the new password, nobody could log in, and every later create for this
+        // username would answer "already active". Back to deactivated, so a retry can reactivate.
+        deactivateAgain(userUri, headers, username);
+        throw passwordFailure;
+      }
 
       // The reactivated account belongs to a new person now (a username is only released after
       // its account was deactivated and erased, ORISO-Admin#1489): publish their display name. A
       // refusal must not orphan the account, which would block every later create for this
       // username (askers included); it keeps its new holder and only the alias is missing.
-      if (displayName != null && !updateUserDisplayName(matrixUserId, displayName)) {
+      // Without a name of its own the account shows its localpart, never an earlier holder's.
+      var resolvedName =
+          displayName == null || displayName.isBlank()
+              ? username.toLowerCase(java.util.Locale.ROOT)
+              : displayName;
+      if (!updateUserDisplayName(matrixUserId, resolvedName)) {
         log.warn(
             "Reactivated Matrix user {} but could not set the display name; it stays unset",
             redactor.pseudonym(matrixUserId));
@@ -559,6 +579,22 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       throw new MatrixCreateUserException(
           String.format(
               "Could not reactivate deleted Matrix user (%s)", redactor.pseudonym(username)));
+    }
+  }
+
+  private void deactivateAgain(URI userUri, HttpHeaders headers, String username) {
+    try {
+      restTemplate.exchange(
+          userUri,
+          org.springframework.http.HttpMethod.PUT,
+          new HttpEntity<>(new MatrixReactivateUserRequestDTO(true), headers),
+          java.util.Map.class);
+    } catch (RuntimeException failure) {
+      log.error(
+          "Matrix user ({}) was reactivated without its new password and could not be deactivated"
+              + " again; an administrator has to deactivate it. Reason: {}",
+          redactor.pseudonym(username),
+          redactor.scrub(failure.toString()));
     }
   }
 
