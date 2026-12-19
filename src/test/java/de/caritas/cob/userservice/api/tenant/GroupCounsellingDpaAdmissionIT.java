@@ -296,7 +296,6 @@ class GroupCounsellingDpaAdmissionIT extends GroupCounsellingDpaHttpFixture {
 
   private long knock(long requesterTenant) throws Exception {
     group = storedChat(ConversationType.SELF_HELP);
-    group.setInviteToken("synthetic-admission-invite");
     group.setActive(true);
     group = chats.save(group);
     requester = fixtures.consultant(requesterTenant);

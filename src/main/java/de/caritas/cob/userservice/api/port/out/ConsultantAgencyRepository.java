@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.port.out;
 
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConsultantAgency.ConsultantAgencyBase;
 import de.caritas.cob.userservice.api.model.ConsultantAgencyStatus;
@@ -22,6 +23,25 @@ public interface ConsultantAgencyRepository extends CrudRepository<ConsultantAge
       "select distinct ca.consultant.id from ConsultantAgency ca"
           + " where ca.agencyId = :agencyId and ca.deleteDate is null")
   List<String> findActiveConsultantIdsByAgencyId(@Param("agencyId") Long agencyId);
+
+  /**
+   * Match case topics at the same agency, including legacy topics that apply to every agency.
+   * Neither multiple matching topics nor duplicate active links should multiply the roster.
+   */
+  @Query(
+      """
+    select c from Consultant c
+    where c.deleteDate is null and c.id in (
+      select ca.consultant.id from ConsultantAgency ca
+      where ca.agencyId = :agencyId and ca.deleteDate is null)
+    and exists (
+      select 1 from ConsultantTopic topic
+      where topic.consultant = c and topic.topicId in :topicIds
+        and (topic.agencyId = :agencyId or topic.agencyId is null))
+    order by c.firstName, c.id
+    """)
+  List<Consultant> findActiveHandoverRoster(
+      @Param("agencyId") Long agencyId, @Param("topicIds") Set<Long> topicIds);
 
   List<ConsultantAgency> findByConsultantIdAndDeleteDateIsNull(String consultantId);
 

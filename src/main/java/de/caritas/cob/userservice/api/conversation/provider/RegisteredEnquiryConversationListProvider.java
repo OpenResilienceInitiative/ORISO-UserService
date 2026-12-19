@@ -5,7 +5,7 @@ import static de.caritas.cob.userservice.api.conversation.model.ConversationList
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionListResponseDTO;
 import de.caritas.cob.userservice.api.conversation.model.ConversationListType;
 import de.caritas.cob.userservice.api.conversation.model.PageableListRequest;
-import de.caritas.cob.userservice.api.service.session.SessionService;
+import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
 import de.caritas.cob.userservice.api.service.session.SessionSupervisionMarkerService;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionEnricher;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
@@ -17,15 +17,15 @@ import org.springframework.stereotype.Service;
 public class RegisteredEnquiryConversationListProvider extends DefaultConversationListProvider {
 
   private final @NonNull UserAccountService userAccountProvider;
-  private final @NonNull SessionService sessionService;
+  private final @NonNull EnquiryReader enquiries;
 
   public RegisteredEnquiryConversationListProvider(
       @NonNull UserAccountService userAccountProvider,
       @NonNull ConsultantSessionEnricher consultantSessionEnricher,
       @NonNull SessionSupervisionMarkerService supervisionMarkerService,
-      @NonNull SessionService sessionService) {
+      @NonNull EnquiryReader enquiries) {
     super(consultantSessionEnricher, supervisionMarkerService);
-    this.sessionService = sessionService;
+    this.enquiries = enquiries;
     this.userAccountProvider = userAccountProvider;
   }
 
@@ -33,12 +33,9 @@ public class RegisteredEnquiryConversationListProvider extends DefaultConversati
   @Override
   public ConsultantSessionListResponseDTO buildConversations(PageableListRequest request) {
     var consultant = this.userAccountProvider.retrieveValidatedConsultant();
-    // SessionService already returns the correct union of agency-scoped and topic-scoped
-    // registered enquiries. Re-filtering by the consultant's topics here would wrongly drop
-    // legitimate agency-matched enquiries whose mainTopicId is outside the consultant's topics.
-    var registeredEnquiries = sessionService.getRegisteredEnquiriesForConsultant(consultant);
-
-    return buildConversations(request, consultant, registeredEnquiries);
+    var page = enquiries.registeredPage(consultant, request);
+    return buildPage(
+        request, consultant, page.getContent(), Math.toIntExact(page.getTotalElements()));
   }
 
   /** {@inheritDoc} */

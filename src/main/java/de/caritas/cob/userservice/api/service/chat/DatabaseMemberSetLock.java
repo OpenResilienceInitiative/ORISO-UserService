@@ -154,7 +154,9 @@ public class DatabaseMemberSetLock implements MemberSetLock {
     try {
       MariaDbNamedLock.release(connection, name);
     } catch (SQLException failure) {
-      log.warn("The lock for a members-only room could not be released: {}", failure.getMessage());
+      log.warn(
+          "The lock for a members-only room could not be released ({})",
+          failure.getClass().getSimpleName());
       // The lock belongs to this database session. If it is still held, handing the connection
       // back to the pool would keep it held (and other replicas waiting) until the pool retires
       // the connection. Ending the session releases it on the server.

@@ -27,6 +27,7 @@ import de.caritas.cob.userservice.api.conversation.facade.CreateAnonymousEnquiry
 import de.caritas.cob.userservice.api.conversation.facade.FinishAnonymousConversationFacade;
 import de.caritas.cob.userservice.api.conversation.model.ConversationListType;
 import de.caritas.cob.userservice.api.conversation.service.ConversationListResolver;
+import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.port.in.Messaging;
@@ -47,6 +48,7 @@ import org.springframework.http.HttpStatus;
 @ExtendWith(MockitoExtension.class)
 class ConversationControllerTest {
 
+  @Mock private EnquiryReader enquiries;
   @Mock private ConversationListResolver conversationListResolver;
   @Mock private CreateAnonymousEnquiryFacade createAnonymousEnquiryFacade;
   @Mock private AcceptAnonymousEnquiryFacade acceptAnonymousEnquiryFacade;
@@ -72,7 +74,8 @@ class ConversationControllerTest {
             messenger,
             topicConsultantRoutingService,
             authenticatedUser,
-            liveChatDiagnosticMetrics);
+            liveChatDiagnosticMetrics,
+            enquiries);
     logger = (Logger) LoggerFactory.getLogger(ConversationController.class);
     logAppender = new ListAppender<>();
     logAppender.start();
