@@ -781,6 +781,40 @@ public class SessionArchiveServiceTest {
     verify(sessionRepository, never()).save(any());
   }
 
+  /**
+   * CodeRabbit on #1941: an advice seeker row that is gone since the first read counts as a deleted
+   * account; the restore is refused and nothing is saved.
+   */
+  @Test
+  public void dearchiveSession_Should_RefuseTheRestore_When_TheLockedAccountRowIsGone() {
+    var session = archivedSession(false, false);
+    when(userRepository.lockFresh("asker")).thenReturn(Optional.empty());
+    when(authenticatedUser.getUserId()).thenReturn("counsellor-id");
+
+    var thrown =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> sessionArchiveService.dearchiveSession(41L));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(HttpStatusExceptionReason.ACCOUNT_DELETED.name());
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  /** CodeRabbit on #1941: a renewed link does not reopen a chat whose account row is gone. */
+  @Test
+  public void reopenBySystem_Should_LeaveTheChatInTheArchive_When_TheLockedAccountRowIsGone() {
+    var session = archivedSession(false, false);
+    when(userRepository.lockFresh("asker")).thenReturn(Optional.empty());
+
+    sessionArchiveService.reopenBySystem(session);
+
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
+  }
+
   @Test
   public void dearchiveSession_Should_UndoTheDeletion_When_TheAdviceSeekerWhoDeletedItAsks() {
     var session = archivedSession(true, false);
