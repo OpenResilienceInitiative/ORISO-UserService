@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErro
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.helper.ChatPermissionVerifier;
+import de.caritas.cob.userservice.api.helper.ColleagueChatDisplayName;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.service.ChatService;
@@ -62,7 +63,10 @@ public class GetChatMembersFacade {
     var matrixRoomId = groupChatMembershipService.resolveMatrixRoomId(chat);
     var members =
         membersOnlyChatAccess.readingAcrossTraeger(
-            chat, () -> groupChatMembershipService.resolveHumanMembers(matrixRoomId));
+            chat,
+            () ->
+                groupChatMembershipService.resolveHumanMembers(
+                    matrixRoomId, ColleagueChatDisplayName.isColleagueOnly(chat)));
     verifyAdviceSeekerIsMember(chat, members);
     return convertResolvedMembersToChatMemberResponseDTO(members);
   }

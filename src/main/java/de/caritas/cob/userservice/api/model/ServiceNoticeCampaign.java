@@ -10,6 +10,7 @@ import jakarta.persistence.UniqueConstraint;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -27,6 +28,9 @@ import lombok.Setter;
 @Setter
 @NoArgsConstructor
 public class ServiceNoticeCampaign {
+
+  /** The maintenance window is entered as wall-clock time of the operating organisation. */
+  public static final ZoneId OPERATOR_ZONE = ZoneId.of("Europe/Berlin");
 
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -61,4 +65,10 @@ public class ServiceNoticeCampaign {
 
   @Column(name = "confirmed_at")
   private LocalDateTime confirmedAt;
+
+  /** True once the maintenance window is over: then neither confirming nor mailing makes sense. */
+  public boolean windowHasEnded() {
+    return !LocalDateTime.of(maintenanceDate, maintenanceEnd)
+        .isAfter(LocalDateTime.now(OPERATOR_ZONE));
+  }
 }

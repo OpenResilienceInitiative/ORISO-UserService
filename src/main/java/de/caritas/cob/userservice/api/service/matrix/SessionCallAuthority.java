@@ -19,6 +19,7 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 public class SessionCallAuthority {
+  private final de.caritas.cob.userservice.api.port.out.ChatRepository chats;
   private final SessionRepository sessions;
   private final ConsultantRepository consultants;
   private final AccountInactivityService accountLifecycle;
@@ -26,7 +27,9 @@ public class SessionCallAuthority {
   /** Whether this binding may open its call to guests at all. */
   public boolean grantsGuestAuthority(MatrixCallBinding binding) {
     if (binding == null) return false;
-    if (binding.getSessionId() == null) return true;
+    if (binding.getSessionId() == null)
+      return binding.getChatId() == null
+          || chats.findById(binding.getChatId()).map(c -> !c.isAppointmentRoom()).orElse(false);
     return isAssignedCounsellor(
         binding.getSessionId(), binding.getTenantId(), binding.getCallerMatrixId());
   }

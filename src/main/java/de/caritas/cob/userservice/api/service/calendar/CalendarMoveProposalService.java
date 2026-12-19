@@ -37,6 +37,7 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -188,8 +189,13 @@ public class CalendarMoveProposalService {
     decide(proposal, Status.DECLINED);
   }
 
-  /** The colleague asked says yes: the appointment moves, every other open proposal for it ends. */
-  @Transactional
+  /**
+   * The colleague asked says yes: the appointment moves, every other open proposal for it ends.
+   * READ COMMITTED: the move joins this transaction, and it retracts a counted appointment like
+   * {@link SessionAppointmentService#reschedule} does, which must see committed state (review on
+   * #1884).
+   */
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public CalendarEntryDTO accept(UUID proposalId) {
     requireConsultant();
     var me = caller.getUserId();

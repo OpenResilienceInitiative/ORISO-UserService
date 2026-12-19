@@ -56,6 +56,9 @@ public class JoinAndLeaveChatFacade {
    */
   public void joinChat(Long chatId, AuthenticatedUser authenticatedUser) {
     Chat chat = getChat(chatId);
+    if (chat.isAppointmentRoom())
+      throw new de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException(
+          "Use the calendar invitation.");
     this.chatPermissionVerifier.verifyPermissionForChat(chat);
     if (chat.isRepetitive()
         && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
@@ -73,6 +76,9 @@ public class JoinAndLeaveChatFacade {
 
   private void joinCurrentOccurrence(
       Chat chat, AuthenticatedUser authenticatedUser, Long requestedChatId) {
+    // Checked again on the occurrence this join works on (the locked row for a recurring circle):
+    // nobody is added to the room of a circle the moderation has not started.
+    requireStarted(chat);
     requireMatrixRoom(chat);
     String matrixUserId = retrieveMatrixUserId(authenticatedUser);
     if (!isBlank(matrixUserId)
@@ -152,6 +158,11 @@ public class JoinAndLeaveChatFacade {
    */
   public void leaveChat(Long chatId, AuthenticatedUser authenticatedUser) {
     Chat chat = getChat(chatId);
+    // Only the private room of advice seekers is left through the calendar; colleagues leave the
+    // team room of an appointment like any internal chat.
+    if (de.caritas.cob.userservice.api.service.calendar.CalendarRoomAccess.concerns(chat))
+      throw new de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException(
+          "Use the calendar invitation.");
     this.chatPermissionVerifier.verifyPermissionForChat(chat);
     requireMatrixRoom(chat);
     if (chat.isRepetitive()
@@ -242,14 +253,23 @@ public class JoinAndLeaveChatFacade {
             .getChat(chatId)
             .orElseThrow(() -> new NotFoundException("Chat with id %s not found", chatId));
 
+    requireStarted(chat);
+    return chat;
+  }
+
+  /**
+   * Live circle, 4 Dec 2026: an advice seeker who pressed "Beitreten" in the waiting room before
+   * the start must not land in the circle's room. A join or leave of a chat that is not running is
+   * a 409 with {@link HttpStatusExceptionReason#GROUP_CHAT_NOT_STARTED}, so the client can keep the
+   * person waiting instead of showing an error. A waiting-room admission does not change this.
+   */
+  private static void requireStarted(Chat chat) {
     if (isFalse(chat.isActive())) {
       throw new ConflictException(
           String.format(
-              "User could not join/leave Chat with id %s, because it's not started.",
-              chat.getId()));
+              "User could not join/leave Chat with id %s, because it's not started.", chat.getId()),
+          HttpStatusExceptionReason.GROUP_CHAT_NOT_STARTED);
     }
-
-    return chat;
   }
 
   private void requireMatrixRoom(Chat chat) {

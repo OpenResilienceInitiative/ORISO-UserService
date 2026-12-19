@@ -7,49 +7,116 @@ import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.SessionInteraction;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import lombok.NonNull;
-import lombok.RequiredArgsConstructor;
+import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * ORISO-UserService#1837: announces each scheduled 1:1 appointment that has ended as a {@code
  * session.interaction} lifecycle event of type {@code appointment} (ADR-034), for the counsellor of
  * its conversation, so a documentation add-on can remind them to document it.
  *
+ * <p>The end is stored encrypted (ADR-042 §4), so the database neither compares nor sorts it: the
+ * candidates are the scheduled appointments not yet announced, read page by page in id order and
+ * opened on load, and whether one has ended is checked in memory, as the statistics do (#1880).
+ *
  * <p>Each appointment is claimed by a conditional update of {@code interactionAnnouncedAt}; the
  * event is sent after that commit, so a claim announces it once, across replicas and restarts.
  * {@code occurredAt} is the appointment's start, the time it is known by. Appointments that ended
- * before the lookback are never announced, so the first run after a deploy sends no history. The
- * event carries the planned duration and the kind, so the add-on can prefill its entry.
+ * before the lookback are never announced, so the first run after a deploy sends no history; they
+ * are marked passed over, so they are not read again. One run announces at most {@link
+ * #BATCH_SIZE}, oldest end first; the rest follow in the next run. The event carries the planned
+ * duration and the kind, so the add-on can prefill its entry.
  */
 @Service
-@RequiredArgsConstructor
 public class AppointmentInteractionAnnouncement {
 
   public static final String APPOINTMENT = "appointment";
+
+  /** Appointments announced per run, oldest end first. */
   static final int BATCH_SIZE = 500;
+
+  /** Candidates read per page. */
+  static final int PAGE_SIZE = 500;
+
   private static final List<ConversationType> GROUP_TYPES =
       List.of(ConversationType.INTERNAL_GROUP, ConversationType.SELF_HELP);
 
-  private final @NonNull SessionAppointmentRepository appointments;
-  private final @NonNull LifecycleEventPublisher publisher;
+  private final SessionAppointmentRepository appointments;
+  private final LifecycleEventPublisher publisher;
+  private final TransactionTemplate transaction;
 
   @Value("${lifecycle.events.session-interaction.appointment-lookback:PT24H}")
   private Duration lookback = Duration.ofHours(24);
 
+  public AppointmentInteractionAnnouncement(
+      SessionAppointmentRepository appointments,
+      LifecycleEventPublisher publisher,
+      PlatformTransactionManager transactionManager) {
+    this.appointments = appointments;
+    this.publisher = publisher;
+    this.transaction = new TransactionTemplate(transactionManager);
+  }
+
   /** Announces the appointments that ended by {@code now}; returns how many. */
-  @Transactional
   public int announceEnded(Instant now) {
-    var ended =
-        appointments.findEndedUnannouncedBetween(
-            now.minus(lookback), now, GROUP_TYPES, PageRequest.of(0, BATCH_SIZE));
+    var from = now.minus(lookback);
+    var ended = new ArrayList<SessionAppointment>();
+    var page = PageRequest.of(0, PAGE_SIZE);
+    UUID after = null;
+    while (true) {
+      var candidates =
+          after == null
+              ? appointments.findUnannouncedScheduled(GROUP_TYPES, page)
+              : appointments.findUnannouncedScheduledAfter(after, GROUP_TYPES, page);
+      if (candidates.isEmpty()) {
+        break;
+      }
+      after = candidates.getLast().getId();
+      var passedOver = new ArrayList<UUID>();
+      for (var candidate : candidates) {
+        var end = candidate.getEndTime();
+        if (end == null || end.isAfter(now)) {
+          continue;
+        }
+        if (end.isAfter(from)) {
+          ended.add(candidate);
+        } else {
+          passedOver.add(candidate.getId());
+        }
+      }
+      if (!passedOver.isEmpty()) {
+        transaction.executeWithoutResult(
+            status -> appointments.markInteractionPassedOver(passedOver, now));
+      }
+      if (candidates.size() < PAGE_SIZE) {
+        break;
+      }
+    }
+    var batch =
+        ended.stream()
+            .sorted(
+                Comparator.comparing(SessionAppointment::getEndTime)
+                    .thenComparing(SessionAppointment::getId))
+            .limit(BATCH_SIZE)
+            .toList();
+    if (batch.isEmpty()) {
+      return 0;
+    }
+    var announced = transaction.execute(status -> claimAndAnnounce(batch, now));
+    return announced == null ? 0 : announced;
+  }
+
+  private int claimAndAnnounce(List<SessionAppointment> batch, Instant now) {
     int announced = 0;
-    for (var appointment : ended) {
+    for (var appointment : batch) {
       if (appointments.claimInteractionAnnouncement(appointment.getId(), now) == 1) {
         publisher.sessionInteraction(interactionOf(appointment));
         announced++;

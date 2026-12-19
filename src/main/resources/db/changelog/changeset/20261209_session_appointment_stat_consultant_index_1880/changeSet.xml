@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <changeSet id="20261209-session-appointment-stat-consultant-index-1880" author="oriso">
+    <sqlFile path="migrate.sql" relativeToChangelogFile="true"/>
+    <rollback>
+      <dropIndex tableName="session_appointment" indexName="idx_session_appointment_stat_consultant"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

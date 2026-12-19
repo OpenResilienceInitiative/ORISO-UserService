@@ -127,8 +127,8 @@ class AppointmentInteractionAnnouncementMariaDbIT {
     appointment(own, Status.CANCELLED, now.minus(Duration.ofMinutes(5)));
     appointment(own, Status.DECLINED, now.minus(Duration.ofMinutes(5)));
     appointment(own, Status.REQUESTED, now.minus(Duration.ofMinutes(5)));
-    appointment(own, Status.SCHEDULED, now.plus(Duration.ofMinutes(5)));
-    appointment(own, Status.SCHEDULED, now.minus(Duration.ofHours(25)));
+    var future = appointment(own, Status.SCHEDULED, now.plus(Duration.ofMinutes(5)));
+    var beforeTheLookback = appointment(own, Status.SCHEDULED, now.minus(Duration.ofHours(25)));
     appointment(group, Status.SCHEDULED, now.minus(Duration.ofMinutes(5)));
     appointment(unassigned, Status.SCHEDULED, now.minus(Duration.ofMinutes(5)));
 
@@ -149,6 +149,29 @@ class AppointmentInteractionAnnouncementMariaDbIT {
     assertThat(appointments.findById(ended.getId()))
         .map(SessionAppointment::getInteractionAnnouncedAt)
         .contains(now);
+    // The end is encrypted (ADR-042 §4) and compared in memory: one still to end stays a candidate,
+    // one that ended before the lookback is marked so it is not read again, but never announced.
+    assertThat(appointments.findById(future.getId()).orElseThrow().getInteractionAnnouncedAt())
+        .isNull();
+    assertThat(appointments.findById(beforeTheLookback.getId()))
+        .map(SessionAppointment::getInteractionAnnouncedAt)
+        .contains(now);
+  }
+
+  @Test
+  void anAppointmentStillToEnd_Should_BeAnnouncedOnceItHasEnded() {
+    var own = session(counsellor, ConversationType.AGENCY_COUNSELLING);
+    var appointment = appointment(own, Status.SCHEDULED, now.plus(Duration.ofMinutes(5)));
+
+    announcement.announceEnded(now);
+    assertThat(announcedOf(List.of(own))).isEmpty();
+
+    announcement.announceEnded(now.plus(Duration.ofMinutes(10)));
+    announcement.announceEnded(now.plus(Duration.ofMinutes(15)));
+
+    assertThat(announcedOf(List.of(own)))
+        .extracting(SessionInteraction::occurredAt)
+        .containsExactly(appointment.getStartTime());
   }
 
   @Test

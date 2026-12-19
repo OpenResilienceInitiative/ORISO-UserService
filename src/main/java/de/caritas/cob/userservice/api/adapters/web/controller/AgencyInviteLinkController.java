@@ -188,13 +188,17 @@ public class AgencyInviteLinkController {
   // The body carries the handle a Live Chat guest rolled; it becomes the login. It stays optional
   // at the HTTP level because registration links need none, but a Live Chat redeem without it is
   // refused with 400: the server never rolls a name and never falls back to anon_N (ADR-041,
-  // ORISO-Frontend#2346).
+  // ORISO-Frontend#2346). The optional password, rolled with the handle, lets the guest sign in
+  // again after the automatic sign-out (ORISO-Frontend#2988); a password shorter than the platform
+  // minimum is refused with 400 and X-Reason PASSWORD_NOT_VALID before anything is created.
   @PostMapping("/users/invitelinks/{token}/redeem")
   public ResponseEntity<RedeemResponseDTO> redeem(
       @PathVariable String token, @RequestBody(required = false) RedeemRequestDTO request) {
     AgencyInviteLinkService.RedeemContext ctx =
         agencyInviteLinkService.redeemWithContext(
-            token, request == null ? null : request.getUsername());
+            token,
+            request == null ? null : request.getUsername(),
+            request == null ? null : request.getPassword());
     CreateAnonymousEnquiryResponseDTO session = ctx.getSession();
 
     RedeemResponseDTO response = new RedeemResponseDTO();
@@ -445,9 +449,14 @@ public class AgencyInviteLinkController {
    * Redeem response — registration metadata; optional session credentials when server creates
    * session.
    */
-  /** The handle the guest rolled on the entry page, e.g. {@code katze_sam_4821}. */
+  /**
+   * The handle the guest rolled on the entry page, e.g. {@code katze_sam_4821}, and optionally the
+   * password rolled with it (FE#2988). The password is never printed: no Lombok, and {@link
+   * #toString()} leaves it out.
+   */
   public static class RedeemRequestDTO {
     private String username;
+    private String password;
 
     public String getUsername() {
       return username;
@@ -455,6 +464,19 @@ public class AgencyInviteLinkController {
 
     public void setUsername(String username) {
       this.username = username;
+    }
+
+    public String getPassword() {
+      return password;
+    }
+
+    public void setPassword(String password) {
+      this.password = password;
+    }
+
+    @Override
+    public String toString() {
+      return "RedeemRequestDTO(username=" + username + ", password=[redacted])";
     }
   }
 

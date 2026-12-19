@@ -21,6 +21,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.archive.SessionArchiveService;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -42,6 +43,7 @@ import org.hibernate.Hibernate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -72,6 +74,7 @@ public class DirectInvitationService {
   private final @NonNull SessionArchiveService archive;
   private final @NonNull Clock clock;
   private final @NonNull DirectInvitationMemberships memberships;
+  private final @NonNull AppointmentStatisticsRecorder statistics;
 
   @Value("${app.base.url:}")
   String appBaseUrl;
@@ -165,7 +168,9 @@ public class DirectInvitationService {
    * moves the expiry of every invitation that meets at it, each with its own validity. Lock order:
    * the invitations (in id order), then the appointment, as when a person opens one.
    */
-  @Transactional
+  // READ COMMITTED: a moved appointment is retracted from the statistics, see
+  // SessionAppointmentService#reschedule.
+  @Transactional(isolation = Isolation.READ_COMMITTED)
   public void change(
       AgencyInviteLink link, LocalDateTime start, LocalDateTime end, Integer validity) {
     if (link.getAppointmentId() == null) {
@@ -195,6 +200,8 @@ public class DirectInvitationService {
     if (moves) {
       requireFuture(schedule);
       requireMovable(link, appointment);
+      // UserService#1880: a counted appointment leaves the counters before its day changes.
+      statistics.retract(appointment);
       appointment.setStartTime(schedule.start().toInstant(ZoneOffset.UTC));
       appointment.setEndTime(schedule.end().toInstant(ZoneOffset.UTC));
       appointments.save(appointment);

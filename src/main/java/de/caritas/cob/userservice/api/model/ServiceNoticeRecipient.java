@@ -41,6 +41,8 @@ public class ServiceNoticeRecipient {
     UNCERTAIN,
     /** Given up after the retry limit; the mail never left. */
     FAILED,
+    /** Not sent: the maintenance window had already ended, so the notice was no longer useful. */
+    EXPIRED,
     NOT_SENT_PREFERENCE_OFF,
     NOT_SENT_NO_ADDRESS,
     NOT_SENT_NO_SENDER_TENANT;

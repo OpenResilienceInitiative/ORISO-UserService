@@ -26,6 +26,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
 import de.caritas.cob.userservice.api.service.appointmentdelegation.AppointmentDelegationService;
 import de.caritas.cob.userservice.api.service.calendar.CounsellorFreeTime;
+import de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
@@ -58,6 +59,7 @@ class SessionAppointmentServiceCreateIdempotentTest {
   @Mock private ConsultantRepository consultants;
   @Mock private DirectInvitationMemberRepository invitationMembers;
   @Mock private AppointmentDelegationService delegation;
+  @Mock private AppointmentStatisticsRecorder statistics;
   @InjectMocks private SessionAppointmentService service;
 
   /** What the table holds: the mocked repository stores into it and answers from it. */
@@ -152,6 +154,28 @@ class SessionAppointmentServiceCreateIdempotentTest {
         .singleElement()
         .extracting(SessionAppointment::getKind)
         .isEqualTo(Kind.PHONE);
+  }
+
+  /**
+   * CodeRabbit on #1884: the time columns keep microseconds ({@code DATETIME(6)}). A repeat of a
+   * request time with finer digits must still find what the first create stored, as the table gives
+   * it back.
+   */
+  @Test
+  void create_ShouldReturnTheStoredAppointment_WhenTheTimeHasDigitsBeyondMicroseconds() {
+    var fineStart = start.plusNanos(123_456_789);
+    var fineEnd = end.plusNanos(987_654_321);
+    var first = service.create(SESSION_ID, time(fineStart, fineEnd));
+    // Read back from the table: at the column's precision.
+    var row = stored.get(0);
+    row.setStartTime(row.getStartTime().truncatedTo(ChronoUnit.MICROS));
+    row.setEndTime(row.getEndTime().truncatedTo(ChronoUnit.MICROS));
+
+    var repeat = service.create(SESSION_ID, time(fineStart, fineEnd));
+
+    assertThat(repeat.getId()).isEqualTo(first.getId());
+    assertThat(stored).hasSize(1);
+    assertThat(row.getStartTime()).isEqualTo(fineStart.truncatedTo(ChronoUnit.MICROS));
   }
 
   /** Two creates at once: the second waits at the conversation's row and then finds the first. */

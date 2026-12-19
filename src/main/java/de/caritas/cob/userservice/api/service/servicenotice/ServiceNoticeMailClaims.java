@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.port.out.ServiceNoticeRecipientRepository;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.EnumSet;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -17,7 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class ServiceNoticeMailClaims {
 
   private static final EnumSet<MailStatus> TERMINAL =
-      EnumSet.of(MailStatus.SENT, MailStatus.SUPPRESSED, MailStatus.UNCERTAIN);
+      EnumSet.of(MailStatus.SENT, MailStatus.SUPPRESSED, MailStatus.UNCERTAIN, MailStatus.EXPIRED);
 
   private final ServiceNoticeRecipientRepository recipients;
 
@@ -37,6 +38,17 @@ public class ServiceNoticeMailClaims {
       row.setSentAt(nowUtc());
     }
     recipients.save(row);
+  }
+
+  /**
+   * Records every waiting mail of these campaigns as {@code EXPIRED} in one statement; a row
+   * already claimed by a sender is left alone. Returns the number of rows expired.
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public int expirePending(List<Long> campaignIds) {
+    return campaignIds.isEmpty()
+        ? 0
+        : recipients.expire(campaignIds, MailStatus.PENDING, MailStatus.EXPIRED);
   }
 
   /** Only for a failure known to have happened before any transport handoff. */

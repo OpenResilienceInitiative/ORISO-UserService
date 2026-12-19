@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- Inspect both definitions before changing either one. Existing handoff markers carry
+       delivery history and must never be rewritten or narrowed to repair an incompatible schema. -->
+  <changeSet id="20261210-personal-reminder-claims-preflight-1844" author="oriso" runAlways="true">
+    <preConditions onFail="HALT" onError="HALT" onFailMessage="Incompatible personal reminder claim column. Inspect the existing definition and preserve delivered claims before retrying.">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">
+            SELECT COUNT(*) FROM information_schema.columns c
+            WHERE table_schema = DATABASE() AND table_name = 'personal_reminder'
+              AND column_name IN ('push_claim', 'mail_claim')
+              AND NOT (data_type = 'varchar' AND character_maximum_length &gt;= 64 AND is_nullable = 'YES'
+                       AND (column_default IS NULL OR column_default = 'NULL') AND extra = ''
+                       AND NOT EXISTS (SELECT 1 FROM information_schema.statistics i
+                                       WHERE i.table_schema = c.table_schema AND i.table_name = c.table_name
+                                         AND i.column_name = c.column_name AND i.non_unique = 0))
+          </sqlCheck>
+        </and>
+        <and>
+          <dbms type="h2"/>
+          <sqlCheck expectedResult="0">
+            SELECT COUNT(*) FROM information_schema.columns c
+            WHERE table_schema = CURRENT_SCHEMA() AND LOWER(table_name) = 'personal_reminder'
+              AND LOWER(column_name) IN ('push_claim', 'mail_claim')
+              AND NOT (data_type = 'CHARACTER VARYING' AND character_maximum_length &gt;= 64 AND is_nullable = 'YES'
+                       AND (column_default IS NULL OR column_default = 'NULL') AND is_generated = 'NEVER'
+                       AND NOT EXISTS (SELECT 1 FROM information_schema.index_columns i
+                                       WHERE i.table_schema = c.table_schema AND i.table_name = c.table_name
+                                         AND i.column_name = c.column_name AND i.is_unique))
+          </sqlCheck>
+        </and>
+      </or>
+    </preConditions>
+    <sql>SELECT 1</sql>
+    <rollback><stop>Roll forward: an old dispatcher would resend opaque handoff claims.</stop></rollback>
+  </changeSet>
+  <changeSet id="20261210-personal-reminder-push-claim-1844" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><columnExists tableName="personal_reminder" columnName="push_claim"/></not>
+    </preConditions>
+    <addColumn tableName="personal_reminder">
+      <column name="push_claim" type="VARCHAR(64)"/>
+    </addColumn>
+    <rollback><stop>Roll forward: an old dispatcher would resend opaque handoff claims.</stop></rollback>
+  </changeSet>
+  <changeSet id="20261210-personal-reminder-mail-claim-1844" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><columnExists tableName="personal_reminder" columnName="mail_claim"/></not>
+    </preConditions>
+    <addColumn tableName="personal_reminder">
+      <column name="mail_claim" type="VARCHAR(64)"/>
+    </addColumn>
+    <rollback><stop>Roll forward: an old dispatcher would resend opaque handoff claims.</stop></rollback>
+  </changeSet>
+</databaseChangeLog>

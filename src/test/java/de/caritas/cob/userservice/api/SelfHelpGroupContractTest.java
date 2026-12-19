@@ -20,7 +20,8 @@ class SelfHelpGroupContractTest {
           "/users/chat-series/{seriesId}/participants/{consultantId}/role:put",
           "/users/chat-series/consultants:get",
           "/users/chat-series/{seriesId}/participants/{consultantId}:delete",
-          "/users/chat-series/{seriesId}/transfer-ownership:post");
+          "/users/chat-series/{seriesId}/transfer-ownership:post",
+          "/users/chat-series/{seriesId}/moderator-power:post");
 
   @Test
   void everyChatSeriesOperationShouldDeclareBearerSecurityAndUnauthorizedResponse()

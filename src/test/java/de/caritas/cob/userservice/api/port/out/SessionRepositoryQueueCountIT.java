@@ -264,6 +264,44 @@ class SessionRepositoryQueueCountIT {
     messenger.requireFirstLiveChatEnquiry(later);
   }
 
+  /**
+   * "Always take the first guest" (Frank, 9 Dec 2026): the first AWAKE guest is taken. A guest who
+   * is away keeps their place at the head but is skipped while someone awake waits behind them.
+   */
+  @Test
+  void awayGuestAtTheHeadIsSkippedWhileAnAwakeGuestWaitsBehindThem() {
+    var moment = nowInUtc().minusMinutes(2).truncatedTo(ChronoUnit.SECONDS);
+    long topic = 15005L;
+    var away =
+        saveSession(
+            session -> {
+              session.setMainTopicId(topic);
+              session.setCreateDate(moment.minusSeconds(30));
+              session.setUpdateDate(nowInUtc().minusMinutes(5));
+            });
+    var awake =
+        saveSession(
+            session -> {
+              session.setMainTopicId(topic);
+              session.setCreateDate(moment);
+              session.setUpdateDate(nowInUtc());
+            });
+
+    var refused =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> messenger.requireFirstLiveChatEnquiry(away));
+    assertThat(refused.getHttpStatus(), is(HttpStatus.CONFLICT));
+    assertThat(
+        refused.getCustomHttpHeaders().getFirst("X-Reason"), is("LIVE_CHAT_QUEUE_NOT_FIRST"));
+    messenger.requireFirstLiveChatEnquiry(awake);
+
+    // Nobody awake left: the away guest at the head may be taken.
+    awake.setStatus(Session.SessionStatus.IN_PROGRESS);
+    sessionRepository.save(awake);
+    messenger.requireFirstLiveChatEnquiry(away);
+  }
+
   @Test
   void noTopicLookupStaysWithinItsConsultingType() {
     saveSession(session -> session.setConsultingTypeId(OTHER_CONSULTING_TYPE_ID));

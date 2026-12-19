@@ -283,12 +283,13 @@ public class TeamSessionReadOnlyService {
   }
 
   private boolean ownerStillIs(Long sessionId, String ownerMatrixId, String colleagueId) {
-    var current = sessions.findById(sessionId).map(Session::getConsultant).orElse(null);
-    if (current == null || isBlank(current.getMatrixUserId())) {
+    // Read the committed row, not a Session this persistence context may already hold: the
+    // backfill re-enforces after its own commit with that context still bound.
+    var current = sessions.findOwnerMatrixUserIdById(sessionId).orElse(null);
+    if (isBlank(current)) {
       return false;
     }
-    return current.getMatrixUserId().equals(ownerMatrixId)
-        && !current.getMatrixUserId().equals(colleagueId);
+    return current.equals(ownerMatrixId) && !current.equals(colleagueId);
   }
 
   private static int power(Map<String, Object> powerLevels, String userId) {

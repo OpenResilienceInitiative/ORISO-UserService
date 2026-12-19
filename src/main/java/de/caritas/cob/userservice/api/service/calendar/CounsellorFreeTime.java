@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.port.out.CalendarConsultationOnceRepositor
 import de.caritas.cob.userservice.api.port.out.CalendarWorkingDayExceptionRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarWorkingHoursSettingRepository;
 import de.caritas.cob.userservice.api.port.out.SessionAppointmentRepository;
+import de.caritas.cob.userservice.api.service.appointmentcrypto.BlockerFingerprint;
 import de.caritas.cob.userservice.api.service.calendar.CalendarWorkingHoursService.Window;
 import de.caritas.cob.userservice.api.service.calendar.FreeSlot.BookingMode;
 import de.caritas.cob.userservice.api.service.calendar.FreeSlotGrid.Plan;
@@ -71,6 +72,14 @@ public class CounsellorFreeTime {
   private final Duration leadTime;
   private final Duration step;
   private final Duration horizon;
+
+  /** Set only with appointment encryption on (ADR-042 §4); null keeps plaintext blocker times. */
+  private BlockerFingerprint blockerFingerprint;
+
+  @Autowired(required = false)
+  void setBlockerFingerprint(BlockerFingerprint blockerFingerprint) {
+    this.blockerFingerprint = blockerFingerprint;
+  }
 
   @Autowired
   public CounsellorFreeTime(
@@ -187,7 +196,7 @@ public class CounsellorFreeTime {
     }
     var onceMode = setting.isAutoAccept() ? BookingMode.INSTANT : BookingMode.REQUEST;
     for (var once : onces) {
-      var taken = once.isOverBlocker() ? busy.takenInside(once) : busy.all();
+      var taken = once.isOverBlocker() ? busy.takenInside(once, blockerFingerprint) : busy.all();
       var notice = now.plus(Duration.ofMinutes(once.getNoticeMinutes()));
       for (var slot : onceSlotsOf(once, taken, from, to, notice, length, slotStep)) {
         // The one-off is the explicit release: its mode wins over a weekly slot of the same time.
@@ -255,7 +264,9 @@ public class CounsellorFreeTime {
                 isCovered(
                     later(own.slot().start(), start),
                     earlier(own.slot().end(), end),
-                    releasedOver.stream().filter(own::isReleasedOverBy).toList()));
+                    releasedOver.stream()
+                        .filter(once -> own.isReleasedOverBy(once, blockerFingerprint))
+                        .toList()));
   }
 
   private static boolean overlaps(BusySlot taken, Instant start, Instant end) {
@@ -370,10 +381,10 @@ public class CounsellorFreeTime {
      * What takes the time inside a one-off released over blockers: all but the own blockers it was
      * released over, as they were then.
      */
-    List<BusySlot> takenInside(CalendarConsultationOnce once) {
+    List<BusySlot> takenInside(CalendarConsultationOnce once, BlockerFingerprint fingerprint) {
       var taken = new ArrayList<>(besidesOwnBlockers);
       for (var own : ownBlockers) {
-        if (!own.isReleasedOverBy(once)) {
+        if (!own.isReleasedOverBy(once, fingerprint)) {
           taken.add(own.slot());
         }
       }
@@ -384,8 +395,8 @@ public class CounsellorFreeTime {
   /** One of the counsellor's own blockers, by its id. */
   private record OwnBlocker(String id, BusySlot slot) {
 
-    boolean isReleasedOverBy(CalendarConsultationOnce once) {
-      return once.isReleasedOver(id, slot.start(), slot.end());
+    boolean isReleasedOverBy(CalendarConsultationOnce once, BlockerFingerprint fingerprint) {
+      return once.isReleasedOver(id, slot.start(), slot.end(), fingerprint);
     }
   }
 }

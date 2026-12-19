@@ -570,6 +570,9 @@ components:
           type: boolean
           example: true
           description: "Team-Chat on an open enquiry (ADR-016, ORISO-Frontend#2491): the Beratungsstelle's own value. Effective value is Traeger AND Beratungsstelle; unset means on."
+        featureMultipleSupervisorsEnabled:
+          type: boolean
+          description: Multiple supervisors require explicit tenant and agency consent.
         featureTeamDiscussionAfterAcceptEnabled:
           type: boolean
           example: false

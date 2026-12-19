@@ -26,7 +26,8 @@ public class MatrixConfig {
    */
   private String availabilityAdminAccessToken;
 
-  private boolean encryptionEnabled = false;
+  // Q6 (ORISO-Frontend#2337): new rooms are encrypted unless an environment explicitly opts out.
+  private boolean encryptionEnabled = true;
 
   /**
    * When {@code true}, consultant live-chat availability is derived from real-time Matrix presence.

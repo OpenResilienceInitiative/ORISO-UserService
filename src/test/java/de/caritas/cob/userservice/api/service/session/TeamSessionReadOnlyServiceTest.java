@@ -130,9 +130,7 @@ class TeamSessionReadOnlyServiceTest {
   @Test
   void aReassignmentDuringTheRunNeverLowersTheNewOwner() {
     var session = session();
-    var reassigned = session();
-    reassigned.setConsultant(consultant(COLLEAGUE));
-    when(sessions.findById(42L)).thenReturn(Optional.of(reassigned));
+    when(sessions.findOwnerMatrixUserIdById(42L)).thenReturn(Optional.of(COLLEAGUE));
     when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, COLLEAGUE)));
     when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(COLLEAGUE)))
         .thenReturn(List.of(consultant(COLLEAGUE)));
@@ -250,10 +248,9 @@ class TeamSessionReadOnlyServiceTest {
   @Test
   void aReassignmentCommittedDuringTheRestoreUndoesTheRaise() {
     var session = session();
-    var reassigned = session();
-    reassigned.setConsultant(consultant(FORMER_OWNER));
     // The owner is still current at the first check, but not any more right after the raise.
-    when(sessions.findById(42L)).thenReturn(Optional.of(session), Optional.of(reassigned));
+    when(sessions.findOwnerMatrixUserIdById(42L))
+        .thenReturn(Optional.of(OWNER), Optional.of(FORMER_OWNER));
     when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, FORMER_OWNER)));
     when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(FORMER_OWNER)))
         .thenReturn(List.of(consultant(FORMER_OWNER)));
@@ -275,9 +272,7 @@ class TeamSessionReadOnlyServiceTest {
   @Test
   void aDemotedOwnerIsNotRestoredOnceTheCaseBelongsToSomebodyElse() {
     var session = session();
-    var reassigned = session();
-    reassigned.setConsultant(consultant(FORMER_OWNER));
-    when(sessions.findById(42L)).thenReturn(Optional.of(reassigned));
+    when(sessions.findOwnerMatrixUserIdById(42L)).thenReturn(Optional.of(FORMER_OWNER));
     when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, FORMER_OWNER)));
     when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(FORMER_OWNER)))
         .thenReturn(List.of(consultant(FORMER_OWNER)));
@@ -384,6 +379,9 @@ class TeamSessionReadOnlyServiceTest {
 
   private Session current(Session session) {
     lenient().when(sessions.findById(42L)).thenReturn(Optional.of(session));
+    lenient()
+        .when(sessions.findOwnerMatrixUserIdById(42L))
+        .thenReturn(Optional.ofNullable(session.getConsultant()).map(c -> c.getMatrixUserId()));
     return session;
   }
 

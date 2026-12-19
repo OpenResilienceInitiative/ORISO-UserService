@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.servicenotice;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -23,6 +24,7 @@ import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailDeli
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailRouteService;
 import de.caritas.cob.userservice.api.service.servicenotice.ServiceNoticeAudience.MailTarget;
 import de.caritas.cob.userservice.api.service.servicenotice.ServiceNoticeMailComposer.Composed;
+import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -39,6 +41,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,10 +56,15 @@ import org.springframework.transaction.annotation.Transactional;
 @Import({
   JpaAuditingConfiguration.class,
   ServiceNoticeMailWorker.class,
-  ServiceNoticeMailClaims.class
+  ServiceNoticeMailClaims.class,
+  ServiceNoticeMailScheduler.class
 })
 @TestPropertySource(
-    properties = {"service.notice.mail.batch-size=2", "service.notice.mail.max-attempts=3"})
+    properties = {
+      "service.notice.mail.batch-size=2",
+      "service.notice.mail.max-attempts=3",
+      "service.notice.mail.enabled=true"
+    })
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class ServiceNoticeMailWorkerIT {
 
@@ -66,11 +74,14 @@ class ServiceNoticeMailWorkerIT {
       new OrisoEmailRenderer.RenderedEmail("Maintenance", "<p>Maintenance</p>", "Maintenance");
 
   @Autowired private ServiceNoticeMailWorker worker;
-  @Autowired private ServiceNoticeCampaignRepository campaigns;
+  @Autowired private ServiceNoticeMailScheduler sender;
+  // A spy, so one test can make the bulk expiry step fail.
+  @MockitoSpyBean private ServiceNoticeCampaignRepository campaigns;
   @Autowired private ServiceNoticeRecipientRepository recipients;
   @MockitoBean private ServiceNoticeAudience audience;
   @MockitoBean private ServiceNoticeMailComposer composer;
   @MockitoBean private TenantSystemEmailDelivery delivery;
+  @MockitoBean private TenantContextProvider tenantContextProvider;
 
   private ServiceNoticeCampaign campaign;
 
@@ -198,6 +209,107 @@ class ServiceNoticeMailWorkerIT {
         .sendConfirmed(anyLong(), any(), any(), anyString(), any(), any(UUID.class));
     assertThat(recipients.findById(row.getId()).orElseThrow().getMailStatus())
         .isEqualTo(MailStatus.UNCERTAIN);
+  }
+
+  @Test
+  void aNoticeWhoseMaintenanceWindowHasEndedIsNeverMailedWhenTheSenderIsSwitchedOnLater() {
+    // Confirmed while the window was still ahead: confirmation queued this mail (PENDING).
+    var row = recipient(campaign, "admin-a", MailStatus.PENDING);
+    reachable("admin-a", "lead@centre-a.org");
+    // The window passes before anyone switches the sender on.
+    windowEnded(campaign);
+
+    // Sender switched on (service.notice.mail.enabled=true): two scheduled runs.
+    sender.deliverDueMail();
+    sender.deliverDueMail();
+
+    verify(delivery, never())
+        .sendConfirmed(anyLong(), any(), any(), anyString(), any(), any(UUID.class));
+    verify(composer, never()).compose(any(), any());
+    assertThat(recipients.findById(row.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.EXPIRED);
+  }
+
+  @Test
+  void aBacklogOfEndedNoticesExpiresAtOnceAndDoesNotDelayACurrentNotice() {
+    recipient(campaign, "admin-a", MailStatus.PENDING);
+    recipient(campaign, "admin-b", MailStatus.PENDING);
+    recipient(campaign, "admin-c", MailStatus.PENDING);
+    var alreadySent = recipient(campaign, "admin-e", MailStatus.SENT);
+    windowEnded(campaign);
+    var current = campaign("maintenance-2", "CONFIRMED");
+    var fresh = recipient(current, "admin-d", MailStatus.PENDING);
+    reachable("admin-d", "d@centre.org");
+
+    worker.dispatchDue();
+
+    verify(delivery, times(1))
+        .sendConfirmed(anyLong(), any(), any(), anyString(), any(), any(UUID.class));
+    assertThat(recipients.findById(fresh.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.SENT);
+    assertThat(recipients.findById(alreadySent.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.SENT);
+    assertThat(recipients.findByCampaignIdOrderById(campaign.getId()))
+        .extracting(ServiceNoticeRecipient::getMailStatus)
+        .containsExactly(
+            MailStatus.EXPIRED, MailStatus.EXPIRED, MailStatus.EXPIRED, MailStatus.SENT);
+  }
+
+  @Test
+  void aWindowThatHasStartedButNotEndedIsStillMailed() {
+    var berlinNow = LocalDateTime.now(ServiceNoticeCampaign.OPERATOR_ZONE);
+    assumeTrue(berlinNow.toLocalTime().isBefore(LocalTime.of(23, 58)), "needs a minute left today");
+    var open = campaigns.findById(campaign.getId()).orElseThrow();
+    open.setMaintenanceDate(berlinNow.toLocalDate());
+    open.setMaintenanceStart(LocalTime.MIDNIGHT);
+    open.setMaintenanceEnd(LocalTime.of(23, 59));
+    campaigns.saveAndFlush(open);
+    var row = recipient(campaign, "admin-a", MailStatus.PENDING);
+    reachable("admin-a", "lead@centre-a.org");
+
+    worker.dispatchDue();
+
+    verify(delivery, times(1))
+        .sendConfirmed(anyLong(), any(), any(), anyString(), any(), any(UUID.class));
+    assertThat(recipients.findById(row.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.SENT);
+  }
+
+  @Test
+  void aFailingExpiryStepStillLeavesEndedNoticesUnsentAndCurrentOnesFlowing() {
+    // The bulk step fails; the per-row check must still hold.
+    var ended = recipient(campaign, "admin-a", MailStatus.PENDING);
+    windowEnded(campaign);
+    var current = campaign("maintenance-3", "CONFIRMED");
+    var fresh = recipient(current, "admin-d", MailStatus.PENDING);
+    reachable("admin-a", "a@centre.org");
+    reachable("admin-d", "d@centre.org");
+    doThrow(new IllegalStateException("db down")).when(campaigns).findConfirmedWithPendingMail();
+
+    worker.dispatchDue();
+
+    assertThat(recipients.findById(ended.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.EXPIRED);
+    assertThat(recipients.findById(fresh.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.SENT);
+  }
+
+  @Test
+  void aWindowThatIsStillAheadKeepsItsMailWaiting() {
+    var row = recipient(campaign, "admin-a", MailStatus.PENDING);
+    row.setNextAttemptAtUtc(LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+    recipients.save(row);
+
+    worker.dispatchDue();
+
+    assertThat(recipients.findById(row.getId()).orElseThrow().getMailStatus())
+        .isEqualTo(MailStatus.PENDING);
+  }
+
+  private void windowEnded(ServiceNoticeCampaign owner) {
+    var stored = campaigns.findById(owner.getId()).orElseThrow();
+    stored.setMaintenanceDate(LocalDate.now().minusDays(1));
+    campaigns.saveAndFlush(stored);
   }
 
   private void reachable(String userId, String email) {

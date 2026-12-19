@@ -33,4 +33,13 @@ public interface ServiceNoticeRecipientRepository
       @Param("pending") MailStatus pending,
       @Param("claimed") MailStatus claimed,
       @Param("claimedAt") LocalDateTime claimedAt);
+
+  @Modifying
+  @Query(
+      "update ServiceNoticeRecipient r set r.mailStatus = :expired "
+          + "where r.campaignId in :campaignIds and r.mailStatus = :pending")
+  int expire(
+      @Param("campaignIds") List<Long> campaignIds,
+      @Param("pending") MailStatus pending,
+      @Param("expired") MailStatus expired);
 }

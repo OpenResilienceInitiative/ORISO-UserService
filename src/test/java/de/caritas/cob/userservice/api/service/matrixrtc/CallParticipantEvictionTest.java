@@ -122,6 +122,18 @@ class CallParticipantEvictionTest {
   }
 
   @Test
+  void calendarEvictionRequiresExplicitGatewayConfirmation() {
+    var client = eviction("http://gateway:3010", TOKEN);
+    when(http.exchange(anyString(), any(), any(), eq(Void.class)))
+        .thenThrow(new ResourceAccessException("down"))
+        .thenReturn(ResponseEntity.accepted().build())
+        .thenReturn(ResponseEntity.noContent().build());
+    assertThat(client.confirmEviction("!media:oriso.test", ANNA)).isFalse();
+    assertThat(client.confirmEviction("!media:oriso.test", ANNA)).isFalse();
+    assertThat(client.confirmEviction("!media:oriso.test", ANNA)).isTrue();
+  }
+
+  @Test
   void aRevokedGuestsEvictionStaysOffWhileTheGatewayIsNotConfiguredAndNeverThrows() {
     eviction("", TOKEN).evictFromCallRoom("!media:oriso.test", ANNA);
     verify(http, never()).exchange(anyString(), any(), any(), eq(Void.class));

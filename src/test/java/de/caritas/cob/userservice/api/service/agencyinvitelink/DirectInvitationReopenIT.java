@@ -70,6 +70,10 @@ class DirectInvitationReopenIT {
   @Autowired private EntityManager entityManager;
   @Autowired private PlatformTransactionManager transactionManager;
 
+  @MockitoBean
+  private de.caritas.cob.userservice.api.service.statistics.AppointmentStatisticsRecorder
+      statistics;
+
   @MockitoBean private DirectInvitationRoomMembership rooms;
   @MockitoBean private EventNotificationService notifications;
   @MockitoBean private MatrixSessionSystemMessageService systemMessages;

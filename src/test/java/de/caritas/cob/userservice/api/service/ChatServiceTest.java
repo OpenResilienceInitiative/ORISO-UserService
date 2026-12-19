@@ -79,6 +79,11 @@ class ChatServiceTest {
 
   @InjectMocks private ChatService chatService;
 
+  @org.mockito.Spy
+  private de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver
+      consultantDisplayNameResolver =
+          new de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver();
+
   @Mock
   private de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyChatAccess;
 
@@ -334,7 +339,65 @@ class ChatServiceTest {
   }
 
   @Test
-  void getChatsForUserId_Should_FallBackToFirstAndLastName_WhenDisplayNameIsEmpty() {
+  void getChatsForUserId_Should_ListColleaguesByName_InAnInternalGroupChatOfColleagues() {
+    // No advice seeker can join a members-only internal group chat: colleagues keep their names.
+    Chat internal = activeChatWithAgency();
+    internal.setConversationType(
+        de.caritas.cob.userservice.api.model.ConversationType.INTERNAL_GROUP);
+    internal.setMembersOnly(true);
+    when(chatRepository.findAssignedByUserId(USER_ID)).thenReturn(List.of(internal));
+    when(groupChatParticipantRepository.findBySeriesId(internal.getId()))
+        .thenReturn(
+            List.of(
+                GroupChatParticipant.builder()
+                    .consultantId("colleague")
+                    .role(ParticipantRole.PARTICIPANT)
+                    .build()));
+    Consultant colleague = Mockito.mock(Consultant.class);
+    when(colleague.getFirstName()).thenReturn("Carlo");
+    when(colleague.getLastName()).thenReturn("Colleague");
+    when(consultantService.getConsultant("colleague")).thenReturn(Optional.of(colleague));
+
+    List<UserSessionResponseDTO> result = chatService.getChatsForUserId(USER_ID);
+
+    assertEquals(
+        "Carlo Colleague", result.get(0).getChat().getParticipants().get(0).getDisplayName());
+  }
+
+  @Test
+  void getChatsForUserId_Should_NotListByName_InALegacyInternalChatAnAdviceSeekerCanJoin() {
+    // The 0065 backfill typed legacy one-off chats INTERNAL_GROUP; without members-only a
+    // same-agency advice seeker may join, so the public name rule applies there.
+    Chat legacy = activeChatWithAgency();
+    legacy.setConversationType(
+        de.caritas.cob.userservice.api.model.ConversationType.INTERNAL_GROUP);
+    legacy.setMembersOnly(false);
+    when(chatRepository.findAssignedByUserId(USER_ID)).thenReturn(List.of(legacy));
+    when(groupChatParticipantRepository.findBySeriesId(legacy.getId()))
+        .thenReturn(
+            List.of(
+                GroupChatParticipant.builder()
+                    .consultantId("colleague")
+                    .role(ParticipantRole.PARTICIPANT)
+                    .build()));
+    Consultant colleague = Mockito.mock(Consultant.class);
+    Mockito.lenient().when(colleague.getFirstName()).thenReturn("Carlo");
+    Mockito.lenient().when(colleague.getLastName()).thenReturn("Colleague");
+    when(colleague.getUsername())
+        .thenReturn(
+            new de.caritas.cob.userservice.api.helper.UsernameTranscoder()
+                .encodeUsername("carlo.c"));
+    when(consultantService.getConsultant("colleague")).thenReturn(Optional.of(colleague));
+
+    List<UserSessionResponseDTO> result = chatService.getChatsForUserId(USER_ID);
+
+    assertEquals("carlo.c", result.get(0).getChat().getParticipants().get(0).getDisplayName());
+  }
+
+  @Test
+  void getChatsForUserId_Should_NeverFallBackToTheRealName_WhenDisplayNameIsEmpty() {
+    // ORISO-UserService#1203: the participant list reaches the advice seeker's own chat list, so a
+    // co-moderator without a public display name is listed under their username, not their name.
     Chat series = activeChatWithAgency();
     when(chatRepository.findAssignedByUserId(USER_ID)).thenReturn(List.of(series));
     when(groupChatParticipantRepository.findBySeriesId(series.getId()))
@@ -345,14 +408,19 @@ class ChatServiceTest {
                     .role(ParticipantRole.CO_MODERATOR)
                     .build()));
     Consultant coModerator = Mockito.mock(Consultant.class);
-    when(coModerator.getFirstName()).thenReturn("Carlo");
-    when(coModerator.getLastName()).thenReturn("Co-Moderator");
+    Mockito.lenient().when(coModerator.getFirstName()).thenReturn("Carlo");
+    Mockito.lenient().when(coModerator.getLastName()).thenReturn("Co-Moderator");
+    when(coModerator.getUsername())
+        .thenReturn(
+            new de.caritas.cob.userservice.api.helper.UsernameTranscoder()
+                .encodeUsername("carlo.comod"));
     when(consultantService.getConsultant("co-moderator")).thenReturn(Optional.of(coModerator));
 
     List<UserSessionResponseDTO> result = chatService.getChatsForUserId(USER_ID);
 
-    assertEquals(
-        "Carlo Co-Moderator", result.get(0).getChat().getParticipants().get(0).getDisplayName());
+    assertEquals("carlo.comod", result.get(0).getChat().getParticipants().get(0).getDisplayName());
+    Mockito.verify(coModerator, Mockito.never()).getFirstName();
+    Mockito.verify(coModerator, Mockito.never()).getLastName();
   }
 
   @Test
