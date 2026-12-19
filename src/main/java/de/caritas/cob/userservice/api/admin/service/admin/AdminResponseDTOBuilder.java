@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.admin.service.admin;
 
 import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.methodOn;
 
+import de.caritas.cob.userservice.api.adapters.web.controller.StatisticsReaderController;
 import de.caritas.cob.userservice.api.adapters.web.dto.AdminDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AdminLinks;
 import de.caritas.cob.userservice.api.adapters.web.dto.AdminResponseDTO;
@@ -23,9 +24,15 @@ public class AdminResponseDTOBuilder implements HalLinkBuilder {
   public AdminResponseDTO buildAgencyAdminResponseDTO() {
     return new AdminResponseDTO()
         .embedded(buildAdminDTO())
-        .links(buildLinks(Admin.AdminType.AGENCY));
+        .links(
+            buildLinks(
+                this.admin.getType() == null ? Admin.AdminType.AGENCY : this.admin.getType()));
   }
 
+  /**
+   * Links to the endpoints of the admin's own kind (#1481): the agency-admin endpoints only serve
+   * agency admins. A null type keeps the agency-admin links.
+   */
   private AdminLinks buildLinks(Admin.AdminType adminType) {
     return new AdminLinks()
         .self(buildSelfLink(adminType))
@@ -40,6 +47,10 @@ public class AdminResponseDTOBuilder implements HalLinkBuilder {
         return buildHalLink(
             methodOn(UseradminApi.class).deleteTenantAdmin(this.admin.getId()),
             HalLink.MethodEnum.DELETE);
+      case STATISTICS:
+        return buildHalLink(
+            methodOn(StatisticsReaderController.class).delete(this.admin.getId()),
+            HalLink.MethodEnum.DELETE);
       default:
         return buildHalLink(
             methodOn(UseradminApi.class).deleteAgencyAdmin(this.admin.getId()),
@@ -52,6 +63,10 @@ public class AdminResponseDTOBuilder implements HalLinkBuilder {
       case TENANT:
         return buildHalLink(
             methodOn(UseradminApi.class).updateTenantAdmin(this.admin.getId(), null),
+            HalLink.MethodEnum.PUT);
+      case STATISTICS:
+        return buildHalLink(
+            methodOn(StatisticsReaderController.class).update(this.admin.getId(), null),
             HalLink.MethodEnum.PUT);
       default:
         return buildHalLink(
@@ -66,6 +81,10 @@ public class AdminResponseDTOBuilder implements HalLinkBuilder {
       case TENANT:
         return buildHalLink(
             methodOn(UseradminApi.class).getTenantAdmin(this.admin.getId()),
+            HalLink.MethodEnum.GET);
+      case STATISTICS:
+        return buildHalLink(
+            methodOn(StatisticsReaderController.class).find(this.admin.getId()),
             HalLink.MethodEnum.GET);
       default:
         return buildHalLink(

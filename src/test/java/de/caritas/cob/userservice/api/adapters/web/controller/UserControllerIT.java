@@ -142,7 +142,6 @@ import org.springframework.test.web.servlet.MockMvc;
 @TestPropertySource(
     properties = {
       "spring.profiles.active=testing",
-      "feature.topics.enabled=false",
       "user.username.invalid.length=Please provide a username with at least 5 and at most 20 characters"
     })
 class UserControllerIT {

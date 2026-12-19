@@ -13,7 +13,6 @@ import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateUserRespon
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixInviteUserResponseDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixLoginRequestDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixPasswordUpdateRequestDTO;
-import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixReactivateUserRequestDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixBrowserLoginRateLimitedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateRoomException;
@@ -317,7 +316,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           throw new MatrixCreateUserException(
               "The homeserver already holds an account for this localpart; it was not reactivated");
         }
-        return reactivateDeletedUser(username, password);
+        return reactivateDeletedUser(username, password, displayName);
       }
       log.error(
           "Matrix Error: Could not create user ({}) in Matrix. Status: {}, errcode: {}",
@@ -369,16 +368,31 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    */
   private java.util.Optional<java.util.Map<String, Object>> readAdminUser(String matrixUserId) {
     try {
-      String adminToken = getAdminAccessToken();
-      if (adminToken == null) {
-        log.warn("Could not get admin token for a Matrix user lookup");
-        return java.util.Optional.empty();
-      }
+      return java.util.Optional.ofNullable(readAdminUserOrFail(matrixUserId));
+    } catch (IllegalStateException ex) {
+      log.warn(
+          "Could not read the Matrix admin view of a user: {}", redactor.scrub(ex.getMessage()));
+      return java.util.Optional.empty();
+    }
+  }
+
+  /**
+   * The Synapse admin view of one user, or {@code null} when the homeserver does not have it.
+   *
+   * @throws IllegalStateException when the homeserver could not answer; the message names the cause
+   *     (status or exception class) and never the request URL, which carries the user id
+   */
+  private java.util.Map<String, Object> readAdminUserOrFail(String matrixUserId) {
+    String adminToken = getAdminAccessToken();
+    if (adminToken == null) {
+      throw new IllegalStateException("no admin token for a Matrix user lookup");
+    }
+    var headers = new HttpHeaders();
+    headers.setBearerAuth(adminToken);
+    try {
       URI url =
           MatrixUrlBuilder.buildUrl(
               matrixConfig, ENDPOINT_UPDATE_USER_ADMIN, java.util.Map.of("userId", matrixUserId));
-      var headers = new HttpHeaders();
-      headers.setBearerAuth(adminToken);
       var response =
           restTemplate.exchange(
               url,
@@ -387,13 +401,23 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
               java.util.Map.class);
       @SuppressWarnings("unchecked")
       java.util.Map<String, Object> body = response.getBody();
-      return java.util.Optional.ofNullable(body);
+      return body;
     } catch (org.springframework.web.client.HttpClientErrorException.NotFound ex) {
-      return java.util.Optional.empty();
+      // Only Synapse's own "unknown user" means no account; a 404 from a wrong path or a proxy
+      // route is a homeserver that could not answer.
+      if (isMatrixRoomNotFound(ex)) {
+        return null;
+      }
+      throw new IllegalStateException("Matrix user lookup answered 404 without M_NOT_FOUND");
+    } catch (HttpStatusCodeException ex) {
+      if (ex.getStatusCode().value() == 401) {
+        // The cached admin token is no longer accepted: log in again on the next call.
+        invalidateAdminAccessToken();
+      }
+      throw new IllegalStateException("Matrix user lookup answered " + ex.getStatusCode().value());
     } catch (Exception ex) {
-      log.warn(
-          "Could not read the Matrix admin view of a user: {}", redactor.scrub(ex.getMessage()));
-      return java.util.Optional.empty();
+      throw new IllegalStateException(
+          "Matrix user lookup failed: " + ex.getClass().getSimpleName());
     }
   }
 
@@ -418,8 +442,15 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         && exception.getResponseBodyAsString().contains("\"M_USER_IN_USE\"");
   }
 
+  /**
+   * Brings a deactivated account back under the given password and display name. Deactivation with
+   * erase clears the profile, and an account deactivated without erase keeps whatever name it was
+   * registered under, possibly the real name of an earlier provisioning (ORISO-UserService#1203).
+   * So the display name is part of the reactivation request itself: when it cannot be set, the
+   * account stays deactivated and is not handed out.
+   */
   private ResponseEntity<MatrixCreateUserResponseDTO> reactivateDeletedUser(
-      String username, String password) throws MatrixCreateUserException {
+      String username, String password, String displayName) throws MatrixCreateUserException {
     String matrixUserId =
         "@" + username.toLowerCase(java.util.Locale.ROOT) + ":" + matrixConfig.getServerName();
     try {
@@ -444,20 +475,23 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
             String.format("Matrix user (%s) is already active", redactor.pseudonym(username)));
       }
 
-      var reactivateRequest = new MatrixReactivateUserRequestDTO(false);
+      // One request, so the account never comes back under its old profile: Synapse applies the
+      // password and the display name before it changes the deactivation status, and a request
+      // it refuses leaves the account deactivated. Synapse also refuses to reactivate a
+      // password-login account without a password. Its JSON keys are spelled out on purpose.
+      var reactivateRequest = new java.util.HashMap<String, Object>();
+      reactivateRequest.put("deactivated", false);
+      reactivateRequest.put("password", password);
+      reactivateRequest.put("logout_devices", false);
+      reactivateRequest.put(
+          "displayname",
+          displayName == null || displayName.isBlank()
+              ? username.toLowerCase(java.util.Locale.ROOT)
+              : displayName);
       restTemplate.exchange(
           userUri,
           org.springframework.http.HttpMethod.PUT,
           new HttpEntity<>(reactivateRequest, headers),
-          java.util.Map.class);
-
-      var passwordRequest = new MatrixPasswordUpdateRequestDTO();
-      passwordRequest.setPassword(password);
-      passwordRequest.setLogoutDevices(false);
-      restTemplate.exchange(
-          userUri,
-          org.springframework.http.HttpMethod.PUT,
-          new HttpEntity<>(passwordRequest, headers),
           java.util.Map.class);
 
       var body = new MatrixCreateUserResponseDTO();
@@ -555,6 +589,10 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    * MariaDB and Keycloak, e.g. left behind by a rolled-back or externally cleaned-up account), and
    * such an orphan still makes {@code createUser} fail with {@code M_USER_IN_USE}.
    *
+   * <p>Best effort: an unanswerable check reads as "does not exist". That is only right for a
+   * caller that a later {@code M_USER_IN_USE} stops anyway; a caller that uses the answer to decide
+   * whether to provision uses {@link #userExistsOrFail(String)} (ORISO-UserService#1203).
+   *
    * @param localpart the Matrix localpart (the part before {@code :server}); it is lowercased,
    *     because Synapse stores localparts in lower case
    * @return {@code true} if the user exists, {@code false} if it does not (HTTP 404) or if
@@ -562,6 +600,34 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    *     looping forever when the admin API is unavailable)
    */
   public boolean userExists(String localpart) {
+    return Boolean.TRUE.equals(lookUpExistence(localpart));
+  }
+
+  /**
+   * As {@link #userExists(String)}, but an existence that cannot be determined is an error, not a
+   * {@code false}: the caller provisions on {@code false}, and provisioning on a guess is how a
+   * reachable account gets re-registered or renamed (ORISO-UserService#1203). The admin login is
+   * the regular one, unlike {@link #userExistsStrict(String)}, which serves anonymous availability.
+   *
+   * @param localpart the Matrix localpart; lowercased like in {@link #userExists(String)}
+   * @return {@code true} for an existing account (deactivated included), {@code false} only for a
+   *     confirmed 404
+   * @throws ServiceUnavailableException when the homeserver could not answer
+   * @throws IllegalArgumentException for a blank localpart, which no lookup can answer
+   */
+  public boolean userExistsOrFail(String localpart) {
+    if (localpart == null || localpart.isBlank()) {
+      throw new IllegalArgumentException("Matrix localpart must not be blank");
+    }
+    var exists = lookUpExistence(localpart);
+    if (exists == null) {
+      throw new ServiceUnavailableException("Matrix user existence could not be determined");
+    }
+    return exists;
+  }
+
+  /** {@code true}/{@code false} for a definite answer, {@code null} when there is none. */
+  private Boolean lookUpExistence(String localpart) {
     if (localpart == null || localpart.isBlank()) {
       return false;
     }
@@ -573,7 +639,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         log.warn(
             "Could not get admin token for Matrix user existence check of {}",
             redactor.pseudonym(matrixUserId));
-        return false;
+        return null;
       }
       URI url =
           MatrixUrlBuilder.buildUrl(
@@ -586,7 +652,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
               org.springframework.http.HttpMethod.GET,
               new HttpEntity<>(headers),
               String.class);
-      return response.getStatusCode().is2xxSuccessful();
+      return response.getStatusCode().is2xxSuccessful() ? Boolean.TRUE : null;
     } catch (org.springframework.web.client.HttpClientErrorException.NotFound ex) {
       return false;
     } catch (Exception ex) {
@@ -594,7 +660,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           "Could not check Matrix user existence for {}: {}",
           redactor.pseudonym(matrixUserId),
           redactor.scrub(ex.getMessage()));
-      return false;
+      return null;
     }
   }
 
@@ -1027,6 +1093,22 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     if (adminUsername != null) {
       accessTokenCache.remove(adminUsername);
     }
+  }
+
+  /**
+   * The profile display name of a Matrix account, read through the Synapse admin API.
+   *
+   * @param matrixUserId the full Matrix user id
+   * @return the display name, or {@code null} when the homeserver has no such account or the
+   *     account has no display name
+   * @throws IllegalStateException when the homeserver could not answer; the caller must not treat
+   *     that as "no name"
+   */
+  @Override
+  public String readDisplayName(String matrixUserId) {
+    var user = readAdminUserOrFail(matrixUserId);
+    var displayName = user == null ? null : user.get("displayname");
+    return displayName instanceof String name ? name : null;
   }
 
   /**
@@ -1669,6 +1751,22 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     try {
       return matrixRoomClient.createMembersOnlyRoom(
           roomName, roomAlias, accessToken, matrixConfig.isEncryptionEnabled());
+    } catch (MatrixRoomRuleException failure) {
+      throw removeRoomWithoutRules(failure);
+    }
+  }
+
+  /**
+   * The encrypted members-only room of a private group appointment, created by the admin, who alone
+   * invites into it. Without an admin token or with encryption off there is none.
+   */
+  public ResponseEntity<MatrixCreateRoomResponseDTO> createPrivateAppointmentRoom(String alias)
+      throws MatrixCreateRoomException {
+    String token = getAdminAccessToken();
+    if (token == null || !matrixConfig.isEncryptionEnabled())
+      throw new MatrixCreateRoomException("Private calendar room unavailable");
+    try {
+      return matrixRoomClient.createMembersOnlyRoom("Gruppentermin", alias, token, true);
     } catch (MatrixRoomRuleException failure) {
       throw removeRoomWithoutRules(failure);
     }

@@ -56,7 +56,6 @@ import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
@@ -147,9 +146,10 @@ class UserRegistrationControllerDelegateTest {
   }
 
   @Test
-  void registerUserShouldRejectMissingTopicWhenTopicsFeatureIsEnabled() {
-    ReflectionTestUtils.setField(delegate, "featureTopicsEnabled", true);
+  void registerUserShouldRejectMissingMainTopicWithoutAnyFeatureProperty() {
+    // Topics are always on platform-wide: a registration without a main topic is rejected.
     var user = newUserDto();
+    user.setMainTopicId(null);
 
     assertThatThrownBy(() -> delegate.registerUser(user)).isInstanceOf(BadRequestException.class);
 
@@ -420,9 +420,8 @@ class UserRegistrationControllerDelegateTest {
   }
 
   @Test
-  void registerUser_topicsEnabledWithValidMainTopicId_returnsCreated() {
-    // Topic selection is mandatory when the topics feature flag is enabled.
-    ReflectionTestUtils.setField(delegate, "featureTopicsEnabled", true);
+  void registerUser_withValidMainTopicId_returnsCreated() {
+    // Topic selection is always mandatory at registration.
     var user = newUserDto();
     user.setMainTopicId(99L);
     when(userHelper.isUsernameValid(USERNAME)).thenReturn(true);
@@ -493,7 +492,9 @@ class UserRegistrationControllerDelegateTest {
   }
 
   private UserDTO newUserDto() {
-    return new UserDTO(USERNAME, "12345", 1L, "password", "user@example.org", "true", "0");
+    var user = new UserDTO(USERNAME, "12345", 1L, "password", "user@example.org", "true", "0");
+    user.setMainTopicId(42L);
+    return user;
   }
 
   private User newUser() {

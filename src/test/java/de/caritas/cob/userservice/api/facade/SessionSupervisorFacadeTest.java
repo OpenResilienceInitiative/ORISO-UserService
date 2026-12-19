@@ -82,6 +82,10 @@ class SessionSupervisorFacadeTest {
   @Mock private de.caritas.cob.userservice.api.port.out.IdentityClient identityClient;
   @Mock private de.caritas.cob.userservice.api.helper.AuthenticatedUser authenticatedUser;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.matrix.SupervisionActiveNotice
+      supervisionActiveNotice;
+
   private Session session;
   private Consultant addedBy;
   private Consultant supervisor;
@@ -660,6 +664,79 @@ class SessionSupervisorFacadeTest {
         "Could not invite user (@sup:oriso) to room (!clientroom:oriso) in Matrix: "
             + "{\"errcode\":\"M_LIMIT_EXCEEDED\",\"retry_after_ms\":269823}",
         269823L);
+  }
+
+  // --- FE#1315: the advice seeker is told that a supervisor reads along ---
+
+  @Test
+  void attachStandingSupervisorIfAssigned_Should_announceSupervision_once_afterASuccessfulAttach()
+      throws Exception {
+    addedBy.setAssignedSupervisorId(SUPERVISOR_ID);
+
+    facade.attachStandingSupervisorIfAssigned(SESSION_ID, addedBy);
+
+    // Only the session id crosses: the notice cannot name the supervisor, it never sees them.
+    verify(supervisionActiveNotice, org.mockito.Mockito.times(1)).announce(SESSION_ID);
+  }
+
+  @Test
+  void attachStandingSupervisorIfAssigned_Should_announce_whenTheSupervisorAlreadyReadsAlong()
+      throws Exception {
+    // A case supervised before the notice existed, re-assigned within the same team: the standing
+    // supervisor is already on it. Nothing new is attached, but she is told (the notice itself
+    // keeps it to one per session).
+    addedBy.setAssignedSupervisorId(SUPERVISOR_ID);
+    when(sessionSupervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
+            SESSION_ID, SUPERVISOR_ID))
+        .thenReturn(Optional.of(SessionSupervisor.builder().isActive(true).build()));
+
+    facade.attachStandingSupervisorIfAssigned(SESSION_ID, addedBy);
+
+    verify(sessionSupervisorRepository, never()).save(any());
+    verify(supervisionActiveNotice).announce(SESSION_ID);
+  }
+
+  @Test
+  void attachStandingSupervisorIfAssigned_Should_notAnnounce_whenNoStandingSupervisorIsAssigned() {
+    addedBy.setAssignedSupervisorId(null);
+
+    facade.attachStandingSupervisorIfAssigned(SESSION_ID, addedBy);
+
+    verify(supervisionActiveNotice, never()).announce(any());
+  }
+
+  @Test
+  void attachStandingSupervisorIfAssigned_Should_notAnnounce_whenTheAttachFails() {
+    addedBy.setAssignedSupervisorId(SUPERVISOR_ID);
+    session.setSupervisionOptedOut(true);
+
+    facade.attachStandingSupervisorIfAssigned(SESSION_ID, addedBy);
+
+    verify(supervisionActiveNotice, never()).announce(any());
+  }
+
+  @Test
+  void attachStandingSupervisorIfAssigned_Should_keepTheSupervisor_whenTheNoticeFails()
+      throws Exception {
+    // Best-effort: a notice problem never undoes the attach or reaches the accept path.
+    addedBy.setAssignedSupervisorId(SUPERVISOR_ID);
+    org.mockito.Mockito.doThrow(new IllegalStateException("notice down"))
+        .when(supervisionActiveNotice)
+        .announce(SESSION_ID);
+
+    org.assertj.core.api.Assertions.assertThatCode(
+            () -> facade.attachStandingSupervisorIfAssigned(SESSION_ID, addedBy))
+        .doesNotThrowAnyException();
+
+    verify(sessionSupervisorRepository).save(any(SessionSupervisor.class));
+  }
+
+  @Test
+  void addSupervisor_Should_notAnnounce_forAManualPerCaseSupervisor() throws Exception {
+    // FE#1315 covers standing supervision only; the ad-hoc add (US#302) is unchanged.
+    facade.addSupervisor(SESSION_ID, SUPERVISOR_ID, addedBy, null, "reason");
+
+    verify(supervisionActiveNotice, never()).announce(any());
   }
 
   @Test
@@ -1414,6 +1491,37 @@ class SessionSupervisorFacadeTest {
           .isInstanceOf(NotFoundException.class);
     }
     verify(matrixSynapseService, never()).loginAsUserAccessToken(any());
+  }
+
+  /**
+   * ORISO-Frontend#2951 / #2934: the return dialog named the stand-in by login
+   * ("jacqueline.bouvier_at_..."). Display name only: internal, else public, else no name.
+   */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource(
+      value = {"Frau V.,,Frau V.", ",Herr P.,Herr P.", ",,"},
+      nullValues = "")
+  void pendingReturnNamesTheStandInByDisplayNameOnly(
+      String internalName, String publicName, String expected) {
+    var original = activeSupervisorRow(1L);
+    original.setIsActive(false);
+    var cover = activeSupervisorRow(2L);
+    var standIn = newSupervisorInSameAgency();
+    standIn.setUsername("jacqueline.bouvier_at_trail.ist");
+    standIn.setInternalDisplayName(internalName);
+    standIn.setDisplayName(publicName);
+    cover.setSupervisorConsultant(standIn);
+    cover.setReplacesSessionSupervisorId(1L);
+    cover.setTemporary(true);
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    session.setTenantId(1L);
+    supervisor.setTenantId(1L);
+    when(sessionSupervisorRepository.pendingReturns(SUPERVISOR_ID)).thenReturn(List.of(cover));
+
+    var returns = facade.pendingReturns(supervisor);
+
+    assertThat(returns).hasSize(1);
+    assertThat(returns.get(0).standInName()).isEqualTo(expected);
   }
 
   @Test
