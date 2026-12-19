@@ -46,9 +46,7 @@ class SessionAdminServiceTest {
     when(adminScope.current()).thenReturn(new AdminScope.Tenant(1L));
   }
 
-  // ---------------------------------------------------------------------------
   // findSessions — page/perPage bounds
-  // ---------------------------------------------------------------------------
 
   @Test
   void findSessions_Should_TreatAMissingFilterAsEmpty_When_TheCallerIsTenantWide() {
@@ -92,9 +90,7 @@ class SessionAdminServiceTest {
     assertThat(captor.getValue().getPageSize()).isEqualTo(1);
   }
 
-  // ---------------------------------------------------------------------------
   // findSessions — provider selection
-  // ---------------------------------------------------------------------------
 
   @Test
   void findSessions_Should_UseAllSessionsProvider_When_FilterIsEmpty() {
@@ -150,9 +146,7 @@ class SessionAdminServiceTest {
     verify(sessionRepository).findByConsultingTypeId(anyInt(), any(Pageable.class));
   }
 
-  // ---------------------------------------------------------------------------
   // findSessions — result DTO
-  // ---------------------------------------------------------------------------
 
   @Test
   void findSessions_Should_ReturnNonNullResultDto_Always() {
@@ -175,9 +169,7 @@ class SessionAdminServiceTest {
     assertThat(result.getEmbedded()).isEmpty();
   }
 
-  // ---------------------------------------------------------------------------
   // findSessionsInCallerScope — the caller's reach
-  // ---------------------------------------------------------------------------
 
   @Test
   void findSessions_Should_ListOnlyOwnAgencies_When_CallerIsRestricted() {

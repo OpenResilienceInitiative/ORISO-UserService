@@ -949,9 +949,7 @@ public class CreateUserFacadeTest {
         });
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-06
-  // ---------------------------------------------------------------------------
 
   @Test
   void
@@ -1690,9 +1688,7 @@ public class CreateUserFacadeTest {
     assertThat(result.getDataPrivacyConfirmation(), nullValue());
   }
 
-  // ---------------------------------------------------------------------------
   // Live-chat guest through the same entry (ADR-038, #1745)
-  // ---------------------------------------------------------------------------
 
   private static final String GUEST_HANDLE = "katze_sam_4821";
   private static final String GUEST_USERNAME =

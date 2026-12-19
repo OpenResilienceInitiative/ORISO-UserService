@@ -113,9 +113,7 @@ class EventNotificationServiceTest {
     return session;
   }
 
-  // ---------------------------------------------------------------------------
   // createMentionNotifications (ORISO-UserService#1510)
-  // ---------------------------------------------------------------------------
 
   private static final String MENTION_ROOM = "!room-1:matrix.example";
   private static final String MENTION_KEY = "message.new:$event-1";
@@ -238,9 +236,7 @@ class EventNotificationServiceTest {
     verify(deduplicationWriter, never()).persistInNewTransaction(any());
   }
 
-  // ---------------------------------------------------------------------------
   // buildCaseHandoverParams (#1010 task 1a)
-  // ---------------------------------------------------------------------------
 
   @Test
   void buildCaseHandoverParams_carriesTheFieldsTheClientNeedsToRenderTheCard() throws Exception {
@@ -380,9 +376,7 @@ class EventNotificationServiceTest {
     assertThat(parsed.get("roomRef").asText()).isEqualTo("!room-1:matrix.example");
   }
 
-  // ---------------------------------------------------------------------------
   // createNewClientRequestNotifications
-  // ---------------------------------------------------------------------------
 
   @Test
   void createNewClientRequestNotifications_persistsRequestNewEventPerRecipient() throws Exception {
@@ -425,9 +419,7 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository, times(2)).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // retireOpenEnquiryNotifications (ORISO-Frontend#1472)
-  // ---------------------------------------------------------------------------
 
   @Test
   void retireOpenEnquiryNotifications_deletesOtherConsultantsEntriesAndNudgesTheirFeeds() {
@@ -506,9 +498,7 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository, times(2)).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // createWaitingRoomClientJoinedNotifications (anonymous live-chat waiting room)
-  // ---------------------------------------------------------------------------
 
   @Test
   void createWaitingRoomClientJoinedNotifications_persistsEventPerRecipient() throws Exception {
@@ -827,9 +817,7 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository, times(2)).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // createAppointmentCancelledForAbsenceNotification (ORISO-UserService#1874)
-  // ---------------------------------------------------------------------------
 
   @Test
   void absenceCancellation_storesTheAppointmentIdButNoTimeInThePlaintextFeed() throws Exception {
@@ -858,9 +846,7 @@ class EventNotificationServiceTest {
     assertFalse(saved.getText().contains("2026-12-10"));
   }
 
-  // ---------------------------------------------------------------------------
   // createInquiryAcceptedNotification
-  // ---------------------------------------------------------------------------
 
   @Test
   void createInquiryAcceptedNotification_setsSessionAndConsultantNameParams() throws Exception {
@@ -958,9 +944,7 @@ class EventNotificationServiceTest {
     assertThat(eventCaptor.getValue().getText()).doesNotContain("Jane", "Realname");
   }
 
-  // ---------------------------------------------------------------------------
   // createSupervisorAddedNotification
-  // ---------------------------------------------------------------------------
 
   @Test
   void createSupervisorAddedNotification_setsSessionAndSupervisorNameParams() throws Exception {
@@ -997,9 +981,7 @@ class EventNotificationServiceTest {
     assertTrue(eventCaptor.getAllValues().get(2).getText().contains("the previous supervisor"));
   }
 
-  // ---------------------------------------------------------------------------
   // createSupervisorAssignedNotification
-  // ---------------------------------------------------------------------------
 
   @Test
   void replacementLinksTheAdviceSeekerToTheUserView() {
@@ -1054,9 +1036,7 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository, never()).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // createSupervisorRemovedNotification
-  // ---------------------------------------------------------------------------
 
   @Test
   void createSupervisorRemovedNotification_setsSessionAndSupervisorNameParams() throws Exception {
@@ -1146,9 +1126,7 @@ class EventNotificationServiceTest {
         .build();
   }
 
-  // ---------------------------------------------------------------------------
   // createCounselorRenamedNotification
-  // ---------------------------------------------------------------------------
 
   @Test
   void createCounselorRenamedNotification_carriesNoCounsellorNameAtAll() throws Exception {
@@ -1179,9 +1157,7 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository, never()).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // createMessageNotificationFromRoom — routing and guards
-  // ---------------------------------------------------------------------------
 
   @Test
   void createMessageNotificationFromRoom_setsParamsAndNeverLeaksMessageBody() throws Exception {
@@ -1381,9 +1357,7 @@ class EventNotificationServiceTest {
     assertEquals("consultant-1", eventCaptor.getValue().getRecipientUserId());
   }
 
-  // ---------------------------------------------------------------------------
   // createThreadReplyNotificationFromRoom
-  // ---------------------------------------------------------------------------
 
   @Test
   void createThreadReplyNotificationFromRoom_doesNothingForBlankRoomId() {
@@ -1457,9 +1431,7 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // getFeed — page and perPage clamping
-  // ---------------------------------------------------------------------------
 
   @Test
   void getFeed_clampsNegativePageToZeroAndOverLimitPerPageToHundred() {
@@ -1484,9 +1456,7 @@ class EventNotificationServiceTest {
     assertThat(result.getPerPage()).isEqualTo(1);
   }
 
-  // ---------------------------------------------------------------------------
   // markAsRead
-  // ---------------------------------------------------------------------------
 
   @Test
   void markAsRead_doesNotSaveWhenNotificationAlreadyRead() {
@@ -1534,9 +1504,7 @@ class EventNotificationServiceTest {
     assertThat(unread.getReadDate()).isEqualTo(LocalDate.of(2026, 11, 21).atStartOfDay());
   }
 
-  // ---------------------------------------------------------------------------
   // markAllAsRead
-  // ---------------------------------------------------------------------------
 
   @Test
   void markAllAsRead_doesNothingWhenNoUnreadNotifications() {
@@ -1566,9 +1534,7 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository).saveAll(List.of(n1, n2));
   }
 
-  // ---------------------------------------------------------------------------
   // clearFeed
-  // ---------------------------------------------------------------------------
 
   @Test
   void clearFeed_delegatesToDeleteByRecipientUserId() {
@@ -1576,9 +1542,7 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository).deleteByRecipientUserId("user-1");
   }
 
-  // ---------------------------------------------------------------------------
   // updateActiveView
-  // ---------------------------------------------------------------------------
 
   @Test
   void updateActiveView_doesNothingForBlankUserId() {
@@ -1635,9 +1599,7 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // createEvent — low-level builder guards
-  // ---------------------------------------------------------------------------
 
   @Test
   void createEvent_doesNothingForBlankRecipientUserId() {
@@ -1725,9 +1687,7 @@ class EventNotificationServiceTest {
     verify(deduplicationWriter, never()).persistInNewTransaction(any());
   }
 
-  // ---------------------------------------------------------------------------
   // createCallKnockRequestedNotification (FE#1952: direct-link knock reaches the counsellor)
-  // ---------------------------------------------------------------------------
 
   private Session directLinkConversation() {
     var counsellor = new Consultant();
@@ -1916,9 +1876,7 @@ class EventNotificationServiceTest {
     assertThat(eventCaptor.getValue().getDeduplicationKey()).isEqualTo("group-chat:reminder:42:0");
   }
 
-  // ---------------------------------------------------------------------------
   // Message notification metadata
-  // ---------------------------------------------------------------------------
 
   @Test
   void createMessageNotificationFromRoom_doesNotIncludeMessageBody() {
@@ -1942,9 +1900,7 @@ class EventNotificationServiceTest {
     assertThat(text).doesNotContain("[content hidden]");
   }
 
-  // ---------------------------------------------------------------------------
   // resolveSenderName paths (exercised via createMessageNotificationFromRoom)
-  // ---------------------------------------------------------------------------
 
   @Test
   void resolveSenderName_resolvesTheSenderFromTheDatabaseRatherThanFromTheCaller() {
@@ -2079,9 +2035,7 @@ class EventNotificationServiceTest {
     assertThat(eventCaptor.getValue().getParams()).contains("Someone");
   }
 
-  // ---------------------------------------------------------------------------
   // getFeed — toItem mapping (hit previously uncovered toItem path)
-  // ---------------------------------------------------------------------------
 
   @Test
   void getFeed_mapsNotificationsToItemsWithReadAtAndCreatedAt() {
@@ -2160,9 +2114,7 @@ class EventNotificationServiceTest {
     assertThat(result.getUnreadCount()).isEqualTo(1L);
   }
 
-  // ---------------------------------------------------------------------------
   // Thread reply notification metadata
-  // ---------------------------------------------------------------------------
 
   @Test
   void createThreadReplyNotificationFromRoom_neverPersistsPreviewOrParentPreview() {
@@ -2207,9 +2159,7 @@ class EventNotificationServiceTest {
     assertThat(text).doesNotContain("messageId");
   }
 
-  // ---------------------------------------------------------------------------
   // Untested delegator overloads — PrivacyEnvelope variants
-  // ---------------------------------------------------------------------------
 
   @Test
   void createMessageNotificationFromRoom_envelopeOverloadDelegatesAndCreatesNotification() {
@@ -2418,9 +2368,7 @@ class EventNotificationServiceTest {
     verify(deduplicationWriter, times(1)).persistInNewTransaction(any(EventNotification.class));
   }
 
-  // ---------------------------------------------------------------------------
   // contentLabel — via NONE preview mode (shows contentLabel in text)
-  // ---------------------------------------------------------------------------
 
   @Test
   void createMessageNotificationFromRoom_usesContentClassAsLabel() {
@@ -2506,9 +2454,7 @@ class EventNotificationServiceTest {
     assertThat(eventCaptor.getValue().getText()).contains("video message");
   }
 
-  // ---------------------------------------------------------------------------
   // normalizePreview — long message truncation
-  // ---------------------------------------------------------------------------
 
   @Test
   void createMessageNotificationFromRoom_doesNotPersistLongPreview() {
@@ -2532,9 +2478,7 @@ class EventNotificationServiceTest {
     assertThat(text).doesNotContain("A".repeat(118));
   }
 
-  // ---------------------------------------------------------------------------
   // buildMessageNotificationText FULL with empty preview (messageId fallback)
-  // ---------------------------------------------------------------------------
 
   @Test
   void createMessageNotificationFromRoom_emptyPreviewKeepsEventIdOutOfText() {
@@ -2593,9 +2537,7 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository, never()).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // #1377 slice 7 — unread total with exclusions, bulk read by event type
-  // ---------------------------------------------------------------------------
 
   @Test
   void countUnread_withoutExclusions_usesPlainCount() {

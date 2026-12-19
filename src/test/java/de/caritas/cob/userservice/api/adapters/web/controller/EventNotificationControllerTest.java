@@ -571,9 +571,7 @@ class EventNotificationControllerTest {
         true, endpoint.getParameters()[0].isAnnotationPresent(jakarta.validation.Valid.class));
   }
 
-  // ---------------------------------------------------------------------------
   // #1377 slice 7 — exclusions and bulk read by event type
-  // ---------------------------------------------------------------------------
 
   @Test
   void getFeed_withExcludeEventTypes_passesParsedSetToService() {

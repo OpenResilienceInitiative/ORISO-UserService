@@ -53,9 +53,7 @@ class DefaultConversationListProviderTest {
         };
   }
 
-  // ---------------------------------------------------------------------------
   // obtainPageByOffsetAndCount — default interface method
-  // ---------------------------------------------------------------------------
 
   @Test
   void obtainPageByOffsetAndCount_Should_ThrowException_When_CountIsZero() {
@@ -91,9 +89,7 @@ class DefaultConversationListProviderTest {
     assertThat(page).isEqualTo(0);
   }
 
-  // ---------------------------------------------------------------------------
   // buildConversations (protected)
-  // ---------------------------------------------------------------------------
 
   @Test
   void buildConversations_Should_ReturnResponseWithSessions_When_SessionsProvided() {

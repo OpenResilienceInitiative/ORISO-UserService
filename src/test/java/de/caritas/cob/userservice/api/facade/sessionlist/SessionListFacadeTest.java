@@ -400,9 +400,7 @@ public class SessionListFacadeTest {
     Mockito.verifyNoMoreInteractions(consultantSessionListService);
   }
 
-  // ---------------------------------------------------------------------------
   // Extended coverage — 2026-07-02
-  // ---------------------------------------------------------------------------
 
   @Test
   public void retrieveSessionsForAuthenticatedUserByGroupIds_Should_ReturnGroupSessionList() {

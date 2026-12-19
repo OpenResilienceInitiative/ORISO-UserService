@@ -14,20 +14,29 @@ public final class AdminLogSql {
   /**
    * Keeps the rows of the session alias {@code session} the caller may read.
    *
-   * @param legacyRowsOfTenantOne on multi-tenant deployments, rows written before multitenancy
-   *     carry no tenant and belong to Träger 1; elsewhere a tenant filter matches exactly
+   * @param tenantless the rows without tenant the scoped Träger reads, see {@link
+   *     AdminLogReach#tenantlessRowsOf}
    */
   public static String scopeFilter(
       AdminLogScope.Rows rows,
       String session,
-      boolean legacyRowsOfTenantOne,
+      AdminLogReach.TenantlessRows tenantless,
       MapSqlParameterSource params) {
     StringBuilder sql = new StringBuilder();
     if (rows.tenantId() != null) {
       params.addValue("scopeTenantId", rows.tenantId());
       sql.append("\n  AND (").append(session).append(".tenant_id = :scopeTenantId");
-      if (legacyRowsOfTenantOne) {
-        sql.append(" OR (:scopeTenantId = 1 AND ").append(session).append(".tenant_id IS NULL)");
+      if (tenantless == null) {
+        // No rows without tenant: never read more than the Träger's own.
+      } else if (tenantless.all()) {
+        sql.append(" OR ").append(session).append(".tenant_id IS NULL");
+      } else if (!tenantless.agencyIds().isEmpty()) {
+        params.addValue("scopeTenantlessAgencyIds", tenantless.agencyIds());
+        sql.append(" OR (")
+            .append(session)
+            .append(".tenant_id IS NULL AND ")
+            .append(session)
+            .append(".agency_id IN (:scopeTenantlessAgencyIds))");
       }
       sql.append(")");
     }
