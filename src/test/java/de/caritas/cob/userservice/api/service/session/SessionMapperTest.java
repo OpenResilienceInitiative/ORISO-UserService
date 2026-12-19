@@ -546,9 +546,7 @@ class SessionMapperTest {
     assertEquals("Alice S.", response.getConsultant().getDisplayName());
   }
 
-  // ---------------------------------------------------------------------------
   // toSupervisionDTO — ADR-008 supervisor marker for consultant session lists
-  // ---------------------------------------------------------------------------
 
   @Test
   void toSupervisionDTOShouldMarkRequesterAsSupervisorAndListAllActiveSupervisors() {

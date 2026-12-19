@@ -49,6 +49,9 @@ class DeleteSingleRoomAndSessionActionTest {
 
   @InjectMocks private DeleteSingleRoomAndSessionAction deleteSingleRoomAndSessionAction;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure;
+
   @Mock private SessionRepository sessionRepository;
 
   @Mock private SessionDataRepository sessionDataRepository;
