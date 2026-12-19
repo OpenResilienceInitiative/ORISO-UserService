@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.caritas.cob.userservice.api.model.CalendarConsultationOnce;
 import de.caritas.cob.userservice.api.model.CalendarConsultationOnceBlocker;
+import de.caritas.cob.userservice.api.model.CalendarMoveProposal;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import jakarta.persistence.EntityManager;
 import java.security.SecureRandom;
@@ -192,6 +194,71 @@ class AppointmentEncryptionMaintenanceIT {
               .setParameter("id", id.toString())
               .executeUpdate();
         });
+  }
+
+  /**
+   * A row sealed before a column joined the encryption (UserService#1947) still holds that column
+   * in plaintext: the run seals it although the row already has a key version.
+   */
+  @Test
+  void aSealedRowWithANewlyEncryptedColumnInPlaintextShouldBeSealedAgain() {
+    var ids = new UUID[2];
+    inTransaction(
+        () -> {
+          var appointment = new SessionAppointment();
+          appointment.setSession(entityManager.find(Session.class, 1L));
+          appointment.setStartTime(Instant.parse("2026-12-08T10:00:00Z"));
+          appointment.setEndTime(Instant.parse("2026-12-08T11:00:00Z"));
+          appointment.setStatus(SessionAppointment.Status.SCHEDULED);
+          appointment.setKind(SessionAppointment.Kind.VIDEO);
+          entityManager.persist(appointment);
+          var proposal = new CalendarMoveProposal();
+          proposal.setAppointment(appointment);
+          proposal.setProposerId("a");
+          proposal.setApproverId("b");
+          proposal.setProposedStart(Instant.parse("2026-12-08T12:00:00Z"));
+          proposal.setProposedEnd(Instant.parse("2026-12-08T13:00:00Z"));
+          proposal.setEntryStart(appointment.getStartTime());
+          proposal.setEntryEnd(appointment.getEndTime());
+          proposal.setStatus(CalendarMoveProposal.Status.OPEN);
+          proposal.setCreatedAt(Instant.parse("2026-12-07T10:00:00Z"));
+          entityManager.persist(proposal);
+          ids[0] = appointment.getId();
+          ids[1] = proposal.getId();
+        });
+    // As the previous release left it: times sealed, the reason in plaintext.
+    inTransaction(
+        () ->
+            entityManager
+                .createNativeQuery(
+                    "UPDATE calendar_move_proposal SET reason = 'Bin krank' WHERE id = :id")
+                .setParameter("id", ids[1].toString())
+                .executeUpdate());
+    var maintenance =
+        new AppointmentEncryptionMaintenance(
+            entityManager, transactionManager, keyring, clock, Duration.ofDays(2), FINGERPRINT);
+
+    maintenance.run(1000);
+
+    var row =
+        (Object[])
+            entityManager
+                .createNativeQuery(
+                    "SELECT reason, reason_enc FROM calendar_move_proposal WHERE id = :id")
+                .setParameter("id", ids[1].toString())
+                .getSingleResult();
+    assertThat(row[0]).isNull();
+    assertThat(row[1]).isNotNull();
+    String reason =
+        new TransactionTemplate(transactionManager)
+            .execute(s -> entityManager.find(CalendarMoveProposal.class, ids[1]).getReason());
+    assertThat(reason).isEqualTo("Bin krank");
+    inTransaction(
+        () ->
+            entityManager
+                .createNativeQuery("DELETE FROM session_appointment WHERE id = :id")
+                .setParameter("id", ids[0].toString())
+                .executeUpdate());
   }
 
   /** A summary whose only plaintext is the deleted appointment's date is sealed too. */

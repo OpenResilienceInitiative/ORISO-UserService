@@ -64,7 +64,6 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.HttpClientErrorException;
@@ -82,7 +81,7 @@ public class SessionService {
   private final @NonNull ConsultantService consultantService;
   private final @NonNull UserService userService;
   private final @NonNull ConsultingTypeManager consultingTypeManager;
-  private final @Nullable ConsultantSessionTopicEnrichmentService sessionTopicEnrichmentService;
+  private final @NonNull ConsultantSessionTopicEnrichmentService sessionTopicEnrichmentService;
   private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
   private final @NonNull SessionSupervisionMarkerService supervisionMarkerService;
   private final @NonNull de.caritas.cob.userservice.api.service.enquiry
@@ -95,9 +94,6 @@ public class SessionService {
       liveChatAccountClaims;
   private final @NonNull de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
       archivedBeforeCleanupStart;
-
-  @Value("${feature.topics.enabled}")
-  private boolean topicsFeatureEnabled;
 
   @Value("${user.anonymous.deleteworkflow.periodMinutes:2820}")
   private int liveChatDeletionPeriodMinutes;
@@ -1243,18 +1239,14 @@ public class SessionService {
             .counsellingRelation(session.getCounsellingRelation())
             .referer(session.getReferer());
 
-    if (topicsFeatureEnabled) {
-      consultantSessionDTO
-          .mainTopic(new SessionTopicDTO().id(session.getMainTopicId()))
-          .topics(
-              session.getSessionTopics().stream()
-                  .map(topic -> new SessionTopicDTO().id(topic.getTopicId()))
-                  .collect(Collectors.toList()));
-      sessionTopicEnrichmentService.enrichSessionWithMainTopicData(consultantSessionDTO);
-      sessionTopicEnrichmentService.enrichSessionWithTopicsData(consultantSessionDTO);
-    } else {
-      consultantSessionDTO.topics(null);
-    }
+    consultantSessionDTO
+        .mainTopic(new SessionTopicDTO().id(session.getMainTopicId()))
+        .topics(
+            session.getSessionTopics().stream()
+                .map(topic -> new SessionTopicDTO().id(topic.getTopicId()))
+                .collect(Collectors.toList()));
+    sessionTopicEnrichmentService.enrichSessionWithMainTopicData(consultantSessionDTO);
+    sessionTopicEnrichmentService.enrichSessionWithTopicsData(consultantSessionDTO);
 
     return consultantSessionDTO;
   }

@@ -41,7 +41,6 @@ import org.springframework.web.client.RestTemplate;
     properties = {
       "multitenancy.enabled=true",
       "feature.multitenancy.with.single.domain.enabled=true",
-      "feature.topics.enabled=false",
       "feature.demographics.enabled=false",
       "logging.level.root=WARN"
     })

@@ -50,13 +50,8 @@ class GuestIdentityCatalogParityTest {
         .isEqualTo(fieldNames(read("/identity/pseudonym-vocabulary.json").get("languages")));
   }
 
-  /**
-   * Latin-script languages only. For Russian and Ukrainian the Frontend drops the Cyrillic animal
-   * and builds {@code alex_1234}; the server uses the avatar stem and builds {@code owl_alex_1234}.
-   * Both are valid logins, but they are not one scheme — tracked separately, see the PR.
-   */
   @ParameterizedTest
-  @ValueSource(strings = {"de", "en", "fr", "es"})
+  @ValueSource(strings = {"de", "en", "fr", "es", "ru", "uk"})
   void everyHandleTheServerRollsIsOneTheFrontendCanRoll(String locale) throws Exception {
     var vocabulary = new GeneratedPseudonyms();
     JsonNode rollTable = read("/identity/guest-name-catalog.json").get(locale);

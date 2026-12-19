@@ -316,7 +316,9 @@ public class ApiResponseEntityExceptionHandler extends ResponseEntityExceptionHa
 
   /**
    * 502 - Bad Gateway: the SMTP server did not accept an outgoing mail (TEN-INV-U6, #890). The
-   * caller must treat this as a failed delivery — no SENT state exists.
+   * caller must treat this as a failed delivery — no SENT state exists. 409 with X-Reason {@code
+   * DATA_CONTROLLER_NOT_ENTERED} when the mail was refused because its data-protection notice names
+   * no controller (US#1029).
    *
    * @param request the invoking request
    * @param ex the thrown exception
@@ -324,6 +326,14 @@ public class ApiResponseEntityExceptionHandler extends ResponseEntityExceptionHa
   @ExceptionHandler({SmtpSendException.class})
   public ResponseEntity<Object> handleSmtpSendFailure(
       final SmtpSendException ex, final WebRequest request) {
+    if (ex.getCategory() == SmtpSendException.Category.DATA_CONTROLLER_NOT_ENTERED) {
+      // US#1029: missing master data the operator enters in the Admin, not a gateway fault. Same
+      // answer as the invite preview: 409 with the reason; nothing was sent.
+      log.warn("Mail not sent: {}", ex.getMessage());
+      String reason = HttpStatusExceptionReason.DATA_CONTROLLER_NOT_ENTERED.name();
+      return handleExceptionInternal(
+          ex, reasonBody(reason), reasonHeaders(reason), HttpStatus.CONFLICT, request);
+    }
     // The detailed diagnosis (field names, remedies, causes) belongs here in the server log only.
     log.error("SMTP send failed ({})", ex.getCategory(), ex);
 
