@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    #1850: when the roster check of a direct room's department fan-out is due. Written together
+    with the room id and cleared once the check has run, so a check that failed in the request is
+    repeated by AgencyEnquiryRevocations#retryDue. NULL for every existing session: nothing is
+    due on rollout. Additive and kept on application rollback.
+  -->
+  <changeSet id="20261210-session-department-fanout-reconcile-due-1850" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><columnExists tableName="session" columnName="department_fanout_reconcile_due_at"/></not>
+    </preConditions>
+    <addColumn tableName="session">
+      <column name="department_fanout_reconcile_due_at" type="datetime"/>
+    </addColumn>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+  <!-- #1850: the sweep reads the due rooms oldest first without a full table scan. -->
+  <changeSet id="20261210-session-department-fanout-reconcile-index-1850" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><indexExists tableName="session" indexName="idx_session_department_fanout_reconcile_due"/></not>
+    </preConditions>
+    <createIndex tableName="session" indexName="idx_session_department_fanout_reconcile_due">
+      <column name="department_fanout_reconcile_due_at"/>
+      <column name="id"/>
+    </createIndex>
+    <rollback><dropIndex tableName="session" indexName="idx_session_department_fanout_reconcile_due"/></rollback>
+  </changeSet>
+</databaseChangeLog>

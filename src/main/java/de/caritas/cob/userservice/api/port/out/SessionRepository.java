@@ -120,6 +120,77 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   int recordDirectLinkName(@Param("sessionId") Long sessionId, @Param("name") String name);
 
   /**
+   * #1850: direct rooms whose department fan-out has not been checked against roster departures by
+   * its due time, oldest first.
+   */
+  @Query(
+      """
+      SELECT s.id FROM Session s
+      WHERE s.departmentFanOutReconcileDueAt <= :now
+        AND s.matrixRoomId IS NOT NULL AND trim(s.matrixRoomId) <> ''
+      ORDER BY s.departmentFanOutReconcileDueAt, s.id
+      """)
+  List<Long> findDirectRoomFanOutsDue(@Param("now") LocalDateTime now, Pageable page);
+
+  /**
+   * #1850: the in-request fan-out into {@code roomId} has been checked against the departures from
+   * {@code agencyId}. Leaves a newer room of the session, a case that moved to another agency
+   * meanwhile (its departures were not checked), ownership and the optimistic version alone.
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "UPDATE Session s SET s.departmentFanOutReconcileDueAt = NULL"
+          + " WHERE s.id = :sessionId AND s.matrixRoomId = :roomId"
+          + " AND (s.agencyId = :agencyId OR (s.agencyId IS NULL AND :agencyId IS NULL))")
+  int markDirectRoomFanOutReconciled(
+      @Param("sessionId") Long sessionId,
+      @Param("roomId") String roomId,
+      @Param("agencyId") Long agencyId);
+
+  /**
+   * #1850: the sweep's form of {@link #markDirectRoomFanOutReconciled}. The sweep reads the room's
+   * members before its transaction, so it completes the check only while the marker still holds
+   * {@code seenDueAt}, the value it read before the members. A marker that a failed in-request
+   * check restored after that read stays due: the sweep's roster may predate a later join.
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "UPDATE Session s SET s.departmentFanOutReconcileDueAt = NULL"
+          + " WHERE s.id = :sessionId AND s.matrixRoomId = :roomId"
+          + " AND (s.agencyId = :agencyId OR (s.agencyId IS NULL AND :agencyId IS NULL))"
+          + " AND s.departmentFanOutReconcileDueAt = :seenDueAt")
+  int completeSweptDirectRoomFanOutCheck(
+      @Param("sessionId") Long sessionId,
+      @Param("roomId") String roomId,
+      @Param("agencyId") Long agencyId,
+      @Param("seenDueAt") LocalDateTime seenDueAt);
+
+  /** #1850: the check could not run now; it stays pending and is due again at {@code dueAt}. */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "UPDATE Session s SET s.departmentFanOutReconcileDueAt = :dueAt"
+          + " WHERE s.id = :sessionId AND s.departmentFanOutReconcileDueAt IS NOT NULL")
+  int deferDirectRoomFanOutReconcile(
+      @Param("sessionId") Long sessionId, @Param("dueAt") LocalDateTime dueAt);
+
+  /**
+   * #1850: the in-request check of the fan-out into {@code roomId} failed. Makes it due at {@code
+   * dueAt} even when the sweep has cleared the marker meanwhile, but never for a newer room.
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "UPDATE Session s SET s.departmentFanOutReconcileDueAt = :dueAt"
+          + " WHERE s.id = :sessionId AND s.matrixRoomId = :roomId")
+  int restoreDirectRoomFanOutReconcile(
+      @Param("sessionId") Long sessionId,
+      @Param("roomId") String roomId,
+      @Param("dueAt") LocalDateTime dueAt);
+
+  /**
    * ORISO-Frontend#1315: claim the one "a supervisor reads along" notice of a session. First claim
    * wins; a re-assignment or handover that attaches another standing supervisor gets zero. Runs in
    * a transaction of its own, so the claim holds whatever the caller's transaction does, and leaves

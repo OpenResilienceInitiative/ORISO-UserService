@@ -2485,6 +2485,41 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
             });
   }
 
+  /**
+   * #1850: everyone joined to or invited into the room, from its current state. An invitee can
+   * still join and read, so they count; leave, ban and knock do not. Empty (unknown) when the state
+   * cannot be read or a membership is missing, blank or not one of these five values, so a caller
+   * never decides on a partial roster; a room Matrix confirms missing has no members.
+   */
+  public java.util.Optional<java.util.Set<String>> findActiveRoomMembers(String matrixRoomId) {
+    return readRoomState(matrixRoomId, true)
+        .flatMap(
+            events -> {
+              var members = new java.util.HashSet<String>();
+              for (var event : events) {
+                if (!"m.room.member".equals(event.get("type"))) {
+                  continue;
+                }
+                if (!(event.get("state_key") instanceof String userId)
+                    || !(event.get("content") instanceof java.util.Map<?, ?> content)
+                    || !(content.get("membership") instanceof String membership)) {
+                  return java.util.Optional.empty();
+                }
+                switch (membership) {
+                  case "join", "invite" -> members.add(userId);
+                  case "leave", "ban", "knock" -> {
+                    // Known, and without access to the room.
+                  }
+                  default -> {
+                    // Blank or unknown: the roster cannot be interpreted, so it stays unknown.
+                    return java.util.Optional.empty();
+                  }
+                }
+              }
+              return java.util.Optional.of(java.util.Set.copyOf(members));
+            });
+  }
+
   private java.util.Optional<java.util.List<java.util.Map<?, ?>>> readRoomState(
       String matrixRoomId) {
     return readRoomState(matrixRoomId, false);

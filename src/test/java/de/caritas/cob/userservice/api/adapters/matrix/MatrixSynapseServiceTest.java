@@ -32,6 +32,8 @@ import java.util.function.LongSupplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -1691,6 +1693,122 @@ class MatrixSynapseServiceTest {
 
     assertThat(matrixSynapseService().isOutOfRoom(MATRIX_ROOM_ID, "@guest:example")).contains(true);
     assertThat(matrixSynapseService().isOutOfRoom(MATRIX_ROOM_ID, "@guest:example")).isEmpty();
+  }
+
+  /** #1850: an invitee can still join and read, so invited counts as a member here. */
+  @Test
+  void findActiveRoomMembersReturnsJoinedAndInvitedMembersOnly() {
+    stubAdminLogin();
+    stubRoomState(
+        List.of(
+            Map.of("type", "m.room.create", "content", Map.of()),
+            memberEvent("@joined:example", "join"),
+            memberEvent("@invited:example", "invite"),
+            memberEvent("@left:example", "leave"),
+            memberEvent("@banned:example", "ban")));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID))
+        .contains(java.util.Set.of("@joined:example", "@invited:example"));
+  }
+
+  @Test
+  void findActiveRoomMembersIsUnknownWhenAMembershipCannotBeRead() {
+    stubAdminLogin();
+    stubRoomState(
+        List.of(
+            memberEvent("@joined:example", "join"),
+            Map.of("type", "m.room.member", "state_key", "@odd:example", "content", Map.of())));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
+  }
+
+  /** #1850 review D: knock is a known membership without access, so it is not a member. */
+  @Test
+  void findActiveRoomMembersLeavesOutAKnockingUser() {
+    stubAdminLogin();
+    stubRoomState(
+        List.of(memberEvent("@joined:example", "join"), memberEvent("@knocking:example", "knock")));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID))
+        .contains(Set.of("@joined:example"));
+  }
+
+  /**
+   * #1850 review D: a blank or unknown membership value cannot be interpreted, so the roster is
+   * unknown and the sweep checks later instead of deciding on a partial list (fail closed).
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"", " ", "JOIN", "joined", "custom.membership"})
+  void findActiveRoomMembersIsUnknownForABlankOrUnknownMembership(String membership) {
+    stubAdminLogin();
+    stubRoomState(
+        List.of(memberEvent("@joined:example", "join"), memberEvent("@odd:example", membership)));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
+  }
+
+  @Test
+  void findActiveRoomMembersIsUnknownForANullMembership() {
+    stubAdminLogin();
+    var content = new java.util.HashMap<String, Object>();
+    content.put("membership", null);
+    stubRoomState(
+        List.of(
+            memberEvent("@joined:example", "join"),
+            Map.of("type", "m.room.member", "state_key", "@odd:example", "content", content)));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
+  }
+
+  @Test
+  void findActiveRoomMembersIsUnknownWhenTheStateCannotBeRead() {
+    matrixConfig.setAdminUsername("");
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
+  }
+
+  @Test
+  void findActiveRoomMembersOfAConfirmedMissingRoomIsEmpty() {
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            org.mockito.ArgumentMatchers.argThat(uri -> uri.toString().contains("/state")),
+            eq(HttpMethod.GET),
+            any(HttpEntity.class),
+            eq(Map.class)))
+        .thenThrow(
+            HttpClientErrorException.create(
+                HttpStatus.NOT_FOUND,
+                "Not Found",
+                null,
+                "{\"errcode\":\"M_NOT_FOUND\"}".getBytes(StandardCharsets.UTF_8),
+                StandardCharsets.UTF_8));
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID))
+        .contains(java.util.Set.of());
+  }
+
+  /**
+   * #1850 review: only a 404 with M_NOT_FOUND confirms a missing room. A bare 404 or a server error
+   * leaves the roster unknown, so the sweep keeps the check due instead of completing it.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {404, 503})
+  void findActiveRoomMembersIsUnknownForAnHttpFailureThatConfirmsNoMissingRoom(int status) {
+    stubAdminLogin();
+    RuntimeException failure =
+        status == 404
+            ? HttpClientErrorException.create(
+                HttpStatus.NOT_FOUND, "Not Found", null, new byte[0], null)
+            : org.springframework.web.client.HttpServerErrorException.create(
+                HttpStatus.SERVICE_UNAVAILABLE, "Service Unavailable", null, new byte[0], null);
+    when(restTemplate.exchange(
+            org.mockito.ArgumentMatchers.argThat(uri -> uri.toString().contains("/state")),
+            eq(HttpMethod.GET),
+            any(HttpEntity.class),
+            eq(Map.class)))
+        .thenThrow(failure);
+
+    assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
   }
 
   @Test

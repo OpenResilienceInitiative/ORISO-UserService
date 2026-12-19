@@ -8,6 +8,8 @@ import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinRateLimitedExce
 import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinTemporarilyUnavailableException;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -106,6 +108,11 @@ public class MatrixSessionRoomGateway implements SessionRoomGateway {
   @Override
   public boolean isConfirmedOutOfRoom(String roomId, String matrixUserId) {
     return matrixSynapseService.isOutOfRoom(roomId, matrixUserId).orElse(false);
+  }
+
+  @Override
+  public Optional<Set<String>> findActiveMembers(String roomId) {
+    return matrixSynapseService.findActiveRoomMembers(roomId);
   }
 
   @Override

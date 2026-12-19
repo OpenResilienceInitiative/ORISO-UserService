@@ -5,6 +5,8 @@ import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException
 import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteUserException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinRateLimitedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinTemporarilyUnavailableException;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * Outbound room boundary owned by the session/consultant module.
@@ -61,6 +63,13 @@ public interface SessionRoomGateway {
 
   /** True only when room state confirms there is no active membership or invitation. */
   boolean isConfirmedOutOfRoom(String roomId, String matrixUserId);
+
+  /**
+   * Everyone joined to or invited into the room, read from its current state. Empty when the state
+   * could not be read or holds a membership it cannot interpret; a room Matrix confirms missing has
+   * no members.
+   */
+  Optional<Set<String>> findActiveMembers(String roomId);
 
   String userIdFor(String localpart);
 }
