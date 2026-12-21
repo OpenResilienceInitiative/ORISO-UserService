@@ -704,11 +704,12 @@ public class AssignEnquiryFacade {
           "Matrix user creation returned no userId for localpart {}, skipping fallback",
           matrixLocalpart);
       return null;
-    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException e) {
-      // The account behind this localpart was erased. It is never handed to anyone again, and the
+    } catch (
+        de.caritas.cob.userservice.api.exception.matrix.MatrixAccountNotReactivatedException e) {
+      // A deactivated account that is erased, or may be: never handed to anyone again, and the
       // login probe below would succeed for it although it is deactivated (Frank's decision of 21
       // Dec 2026).
-      log.warn("The chat account for localpart {} was erased; it is not reused", matrixLocalpart);
+      log.warn("The deactivated chat account behind this username is not reused");
       return null;
     } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException e) {
       // The server rejected the registration, most likely because the account already exists.

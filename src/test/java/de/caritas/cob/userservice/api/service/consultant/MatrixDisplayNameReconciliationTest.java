@@ -345,5 +345,10 @@ class MatrixDisplayNameReconciliationTest {
     public boolean isHeldByErasedAccount(String localpart) {
       throw new UnsupportedOperationException();
     }
+
+    @Override
+    public boolean deactivateWithoutErasure(String matrixUserId) {
+      throw new UnsupportedOperationException();
+    }
   }
 }

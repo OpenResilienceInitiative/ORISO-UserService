@@ -394,6 +394,19 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     if (path.size() == 5 && path.get(2).equals("v2") && path.get(3).equals("users")) {
       return adminUser(method, path.get(4), json(body));
     }
+    // /_synapse/admin/v1/deactivate/{userId}: erase clears the profile and marks the account erased
+    if (method == HttpMethod.POST && path.size() == 5 && path.get(3).equals("deactivate")) {
+      String mxid = path.get(4);
+      if (!accounts.contains(mxid)) {
+        throw error(HttpStatus.NOT_FOUND, "M_NOT_FOUND", "User not found");
+      }
+      deactivatedAccounts.add(mxid);
+      if (Boolean.TRUE.equals(json(body).get("erase"))) {
+        erasedAccounts.add(mxid);
+        displayNames.remove(mxid);
+      }
+      return ResponseEntity.ok("{\"id_server_unbind_result\":\"success\"}");
+    }
     // /_synapse/admin/v1/rooms/{room}/members
     if (method == HttpMethod.GET && path.get(3).equals("rooms") && path.get(5).equals("members")) {
       var members = new ArrayList<>(room(path.get(4)).joined);

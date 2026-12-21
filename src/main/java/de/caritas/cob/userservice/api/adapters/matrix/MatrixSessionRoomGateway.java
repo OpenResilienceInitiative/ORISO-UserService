@@ -114,7 +114,7 @@ public class MatrixSessionRoomGateway implements SessionRoomGateway {
   }
 
   /** Maps application usernames using the Matrix UTF-8 escaping convention. */
-  private static String encodeLocalpart(String username) {
+  static String encodeLocalpart(String username) {
     var result = new StringBuilder();
     for (byte value : username.getBytes(StandardCharsets.UTF_8)) {
       int character = Byte.toUnsignedInt(value);

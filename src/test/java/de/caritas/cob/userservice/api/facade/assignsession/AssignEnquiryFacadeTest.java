@@ -289,9 +289,10 @@ class AssignEnquiryFacadeTest {
     verify(sessionRoomGateway, atLeastOnce()).loginAsUser("@probeuser:test.example.org");
   }
 
-  @Test
-  void assignEnquiry_Should_NotBindAnErasedChatAccount_When_ItsLocalpartIsTheUsername()
-      throws MatrixCreateUserException {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void assignEnquiry_Should_NotBindAnErasedChatAccount_When_ItsLocalpartIsTheUsername(
+      boolean confirmedErased) throws MatrixCreateUserException {
     // Frank's decision (21 Dec 2026): an erased account is never handed to a new person, and the
     // admin login-as-user probe would succeed for it even though it is deactivated.
     TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
@@ -300,10 +301,14 @@ class AssignEnquiryFacadeTest {
     org.mockito.Mockito.lenient()
         .when(sessionRoomGateway.userIdFor("probeuser"))
         .thenReturn("@probeuser:test.example.org");
+    // Also when the homeserver could not say whether it was erased: the account is deactivated.
     when(sessionRoomGateway.createUser(eq("probeuser"), anyString(), eq("probeuser")))
         .thenThrow(
-            new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
-                "erased"));
+            confirmedErased
+                ? new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
+                    "erased")
+                : new de.caritas.cob.userservice.api.exception.matrix
+                    .MatrixAccountNotReactivatedException("erased status unknown"));
 
     // The assignment fails as for any asker without a chat account, rather than binding the
     // erased one.

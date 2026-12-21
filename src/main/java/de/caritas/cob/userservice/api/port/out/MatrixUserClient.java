@@ -58,8 +58,17 @@ public interface MatrixUserClient {
    * @param localpart the part before {@code :server}
    * @return {@code true} only for a confirmed erased account; {@code false} for no account, an
    *     account that is active or deactivated without erasure, and a lookup that could not answer.
-   *     The last case is safe because reactivation itself refuses an account whose erased status it
-   *     cannot read.
+   *     In the last case reactivation itself refuses an account whose erased status it cannot read,
+   *     with {@code MatrixAccountNotReactivatedException}.
    */
   boolean isHeldByErasedAccount(String localpart);
+
+  /**
+   * Deactivates an account without erasing it, for undoing a provisioning attempt: an erased
+   * account is never reactivated, so erasing it would take its name out of use for good.
+   *
+   * @param matrixUserId the full Matrix user id
+   * @return {@code true} when the homeserver confirmed the deactivation
+   */
+  boolean deactivateWithoutErasure(String matrixUserId);
 }

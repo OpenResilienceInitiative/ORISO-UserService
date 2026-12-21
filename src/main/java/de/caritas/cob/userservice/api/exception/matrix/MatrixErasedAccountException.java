@@ -6,7 +6,7 @@ package de.caritas.cob.userservice.api.exception.matrix;
  * person's messages under their name again. The localpart counts as taken; the caller picks another
  * name or fails as it does for a taken name.
  */
-public class MatrixErasedAccountException extends MatrixCreateUserException {
+public class MatrixErasedAccountException extends MatrixAccountNotReactivatedException {
 
   public MatrixErasedAccountException(String message) {
     super(message);

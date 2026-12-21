@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixAccountNotReactivatedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException;
 import org.junit.jupiter.api.Test;
@@ -63,8 +64,10 @@ class MatrixSynapseServiceAccountProfileTest {
     // Without the field nobody can tell an erased account from a merely deactivated one.
     synapse.deactivatedKeepingProfile(mxid("alex.counsellor")).erasedStatusUnreported();
 
+    // Not "erased" (no 409 for a name that may be free), but a refusal callers must not paper over
+    // with a login probe: the account is deactivated and maybe erased.
     assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
-        .isInstanceOf(MatrixCreateUserException.class)
+        .isInstanceOf(MatrixAccountNotReactivatedException.class)
         .isNotInstanceOf(MatrixErasedAccountException.class);
     assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isTrue();
     assertThat(synapse.adminUserUpdates()).isZero();
@@ -75,7 +78,7 @@ class MatrixSynapseServiceAccountProfileTest {
     synapse.deactivatedKeepingProfile(mxid("alex.counsellor")).userLookupsFail();
 
     assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
-        .isInstanceOf(MatrixCreateUserException.class)
+        .isInstanceOf(MatrixAccountNotReactivatedException.class)
         .isNotInstanceOf(MatrixErasedAccountException.class);
     assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isTrue();
     assertThat(synapse.adminUserUpdates()).isZero();
@@ -97,12 +100,31 @@ class MatrixSynapseServiceAccountProfileTest {
   }
 
   @Test
+  void anErasedAccountUnderTheEscapedLocalpartAlsoHoldsTheName() {
+    // The session-room gateway registers "max@caritas.de" as "max=40caritas.de".
+    synapse.deactivated(mxid("max=40caritas.de"));
+
+    assertThat(gateway.isHeldByErasedAccount("max@caritas.de")).isTrue();
+  }
+
+  @Test
+  void aFreshAccountDeactivatedWithoutErasureCanBeReactivatedForTheRetry() throws Exception {
+    gateway.createUserId("k.neu", "pw", "k.neu");
+
+    assertThat(gateway.deactivateWithoutErasure(mxid("k.neu"))).isTrue();
+
+    assertThat(synapse.isErased(mxid("k.neu"))).isFalse();
+    assertThat(gateway.isHeldByErasedAccount("k.neu")).isFalse();
+  }
+
+  @Test
   void anActiveAccountUnderTheLocalpartIsNeitherReactivatedNorRenamed() {
     synapse.account(mxid("alex.counsellor"), "Alex Example");
 
+    // An active account is no refusal to reactivate: callers may still adopt it.
     assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "alex.counsellor"))
-        .isInstanceOf(
-            de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException.class);
+        .isInstanceOf(MatrixCreateUserException.class)
+        .isNotInstanceOf(MatrixAccountNotReactivatedException.class);
     assertThat(synapse.displayNameOf(mxid("alex.counsellor"))).isEqualTo("Alex Example");
   }
 

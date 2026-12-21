@@ -437,6 +437,56 @@ class CreateConsultantSagaTest {
     verify(rollbackFacade).rollbackConsultantAccount(any(Consultant.class));
   }
 
+  /**
+   * The chat account was provisioned (perhaps reactivated) by this attempt. Rolling it back through
+   * the deletion workflow would erase it, and an erased name can never be used again (Frank's
+   * decision, 21 Dec 2026). It is deactivated without erasure instead, which also puts back an
+   * account an earlier person left deactivated.
+   */
+  @Test
+  void createNewConsultant_Should_deactivateTheNewChatAccountWithoutErasure_When_rolledBack()
+      throws Exception {
+    stubKeycloakUserCreation();
+    givenMatrixProvisioningIsReachable();
+    when(matrixSynapseService.deactivateWithoutErasure(
+            "@" + VALID_USERNAME + ":matrix.example.org"))
+        .thenReturn(true);
+    when(consultantService.saveConsultant(any(Consultant.class)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    CreateConsultantDTO dto = validCreateConsultantDto();
+    dto.setAgencyIds(List.of(5L));
+    doThrow(new BadRequestException("relation failed"))
+        .when(consultantAgencyRelationCreatorService)
+        .createNewConsultantAgency(eq(KEYCLOAK_USER_ID), any(CreateConsultantAgencyDTO.class));
+
+    assertThrows(BadRequestException.class, () -> createConsultantSaga.createNewConsultant(dto));
+
+    verify(matrixSynapseService)
+        .deactivateWithoutErasure("@" + VALID_USERNAME + ":matrix.example.org");
+    var rolledBack = ArgumentCaptor.forClass(Consultant.class);
+    verify(rollbackFacade).rollbackConsultantAccount(rolledBack.capture());
+    assertThat(rolledBack.getValue().getMatrixUserId(), nullValue());
+  }
+
+  @Test
+  void createNewConsultant_Should_leaveTheChatAccountToTheDeletionWorkflow_When_deactivationFails()
+      throws Exception {
+    stubKeycloakUserCreation();
+    givenMatrixProvisioningIsReachable();
+    when(matrixSynapseService.deactivateWithoutErasure(anyString())).thenReturn(false);
+    when(consultantService.saveConsultant(any(Consultant.class)))
+        .thenThrow(new RuntimeException("db down"));
+
+    assertThrows(
+        DistributedTransactionException.class,
+        () -> createConsultantSaga.createNewConsultant(validCreateConsultantDto()));
+
+    var rolledBack = ArgumentCaptor.forClass(Consultant.class);
+    verify(rollbackFacade).rollbackConsultantAccount(rolledBack.capture());
+    assertThat(
+        rolledBack.getValue().getMatrixUserId(), is("@" + VALID_USERNAME + ":matrix.example.org"));
+  }
+
   @Test
   void createNewConsultant_Should_throwBadRequest_When_passwordMissing() {
     CreateConsultantDTO dto = validCreateConsultantDto();

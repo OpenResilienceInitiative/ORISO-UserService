@@ -297,9 +297,39 @@ public class CreateConsultantSaga {
                   consultantAgencyRelationCreatorService.createNewConsultantAgency(
                       consultant.getId(), new CreateConsultantAgencyDTO().agencyId(agencyId)));
     } catch (RuntimeException e) {
-      rollbackCreateNewConsultant(consultant);
+      rollbackCreateNewConsultant(releaseChatAccountWithoutErasure(consultant));
       throw e;
     }
+  }
+
+  /**
+   * Deactivates the chat account this attempt provisioned without erasing it, before the rollback
+   * runs the deletion workflow, which would erase it. An erased account is never reactivated
+   * (Frank's decision of 21 Dec 2026), so erasure would take the username out of use for good; and
+   * an account an earlier person left deactivated without erasure goes back to that state. When the
+   * deactivation is not confirmed, the deletion workflow keeps the account and deactivates it as
+   * before.
+   */
+  private Consultant releaseChatAccountWithoutErasure(Consultant consultant) {
+    var matrixUserId = consultant.getMatrixUserId();
+    if (matrixUserId == null) {
+      return consultant;
+    }
+    boolean deactivated;
+    try {
+      deactivated = matrixUserClient.deactivateWithoutErasure(matrixUserId);
+    } catch (RuntimeException e) {
+      deactivated = false;
+    }
+    if (deactivated) {
+      consultant.setMatrixUserId(null);
+    } else {
+      log.warn(
+          "Could not deactivate the chat account of consultant {} without erasure; the rollback"
+              + " deactivates it",
+          consultant.getId());
+    }
+    return consultant;
   }
 
   private void updateKeycloakPasswordOrRollback(
@@ -373,7 +403,7 @@ public class CreateConsultantSaga {
       log.error(
           "Unable to create consultant with encoded username {} in database. Rolling back identity creation",
           consultantCreationInput.getEncodedUsername());
-      rollbackCreateNewConsultant(consultant);
+      rollbackCreateNewConsultant(releaseChatAccountWithoutErasure(consultant));
 
       throw new DistributedTransactionException(
           e,

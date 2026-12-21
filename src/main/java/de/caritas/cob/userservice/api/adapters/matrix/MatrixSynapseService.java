@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixInviteUserRespon
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixLoginRequestDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixPasswordUpdateRequestDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixAccountNotReactivatedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixBrowserLoginRateLimitedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateRoomException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException;
@@ -368,9 +369,20 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     if (localpart == null || localpart.isBlank()) {
       return false;
     }
-    var matrixUserId =
-        "@" + localpart.toLowerCase(java.util.Locale.ROOT) + ":" + matrixConfig.getServerName();
-    return readAdminUser(matrixUserId).map(MatrixSynapseService::isErased).orElse(false);
+    // Both forms the name is registered under: as typed (creation, registration) and escaped by
+    // the session-room gateway (lazy provisioning).
+    var forms = new java.util.LinkedHashSet<String>();
+    forms.add(localpart.toLowerCase(java.util.Locale.ROOT));
+    forms.add(
+        MatrixSessionRoomGateway.encodeLocalpart(localpart).toLowerCase(java.util.Locale.ROOT));
+    return forms.stream()
+        .map(form -> "@" + form + ":" + matrixConfig.getServerName())
+        .anyMatch(id -> readAdminUser(id).map(MatrixSynapseService::isErased).orElse(false));
+  }
+
+  @Override
+  public boolean deactivateWithoutErasure(String matrixUserId) {
+    return deactivateUser(matrixUserId, false);
   }
 
   /** Synapse marks an account erased when it was deactivated with {@code erase: true}. */
@@ -478,7 +490,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     try {
       String adminToken = getAdminAccessToken();
       if (adminToken == null) {
-        throw new MatrixCreateUserException(
+        throw new MatrixAccountNotReactivatedException(
             "Could not reactivate Matrix user without an admin token");
       }
 
@@ -508,7 +520,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       }
       if (!Boolean.FALSE.equals(erased)) {
         // Fail closed: without the flag an erased account cannot be told from a kept one.
-        throw new MatrixCreateUserException(
+        throw new MatrixAccountNotReactivatedException(
             String.format(
                 "Matrix user (%s) is not reactivated: the homeserver did not report whether it was"
                     + " erased",
@@ -549,7 +561,9 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           "Matrix Error: Could not reactivate deleted user ({}). Reason: {}",
           redactor.pseudonym(username),
           redactor.scrub(exception.toString()));
-      throw new MatrixCreateUserException(
+      // Whether the lookup or the update failed, the account was not shown to be active and usable:
+      // a caller must not bind it through another route.
+      throw new MatrixAccountNotReactivatedException(
           String.format(
               "Could not reactivate deleted Matrix user (%s)", redactor.pseudonym(username)));
     }

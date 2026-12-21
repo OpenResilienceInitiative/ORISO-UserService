@@ -136,9 +136,11 @@ class AgencySilentMembershipServiceTest {
     assertEquals("@c-known:example.org", fresh.getMatrixUserId());
   }
 
-  @Test
-  @DisplayName("an erased Matrix account is not bound through the login probe")
-  void joinAgencyConsultants_doesNotBindAnErasedMatrixAccount() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  @DisplayName("an erased (or possibly erased) Matrix account is not bound through the login probe")
+  void joinAgencyConsultants_doesNotBindAnErasedMatrixAccount(boolean confirmedErased)
+      throws Exception {
     // Frank's decision (21 Dec 2026): an erased account is never handed to a new person.
     var fresh = consultantWithAccount("c-erased", null);
     when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
@@ -146,8 +148,11 @@ class AgencySilentMembershipServiceTest {
     when(usernameTranscoder.decodeUsername("c-erased")).thenReturn("c-erased");
     when(sessionRoomGateway.createUser(eq("c-erased"), anyString(), any()))
         .thenThrow(
-            new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
-                "erased"));
+            confirmedErased
+                ? new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
+                    "erased")
+                : new de.caritas.cob.userservice.api.exception.matrix
+                    .MatrixAccountNotReactivatedException("erased status unknown"));
     org.mockito.Mockito.lenient()
         .when(sessionRoomGateway.userIdFor("c-erased"))
         .thenReturn("@c-erased:example.org");
