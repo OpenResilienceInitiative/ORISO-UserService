@@ -47,6 +47,9 @@ class DeleteMatrixDeletionWorkflowTest {
   @Mock private MatrixSynapseService matrixSynapseService;
   @Mock private SessionRepository sessionRepository;
   @Mock private ChatRepository chatRepository;
+  @Mock private de.caritas.cob.userservice.api.port.out.UserRepository userRepository;
+
+  @Mock private de.caritas.cob.userservice.api.port.out.ConsultantRepository consultantRepository;
 
   @Test
   void askerDeletionWorkflow_Should_purgeRoomAndDeactivateUser_When_matrixDataExists() {
@@ -56,7 +59,9 @@ class DeleteMatrixDeletionWorkflowTest {
     when(matrixSynapseService.purgeRoom(MATRIX_ROOM_ID)).thenReturn(true);
     when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
 
-    var action = new DeleteMatrixAskerAction(matrixSynapseService, sessionRepository);
+    var action =
+        new DeleteMatrixAskerAction(
+            matrixSynapseService, sessionRepository, userRepository, consultantRepository);
     var workflowDTO = new AskerDeletionWorkflowDTO(user, new ArrayList<>());
     action.execute(workflowDTO);
 
@@ -74,7 +79,8 @@ class DeleteMatrixDeletionWorkflowTest {
     when(matrixSynapseService.purgeRoom(MATRIX_ROOM_ID)).thenReturn(true);
     when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
 
-    new DeleteMatrixAskerAction(matrixSynapseService, sessionRepository)
+    new DeleteMatrixAskerAction(
+            matrixSynapseService, sessionRepository, userRepository, consultantRepository)
         .execute(new AskerDeletionWorkflowDTO(user, new ArrayList<>()));
 
     verify(sessionRepository, times(1)).findByUser(user);
@@ -88,7 +94,9 @@ class DeleteMatrixDeletionWorkflowTest {
     when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(false);
 
     var workflowDTO = new AskerDeletionWorkflowDTO(user, new ArrayList<>());
-    new DeleteMatrixAskerAction(matrixSynapseService, sessionRepository).execute(workflowDTO);
+    new DeleteMatrixAskerAction(
+            matrixSynapseService, sessionRepository, userRepository, consultantRepository)
+        .execute(workflowDTO);
 
     List<DeletionWorkflowError> errors = workflowDTO.getDeletionWorkflowErrors();
     assertThat(errors, hasSize(1));
