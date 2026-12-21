@@ -29,6 +29,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class MatrixCallLifecycleService {
+  /** How long past a circle's moderator deadline an event-less pass waits for a late sync. */
+  static final long SYNC_SETTLE_MILLIS = 10_000L;
+
   private final MatrixCallBindingRepository bindings;
   private final de.caritas.cob.userservice.api.port.out.EnquiryRejectionRepository rejections;
   private final MatrixSynapseService matrix;
@@ -253,8 +256,12 @@ public class MatrixCallLifecycleService {
         updateCircleDeadline(binding, moderators);
       }
     }
+    binding.capModeratorDeadline();
     var deadline = binding.getModeratorDeadline();
-    boolean moderatorExpired = deadline != null && deadline <= now;
+    // US#1957 review: an event-less pass (the expiry sweep) can run before the sync delivers a
+    // return made just inside the window, so it waits a settle margin before ending the call.
+    boolean moderatorExpired =
+        deadline != null && deadline + (events.isEmpty() ? SYNC_SETTLE_MILLIS : 0) <= now;
     // Announce the observed start to the persisted invitation audience, rechecking access.
     // Reconcile each batch so an original invitee restored while the call runs is not lost.
     if (!moderatorExpired && !retainedClosure && binding.getStartedAt() != null) {

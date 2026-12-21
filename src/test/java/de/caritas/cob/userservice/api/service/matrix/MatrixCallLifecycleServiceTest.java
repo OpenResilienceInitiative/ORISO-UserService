@@ -420,13 +420,44 @@ class MatrixCallLifecycleServiceTest {
   @org.junit.jupiter.api.Test
   void reconciliationEndsAnOverdueCircleWithoutAnotherMembershipEvent() {
     videoCircle();
-    binding.recordModeratorPresenceEnd(now - 61_000);
+    binding.recordModeratorPresenceEnd(now - 71_000);
     binding.getDevices().remove(VICTIM_KEY);
 
     lifecycle.handleRoom(MEDIA, Map.of());
 
-    assertThat(participantCallState().endedAt()).isEqualTo(now - 1_000);
+    assertThat(participantCallState().endedAt()).isEqualTo(now - 11_000);
     verify(eviction).evictFromCallRoom(MEDIA, MALLORY);
+  }
+
+  @org.junit.jupiter.api.Test
+  void reconciliationWaitsForAReturnTheSyncHasNotDeliveredYet() {
+    videoCircle();
+    binding.recordModeratorPresenceEnd(now - 61_000);
+    binding.getDevices().remove(VICTIM_KEY);
+
+    lifecycle.handleRoom(MEDIA, Map.of());
+    lifecycle.handleRoom(MEDIA, batch(reconnect(now - 2_000)));
+    lifecycle.handleRoom(MEDIA, Map.of());
+
+    assertThat(participantCallState().state()).isEqualTo("running");
+    org.mockito.Mockito.verifyNoInteractions(eviction);
+  }
+
+  @org.junit.jupiter.api.Test
+  void aCircleNobodyIsLeftInEndsDespiteAStaleModeratorDeadline() {
+    var chat = videoCircle();
+    binding.recordModeratorPresenceEnd(victimExpiry);
+    // The moderator lost the role mid-call, so their departure no longer moves the deadline.
+    when(access.mayModerate(chat, chat.getChatOwner())).thenReturn(false);
+    var moderatorLeaves = shortening(VICTIM, VICTIM_KEY, true);
+    moderatorLeaves.put("origin_server_ts", now - 71_000);
+    var participantLeaves = shortening(MALLORY, MALLORY_KEY, true);
+    participantLeaves.put("origin_server_ts", now - 71_000);
+
+    lifecycle.handleRoom(
+        MEDIA, Map.of("timeline", Map.of("events", List.of(moderatorLeaves, participantLeaves))));
+
+    assertThat(participantCallState().endedAt()).isEqualTo(now - 11_000);
   }
 
   @org.junit.jupiter.api.Test

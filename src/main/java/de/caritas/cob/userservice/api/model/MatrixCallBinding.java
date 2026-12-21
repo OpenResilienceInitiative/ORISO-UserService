@@ -109,6 +109,21 @@ public class MatrixCallBinding {
     moderatorDeadline = expiry + MODERATOR_GRACE_MILLIS;
   }
 
+  /**
+   * US#1957 review: presence can end without a moderator event (a dropped batch, an erased account,
+   * a moderator who lost the role), which leaves the deadline at an old expiry. It never outlasts
+   * the last device by more than the window, so a call nobody is in still ends. With no device
+   * left, the call falls back to the rule for calls without a deadline.
+   */
+  public void capModeratorDeadline() {
+    if (moderatorDeadline == null) return;
+    var last = devices.values().stream().mapToLong(MatrixCallDevice::getExpiresAt).max();
+    moderatorDeadline =
+        last.isPresent()
+            ? Math.min(moderatorDeadline, last.getAsLong() + MODERATOR_GRACE_MILLIS)
+            : null;
+  }
+
   public void recordSweep(long timestamp) {
     lastSweptAt = timestamp;
   }
@@ -145,6 +160,7 @@ public class MatrixCallBinding {
                 device.isAttended(),
                 device.getEventId()));
     }
+    capModeratorDeadline();
   }
 
   @ElementCollection(fetch = FetchType.EAGER)
@@ -239,6 +255,7 @@ public class MatrixCallBinding {
     if (matrixId == null) return;
     invitedMatrixIds.remove(matrixId);
     devices.values().removeIf(device -> matrixId.equals(device.getSenderMatrixId()));
+    capModeratorDeadline();
     if (matrixId.equals(callerMatrixId)) callerMatrixId = ERASED_IDENTITY;
   }
 
