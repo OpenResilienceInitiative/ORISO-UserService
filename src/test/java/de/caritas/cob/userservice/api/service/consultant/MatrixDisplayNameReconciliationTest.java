@@ -340,5 +340,10 @@ class MatrixDisplayNameReconciliationTest {
     public String findUserId(String localpart) {
       throw new UnsupportedOperationException();
     }
+
+    @Override
+    public boolean isHeldByErasedAccount(String localpart) {
+      throw new UnsupportedOperationException();
+    }
   }
 }

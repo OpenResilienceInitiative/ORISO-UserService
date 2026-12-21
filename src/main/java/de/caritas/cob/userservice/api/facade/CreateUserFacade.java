@@ -18,7 +18,9 @@ import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.conversation.service.AnonymousConversationCreatorService;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AgencyVerifier;
 import de.caritas.cob.userservice.api.helper.UserVerifier;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
@@ -64,6 +66,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
 
@@ -405,6 +408,12 @@ public class CreateUserFacade {
       } else {
         throw new IllegalStateException("Matrix user creation response is missing user_id");
       }
+    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException e) {
+      // The chat account behind this released name was erased and is never reactivated (Frank's
+      // decision of 21 Dec 2026). Answered like any taken name, so the advice seeker picks another
+      // one; the attempt is compensated on the way out.
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
     } catch (Exception e) {
       throw new InternalServerErrorException("Could not provision chat identity", e);
     }

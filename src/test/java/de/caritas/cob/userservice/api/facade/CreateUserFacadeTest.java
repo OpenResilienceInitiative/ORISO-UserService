@@ -1347,6 +1347,44 @@ public class CreateUserFacadeTest {
     assertThat(PlainCredentialsHolder.get(), nullValue());
   }
 
+  /**
+   * Frank's decision (21 Dec 2026): the chat account behind a released username was erased, so it
+   * is not reactivated. The registration answers like any taken name, and the advice seeker picks
+   * another one; nothing of the attempt is left behind.
+   */
+  @Test
+  void
+      createUserAccountWithInitializedConsultingType_Should_AnswerUsernameNotAvailable_When_AnErasedChatAccountHoldsTheName()
+          throws Exception {
+    PlainCredentialsHolder.clear();
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
+    when(identityClient.createUser(any())).thenReturn(CREATED_IDENTITY_WITH_USER_ID);
+    User user = givenAFullyPersistedUser();
+    when(matrixSynapseService.createUser(any(), any(), any()))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
+                "erased"));
+
+    var exception =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> createUserFacade.createUserAccountWithInitializedConsultingType(USER_DTO_SUCHT));
+
+    assertThat(exception.getHttpStatus(), is(org.springframework.http.HttpStatus.CONFLICT));
+    assertThat(
+        exception.getCustomHttpHeaders().getFirst("X-Reason"),
+        is(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE
+                .name()));
+    verify(createNewSessionFacade, never())
+        .initializeNewSession(any(), any(), any(ExtendedConsultingTypeResponseDTO.class));
+    verify(userService).deleteUser(user);
+    verify(identityAccountRemover).rollbackUser(USER_ID);
+  }
+
   @Test
   void
       createUserAccountWithInitializedConsultingType_Should_CompensateAndAbort_When_MatrixResponseBodyIsNull()

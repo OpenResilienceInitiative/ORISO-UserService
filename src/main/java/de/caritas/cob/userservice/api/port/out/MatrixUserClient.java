@@ -49,4 +49,17 @@ public interface MatrixUserClient {
    * @return the full Matrix user id, or {@code null} when there is no usable account
    */
   String findUserId(String localpart);
+
+  /**
+   * Whether the homeserver holds an erased account for this localpart. Such a localpart is taken
+   * for good: the account is never reactivated, because Synapse clears the erased flag on
+   * reactivation and the earlier person's messages would show under their name again.
+   *
+   * @param localpart the part before {@code :server}
+   * @return {@code true} only for a confirmed erased account; {@code false} for no account, an
+   *     account that is active or deactivated without erasure, and a lookup that could not answer.
+   *     The last case is safe because reactivation itself refuses an account whose erased status it
+   *     cannot read.
+   */
+  boolean isHeldByErasedAccount(String localpart);
 }

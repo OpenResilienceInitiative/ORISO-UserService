@@ -17,6 +17,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailable
 import de.caritas.cob.userservice.api.exception.matrix.MatrixBrowserLoginRateLimitedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateRoomException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteUserException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinRateLimitedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinTemporarilyUnavailableException;
@@ -362,6 +363,21 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     return matrixUserId;
   }
 
+  @Override
+  public boolean isHeldByErasedAccount(String localpart) {
+    if (localpart == null || localpart.isBlank()) {
+      return false;
+    }
+    var matrixUserId =
+        "@" + localpart.toLowerCase(java.util.Locale.ROOT) + ":" + matrixConfig.getServerName();
+    return readAdminUser(matrixUserId).map(MatrixSynapseService::isErased).orElse(false);
+  }
+
+  /** Synapse marks an account erased when it was deactivated with {@code erase: true}. */
+  private static boolean isErased(java.util.Map<String, Object> adminUser) {
+    return Boolean.TRUE.equals(adminUser.get("erased"));
+  }
+
   /**
    * The Synapse admin view of one user, or empty when the homeserver does not have it or the lookup
    * failed. Never throws: empty means "no usable account", which is safe for both cases.
@@ -443,11 +459,17 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   }
 
   /**
-   * Brings a deactivated account back under the given password and display name. Deactivation with
-   * erase clears the profile, and an account deactivated without erase keeps whatever name it was
-   * registered under, possibly the real name of an earlier provisioning (ORISO-UserService#1203).
-   * So the display name is part of the reactivation request itself: when it cannot be set, the
-   * account stays deactivated and is not handed out.
+   * Brings a deactivated account back under the given password and display name. An account
+   * deactivated without erase keeps whatever name it was registered under, possibly the real name
+   * of an earlier provisioning (ORISO-UserService#1203). So the display name is part of the
+   * reactivation request itself: when it cannot be set, the account stays deactivated and is not
+   * handed out.
+   *
+   * <p>Only an account Synapse confirms as not erased is reactivated (Frank's decision of 21 Dec
+   * 2026). Synapse clears the erased flag when it reactivates an account, so the earlier person's
+   * messages would show under their name again. An erased account answers {@link
+   * MatrixErasedAccountException}: the localpart is taken, and the caller handles it as it handles
+   * any taken name. An erased status the homeserver does not report fails closed as well.
    */
   private ResponseEntity<MatrixCreateUserResponseDTO> reactivateDeletedUser(
       String username, String password, String displayName) throws MatrixCreateUserException {
@@ -473,6 +495,24 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           || !Boolean.TRUE.equals(existingUser.getBody().get("deactivated"))) {
         throw new MatrixCreateUserException(
             String.format("Matrix user (%s) is already active", redactor.pseudonym(username)));
+      }
+      Object erased = existingUser.getBody().get("erased");
+      if (Boolean.TRUE.equals(erased)) {
+        log.warn(
+            "Matrix user ({}) was erased; it is not reactivated and its localpart stays taken",
+            redactor.pseudonym(username));
+        throw new MatrixErasedAccountException(
+            String.format(
+                "Matrix user (%s) was erased and is not reactivated",
+                redactor.pseudonym(username)));
+      }
+      if (!Boolean.FALSE.equals(erased)) {
+        // Fail closed: without the flag an erased account cannot be told from a kept one.
+        throw new MatrixCreateUserException(
+            String.format(
+                "Matrix user (%s) is not reactivated: the homeserver did not report whether it was"
+                    + " erased",
+                redactor.pseudonym(username)));
       }
 
       // One request, so the account never comes back under its old profile: Synapse applies the

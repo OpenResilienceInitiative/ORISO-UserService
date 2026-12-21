@@ -197,6 +197,7 @@ public class CreateConsultantSaga {
             de.caritas.cob.userservice.api.service.AccountInactivityEnrollmentService.Group
                 .CONSULTANT);
     refuseUsernameHeldByDeletion(consultantCreationInput);
+    refuseUsernameOfErasedChatAccount(consultantCreationInput);
     String keycloakUserId = createKeycloakUser(consultantCreationInput);
 
     String password = consultantCreationInput.getPassword();
@@ -411,6 +412,20 @@ public class CreateConsultantSaga {
         consultantCreationInput.getEncodedUsername())) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.USERNAME_IN_DELETION, HttpStatus.CONFLICT);
+    }
+  }
+
+  /**
+   * A username whose chat account was erased is taken for good: that account is never reactivated,
+   * because reactivation would bring the earlier person's messages back under their name (Frank's
+   * decision of 21 Dec 2026). The admin is answered as for any taken username and chooses another
+   * one, before anything is created. A lookup that cannot answer lets creation go on; the
+   * reactivation itself refuses an account whose erased status it cannot read.
+   */
+  private void refuseUsernameOfErasedChatAccount(ConsultantCreationInput consultantCreationInput) {
+    if (matrixUserClient.isHeldByErasedAccount(consultantCreationInput.getUserName())) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
     }
   }
 

@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -19,13 +21,79 @@ class MatrixSynapseServiceAccountProfileTest {
 
   @Test
   void reactivationSetsTheDisplayNameItWasAskedFor() throws Exception {
-    synapse.deactivated(mxid("alex.counsellor"));
+    // Deactivated without erasure: the only kind of account a released username may bring back.
+    synapse
+        .account(mxid("alex.counsellor"), "Alex Example")
+        .deactivatedKeepingProfile(mxid("alex.counsellor"));
 
     var matrixUserId = gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym");
 
     assertThat(matrixUserId).isEqualTo(mxid("alex.counsellor"));
     assertThat(synapse.isDeactivated(matrixUserId)).isFalse();
     assertThat(synapse.displayNameOf(matrixUserId)).isEqualTo("Alex Pseudonym");
+  }
+
+  @Test
+  void anErasedAccountIsNeverReactivated() {
+    // Frank's decision (21 Dec 2026): reactivation clears Synapse's erased flag, which would put
+    // the earlier person's messages back under their name. The localpart counts as taken.
+    synapse.deactivated(mxid("alex.counsellor"));
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(MatrixErasedAccountException.class)
+        .hasMessageNotContaining("alex.counsellor");
+    assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isTrue();
+    assertThat(synapse.isErased(mxid("alex.counsellor"))).isTrue();
+    assertThat(synapse.adminUserUpdates()).isZero();
+  }
+
+  @Test
+  void anErasedAccountIsNotReactivatedThroughTheSessionRoomGatewayEither() {
+    synapse.deactivated(mxid("alex.counsellor"));
+    var sessionRooms = new MatrixSessionRoomGateway(gateway, synapse.config());
+
+    assertThatThrownBy(() -> sessionRooms.createUser("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(MatrixErasedAccountException.class);
+    assertThat(synapse.isErased(mxid("alex.counsellor"))).isTrue();
+    assertThat(synapse.adminUserUpdates()).isZero();
+  }
+
+  @Test
+  void reactivationFailsClosedWhenTheErasedStatusIsNotReported() {
+    // Without the field nobody can tell an erased account from a merely deactivated one.
+    synapse.deactivatedKeepingProfile(mxid("alex.counsellor")).erasedStatusUnreported();
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(MatrixCreateUserException.class)
+        .isNotInstanceOf(MatrixErasedAccountException.class);
+    assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isTrue();
+    assertThat(synapse.adminUserUpdates()).isZero();
+  }
+
+  @Test
+  void reactivationFailsClosedWhenTheAccountCannotBeRead() {
+    synapse.deactivatedKeepingProfile(mxid("alex.counsellor")).userLookupsFail();
+
+    assertThatThrownBy(() -> gateway.createUserId("alex.counsellor", "pw", "Alex Pseudonym"))
+        .isInstanceOf(MatrixCreateUserException.class)
+        .isNotInstanceOf(MatrixErasedAccountException.class);
+    assertThat(synapse.isDeactivated(mxid("alex.counsellor"))).isTrue();
+    assertThat(synapse.adminUserUpdates()).isZero();
+  }
+
+  @Test
+  void onlyAConfirmedErasedAccountHoldsTheLocalpartForGood() {
+    synapse
+        .deactivated(mxid("erased.one"))
+        .deactivatedKeepingProfile(mxid("kept.one"))
+        .account(mxid("active.one"), "active.one");
+
+    assertThat(gateway.isHeldByErasedAccount("erased.one")).isTrue();
+    assertThat(gateway.isHeldByErasedAccount("Erased.One")).isTrue();
+    assertThat(gateway.isHeldByErasedAccount("kept.one")).isFalse();
+    assertThat(gateway.isHeldByErasedAccount("active.one")).isFalse();
+    assertThat(gateway.isHeldByErasedAccount("nobody.here")).isFalse();
+    assertThat(gateway.isHeldByErasedAccount(" ")).isFalse();
   }
 
   @Test

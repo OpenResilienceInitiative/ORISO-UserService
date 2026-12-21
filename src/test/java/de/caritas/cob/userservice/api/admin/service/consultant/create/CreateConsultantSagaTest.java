@@ -180,6 +180,34 @@ class CreateConsultantSagaTest {
     verify(consultantService, never()).saveConsultant(any());
   }
 
+  /**
+   * Frank's decision (21 Dec 2026): a username whose chat account was erased is taken, the same as
+   * a name Keycloak already holds. The admin chooses another one; nothing is created first.
+   */
+  @Test
+  void createNewConsultant_Should_refuseWithUsernameNotAvailable_When_anErasedChatAccountHoldsIt()
+      throws Exception {
+    var dto = validCreateConsultantDto();
+    org.mockito.Mockito.when(matrixSynapseService.isHeldByErasedAccount(dto.getUsername()))
+        .thenReturn(true);
+
+    var exception =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> createConsultantSaga.createNewConsultant(dto));
+
+    assertThat(exception.getHttpStatus(), is(HttpStatus.CONFLICT));
+    assertThat(
+        exception.getCustomHttpHeaders().getFirst("X-Reason"),
+        is(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE
+                .name()));
+    verify(identityClient, never()).createUser(any(), any(), any());
+    verify(matrixSynapseService, never()).createUserId(any(), any(), any());
+    verify(consultantService, never()).saveConsultant(any());
+  }
+
   @Test
   void createNewConsultant_Should_returnResponse_When_happyPath() throws Exception {
     stubHappyPath();

@@ -912,7 +912,7 @@ class MatrixSynapseServiceTest {
             eq(HttpMethod.GET),
             any(HttpEntity.class),
             eq(Map.class)))
-        .thenReturn(ResponseEntity.ok(Map.of("deactivated", true)));
+        .thenReturn(ResponseEntity.ok(Map.of("deactivated", true, "erased", false)));
     var updateCaptor = ArgumentCaptor.forClass(HttpEntity.class);
     when(restTemplate.exchange(
             eq(

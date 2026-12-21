@@ -161,6 +161,19 @@ class SupportAdminConsultantIdentityCollisionTest {
     assertThat(synapse.displayNameOf(mxid(USERNAME))).isEqualTo(USERNAME);
   }
 
+  @Test
+  void anErasedSupportAccountIsNotReactivatedByTheGrant() {
+    // Frank's decision (21 Dec 2026): an erased account never comes back. The grant goes on
+    // without a chat identity, as it does for any refused Matrix provisioning.
+    synapse.deactivated(mxid(USERNAME));
+
+    grant.grantConsultantIdentityToAdmin(ADMIN_ID, grantRequest());
+
+    assertThat(stored.get().getMatrixUserId()).isNull();
+    assertThat(synapse.isDeactivated(mxid(USERNAME))).isTrue();
+    assertThat(synapse.isErased(mxid(USERNAME))).isTrue();
+  }
+
   private static Admin admin() {
     return Admin.builder()
         .id(ADMIN_ID)
