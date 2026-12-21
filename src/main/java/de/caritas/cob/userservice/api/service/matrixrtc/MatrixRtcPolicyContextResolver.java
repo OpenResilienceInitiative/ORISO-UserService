@@ -51,14 +51,15 @@ class MatrixRtcPolicyContextResolver {
       if (meeting.isAppointmentRoom()
           && meeting.getConversationType() == ConversationType.SELF_HELP) {
         if (calendarAccess == null) return Optional.empty();
-        var admitted = calendarAccess.admitted(meeting);
+        var room = calendarAccess.callRoom(meeting);
         return Optional.of(
             new MatrixRtcPolicyContext(
                 meeting.getChatOwner().getTenantId(),
                 MatrixRtcPolicyContext.ChatType.GROUP,
                 meeting.getConsultingTypeId(),
                 true,
-                java.util.Set.copyOf(admitted.values())));
+                java.util.Set.copyOf(room.admitted().values()),
+                room.agencies()));
       }
       return Optional.of(contextForChat(chat.get()));
     }

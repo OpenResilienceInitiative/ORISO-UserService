@@ -26,6 +26,13 @@ public class MatrixRtcCallPolicyService {
   private final @NonNull de.caritas.cob.userservice.api.service.matrix.CounsellorStartedCall
       counsellorCalls;
 
+  /**
+   * Frank, 21 Dec 2026: the strictest call setting of a private group appointment's agencies.
+   * Injected by field so the many direct constructions in tests keep their shape; a calendar room
+   * with involved agencies is refused while it is missing.
+   */
+  @org.springframework.beans.factory.annotation.Autowired private AgencyCallGate agencyCallGate;
+
   public CallMediaPolicy resolve(String sourceRoomId, String matrixUserId) {
     return resolve(sourceRoomId, matrixUserId, null);
   }
@@ -183,7 +190,18 @@ public class MatrixRtcCallPolicyService {
     boolean videoAllowed =
         enabled(settings.getFeatureVideoCallsEnabled())
             && enabled(videoFlag(settings, context.get().chatType()));
-    return new CallMediaPolicy(audioAllowed, videoAllowed);
+    var granted = new CallMediaPolicy(audioAllowed, videoAllowed);
+    var agencies = context.get().callAgencies();
+    if (agencies == null || agencies.isEmpty()) return granted;
+    if (agencyCallGate == null) {
+      log.info(
+          "Call policy denied [{}]: reason={}, tenant={}",
+          correlationId,
+          CallPolicyDenialReason.AGENCY_SETTINGS_UNAVAILABLE,
+          context.get().tenantId());
+      return CallMediaPolicy.denied();
+    }
+    return agencyCallGate.narrow(granted, context.get().tenantId(), agencies);
   }
 
   /**
