@@ -147,7 +147,20 @@ public class MatrixRtcCallPolicyService {
     // Frank, 17 Nov 2026: only counsellors start calls. Anybody else gets media only for a running
     // call a counsellor of the Träger started (CounsellorStartedCall); asking for any other call
     // room is a start and is refused, whatever the client shows.
-    if (!counsellorCalls.isCounsellor(matrixUserId, context.get().tenantId())
+    boolean counsellor = counsellorCalls.isCounsellor(matrixUserId, context.get().tenantId());
+    // Starting another call is allowed. Reusing an expired circle room is not,
+    // even before the next Matrix sync has delivered its end notifications.
+    if (counsellor
+        && callRoomId != null
+        && !callRoomId.isBlank()
+        && !jdbc.queryForList(
+                "SELECT id FROM matrix_call_binding WHERE media_room_id = ? AND moderator_deadline"
+                    + " IS NOT NULL AND (ended_at IS NOT NULL OR moderator_deadline <= ?)",
+                Long.class,
+                callRoomId,
+                System.currentTimeMillis())
+            .isEmpty()) return CallMediaPolicy.denied();
+    if (!counsellor
         && !counsellorCalls.isRunning(sourceRoomId, callRoomId, context.get().tenantId())) {
       log.info(
           "Call policy denied [{}]: reason={}, tenant={}",
