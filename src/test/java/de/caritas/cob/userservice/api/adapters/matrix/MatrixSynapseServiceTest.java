@@ -1060,7 +1060,8 @@ class MatrixSynapseServiceTest {
         .when(
             restTemplate.exchange(
                 eq(adminUser), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
-        .thenReturn(ResponseEntity.ok(Map.of("deactivated", true)));
+        // Eligible for reactivation, so an accidentally enabled reactivation would reach the PUT.
+        .thenReturn(ResponseEntity.ok(Map.of("deactivated", true, "erased", false)));
     lenient()
         .when(
             restTemplate.exchange(

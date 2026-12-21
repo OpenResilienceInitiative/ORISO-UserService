@@ -237,7 +237,20 @@ public class ConsultantImportService {
         writeToImportLog(logMessage);
 
         if (importRecord.getConsultantId() == null) {
-          consultant = this.createConsultantSaga.createNewConsultant(importRecord, roles);
+          try {
+            consultant = this.createConsultantSaga.createNewConsultant(importRecord, roles);
+          } catch (
+              de.caritas.cob.userservice.api.exception.httpresponses
+                      .ErasedChatAccountUsernameException
+                  erased) {
+            // An erased chat account the pre-check above could not see concerns this row only;
+            // the saga undid its own work. Every other failure still stops the import.
+            writeToImportLog(
+                String.format(
+                    "Could not create consultant for old id %s - the username belonged to an erased chat account and is taken. Skipped entry.",
+                    importRecord.getIdOld()));
+            continue;
+          }
 
           importRecord.setConsultantId(consultant.getId());
           logMessage = "Keycloak-ID: " + consultant.getId();

@@ -327,6 +327,8 @@ class AssignEnquiryFacadeTest {
     org.mockito.Mockito.lenient()
         .when(sessionRoomGateway.userIdFor("probeuser"))
         .thenReturn("@probeuser:test.example.org");
+    // Even an account the usable-account check would let through: the refusal stops first.
+    org.mockito.Mockito.lenient().when(sessionRoomGateway.isUsableAccount(any())).thenReturn(true);
     // Also when the homeserver could not say whether it was erased: the account is deactivated.
     when(sessionRoomGateway.createUser(eq("probeuser"), anyString(), eq("probeuser")))
         .thenThrow(
@@ -345,6 +347,7 @@ class AssignEnquiryFacadeTest {
                 SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY));
 
     assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(sessionRoomGateway, never()).isUsableAccount(any());
     verify(sessionRoomGateway, never()).loginAsUser("@probeuser:test.example.org");
   }
 

@@ -160,11 +160,14 @@ class AgencySilentMembershipServiceTest {
     org.mockito.Mockito.lenient()
         .when(sessionRoomGateway.loginAsUser("@c-erased:example.org"))
         .thenReturn("token-erased");
+    // Even an account the usable-account check would let through: the refusal stops first.
+    org.mockito.Mockito.lenient().when(sessionRoomGateway.isUsableAccount(any())).thenReturn(true);
 
     var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
 
     assertEquals(0, joined);
     assertNull(fresh.getMatrixUserId());
+    verify(sessionRoomGateway, never()).isUsableAccount(any());
     verify(sessionRoomGateway, never()).loginAsUser("@c-erased:example.org");
     verify(consultantRepository, never()).save(fresh);
   }

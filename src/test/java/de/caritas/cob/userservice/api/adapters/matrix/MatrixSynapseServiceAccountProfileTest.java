@@ -129,8 +129,13 @@ class MatrixSynapseServiceAccountProfileTest {
 
     assertThat(gateway.deactivateWithoutErasure(mxid("k.neu"))).isTrue();
 
+    assertThat(synapse.isDeactivated(mxid("k.neu"))).isTrue();
     assertThat(synapse.isErased(mxid("k.neu"))).isFalse();
     assertThat(gateway.isHeldByErasedAccount("k.neu")).isFalse();
+    // The retry under the same name gets the account back, under its own display name.
+    assertThat(gateway.createUserId("k.neu", "pw2", "K Neu")).isEqualTo(mxid("k.neu"));
+    assertThat(synapse.isDeactivated(mxid("k.neu"))).isFalse();
+    assertThat(synapse.displayNameOf(mxid("k.neu"))).isEqualTo("K Neu");
   }
 
   @Test

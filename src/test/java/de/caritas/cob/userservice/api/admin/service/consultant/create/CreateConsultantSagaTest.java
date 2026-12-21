@@ -193,7 +193,8 @@ class CreateConsultantSagaTest {
 
     var exception =
         assertThrows(
-            CustomValidationHttpStatusException.class,
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .ErasedChatAccountUsernameException.class,
             () -> createConsultantSaga.createNewConsultant(dto));
 
     assertThat(exception.getHttpStatus(), is(HttpStatus.CONFLICT));
@@ -226,9 +227,11 @@ class CreateConsultantSagaTest {
 
     var exception =
         assertThrows(
-            CustomValidationHttpStatusException.class,
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .ErasedChatAccountUsernameException.class,
             () -> createConsultantSaga.createNewConsultant(validCreateConsultantDto()));
 
+    assertThat(exception.getHttpStatus(), is(HttpStatus.CONFLICT));
     assertThat(
         exception.getCustomHttpHeaders().getFirst("X-Reason"),
         is(
@@ -468,8 +471,13 @@ class CreateConsultantSagaTest {
     assertThat(rolledBack.getValue().getMatrixUserId(), nullValue());
   }
 
+  /**
+   * Even when the non-erasing deactivation is not confirmed, the rollback must not reach the
+   * deletion workflow's erasing deactivation: that would take the username out of use for good. The
+   * account stays behind unreferenced; the chat-identity repair can adopt it.
+   */
   @Test
-  void createNewConsultant_Should_leaveTheChatAccountToTheDeletionWorkflow_When_deactivationFails()
+  void createNewConsultant_Should_neverHandTheNewChatAccountToTheErasingRollback()
       throws Exception {
     stubKeycloakUserCreation();
     givenMatrixProvisioningIsReachable();
@@ -483,8 +491,7 @@ class CreateConsultantSagaTest {
 
     var rolledBack = ArgumentCaptor.forClass(Consultant.class);
     verify(rollbackFacade).rollbackConsultantAccount(rolledBack.capture());
-    assertThat(
-        rolledBack.getValue().getMatrixUserId(), is("@" + VALID_USERNAME + ":matrix.example.org"));
+    assertThat(rolledBack.getValue().getMatrixUserId(), nullValue());
   }
 
   @Test

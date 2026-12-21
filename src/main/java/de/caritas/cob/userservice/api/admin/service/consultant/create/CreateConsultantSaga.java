@@ -259,8 +259,8 @@ public class CreateConsultantSaga {
           keycloakUserId);
       rollbackCreateNewConsultant(
           buildConsultantDataForRollback(consultantCreationInput, keycloakUserId));
-      throw new CustomValidationHttpStatusException(
-          HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
+      throw new de.caritas.cob.userservice.api.exception.httpresponses
+          .ErasedChatAccountUsernameException();
     } catch (Exception e) {
       // Not fatal: a chat outage must not stop onboarding. The consultant is stored with
       // chatIdentityStatus = MISSING and repaired via POST .../consultants/{id}/chat-identity.
@@ -306,9 +306,10 @@ public class CreateConsultantSaga {
    * Deactivates the chat account this attempt provisioned without erasing it, before the rollback
    * runs the deletion workflow, which would erase it. An erased account is never reactivated
    * (Frank's decision of 21 Dec 2026), so erasure would take the username out of use for good; and
-   * an account an earlier person left deactivated without erasure goes back to that state. When the
-   * deactivation is not confirmed, the deletion workflow keeps the account and deactivates it as
-   * before.
+   * an account an earlier person left deactivated without erasure goes back to that state. The id
+   * is taken off the rollback consultant either way, so the deletion workflow never erases it. When
+   * the deactivation is not confirmed, the account stays behind unreferenced; the chat-identity
+   * repair can adopt it.
    */
   private Consultant releaseChatAccountWithoutErasure(Consultant consultant) {
     var matrixUserId = consultant.getMatrixUserId();
@@ -321,14 +322,13 @@ public class CreateConsultantSaga {
     } catch (RuntimeException e) {
       deactivated = false;
     }
-    if (deactivated) {
-      consultant.setMatrixUserId(null);
-    } else {
-      log.warn(
-          "Could not deactivate the chat account of consultant {} without erasure; the rollback"
-              + " deactivates it",
+    if (!deactivated) {
+      log.error(
+          "Could not deactivate the chat account of consultant {} without erasure; it stays"
+              + " behind unreferenced and is not erased, so its username stays usable",
           consultant.getId());
     }
+    consultant.setMatrixUserId(null);
     return consultant;
   }
 
@@ -464,8 +464,8 @@ public class CreateConsultantSaga {
    */
   private void refuseUsernameOfErasedChatAccount(ConsultantCreationInput consultantCreationInput) {
     if (matrixUserClient.isHeldByErasedAccount(consultantCreationInput.getUserName())) {
-      throw new CustomValidationHttpStatusException(
-          HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
+      throw new de.caritas.cob.userservice.api.exception.httpresponses
+          .ErasedChatAccountUsernameException();
     }
   }
 
