@@ -140,12 +140,12 @@ final class CaseHandoverCandidateSearch {
                         CandidateStatusRequest::getSessionId, RequestStatus::from));
     var teamRooms = new HashMap<Long, String>();
     var page = new ArrayList<ConsultantSessionResponseDTO>(pageSessions.size());
-    var named = crossTraegerNames.shownFor(pageSessions);
+    var realNameShown = crossTraegerNames.shownFor(pageSessions);
     for (var candidate : pageSessions) {
       if (CaseHandoverScope.eligibleForTeamRead(candidate)) {
         teamRooms.put(candidate.getId(), candidate.getMatrixRoomId());
       }
-      page.add(toCandidateDto(candidate, named.test(candidate)));
+      page.add(toCandidateDto(candidate, realNameShown.test(candidate)));
     }
     var result =
         new ConsultantSessionListResponseDTO()
@@ -245,6 +245,8 @@ final class CaseHandoverCandidateSearch {
       return true;
     }
 
+    // A name the row does not show must not be found by searching for it either.
+    var realNameShown = crossTraegerNames.inCallerScope(session.getConsultantTenantId());
     List<String> haystack =
         List.of(
             String.valueOf(session.getId()),
@@ -253,12 +255,16 @@ final class CaseHandoverCandidateSearch {
             nullable(session.getMainTopicId()),
             nullable(session.getAskerUsername()),
             nullable(decodeUsername(session.getAskerUsername())),
-            nullable(session.getConsultantUsername()),
-            nullable(decodeUsername(session.getConsultantUsername())),
+            realNameShown ? nullable(session.getConsultantUsername()) : "",
+            realNameShown ? nullable(decodeUsername(session.getConsultantUsername())) : "",
             nullable(decodeUsername(session.getConsultantDisplayName())),
-            nullable(session.getConsultantFirstName()),
-            nullable(session.getConsultantLastName()),
-            nullable(decodeUsername(session.getConsultantInternalDisplayNameOrRealName())));
+            realNameShown ? nullable(session.getConsultantFirstName()) : "",
+            realNameShown ? nullable(session.getConsultantLastName()) : "",
+            nullable(
+                decodeUsername(
+                    realNameShown
+                        ? session.getConsultantInternalDisplayNameOrRealName()
+                        : session.getConsultantInternalDisplayName())));
 
     return haystack.stream()
         .map(this::normalizeSearchText)
@@ -274,10 +280,11 @@ final class CaseHandoverCandidateSearch {
   }
 
   /**
-   * {@code named}: whether the counsellor may be named at all. One of another Träger (a Live Chat
-   * accepted from there, #774) gets neither display name nor real name nor username.
+   * {@code realNameShown}: false for a counsellor of another Träger (a Live Chat accepted from
+   * there, #774, or a counsellor who moved, #1419). The row then keeps the display and internal
+   * name, but no real name and no username, and the internal name has no real-name fallback.
    */
-  private ConsultantSessionResponseDTO toCandidateDto(Session session, boolean named) {
+  private ConsultantSessionResponseDTO toCandidateDto(Session session, boolean realNameShown) {
     ConsultantSessionResponseDTO dto =
         new ConsultantSessionResponseDTO().session(sessionMapper.convertToSessionDTO(session));
     if (session.getAgencyId() != null) {
@@ -300,13 +307,16 @@ final class CaseHandoverCandidateSearch {
       dto.consultant(
           new SessionConsultantForConsultantDTO()
               .id(consultant.getId())
-              .firstName(named ? consultant.getFirstName() : null)
-              .lastName(named ? consultant.getLastName() : null)
-              .username(named ? decodeUsername(consultant.getUsername()) : null)
+              .firstName(realNameShown ? consultant.getFirstName() : null)
+              .lastName(realNameShown ? consultant.getLastName() : null)
+              .username(realNameShown ? decodeUsername(consultant.getUsername()) : null)
               // #1725: public profile name; colleagues read internalName (#996)
-              .displayName(named ? decodeUsername(consultant.getDisplayName()) : null)
+              .displayName(decodeUsername(consultant.getDisplayName()))
               .internalName(
-                  named ? decodeUsername(consultant.getInternalDisplayNameOrRealName()) : null)
+                  decodeUsername(
+                      realNameShown
+                          ? consultant.getInternalDisplayNameOrRealName()
+                          : consultant.getInternalDisplayName()))
               .avatarKind(
                   consultant.getAvatarKind() == null ? null : consultant.getAvatarKind().name())
               .avatarId(consultant.getAvatarId()));

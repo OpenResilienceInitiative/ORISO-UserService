@@ -5416,6 +5416,31 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void searchCandidates_neitherShowsNorFindsTheRealNameOfACounsellorOfAnotherTraeger() {
+    // Frank's decision of 21 Dec 2026: across Träger, real name and username stay empty.
+    previous.setUsername("anna.berger");
+    previous.setDisplayName("Anna B.");
+    previous.setInternalDisplayName("Standort Nord");
+    previous.setFirstName("Anna");
+    previous.setLastName("Berger");
+    org.mockito.Mockito.doReturn(false)
+        .when(crossTraegerNames)
+        .inCallerScope(org.mockito.ArgumentMatchers.<Long>any());
+    givenCandidates(session);
+
+    assertEquals(0, caseHandoverService.searchCandidates("berger", 0, 15, false).getTotal());
+    assertEquals(0, caseHandoverService.searchCandidates("anna.berger", 0, 15, false).getTotal());
+    var response = caseHandoverService.searchCandidates("standort nord", 0, 15, false);
+    assertEquals(1, response.getTotal());
+    var row = response.getSessions().getFirst().getConsultant();
+    assertNull(row.getFirstName());
+    assertNull(row.getLastName());
+    assertNull(row.getUsername());
+    assertEquals("Anna B.", row.getDisplayName());
+    assertEquals("Standort Nord", row.getInternalName());
+  }
+
+  @Test
   void searchCandidates_matchesDecodedUsernames() {
     UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
     asker.setUsername(usernameTranscoder.encodeUsername("codexasker1782348153159"));
@@ -6031,7 +6056,8 @@ class CaseHandoverServiceTest {
                       consultant == null ? null : consultant.getDisplayName(),
                       consultant == null ? null : consultant.getInternalDisplayName(),
                       consultant == null ? null : consultant.getFirstName(),
-                      consultant == null ? null : consultant.getLastName());
+                      consultant == null ? null : consultant.getLastName(),
+                      consultant == null ? null : consultant.getTenantId());
                 })
             .toList();
     when(sessionRepository.findHandoverCandidates(any(), eq(requester), eq(statuses), anyBoolean()))

@@ -34,12 +34,14 @@ public class CrossTraegerNames {
    * of {@code TenantFilter.CONDITION}, so it agrees with the tenant-scoped display name lookup.
    */
   public boolean inCallerScope(Consultant counsellor) {
-    if (counsellor == null) {
-      return false;
-    }
+    return counsellor != null && inCallerScope(counsellor.getTenantId());
+  }
+
+  /** Same for a counsellor read as a projection, by the Träger the counsellor works for. */
+  public boolean inCallerScope(Long counsellorTenantId) {
     var scope = tenantFilter.get();
     return TenantContext.TECHNICAL_TENANT_ID.equals(scope)
-        || Objects.equals(scope, counsellor.getTenantId());
+        || Objects.equals(scope, counsellorTenantId);
   }
 
   /** Whether a response about this chat may name the counsellor. */
