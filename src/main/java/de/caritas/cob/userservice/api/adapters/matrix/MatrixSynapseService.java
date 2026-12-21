@@ -380,6 +380,20 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         .anyMatch(id -> readAdminUser(id).map(MatrixSynapseService::isErased).orElse(false));
   }
 
+  /**
+   * True only when the homeserver confirms an active account under this id: not deactivated, and
+   * not a lookup that failed. Unlike a login-as-user probe, which Synapse answers for a deactivated
+   * account too.
+   */
+  public boolean isUsableAccount(String matrixUserId) {
+    if (matrixUserId == null || matrixUserId.isBlank()) {
+      return false;
+    }
+    return readAdminUser(matrixUserId)
+        .map(account -> Boolean.FALSE.equals(account.get("deactivated")))
+        .orElse(false);
+  }
+
   @Override
   public boolean deactivateWithoutErasure(String matrixUserId) {
     return deactivateUser(matrixUserId, false);

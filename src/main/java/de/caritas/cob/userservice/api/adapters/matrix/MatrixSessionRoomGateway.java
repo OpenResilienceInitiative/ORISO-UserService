@@ -109,6 +109,11 @@ public class MatrixSessionRoomGateway implements SessionRoomGateway {
   }
 
   @Override
+  public boolean isUsableAccount(String matrixUserId) {
+    return matrixSynapseService.isUsableAccount(matrixUserId);
+  }
+
+  @Override
   public String userIdFor(String localpart) {
     return "@" + encodeLocalpart(localpart) + ":" + matrixConfig.getServerName();
   }

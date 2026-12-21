@@ -256,6 +256,8 @@ class AssignEnquiryFacadeTest {
     USER_WITH_MATRIX_ID.setUsername("asker");
     when(sessionRoomGateway.createUser(eq("asker"), anyString(), eq("asker")))
         .thenThrow(new MatrixCreateUserException("User ID already taken"));
+    // The homeserver confirms an active account under the id; only then may the probe bind it.
+    when(sessionRoomGateway.isUsableAccount("@asker:matrix.example.com")).thenReturn(true);
     when(sessionRoomGateway.loginAsUser("@asker:matrix.example.com")).thenReturn(MATRIX_TOKEN);
 
     assignEnquiryFacade.assignRegisteredEnquiry(SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY);
@@ -276,6 +278,7 @@ class AssignEnquiryFacadeTest {
     // change the MXID.
     TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
     when(sessionRoomGateway.userIdFor("probeuser")).thenReturn("@probeuser:test.example.org");
+    when(sessionRoomGateway.isUsableAccount("@probeuser:test.example.org")).thenReturn(true);
     USER_WITH_MATRIX_ID.setMatrixUserId(null);
     USER_WITH_MATRIX_ID.setUsername("probeuser");
     // Force the create path to fail so the MXID-construction fallback branch runs.
@@ -287,6 +290,29 @@ class AssignEnquiryFacadeTest {
     // The constructed candidate MXID must use the configured server name verbatim.
     assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isEqualTo("@probeuser:test.example.org");
     verify(sessionRoomGateway, atLeastOnce()).loginAsUser("@probeuser:test.example.org");
+  }
+
+  @Test
+  void assignEnquiry_Should_NotProbeIntoADeactivatedAccount_When_CreationFailedForAnotherReason()
+      throws MatrixCreateUserException {
+    // A timeout or 502 says nothing about the account; the login probe answers for a deactivated
+    // (maybe erased) account too.
+    TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
+    USER_WITH_MATRIX_ID.setMatrixUserId(null);
+    USER_WITH_MATRIX_ID.setUsername("probeuser");
+    when(sessionRoomGateway.userIdFor("probeuser")).thenReturn("@probeuser:test.example.org");
+    when(sessionRoomGateway.isUsableAccount("@probeuser:test.example.org")).thenReturn(false);
+    when(sessionRoomGateway.createUser(eq("probeuser"), anyString(), eq("probeuser")))
+        .thenThrow(new MatrixCreateUserException("Could not create user: 502"));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException.class,
+        () ->
+            assignEnquiryFacade.assignRegisteredEnquiry(
+                SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY));
+
+    assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(sessionRoomGateway, never()).loginAsUser("@probeuser:test.example.org");
   }
 
   @org.junit.jupiter.params.ParameterizedTest

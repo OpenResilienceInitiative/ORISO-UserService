@@ -100,6 +100,22 @@ class MatrixSynapseServiceAccountProfileTest {
   }
 
   @Test
+  void onlyAnActiveAccountIsUsableForTheLoginProbe() {
+    synapse
+        .account(mxid("active.one"), "active.one")
+        .deactivatedKeepingProfile(mxid("kept.one"))
+        .deactivated(mxid("erased.one"));
+    var sessionRooms = new MatrixSessionRoomGateway(gateway, synapse.config());
+
+    assertThat(sessionRooms.isUsableAccount(mxid("active.one"))).isTrue();
+    assertThat(sessionRooms.isUsableAccount(mxid("kept.one"))).isFalse();
+    assertThat(sessionRooms.isUsableAccount(mxid("erased.one"))).isFalse();
+    assertThat(sessionRooms.isUsableAccount(mxid("nobody"))).isFalse();
+    synapse.userLookupsFail();
+    assertThat(sessionRooms.isUsableAccount(mxid("active.one"))).isFalse();
+  }
+
+  @Test
   void anErasedAccountUnderTheEscapedLocalpartAlsoHoldsTheName() {
     // The session-room gateway registers "max@caritas.de" as "max=40caritas.de".
     synapse.deactivated(mxid("max=40caritas.de"));

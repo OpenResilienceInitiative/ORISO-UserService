@@ -127,6 +127,7 @@ class AgencySilentMembershipServiceTest {
     when(sessionRoomGateway.createUser(eq("c-known"), anyString(), anyString()))
         .thenThrow(new MatrixCreateUserException("already exists"));
     when(sessionRoomGateway.userIdFor("c-known")).thenReturn("@c-known:example.org");
+    when(sessionRoomGateway.isUsableAccount("@c-known:example.org")).thenReturn(true);
     when(sessionRoomGateway.loginAsUser("@c-known:example.org")).thenReturn("token-known");
     when(sessionRoomGateway.joinRoom(ROOM_ID, "token-known")).thenReturn(true);
 
@@ -166,6 +167,30 @@ class AgencySilentMembershipServiceTest {
     assertNull(fresh.getMatrixUserId());
     verify(sessionRoomGateway, never()).loginAsUser("@c-erased:example.org");
     verify(consultantRepository, never()).save(fresh);
+  }
+
+  @Test
+  @DisplayName("the login probe never binds a deactivated account, whatever made creation fail")
+  void joinAgencyConsultants_doesNotProbeIntoADeactivatedAccount() throws Exception {
+    // A timeout or 502 at registration says nothing about the account behind the localpart; the
+    // admin login-as-user probe answers for a deactivated (maybe erased) account too.
+    var fresh = consultantWithAccount("c-gone", null);
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(fresh));
+    when(usernameTranscoder.decodeUsername("c-gone")).thenReturn("c-gone");
+    when(sessionRoomGateway.createUser(eq("c-gone"), anyString(), any()))
+        .thenThrow(new MatrixCreateUserException("Could not create user: 502"));
+    when(sessionRoomGateway.userIdFor("c-gone")).thenReturn("@c-gone:example.org");
+    when(sessionRoomGateway.isUsableAccount("@c-gone:example.org")).thenReturn(false);
+    org.mockito.Mockito.lenient()
+        .when(sessionRoomGateway.loginAsUser("@c-gone:example.org"))
+        .thenReturn("token-gone");
+
+    var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
+
+    assertEquals(0, joined);
+    assertNull(fresh.getMatrixUserId());
+    verify(sessionRoomGateway, never()).loginAsUser("@c-gone:example.org");
   }
 
   @Test

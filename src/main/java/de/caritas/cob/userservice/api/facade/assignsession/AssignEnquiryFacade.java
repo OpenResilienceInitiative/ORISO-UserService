@@ -731,7 +731,10 @@ public class AssignEnquiryFacade {
 
     if (tryFallback) {
       var candidateUserId = sessionRoomGateway.userIdFor(matrixLocalpart);
-      if (!isBlank(sessionRoomGateway.loginAsUser(candidateUserId))) {
+      // Only an account the homeserver confirms as active: the login probe alone also answers for
+      // a deactivated, even erased, account (Frank's decision of 21 Dec 2026).
+      if (sessionRoomGateway.isUsableAccount(candidateUserId)
+          && !isBlank(sessionRoomGateway.loginAsUser(candidateUserId))) {
         log.info(
             "Resolved existing Matrix account for localpart {}: {}",
             matrixLocalpart,

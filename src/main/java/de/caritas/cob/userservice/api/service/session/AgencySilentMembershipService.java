@@ -355,7 +355,13 @@ public class AgencySilentMembershipService {
       // Most commonly the account already exists from an earlier flow — verify by login probe
       // rather than trusting the error text.
       var candidate = sessionRoomGateway.userIdFor(localpart);
-      matrixUserId = isBlank(sessionRoomGateway.loginAsUser(candidate)) ? null : candidate;
+      // Only an account the homeserver confirms as active: the login probe alone also answers for
+      // a deactivated, even erased, account (Frank's decision of 21 Dec 2026).
+      matrixUserId =
+          sessionRoomGateway.isUsableAccount(candidate)
+                  && !isBlank(sessionRoomGateway.loginAsUser(candidate))
+              ? candidate
+              : null;
     }
 
     if (isBlank(matrixUserId)) {
