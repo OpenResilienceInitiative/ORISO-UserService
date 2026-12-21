@@ -1094,6 +1094,30 @@ components:
         - BLOCKER
         - BUSY
         - ABSENCE
+    CalendarEntryStatus:
+      description: Where the entry stands, for every kind of entry (ORISO-UserService#1000).
+        CONFIRMED - it takes place. REQUESTED - an advice seeker's request waiting for the
+        counsellor. PENDING - an appointment with colleagues the caller has not answered, or
+        that waits for the invited colleague. BLOCKED - time that is taken without an
+        appointment (blocker, imported busy time, absence).
+      type: string
+      enum:
+        - CONFIRMED
+        - REQUESTED
+        - PENDING
+        - BLOCKED
+    CalendarEntryAction:
+      description: MOVE - change the time. CANCEL - call it off. CONFIRM, DECLINE - answer an
+        advice seeker's request. ACCEPT, DECLINE - answer a colleague's invitation. DELETE -
+        remove a blocker.
+      type: string
+      enum:
+        - MOVE
+        - CANCEL
+        - CONFIRM
+        - ACCEPT
+        - DECLINE
+        - DELETE
     AppointmentKind:
       description: How the appointment takes place. Absent on appointments made before the kind
         existed; a reschedule without a kind keeps the stored one.
@@ -1125,7 +1149,18 @@ components:
         - end
         - ownerId
         - movable
+        - status
+        - allowedActions
       properties:
+        status:
+          $ref: '#/components/schemas/CalendarEntryStatus'
+        allowedActions:
+          description: What the caller may do with this entry right now (ORISO-UserService#1000).
+            Empty in a colleague's view and for entries nobody changes here (group dates, imported
+            busy times, absences). The server decides again when the action is sent.
+          type: array
+          items:
+            $ref: '#/components/schemas/CalendarEntryAction'
         id:
           description: Appointment id, "chat-{chatId}-{occurrenceIndex}" or blocker id
           type: string
