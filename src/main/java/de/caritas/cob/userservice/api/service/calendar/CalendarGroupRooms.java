@@ -90,13 +90,15 @@ public class CalendarGroupRooms {
   }
 
   /**
-   * Links the room to the one agency whose call settings apply, chosen by {@link
-   * CalendarRoomAccess#hostAgency}: the current link stays while a seat that still counts holds its
-   * agency; otherwise accepted seats come first, then the most recently created session, then the
-   * higher session id. Each opening by the host applies the rule under the appointment lock, so a
-   * room created before #1951, or one whose agency no longer holds a seat, is corrected then; share
-   * links issued for a replaced agency end. Without a seat that counts the link stays as it is. The
-   * appointment roster remains the only source of admission.
+   * Links the room to one agency, the one the app reads the room's call settings from (the call
+   * policy itself combines all involved agencies, strictest wins: {@link
+   * CalendarRoomAccess#callAgencies}), chosen by {@link CalendarRoomAccess#hostAgency}: the current
+   * link stays while a seat that still counts holds its agency; otherwise accepted seats come
+   * first, then the most recently created session, then the higher session id. Each opening by the
+   * host applies the rule under the appointment lock, so a room created before #1951, or one whose
+   * agency no longer holds a seat, is corrected then; share links issued for a replaced agency end.
+   * Without a seat that counts the link stays as it is. The appointment roster remains the only
+   * source of admission.
    */
   private void linkAgency(CalendarGroupAppointment g, Chat chat) {
     var links = chatAgencies.findByChat_Id(chat.getId());

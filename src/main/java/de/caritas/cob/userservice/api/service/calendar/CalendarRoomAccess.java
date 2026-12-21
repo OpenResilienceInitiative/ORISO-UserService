@@ -175,9 +175,10 @@ public class CalendarRoomAccess {
   }
 
   /**
-   * The agency a private group appointment room is linked to, which decides its call settings
-   * (#1951). One appointment may seat advice seekers of several agencies, so the choice must not
-   * depend on the order the database returns the roster in. The rule:
+   * The agency a private group appointment room is linked to, which the app reads its call settings
+   * from (#1951); the call policy combines all agencies of {@link #callAgencies}. One appointment
+   * may seat advice seekers of several agencies, so the choice must not depend on the order the
+   * database returns the roster in. The rule:
    *
    * <ol>
    *   <li>Only seats that still count take part: the session is eligible as for admission, of the
