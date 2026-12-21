@@ -46,6 +46,18 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class AgencyEnquiryRevocations {
 
   static final Duration RETRY_DELAY = Duration.ofMinutes(1);
+
+  /**
+   * #1850: how long the request that created a direct room may still be joining the department,
+   * counted from the room save. The in-request fan-out starts no join after {@link
+   * AgencyPreAssignmentRoomService#DEPARTMENT_IN_REQUEST_BUDGET} (10 s); the join in flight is a
+   * few Matrix calls with connect and read timeouts (3 s + 10 s each) and one counsellor save, so
+   * it is over within a few minutes even when every call runs into its timeout. Later joins come
+   * from the background backfill, which checks the roster under the counsellor's lock for each
+   * join.
+   */
+  static final Duration REQUEST_FAN_OUT_BOUND = Duration.ofMinutes(15);
+
   static final int BATCH_SIZE = 8;
   private static final Duration BATCH_BUDGET = Duration.ofSeconds(30);
   private static final Duration RECOVERY_BUDGET = Duration.ofSeconds(15);
@@ -175,17 +187,42 @@ public class AgencyEnquiryRevocations {
 
   /**
    * #1850: makes the roster check of a direct room's department fan-out due, to be saved with the
-   * room id. Until the check has run, {@link #retryDue} repeats it from the room's members.
+   * room id. Until the check has run, {@link #retryDue} repeats it from the room's members. The
+   * request's own fan-out is pending with it: until the request's check has passed, or {@link
+   * #REQUEST_FAN_OUT_BOUND} is over, the sweep cannot know that its roster holds every join of the
+   * request, so it stages what it sees but never completes the check.
    */
   public void markDirectRoomFanOutUnreconciled(Session session) {
-    session.setDepartmentFanOutReconcileDueAt(LocalDateTime.now(clock).plus(RETRY_DELAY));
+    var now = LocalDateTime.now(clock);
+    session.setDepartmentFanOutReconcileDueAt(now.plus(RETRY_DELAY));
+    session.setDepartmentFanOutRequestPendingUntil(now.plus(REQUEST_FAN_OUT_BOUND));
+    session.setDepartmentFanOutGeneration(session.getDepartmentFanOutGeneration() + 1);
   }
 
   /**
-   * #1850: the in-request roster check failed. The sweep may have checked the room before the
-   * request finished its fan-out and cleared the marker, so it is made due again whatever it holds
-   * now, in a transaction of its own (this runs after a surrounding commit). Best effort: a failure
-   * here never costs the advice seeker their room.
+   * #1850: the request that created the room contacted no counsellor, so none of its joins can
+   * still arrive and the sweep need not wait for it. Runs after a surrounding commit, in a
+   * transaction of its own. Best effort: on failure the pending window simply runs out.
+   */
+  public void endDirectRoomFanOutRequest(Session session) {
+    try {
+      inNewTransaction(
+          () -> sessions.endDirectRoomFanOutRequest(session.getId(), session.getMatrixRoomId()));
+      session.setDepartmentFanOutRequestPendingUntil(null);
+    } catch (RuntimeException failure) {
+      log.warn(
+          "Could not end the department fan-out of session {} ({})",
+          session.getId(),
+          failure.getClass().getSimpleName());
+    }
+  }
+
+  /**
+   * #1850: the in-request roster check failed. Makes the check due again soon, in a transaction of
+   * its own (this runs after a surrounding commit). The check does not depend on this write: the
+   * request's fan-out stays pending, so the sweep cannot complete the check from a roster read
+   * before the request's joins were over. Best effort: a failure here never costs the advice seeker
+   * their room.
    */
   public void restoreDirectRoomFanOutCheck(Session session) {
     var dueAt = LocalDateTime.now(clock).plus(RETRY_DELAY);
@@ -221,7 +258,8 @@ public class AgencyEnquiryRevocations {
    * case owner read under the session lock; every other contact who has left the agency loses the
    * room. A record that merely shares the account, without a relation to the agency, keeps nothing.
    */
-  private void reconcileSweptDirectRoomFanOut(Session session, List<InitialRoomContact> contacts) {
+  private void reconcileSweptDirectRoomFanOut(
+      Session session, List<InitialRoomContact> contacts, LocalDateTime rosterReadAt) {
     lockContacts(contacts);
     var kept = new HashSet<String>();
     // The members were read outside this transaction, and so was the session: the owner is read
@@ -242,13 +280,25 @@ public class AgencyEnquiryRevocations {
     if (!departed.isEmpty()) {
       stageRevocations(session, departed, removals);
     }
-    // The session, its marker included, was read before the members: a marker restored since then
-    // by a failed in-request check stays due (#1850 review).
+    if (requestFanOutMayFollow(session, rosterReadAt)) {
+      // The request that created the room may join counsellors after this roster was read: the
+      // check stays due until a roster read after its fan-out (#1850 review).
+      sessions.deferDirectRoomFanOutReconcile(
+          session.getId(), LocalDateTime.now(clock).plus(RETRY_DELAY));
+      return;
+    }
+    // The session, its check included, was read before the members: a check written since then,
+    // by another sweep or by the request, stays as it is (#1850 review).
     sessions.completeSweptDirectRoomFanOutCheck(
         session.getId(),
         session.getMatrixRoomId(),
         session.getAgencyId(),
-        session.getDepartmentFanOutReconcileDueAt());
+        session.getDepartmentFanOutGeneration());
+  }
+
+  private static boolean requestFanOutMayFollow(Session session, LocalDateTime rosterReadAt) {
+    var pendingUntil = session.getDepartmentFanOutRequestPendingUntil();
+    return pendingUntil != null && rosterReadAt.isBefore(pendingUntil);
   }
 
   private Optional<String> lockedOwnerMatrixUserId(Long sessionId) {
@@ -380,6 +430,8 @@ public class AgencyEnquiryRevocations {
     if (session == null || isBlank(session.getMatrixRoomId())) {
       return;
     }
+    // Taken before the members are read: only joins before this instant can be in the roster.
+    var rosterReadAt = LocalDateTime.now(clock);
     List<InitialRoomContact> contacts = List.of();
     if (session.getAgencyId() != null) {
       // Read Matrix outside the transaction, as the operator token above.
@@ -394,7 +446,7 @@ public class AgencyEnquiryRevocations {
       contacts = members.isEmpty() ? List.of() : contactsAmong(members);
     }
     var checked = contacts;
-    inNewTransaction(() -> reconcileSweptDirectRoomFanOut(session, checked));
+    inNewTransaction(() -> reconcileSweptDirectRoomFanOut(session, checked, rosterReadAt));
   }
 
   private List<InitialRoomContact> contactsAmong(java.util.Set<String> members) {

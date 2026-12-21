@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.service.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -57,6 +58,7 @@ class AgencyEnquiryRevocationsTest {
   private static final long SESSION_ID = 20L;
   private static final long RELATION_ID = 30L;
   private static final Instant NOW = Instant.parse("2026-11-18T12:00:00Z");
+  private static final long SEEN_GENERATION = 3L;
 
   @Mock private AgencyEnquiryRevocationTaskRepository tasks;
   @Mock private ConsultantAgencyRepository assignments;
@@ -550,6 +552,133 @@ class AgencyEnquiryRevocationsTest {
 
     assertThat(session.getDepartmentFanOutReconcileDueAt())
         .isEqualTo(now().plus(AgencyEnquiryRevocations.RETRY_DELAY));
+    // #1850 review: the request's own fan-out is pending with the room id, and the write moves
+    // the generation of the check.
+    assertThat(session.getDepartmentFanOutRequestPendingUntil())
+        .isEqualTo(now().plus(AgencyEnquiryRevocations.REQUEST_FAN_OUT_BOUND));
+    assertThat(session.getDepartmentFanOutGeneration()).isEqualTo(SEEN_GENERATION + 1);
+    // Far longer than the in-request fan-out: it starts no join after its budget, and each join is
+    // a handful of Matrix calls that time out.
+    assertThat(AgencyEnquiryRevocations.REQUEST_FAN_OUT_BOUND)
+        .isGreaterThanOrEqualTo(
+            AgencyPreAssignmentRoomService.DEPARTMENT_IN_REQUEST_BUDGET.multipliedBy(30));
+  }
+
+  /**
+   * #1850 review (CodeRabbit): the sweep can read the room before the request has finished its
+   * fan-out, so a counsellor the request joins later is not in that roster. While the request's
+   * fan-out may still run, the sweep stages the departures it sees but leaves the check due.
+   */
+  @Test
+  void theSweepStagesButNeverCompletesTheCheckWhileTheRequestFanOutMayStillRun() {
+    var session = directRoom();
+    session.setDepartmentFanOutRequestPendingUntil(now().plusMinutes(5));
+    dueDirectRoom(session, Set.of(MEMBER_ID));
+    when(consultants.findByMatrixUserIdIn(any()))
+        .thenReturn(List.of(consultant(CONSULTANT_ID, MEMBER_ID)));
+    departed(CONSULTANT_ID);
+
+    revocations.retryDue();
+
+    var order = inOrder(tasks, sessions);
+    order.verify(tasks).saveAll(any());
+    order
+        .verify(sessions)
+        .deferDirectRoomFanOutReconcile(
+            SESSION_ID, now().plus(AgencyEnquiryRevocations.RETRY_DELAY));
+    verify(sessions, never()).completeSweptDirectRoomFanOutCheck(any(), any(), any(), anyLong());
+  }
+
+  /** Once the request's fan-out is certainly over before the roster read, the sweep completes. */
+  @Test
+  void theSweepCompletesTheCheckWhenItReadTheRosterAfterTheRequestFanOut() {
+    var session = directRoom();
+    session.setDepartmentFanOutRequestPendingUntil(now());
+    dueDirectRoom(session, Set.of("@stays:x"));
+    when(consultants.findByMatrixUserIdIn(any()))
+        .thenReturn(List.of(consultant("c-0", "@stays:x")));
+
+    revocations.retryDue();
+
+    verify(sessions)
+        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, SEEN_GENERATION);
+    verify(sessions, never()).deferDirectRoomFanOutReconcile(any(), any());
+  }
+
+  /**
+   * #1850 review (CodeRabbit): the in-request check failed and so did the write that restores the
+   * check. The room stays checkable without that write: the check saved with the room id is still
+   * due, and the sweep does not complete it until the request's fan-out is certainly over, so a
+   * counsellor joined late is in the roster it finally checks.
+   */
+  @Test
+  void aFailedRestoreStillLeavesTheRoomCheckable() {
+    var session = directRoom();
+    session.setDepartmentFanOutReconcileDueAt(null);
+    revocations.markDirectRoomFanOutUnreconciled(session);
+    var marked = LocalDateTime.now(clock);
+    when(transactionManager.getTransaction(any()))
+        .thenThrow(new IllegalStateException("database unavailable"))
+        .thenAnswer(ignored -> new SimpleTransactionStatus());
+    revocations.restoreDirectRoomFanOutCheck(session);
+    verify(sessions, never()).restoreDirectRoomFanOutReconcile(any(), any(), any());
+    var seen = session.getDepartmentFanOutGeneration();
+
+    // The sweep a minute later: the request may still be joining counsellors.
+    when(clock.instant()).thenReturn(NOW.plus(AgencyEnquiryRevocations.RETRY_DELAY));
+    when(sessions.findDirectRoomFanOutsDue(any(), any())).thenReturn(List.of(SESSION_ID));
+    when(sessions.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(rooms.findActiveMembers(ROOM)).thenReturn(Optional.of(Set.of("@stays:x")));
+    when(consultants.findByMatrixUserIdIn(any()))
+        .thenReturn(List.of(consultant("c-0", "@stays:x")));
+    revocations.retryDue();
+
+    verify(sessions)
+        .deferDirectRoomFanOutReconcile(
+            SESSION_ID,
+            marked
+                .plus(AgencyEnquiryRevocations.RETRY_DELAY)
+                .plus(AgencyEnquiryRevocations.RETRY_DELAY));
+    verify(sessions, never()).completeSweptDirectRoomFanOutCheck(any(), any(), any(), anyLong());
+
+    // Once the fan-out is certainly over, the next sweep's roster holds every join of the request.
+    when(clock.instant()).thenReturn(NOW.plus(AgencyEnquiryRevocations.REQUEST_FAN_OUT_BOUND));
+    revocations.retryDue();
+
+    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seen);
+  }
+
+  /**
+   * #1850: a request that contacted no one ends its pending fan-out in a transaction of its own.
+   */
+  @Test
+  void aRequestThatContactedNoOneEndsItsPendingFanOut() {
+    var session = directRoom();
+    session.setDepartmentFanOutRequestPendingUntil(now().plusMinutes(15));
+    when(transactionManager.getTransaction(any()))
+        .thenAnswer(ignored -> new SimpleTransactionStatus());
+
+    revocations.endDirectRoomFanOutRequest(session);
+
+    var order = inOrder(transactionManager, sessions);
+    order.verify(transactionManager).getTransaction(any());
+    order.verify(sessions).endDirectRoomFanOutRequest(SESSION_ID, ROOM);
+    order.verify(transactionManager).commit(any());
+    assertThat(session.getDepartmentFanOutRequestPendingUntil()).isNull();
+  }
+
+  /** Best effort: the pending window then simply runs out. */
+  @Test
+  void aFailingEndOfThePendingFanOutIsOnlyLogged() {
+    var session = directRoom();
+    session.setDepartmentFanOutRequestPendingUntil(now().plusMinutes(15));
+    when(transactionManager.getTransaction(any()))
+        .thenThrow(new IllegalStateException("database unavailable"));
+
+    revocations.endDirectRoomFanOutRequest(session);
+
+    verify(sessions, never()).endDirectRoomFanOutRequest(any(), any());
+    assertThat(session.getDepartmentFanOutRequestPendingUntil()).isNotNull();
   }
 
   /**
@@ -658,7 +787,7 @@ class AgencyEnquiryRevocationsTest {
     order.verify(tasks).saveAll(any());
     order
         .verify(sessions)
-        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
+        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, SEEN_GENERATION);
     order.verify(rooms).leaveRoom(ROOM, "member-token");
     assertThat(stagedTask.get().getMemberId()).isEqualTo(MEMBER_ID);
     assertThat(stagedTask.get().getConsultantAgencyId()).isEqualTo(RELATION_ID);
@@ -681,7 +810,7 @@ class AgencyEnquiryRevocationsTest {
     verify(sessions)
         .deferDirectRoomFanOutReconcile(
             SESSION_ID, now().plus(AgencyEnquiryRevocations.RETRY_DELAY));
-    verify(sessions, never()).completeSweptDirectRoomFanOutCheck(any(), any(), any(), any());
+    verify(sessions, never()).completeSweptDirectRoomFanOutCheck(any(), any(), any(), anyLong());
     verify(tasks, never()).saveAll(any());
   }
 
@@ -700,7 +829,8 @@ class AgencyEnquiryRevocationsTest {
 
     revocations.retryDue();
 
-    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
+    verify(sessions)
+        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, SEEN_GENERATION);
     verify(tasks, never()).saveAll(any());
   }
 
@@ -732,7 +862,7 @@ class AgencyEnquiryRevocationsTest {
     order.verify(sessions).lockAndFindConsultantIdOf(SESSION_ID);
     order
         .verify(sessions)
-        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
+        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, SEEN_GENERATION);
   }
 
   /**
@@ -753,7 +883,8 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(tasks, never()).saveAll(any());
-    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
+    verify(sessions)
+        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, SEEN_GENERATION);
   }
 
   /**
@@ -779,7 +910,8 @@ class AgencyEnquiryRevocationsTest {
               assertThat(task.getMemberId()).isEqualTo(MEMBER_ID);
               assertThat(task.getConsultantId()).isEqualTo(CONSULTANT_ID);
             });
-    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
+    verify(sessions)
+        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, SEEN_GENERATION);
   }
 
   /**
@@ -801,7 +933,8 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(tasks, never()).saveAll(any());
-    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
+    verify(sessions)
+        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, SEEN_GENERATION);
   }
 
   /** The case owner's Matrix account is never removed, whichever record it is reached through. */
@@ -820,7 +953,8 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(tasks, never()).saveAll(any());
-    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, seenDueAt());
+    verify(sessions)
+        .completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, AGENCY_ID, SEEN_GENERATION);
   }
 
   /** Rooms checked in the request, and rooms without a fan-out, are never selected. */
@@ -842,7 +976,7 @@ class AgencyEnquiryRevocationsTest {
     revocations.retryDue();
 
     verify(rooms, never()).findActiveMembers(any());
-    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, null, seenDueAt());
+    verify(sessions).completeSweptDirectRoomFanOutCheck(SESSION_ID, ROOM, null, SEEN_GENERATION);
   }
 
   @Test
@@ -852,7 +986,7 @@ class AgencyEnquiryRevocationsTest {
     verify(sessions)
         .findDirectRoomFanOutsDue(now(), PageRequest.of(0, AgencyEnquiryRevocations.BATCH_SIZE));
     verify(rooms, never()).findActiveMembers(any());
-    verify(sessions, never()).completeSweptDirectRoomFanOutCheck(any(), any(), any(), any());
+    verify(sessions, never()).completeSweptDirectRoomFanOutCheck(any(), any(), any(), anyLong());
   }
 
   /** A failing selection of due rooms never stops the revocation tasks of the same sweep. */
@@ -893,6 +1027,7 @@ class AgencyEnquiryRevocationsTest {
     var session = enquiry(SESSION_ID, SessionStatus.IN_PROGRESS);
     session.setIsConsultantDirectlySet(true);
     session.setDepartmentFanOutReconcileDueAt(seenDueAt());
+    session.setDepartmentFanOutGeneration(SEEN_GENERATION);
     return session;
   }
 

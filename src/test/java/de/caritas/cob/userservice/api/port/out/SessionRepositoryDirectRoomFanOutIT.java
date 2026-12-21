@@ -89,16 +89,45 @@ class SessionRepositoryDirectRoomFanOutIT {
   void completingASweptCheckLeavesAMarkerRestoredAfterTheSweepReadIt() {
     var session = room("!checked:x", NOW);
     entityManager.flush();
+    var seen = generation(session);
     sessionRepository.restoreDirectRoomFanOutReconcile(
         session.getId(), "!checked:x", NOW.plusMinutes(1));
 
     assertThat(
             sessionRepository.completeSweptDirectRoomFanOutCheck(
-                session.getId(), "!checked:x", AGENCY, NOW))
+                session.getId(), "!checked:x", AGENCY, seen))
         .isZero();
     entityManager.clear();
 
     assertThat(dueAt(session)).isEqualTo(NOW.plusMinutes(1));
+  }
+
+  /**
+   * #1850 review (CodeRabbit): the due time has whole seconds. A sweep that outlived its lease read
+   * the marker after another sweep deferred it; a failed in-request check then restored it to the
+   * same second. The stale sweep's roster predates the restore, so the marker must stay due.
+   */
+  @Test
+  void aStaleSweepLeavesAMarkerDeferredAndRestoredInTheSameSecondDue() {
+    var session = room("!checked:x", NOW);
+    entityManager.flush();
+    var sameSecond = NOW.plusMinutes(1);
+    sessionRepository.deferDirectRoomFanOutReconcile(session.getId(), sameSecond);
+    entityManager.clear();
+    var seenByStaleSweep = sessionRepository.findById(session.getId()).orElseThrow();
+    entityManager.clear();
+    sessionRepository.restoreDirectRoomFanOutReconcile(session.getId(), "!checked:x", sameSecond);
+
+    assertThat(
+            sessionRepository.completeSweptDirectRoomFanOutCheck(
+                session.getId(),
+                "!checked:x",
+                AGENCY,
+                seenByStaleSweep.getDepartmentFanOutGeneration()))
+        .isZero();
+    entityManager.clear();
+
+    assertThat(dueAt(session)).isEqualTo(sameSecond);
   }
 
   @Test
@@ -108,7 +137,7 @@ class SessionRepositoryDirectRoomFanOutIT {
 
     assertThat(
             sessionRepository.completeSweptDirectRoomFanOutCheck(
-                session.getId(), "!checked:x", AGENCY, NOW))
+                session.getId(), "!checked:x", AGENCY, 0L))
         .isOne();
     entityManager.clear();
 
@@ -128,19 +157,19 @@ class SessionRepositoryDirectRoomFanOutIT {
 
     assertThat(
             sessionRepository.completeSweptDirectRoomFanOutCheck(
-                session.getId(), "!wrong:x", AGENCY, NOW))
+                session.getId(), "!wrong:x", AGENCY, 0L))
         .isZero();
     assertThat(
             sessionRepository.completeSweptDirectRoomFanOutCheck(
-                session.getId(), "!checked:x", AGENCY + 1, NOW))
+                session.getId(), "!checked:x", AGENCY + 1, 0L))
         .isZero();
     assertThat(
             sessionRepository.completeSweptDirectRoomFanOutCheck(
-                session.getId(), "!checked:x", null, NOW))
+                session.getId(), "!checked:x", null, 0L))
         .isZero();
     assertThat(
             sessionRepository.completeSweptDirectRoomFanOutCheck(
-                withoutAgency.getId(), "!other:x", AGENCY, NOW))
+                withoutAgency.getId(), "!other:x", AGENCY, 0L))
         .isZero();
     entityManager.clear();
 
@@ -157,7 +186,7 @@ class SessionRepositoryDirectRoomFanOutIT {
 
     assertThat(
             sessionRepository.completeSweptDirectRoomFanOutCheck(
-                session.getId(), "!checked:x", null, NOW))
+                session.getId(), "!checked:x", null, 0L))
         .isOne();
     entityManager.clear();
 
@@ -207,6 +236,75 @@ class SessionRepositoryDirectRoomFanOutIT {
     assertThat(dueAt(newer)).isNull();
   }
 
+  /** #1850: every write of the check moves its generation, so no sweep read survives one. */
+  @Test
+  void everyWriteOfTheCheckMovesItsGeneration() {
+    var session = room("!checked:x", NOW);
+    session.setDepartmentFanOutRequestPendingUntil(NOW.plusMinutes(15));
+    entityManager.flush();
+    var generations = new java.util.ArrayList<Long>();
+    generations.add(generation(session));
+
+    sessionRepository.deferDirectRoomFanOutReconcile(session.getId(), NOW.plusMinutes(1));
+    generations.add(generation(session));
+    sessionRepository.restoreDirectRoomFanOutReconcile(
+        session.getId(), "!checked:x", NOW.plusMinutes(1));
+    generations.add(generation(session));
+    sessionRepository.endDirectRoomFanOutRequest(session.getId(), "!checked:x");
+    generations.add(generation(session));
+    sessionRepository.completeSweptDirectRoomFanOutCheck(
+        session.getId(), "!checked:x", AGENCY, generations.get(3));
+    generations.add(generation(session));
+    sessionRepository.restoreDirectRoomFanOutReconcile(
+        session.getId(), "!checked:x", NOW.plusMinutes(2));
+    generations.add(generation(session));
+    sessionRepository.markDirectRoomFanOutReconciled(session.getId(), "!checked:x", AGENCY);
+    generations.add(generation(session));
+
+    assertThat(generations).containsExactly(0L, 1L, 2L, 3L, 4L, 5L, 6L);
+    assertThat(dueAt(session)).isNull();
+  }
+
+  /**
+   * #1850: a successful in-request check ends the request's pending fan-out with the check. A
+   * failed one restores the check but leaves the fan-out pending, so the sweep still cannot
+   * complete the check before the request's joins are certainly over.
+   */
+  @Test
+  void onlyTheSuccessfulInRequestCheckEndsThePendingFanOut() {
+    var checked = room("!checked:x", NOW);
+    var failed = room("!failed:x", NOW);
+    checked.setDepartmentFanOutRequestPendingUntil(NOW.plusMinutes(15));
+    failed.setDepartmentFanOutRequestPendingUntil(NOW.plusMinutes(15));
+    entityManager.flush();
+
+    sessionRepository.markDirectRoomFanOutReconciled(checked.getId(), "!checked:x", AGENCY);
+    sessionRepository.restoreDirectRoomFanOutReconcile(
+        failed.getId(), "!failed:x", NOW.plusMinutes(1));
+    sessionRepository.deferDirectRoomFanOutReconcile(failed.getId(), NOW.plusMinutes(2));
+    sessionRepository.completeSweptDirectRoomFanOutCheck(
+        failed.getId(), "!failed:x", AGENCY, generation(failed));
+    entityManager.clear();
+
+    assertThat(pendingUntil(checked)).isNull();
+    assertThat(pendingUntil(failed)).isEqualTo(NOW.plusMinutes(15));
+  }
+
+  /** #1850: a request that contacted no one ends its pending fan-out, for its own room only. */
+  @Test
+  void endingTheRequestFanOutClearsOnlyThePendingStateOfItsRoom() {
+    var session = room("!checked:x", NOW);
+    session.setDepartmentFanOutRequestPendingUntil(NOW.plusMinutes(15));
+    entityManager.flush();
+
+    assertThat(sessionRepository.endDirectRoomFanOutRequest(session.getId(), "!other:x")).isZero();
+    assertThat(sessionRepository.endDirectRoomFanOutRequest(session.getId(), "!checked:x")).isOne();
+    entityManager.clear();
+
+    assertThat(pendingUntil(session)).isNull();
+    assertThat(dueAt(session)).isEqualTo(NOW);
+  }
+
   @Test
   void deferringMovesAPendingCheckButNeverRevivesACompletedOne() {
     var pending = room("!pending:x", NOW);
@@ -219,6 +317,21 @@ class SessionRepositoryDirectRoomFanOutIT {
 
     assertThat(dueAt(pending)).isEqualTo(NOW.plusMinutes(1));
     assertThat(dueAt(checked)).isNull();
+  }
+
+  private long generation(Session session) {
+    entityManager.clear();
+    return sessionRepository
+        .findById(session.getId())
+        .orElseThrow()
+        .getDepartmentFanOutGeneration();
+  }
+
+  private LocalDateTime pendingUntil(Session session) {
+    return sessionRepository
+        .findById(session.getId())
+        .orElseThrow()
+        .getDepartmentFanOutRequestPendingUntil();
   }
 
   private LocalDateTime dueAt(Session session) {
