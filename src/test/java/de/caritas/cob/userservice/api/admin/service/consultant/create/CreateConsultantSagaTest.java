@@ -208,6 +208,37 @@ class CreateConsultantSagaTest {
     verify(consultantService, never()).saveConsultant(any());
   }
 
+  /**
+   * The pre-check could not tell (the lookup failed), but reactivation found the account erased.
+   * The consultant would be left without a chat identity that no repair can mint, so creation is
+   * undone and answered like a taken name.
+   */
+  @Test
+  void createNewConsultant_Should_rollBackAndRefuse_When_theChatAccountTurnsOutErased()
+      throws Exception {
+    stubKeycloakUserCreation();
+    PlainCredentialsHolder.set(VALID_USERNAME, null);
+    when(userHelper.getRandomPassword()).thenReturn("MatrixPass1!");
+    when(matrixSynapseService.createUserId(any(), any(), any()))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
+                "erased"));
+
+    var exception =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> createConsultantSaga.createNewConsultant(validCreateConsultantDto()));
+
+    assertThat(
+        exception.getCustomHttpHeaders().getFirst("X-Reason"),
+        is(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE
+                .name()));
+    verify(rollbackFacade).rollbackConsultantAccount(any(Consultant.class));
+    verify(consultantService, never()).saveConsultant(any());
+  }
+
   @Test
   void createNewConsultant_Should_returnResponse_When_happyPath() throws Exception {
     stubHappyPath();

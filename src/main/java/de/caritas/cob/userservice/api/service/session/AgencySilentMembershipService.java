@@ -343,6 +343,12 @@ public class AgencySilentMembershipService {
     try {
       matrixUserId =
           sessionRoomGateway.createUser(localpart, userHelper.getRandomPassword(), displayName);
+    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException erased) {
+      // Never handed to anyone again; the login probe below would succeed for it although it is
+      // deactivated (Frank's decision of 21 Dec 2026).
+      log.warn(
+          "The chat account of consultant {} was erased; it is not reused", consultant.getId());
+      return null;
     } catch (Exception ex) {
       // Most commonly the account already exists from an earlier flow — verify by login probe
       // rather than trusting the error text.

@@ -290,6 +290,34 @@ class AssignEnquiryFacadeTest {
   }
 
   @Test
+  void assignEnquiry_Should_NotBindAnErasedChatAccount_When_ItsLocalpartIsTheUsername()
+      throws MatrixCreateUserException {
+    // Frank's decision (21 Dec 2026): an erased account is never handed to a new person, and the
+    // admin login-as-user probe would succeed for it even though it is deactivated.
+    TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
+    USER_WITH_MATRIX_ID.setMatrixUserId(null);
+    USER_WITH_MATRIX_ID.setUsername("probeuser");
+    org.mockito.Mockito.lenient()
+        .when(sessionRoomGateway.userIdFor("probeuser"))
+        .thenReturn("@probeuser:test.example.org");
+    when(sessionRoomGateway.createUser(eq("probeuser"), anyString(), eq("probeuser")))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
+                "erased"));
+
+    // The assignment fails as for any asker without a chat account, rather than binding the
+    // erased one.
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException.class,
+        () ->
+            assignEnquiryFacade.assignRegisteredEnquiry(
+                SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY));
+
+    assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(sessionRoomGateway, never()).loginAsUser("@probeuser:test.example.org");
+  }
+
+  @Test
   void assignAnonymousEnquiry_Should_ProvisionMatrixRoom_WhenSessionIsAnonymousConversation()
       throws Exception {
     assignEnquiryFacade.assignAnonymousEnquiry(

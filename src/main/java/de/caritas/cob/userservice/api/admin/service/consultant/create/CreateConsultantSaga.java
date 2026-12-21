@@ -251,6 +251,16 @@ public class CreateConsultantSaga {
             keycloakUserId,
             keycloakUserId);
       }
+    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException e) {
+      // The pre-check could not tell, but the account turned out erased. No repair can ever mint a
+      // chat identity under this username, so creation is undone and answered as a taken name.
+      log.warn(
+          "The chat account behind the username of consultant {} was erased; creation is undone",
+          keycloakUserId);
+      rollbackCreateNewConsultant(
+          buildConsultantDataForRollback(consultantCreationInput, keycloakUserId));
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
     } catch (Exception e) {
       // Not fatal: a chat outage must not stop onboarding. The consultant is stored with
       // chatIdentityStatus = MISSING and repaired via POST .../consultants/{id}/chat-identity.
