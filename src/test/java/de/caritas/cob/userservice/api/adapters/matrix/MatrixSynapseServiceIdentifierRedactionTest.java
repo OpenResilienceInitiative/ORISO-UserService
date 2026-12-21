@@ -279,6 +279,10 @@ class MatrixSynapseServiceIdentifierRedactionTest {
         .isNotEmpty()
         .allSatisfy(m -> assertThat(m).doesNotContain("supervisionSideRoom"));
     assertThat(logMessages()).anySatisfy(m -> assertThat(m).contains(redactor.roomPseudonym(room)));
+    // CodeRabbit on #1117: the exception itself names the request URL, so it must not ride along
+    // as the event's throwable either.
+    assertThat(logAppender.list)
+        .allSatisfy(event -> assertThat(event.getThrowableProxy()).isNull());
   }
 
   /**

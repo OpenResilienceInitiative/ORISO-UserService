@@ -319,6 +319,7 @@ public class DeleteDatabaseConsultantActionTest {
 
     this.deleteDatabaseConsultantAction.execute(workflowDTO);
 
+    verify(this.sessionSupervisorRepository, never()).deleteAllByConsultantId(any());
     verify(this.consultantRepository, never()).delete(any(Consultant.class));
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
     assertThat(

@@ -130,6 +130,52 @@ class SessionDeleteServiceTest {
     org.mockito.Mockito.verifyNoInteractions(matrixSessionSystemMessageService);
   }
 
+  /** The kept flag alone decides: a session kept without a recorded error still fails. */
+  @Test
+  void deleteSession_Should_fail_When_theSessionWasKeptWithoutAnyWorkflowError() {
+    var sessionId = givenAPresentSession(true);
+    var delete = givenActionRegistryDeletesSession();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              SessionDeletionWorkflowDTO dto = invocation.getArgument(0);
+              dto.setSessionKept(true);
+              return null;
+            })
+        .when(delete)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
+
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+    org.mockito.Mockito.verifyNoInteractions(matrixSessionSystemMessageService);
+  }
+
+  /** A recorded workflow error on a session that did go is no reason to answer 503. */
+  @Test
+  void deleteSession_Should_notFailAsUnavailable_When_aWorkflowErrorWasRecordedButTheSessionWent() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              SessionDeletionWorkflowDTO dto = invocation.getArgument(0);
+              dto.getDeletionWorkflowErrors()
+                  .add(
+                      de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
+                          .builder()
+                          .reason("Room cleanup failed")
+                          .build());
+              return null;
+            })
+        .when(delete)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
+
+    org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+        () -> sessionDeleteService.deleteSession(sessionId));
+  }
+
   @Test
   void deleteSessionAndInactiveUser_Should_ReturnOK_When_SessionIdIsKnown() {
     var sessionId = givenAPresentSession(false);

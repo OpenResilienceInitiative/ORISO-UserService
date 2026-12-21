@@ -210,6 +210,61 @@ class DeleteDatabaseConsultantActionIT {
     assertThat(supervisionRows(sessionId)).isEqualTo(1);
   }
 
+  /**
+   * A colleague's supervision the deleted counsellor only added, still active: the colleague is
+   * taken out of the rooms before the row goes.
+   */
+  @Test
+  void anActiveSupervisionTheCounsellorAdded_Should_ReleaseTheSupervisor_ThenDeleteTheRows() {
+    Consultant consultant = markedCounsellor();
+    Consultant colleague = markedCounsellor();
+    Long sessionId = borrowSessionFor(consultant, 3 /* DONE */);
+    activeSupervisionRow(FIXTURE_ROW_ID, sessionId, colleague.getId(), consultant.getId(), "!d:x");
+    when(matrixSynapseService.roomDeletionStatus("!d:x"))
+        .thenReturn(MatrixSynapseService.RoomDeletionStatus.COMPLETE);
+    when(supervisorFacade.releaseBeforeRowDeletion(FIXTURE_ROW_ID, false)).thenReturn(true);
+
+    List<DeletionWorkflowError> errors = run(consultant);
+
+    assertThat(errors).isEmpty();
+    verify(supervisorFacade).releaseBeforeRowDeletion(FIXTURE_ROW_ID, false);
+    assertThat(consultantRepository.findById(consultant.getId())).isEmpty();
+    assertThat(supervisionRows(sessionId)).isZero();
+  }
+
+  /** The colleague could not be taken out: the counsellor and the row stay for the next run. */
+  @Test
+  void aFailedSupervisorRelease_Should_KeepTheCounsellorAndTheSupervisionRow() {
+    Consultant consultant = markedCounsellor();
+    Consultant colleague = markedCounsellor();
+    Long sessionId = borrowSessionFor(consultant, 3 /* DONE */);
+    activeSupervisionRow(FIXTURE_ROW_ID, sessionId, colleague.getId(), consultant.getId(), "!e:x");
+    when(matrixSynapseService.roomDeletionStatus("!e:x"))
+        .thenReturn(MatrixSynapseService.RoomDeletionStatus.COMPLETE);
+    when(supervisorFacade.releaseBeforeRowDeletion(FIXTURE_ROW_ID, false)).thenReturn(false);
+
+    List<DeletionWorkflowError> errors = run(consultant);
+
+    assertThat(errors).hasSize(1);
+    verify(supervisorFacade).releaseBeforeRowDeletion(FIXTURE_ROW_ID, false);
+    assertThat(consultantRepository.findById(consultant.getId())).isPresent();
+    assertThat(supervisionRows(sessionId)).isEqualTo(1);
+  }
+
+  private void activeSupervisionRow(
+      long id, Long sessionId, String supervisorId, String addedById, String room) {
+    jdbc.update(
+        "INSERT INTO session_supervisor (id, session_id, supervisor_consultant_id,"
+            + " added_by_consultant_id, added_date, is_active, matrix_room_id, is_temporary)"
+            + " VALUES (?, ?, ?, ?, ?, 1, ?, false)",
+        id,
+        sessionId,
+        supervisorId,
+        addedById,
+        LocalDateTime.now().minusDays(1),
+        room);
+  }
+
   private void supervisionRow(
       long id, Long sessionId, String supervisorId, String addedById, String room) {
     jdbc.update(
