@@ -61,7 +61,8 @@ class MatrixCallStateServiceTest {
             callGuests,
             observations,
             new SessionCallRevival(consultants, ends),
-            new RecordingTransactionManager());
+            new RecordingTransactionManager(),
+            mock(MatrixCallLifecycleService.class));
     when(conversations.resolve(SOURCE))
         .thenReturn(Optional.of(new MatrixCallConversation(SOURCE, TENANT, SESSION, null)));
     var counsellor = new Consultant();
@@ -87,7 +88,9 @@ class MatrixCallStateServiceTest {
                     2L,
                     null,
                     5,
-                    List.of(ASKER))));
+                    List.of(ASKER),
+                    null,
+                    null)));
     when(matrix.getCallRoomMembers(SOURCE))
         .thenReturn(Optional.of(List.of(COUNSELLOR, ASKER, COLLEAGUE)));
     when(callGuests.grantsGuestAuthority(any())).thenReturn(false);
