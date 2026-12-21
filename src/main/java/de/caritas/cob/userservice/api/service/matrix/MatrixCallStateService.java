@@ -24,6 +24,7 @@ public class MatrixCallStateService {
   private final MatrixCallObservationService observations;
   private final SessionCallRevival revival;
   private final PlatformTransactionManager transactionManager;
+  private final MatrixCallLifecycleService lifecycle;
 
   /**
    * Not {@code @Transactional} (#1630): the Matrix membership lookup and the observation's liveness
@@ -68,7 +69,8 @@ public class MatrixCallStateService {
     readOnly.setReadOnly(true);
     return readOnly.execute(
         status ->
-            readBound(conversation, sourceRoomId, callId, matrixId.get(), conversationMember));
+            readBound(
+                conversation, sourceRoomId, callId, matrixId.get(), conversationMember, actor));
   }
 
   /**
@@ -96,7 +98,8 @@ public class MatrixCallStateService {
       String sourceRoomId,
       String callId,
       String matrixId,
-      boolean conversationMember) {
+      boolean conversationMember,
+      AuthenticatedUser actor) {
     return bindings
         .findBySourceRoomIdAndCallId(sourceRoomId, callId)
         .filter(
@@ -119,6 +122,12 @@ public class MatrixCallStateService {
                       ? 0
                       : Math.max(0, (ended == null ? System.currentTimeMillis() : ended) - started)
                           / 1000;
+              Long deadline = binding.moderatorReconnectDeadline(System.currentTimeMillis());
+              boolean canResume =
+                  deadline != null
+                      && conversationMember
+                      && actor.isConsultant()
+                      && lifecycle.canResumeAsModerator(binding, matrixId, actor.getUserId());
               return new CallState(
                   binding.getSourceRoomId(),
                   binding.getCallId(),
@@ -134,7 +143,9 @@ public class MatrixCallStateService {
                       .map(device -> device.getSenderMatrixId())
                       .distinct()
                       .sorted()
-                      .toList());
+                      .toList(),
+                  deadline,
+                  canResume ? Boolean.TRUE : null);
             });
   }
 
@@ -148,5 +159,11 @@ public class MatrixCallStateService {
       Long startedAt,
       Long endedAt,
       long durationSeconds,
-      java.util.List<String> participantMatrixIds) {}
+      java.util.List<String> participantMatrixIds,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          Long moderatorReconnectDeadline,
+      @com.fasterxml.jackson.annotation.JsonInclude(
+              com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+          Boolean canResumeAsModerator) {}
 }
