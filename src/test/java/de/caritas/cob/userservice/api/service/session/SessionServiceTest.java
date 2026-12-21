@@ -255,6 +255,7 @@ class SessionServiceTest {
             supervisionMarkerService,
             sessionOwnershipService,
             membersOnlyChatAccess,
+            de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
             directInvitationMembers,
             liveChatAccountClaims,
             archivedBeforeCleanupStart);

@@ -34,6 +34,11 @@ class ConsultantSessionReaderTest {
   private final Consultant viewer = new Consultant();
   @Mock private ConsultantSessionListRepository sessions;
   @Mock private MembersOnlyChatAccess membersOnly;
+
+  @org.mockito.Spy
+  private de.caritas.cob.userservice.api.service.chat.CrossTraegerNames crossTraegerNames =
+      de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted();
+
   @InjectMocks private ConsultantSessionReader reader;
 
   @BeforeEach

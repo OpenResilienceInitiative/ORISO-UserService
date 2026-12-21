@@ -29,11 +29,25 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import lombok.RequiredArgsConstructor;
 
 /** Mapper class to map a {@link Session} to possible dto objects. */
 @RequiredArgsConstructor
 public class SessionMapper {
+
+  /**
+   * Whether a consultant response may carry the real name of the session's counsellor ({@link
+   * de.caritas.cob.userservice.api.service.chat.CrossTraegerNames#shownFor}).
+   */
+  private final Predicate<Session> realNameShown;
+
+  /**
+   * For mappings that carry no counsellor's real name; {@link #toConsultantSessionDto} omits it.
+   */
+  public SessionMapper() {
+    this(session -> false);
+  }
 
   /**
    * Maps the given {@link Session} to a {@link ConsultantSessionResponseDTO}.
@@ -44,7 +58,9 @@ public class SessionMapper {
     return new ConsultantSessionResponseDTO()
         .session(convertToSessionDTO(session))
         .user(convertToSessionUserDTO(session))
-        .consultant(convertToSessionConsultantForConsultantDTO(session.getConsultant()))
+        .consultant(
+            convertToSessionConsultantForConsultantDTO(
+                session.getConsultant(), realNameShown.test(session)))
         .latestMessage(enquiryMessageDate(session.getEnquiryMessageDate()));
   }
 
@@ -266,12 +282,12 @@ public class SessionMapper {
   }
 
   private SessionConsultantForConsultantDTO convertToSessionConsultantForConsultantDTO(
-      Consultant consultant) {
+      Consultant consultant, boolean realNameShown) {
     return nonNull(consultant)
         ? new SessionConsultantForConsultantDTO()
             .id(consultant.getId())
-            .firstName(consultant.getFirstName())
-            .lastName(consultant.getLastName())
+            .firstName(realNameShown ? consultant.getFirstName() : null)
+            .lastName(realNameShown ? consultant.getLastName() : null)
             .avatarKind(
                 consultant.getAvatarKind() == null ? null : consultant.getAvatarKind().name())
             .avatarId(consultant.getAvatarId())

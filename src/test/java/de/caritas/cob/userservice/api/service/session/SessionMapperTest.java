@@ -45,6 +45,26 @@ class SessionMapperTest {
   }
 
   @Test
+  void theCounsellorsRealNameGoesOutOnlyWhereTheNameRuleAllowsIt() {
+    // Frank's decision of 21 Dec 2026: none for a counsellor of another Träger.
+    Session session = new EasyRandom().nextObject(Session.class);
+    session.getConsultant().setFirstName("Real");
+    session.getConsultant().setLastName("Name");
+
+    var named = new SessionMapper(row -> row == session).toConsultantSessionDto(session);
+    var withheld = new SessionMapper(row -> false).toConsultantSessionDto(session);
+    var byDefault = new SessionMapper().toConsultantSessionDto(session);
+
+    assertEquals("Real", named.getConsultant().getFirstName());
+    assertEquals("Name", named.getConsultant().getLastName());
+    for (var dto : java.util.List.of(withheld, byDefault)) {
+      assertEquals(session.getConsultant().getId(), dto.getConsultant().getId());
+      org.junit.jupiter.api.Assertions.assertNull(dto.getConsultant().getFirstName());
+      org.junit.jupiter.api.Assertions.assertNull(dto.getConsultant().getLastName());
+    }
+  }
+
+  @Test
   void serializedSessionShouldCarryBothParticipantsStoredAvatarChoices() throws Exception {
     Session session = new EasyRandom().nextObject(Session.class);
     session.getUser().setAvatarId("fox");

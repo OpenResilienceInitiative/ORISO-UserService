@@ -40,6 +40,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.LogService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.chat.CrossTraegerNames;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -84,6 +85,7 @@ public class SessionService {
   private final @NonNull SessionSupervisionMarkerService supervisionMarkerService;
   private final @NonNull SessionOwnershipService sessionOwnershipService;
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
+  private final @NonNull CrossTraegerNames crossTraegerNames;
   private final @NonNull DirectInvitationMemberRepository directInvitationMembers;
   private final @NonNull de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
       liveChatAccountClaims;
@@ -528,10 +530,11 @@ public class SessionService {
                 : null);
   }
 
+  /** The username follows the display name: none for a counsellor of another Träger. */
   private SessionConsultantForUserDTO convertToSessionConsultantForUserDTO(Consultant consultant) {
     return new SessionConsultantForUserDTO(
         consultant.getId(),
-        consultant.getUsername(),
+        crossTraegerNames.inCallerScope(consultant) ? consultant.getUsername() : null,
         consultant.isAbsent(),
         consultant.getAbsenceMessage(),
         null,
@@ -959,8 +962,9 @@ public class SessionService {
         new java.util.HashSet<>(liveChatAccountClaims.accountsTheCleanUpKeeps(guests));
     // #2856: a guest with a chat archived before the clean-up of archived chats is kept whole.
     keptAccounts.addAll(archivedBeforeCleanupStart.guestsKept(guests));
+    var mapper = new SessionMapper(crossTraegerNames.shownFor(sessions));
     return sessions.stream()
-        .map(session -> toArchivedSessionDto(session, keptAccounts))
+        .map(session -> toArchivedSessionDto(mapper, session, keptAccounts))
         .collect(Collectors.toList());
   }
 
@@ -970,8 +974,8 @@ public class SessionService {
    * deployed (#2856), is not removed, so their chats get no date.
    */
   private ConsultantSessionResponseDTO toArchivedSessionDto(
-      Session session, java.util.Set<String> keptAccounts) {
-    var dto = new SessionMapper().toConsultantSessionDto(session);
+      SessionMapper mapper, Session session, java.util.Set<String> keptAccounts) {
+    var dto = mapper.toConsultantSessionDto(session);
     var kept = session.getUser() != null && keptAccounts.contains(session.getUser().getUserId());
     if (dto.getSession() != null && !kept) {
       LiveChatRetention.deletionDateOf(session, liveChatDeletionPeriodMinutes)
@@ -1047,7 +1051,7 @@ public class SessionService {
   private List<ConsultantSessionResponseDTO> mapSessionsToConsultantSessionDto(
       List<Session> sessions) {
     if (nonNull(sessions)) {
-      var mapper = new SessionMapper();
+      var mapper = new SessionMapper(crossTraegerNames.shownFor(sessions));
       return sessions.stream().map(mapper::toConsultantSessionDto).collect(Collectors.toList());
     }
     return emptyList();

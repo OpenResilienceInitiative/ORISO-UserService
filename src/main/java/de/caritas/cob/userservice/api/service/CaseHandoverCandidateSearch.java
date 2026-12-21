@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository.CandidateStatusRequest;
 import de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.chat.CrossTraegerNames;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.session.SessionMapper;
 import java.time.Clock;
@@ -52,6 +53,7 @@ final class CaseHandoverCandidateSearch {
   private final SessionRepository sessionRepository;
   private final CaseHandoverRequestRepository caseHandoverRequestRepository;
   private final MembersOnlyChatAccess membersOnlyChatAccess;
+  private final CrossTraegerNames crossTraegerNames;
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
   private final SessionMapper sessionMapper = new SessionMapper();
 
@@ -138,11 +140,12 @@ final class CaseHandoverCandidateSearch {
                         CandidateStatusRequest::getSessionId, RequestStatus::from));
     var teamRooms = new HashMap<Long, String>();
     var page = new ArrayList<ConsultantSessionResponseDTO>(pageSessions.size());
+    var named = crossTraegerNames.shownFor(pageSessions);
     for (var candidate : pageSessions) {
       if (CaseHandoverScope.eligibleForTeamRead(candidate)) {
         teamRooms.put(candidate.getId(), candidate.getMatrixRoomId());
       }
-      page.add(toCandidateDto(candidate));
+      page.add(toCandidateDto(candidate, named.test(candidate)));
     }
     var result =
         new ConsultantSessionListResponseDTO()
@@ -270,7 +273,11 @@ final class CaseHandoverCandidateSearch {
     return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
   }
 
-  private ConsultantSessionResponseDTO toCandidateDto(Session session) {
+  /**
+   * {@code named}: whether the counsellor may be named at all. One of another Träger (a Live Chat
+   * accepted from there, #774) gets neither display name nor real name nor username.
+   */
+  private ConsultantSessionResponseDTO toCandidateDto(Session session, boolean named) {
     ConsultantSessionResponseDTO dto =
         new ConsultantSessionResponseDTO().session(sessionMapper.convertToSessionDTO(session));
     if (session.getAgencyId() != null) {
@@ -293,12 +300,13 @@ final class CaseHandoverCandidateSearch {
       dto.consultant(
           new SessionConsultantForConsultantDTO()
               .id(consultant.getId())
-              .firstName(consultant.getFirstName())
-              .lastName(consultant.getLastName())
-              .username(decodeUsername(consultant.getUsername()))
+              .firstName(named ? consultant.getFirstName() : null)
+              .lastName(named ? consultant.getLastName() : null)
+              .username(named ? decodeUsername(consultant.getUsername()) : null)
               // #1725: public profile name; colleagues read internalName (#996)
-              .displayName(decodeUsername(consultant.getDisplayName()))
-              .internalName(decodeUsername(consultant.getInternalDisplayNameOrRealName()))
+              .displayName(named ? decodeUsername(consultant.getDisplayName()) : null)
+              .internalName(
+                  named ? decodeUsername(consultant.getInternalDisplayNameOrRealName()) : null)
               .avatarKind(
                   consultant.getAvatarKind() == null ? null : consultant.getAvatarKind().name())
               .avatarId(consultant.getAvatarId()));

@@ -127,6 +127,10 @@ class CaseHandoverServiceTest {
   private de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup
       matrixRoomMembershipLookup;
 
+  @org.mockito.Spy
+  private de.caritas.cob.userservice.api.service.chat.CrossTraegerNames crossTraegerNames =
+      de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted();
+
   @InjectMocks private CaseHandoverService caseHandoverService;
 
   @Mock
