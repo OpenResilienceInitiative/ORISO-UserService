@@ -262,8 +262,15 @@ public class DirectSessionMatrixRoomService {
               revocations.stageAfterDirectRoomFanOut(session, fanOut.contacts());
             } catch (RuntimeException ex) {
               // The fan-out stays pending, so the sweep keeps the check due until it has read the
-              // room after these joins; restoring the marker makes that check come soon.
-              revocations.restoreDirectRoomFanOutCheck(session);
+              // room after these joins; restoring the marker makes that check come soon. The
+              // restore is only a speed-up, so its own failure never reaches the advice seeker.
+              try {
+                revocations.restoreDirectRoomFanOutCheck(session);
+              } catch (RuntimeException restoreFailure) {
+                log.warn(
+                    "Direct-session roster check could not be made due early ({})",
+                    restoreFailure.getClass().getSimpleName());
+              }
               log.error(
                   "Direct-session roster reconciliation failed ({})",
                   ex.getClass().getSimpleName());

@@ -1811,6 +1811,41 @@ class MatrixSynapseServiceTest {
     assertThat(matrixSynapseService().findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
   }
 
+  /**
+   * #1850 review: a 401 on the room-state read drops the cached admin token, so the next read logs
+   * in again and gets the roster instead of reusing the rejected token until it expires.
+   */
+  @Test
+  void findActiveRoomMembersLogsInAgainAfterTheAdminTokenWasRejected() {
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            org.mockito.ArgumentMatchers.argThat(uri -> uri.toString().contains("/state")),
+            eq(HttpMethod.GET),
+            any(HttpEntity.class),
+            eq(Map.class)))
+        .thenThrow(new HttpClientErrorException(HttpStatus.UNAUTHORIZED))
+        .thenReturn(
+            ResponseEntity.ok(
+                Map.of(
+                    "state",
+                    List.of(
+                        Map.of(
+                            "type", "m.room.member",
+                            "state_key", "@con:example",
+                            "content", Map.of("membership", "join"))))));
+    var service = matrixSynapseService();
+
+    assertThat(service.findActiveRoomMembers(MATRIX_ROOM_ID)).isEmpty();
+    assertThat(service.findActiveRoomMembers(MATRIX_ROOM_ID))
+        .contains(java.util.Set.of("@con:example"));
+
+    verify(restTemplate, times(2))
+        .postForEntity(
+            eq("https://matrix.example.com/_matrix/client/r0/login"),
+            any(HttpEntity.class),
+            eq(Map.class));
+  }
+
   @Test
   void isOutOfRoomCannotConfirmMalformedMembership() {
     stubAdminLogin();

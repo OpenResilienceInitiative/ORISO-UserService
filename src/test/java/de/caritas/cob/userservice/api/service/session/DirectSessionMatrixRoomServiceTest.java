@@ -578,6 +578,9 @@ class DirectSessionMatrixRoomServiceTest {
     org.mockito.Mockito.doThrow(new IllegalStateException("lock timeout"))
         .when(revocations)
         .stageAfterDirectRoomFanOut(any(), any());
+    org.mockito.Mockito.doThrow(new IllegalStateException("database unavailable"))
+        .when(revocations)
+        .restoreDirectRoomFanOutCheck(session);
 
     service.provisionRoomForDirectSession(session, consultant);
 
