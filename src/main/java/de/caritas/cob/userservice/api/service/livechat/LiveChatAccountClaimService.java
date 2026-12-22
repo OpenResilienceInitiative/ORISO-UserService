@@ -2,7 +2,9 @@ package de.caritas.cob.userservice.api.service.livechat;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.CustomLocalDateTime;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
@@ -22,6 +24,7 @@ import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -183,6 +186,18 @@ public class LiveChatAccountClaimService {
     // A handover may have committed since the caller's first check: check again on this row,
     // before anything about the chat is told or changed.
     callerStillAllowed.accept(locked);
+    // Review on #1936: an account deletion committed since the caller's first read refuses the
+    // restore; the user row is locked above, so a later one waits for it.
+    if (user.getDeleteDate() != null) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.ACCOUNT_DELETED, HttpStatus.CONFLICT);
+    }
+    // CodeRabbit on #1936: a chat deletion committed since the caller's first read refuses the
+    // restore with the reason the first check gives (ADR-049 D3); the chat stays in the archive.
+    if (locked.isDeletionPending()) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
     if (claim.isPresent() && claim.get().getLifecycle() == LiveChatAccountLifecycle.CLEANUP_STARTED
         || locked.getDeleteDate() != null) {
       throw new ConflictException("The clean-up of this Live Chat has started");

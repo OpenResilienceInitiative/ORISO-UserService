@@ -138,7 +138,6 @@ class TemporaryAccountSettingsControllerIT {
         .andExpect(jsonPath("$.hidePasswordField").value(false))
         .andExpect(jsonPath("$.messageRetention").value("GUEST_DECIDES"))
         .andExpect(jsonPath("$.liveChatRetentionHours").value(48))
-        .andExpect(jsonPath("$.liveChatEndAfterHours").value(6))
         .andExpect(jsonPath("$.revision").value(0));
 
     mvc.perform(putJson(VALID_BODY.formatted(0)).with(platformAdmin()))
@@ -168,22 +167,6 @@ class TemporaryAccountSettingsControllerIT {
         .andExpect(jsonPath("$.liveChatRetentionHours").value(24));
     mvc.perform(
             putJson(VALID_BODY.formatted(1).replaceFirst("\\{", "{\"liveChatRetentionHours\":1,"))
-                .with(platformAdmin()))
-        .andExpect(status().isBadRequest());
-  }
-
-  @Test
-  void platformAdminChoosesWhenAForgottenLiveChatEnds() throws Exception {
-    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
-
-    mvc.perform(
-            putJson(VALID_BODY.formatted(0).replaceFirst("\\{", "{\"liveChatEndAfterHours\":3,"))
-                .with(platformAdmin()))
-        .andExpect(status().isOk());
-    mvc.perform(get(URL).with(platformAdmin()))
-        .andExpect(jsonPath("$.liveChatEndAfterHours").value(3));
-    mvc.perform(
-            putJson(VALID_BODY.formatted(1).replaceFirst("\\{", "{\"liveChatEndAfterHours\":25,"))
                 .with(platformAdmin()))
         .andExpect(status().isBadRequest());
   }

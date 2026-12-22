@@ -13,7 +13,6 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
-import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatEndPeriod;
 import jakarta.transaction.Transactional;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -23,6 +22,7 @@ import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /** Service to trigger deletion of anonymous users. */
@@ -34,12 +34,14 @@ public class DeactivateAnonymousUserService {
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull ActionsRegistry actionsRegistry;
   private final @NonNull LiveChatAccountClaimService claims;
-  private final @NonNull LiveChatEndPeriod endPeriod;
+
+  @Value("${user.anonymous.deactivateworkflow.periodMinutes}")
+  private long deactivatePeriodMinutes;
 
   /** Deletes all anonymous users with special constraints. */
   @Transactional
   public void deactivateStaleAnonymousUsers() {
-    LocalDateTime deactivationTime = LocalDateTime.now().minusMinutes(endPeriod.minutes());
+    LocalDateTime deactivationTime = LocalDateTime.now().minusMinutes(deactivatePeriodMinutes);
     List<Session> anonymousSessions =
         this.sessionRepository.findLiveChatSessionsByStatusIn(Set.of(NEW, IN_PROGRESS), ANONYMOUS);
 

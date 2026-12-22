@@ -24,12 +24,12 @@ class CaseHandoverRetentionSchedulerTest {
 
   @BeforeEach
   void setUp() {
-    setField(scheduler, "claimDuration", Duration.ofHours(12));
+    setField(scheduler, "claimDuration", Duration.ofSeconds(50));
   }
 
   @Test
   void purgesUnderTheTechnicalTenantWhenItHoldsTheClaim_andClearsTheContext() {
-    when(claims.tryClaim("case-handover-retention", Duration.ofHours(12))).thenReturn(true);
+    when(claims.tryClaim("case-handover-retention", Duration.ofSeconds(50))).thenReturn(true);
     var tenantDuringRun = new AtomicReference<Long>();
     doAnswer(
             ignored -> {
@@ -48,7 +48,7 @@ class CaseHandoverRetentionSchedulerTest {
 
   @Test
   void doesNothingWhenAnotherReplicaHoldsTheClaim() {
-    when(claims.tryClaim("case-handover-retention", Duration.ofHours(12))).thenReturn(false);
+    when(claims.tryClaim("case-handover-retention", Duration.ofSeconds(50))).thenReturn(false);
 
     scheduler.purgeExpiredRequests();
 
