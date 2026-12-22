@@ -171,6 +171,24 @@ class CaseHandoverPowerRestoreTest {
   }
 
   @Test
+  void aNewOwnershipRevisionRetiresTheOldRestoreWithoutTouchingMatrix() {
+    var task = queueFailedRollback(ATTEMPT, PRIOR_POWER);
+    // Keep the same owner and room so only the ownership revision can invalidate this repair.
+    new TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status -> {
+              var current = sessions.findByIdForUpdate(session.getId()).orElseThrow();
+              current.setOwnershipRevision(current.getOwnershipRevision() + 1);
+            });
+    allowRestore(PRIOR_POWER);
+
+    at(ATTEMPT.plusMinutes(2)).process(task.getId());
+
+    verifyNoInteractions(matrix);
+    assertThat(tasks.findById(task.getId())).isEmpty();
+  }
+
+  @Test
   void failedRestoreBacksOffThenSucceedsOnceDespiteDuplicateDelivery() {
     var task = queueFailedRollback(ATTEMPT, PRIOR_POWER);
     var id = task.getId();

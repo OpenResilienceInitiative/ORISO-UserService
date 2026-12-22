@@ -37,11 +37,13 @@ A second delivery after success must do nothing. A failed worker attempt must re
 row and timestamp, exclude it at exactly one minute and admit it a second later. A new
 rollback for the same room and member must reuse the row, advance the generation and reset
 the retry state. Neither success nor failure from the old generation may change the new one.
-The worker must restore the replacement power level.
+The worker must restore the replacement power level. If a newer ownership revision
+committed in the meantime, the old repair must disappear without any Matrix call.
 
 ## Pilot design and evidence
 
-The table reports the repeat on `12c87855a`. The ticket describes the strict mutant from #1960 but does not list the other nine edits.
+The table reports the pilot on `7c260a792`. The ticket describes the strict mutant
+from #1960 but does not list the other nine edits.
 This is a reconstructed sample on current dev. The script contains the exact substitutions.
 The sample is deliberately small and cannot estimate mutation coverage for the service.
 
@@ -54,18 +56,18 @@ runs in the baseline and again for the strict comparison.
 
 | Mutant | Fault | Original suites (seconds) | With new tests (seconds) |
 | --- | --- | ---: | ---: |
-| expiry | Require expiry strictly before now | killed 39.2 | killed 46.4 |
-| opt-out | Omit provisional grants from granted access | killed 34.7 | killed 28.3 |
-| legacy | Treat missing access type as takeover | killed 48.0 | killed 29.2 |
-| withdraw | Leave the request status unchanged | killed 77.5 | killed 90.9 |
-| audit | Record a grant on expiry | killed 42.4 | killed 44.8 |
-| generation | Accept a result from any generation | killed 73.2 | killed 172.4 |
-| attempts | Leave the attempt counter unchanged | killed 61.9 | killed 146.6 |
-| join | Skip the access recheck after joining | killed 55.9 | killed 85.3 |
-| owner | Invert the result of the guarded power raise | killed 46.2 | killed 73.4 |
-| strict | Require the event to be strictly later | survived 65.0 | killed 147.9 |
+| expiry | Require expiry strictly before now | killed 26.6 | killed 50.9 |
+| opt-out | Omit provisional grants from granted access | killed 19.0 | killed 40.0 |
+| legacy | Treat missing access type as takeover | killed 18.4 | killed 37.5 |
+| withdraw | Leave the request status unchanged | killed 45.2 | killed 79.1 |
+| audit | Record a grant on expiry | killed 26.8 | killed 26.4 |
+| generation | Accept a result from any generation | killed 28.2 | killed 106.8 |
+| attempts | Leave the attempt counter unchanged | killed 33.2 | killed 71.2 |
+| join | Skip the access recheck after joining | killed 66.0 | killed 94.1 |
+| owner | Invert the result of the guarded power raise | killed 57.3 | killed 91.9 |
+| strict | Require the event to be strictly later | survived 68.5 | killed 123.2 |
 
-**Before.** All 489 baseline tests passed in 438.9 s. The full run took 983.6 s
+**Before.** All 489 baseline tests passed in 392.7 s. The full run took 783.2 s
 including the build and detected 9/10. Both original repair suites passed the strict
 mutant (49 tests). JaCoCo recorded 0/12 instructions and 0/6 branches in `atOrAfter`.
 This was missing execution. There was no reached survivor to attribute to weak assertions.
@@ -76,23 +78,28 @@ The initial five cases on each database had one assertion failure, zero errors a
 An earlier fixture attempt failed on MariaDB's mandatory audit timestamps. Those setup
 errors were excluded. The final fixture supplies the timestamps before insertion.
 
-**Green.** The original implementation passed all 501 tests, including the same six
-on H2 and MariaDB, in 569.2 s with the build. The full `--mariadb` pilot detected 10/10
-in 1,436.4 s. The strict fork ran 61 tests. The formerly unexecuted method now has
+**Green.** The original implementation passed all 503 tests, including the same seven
+on H2 and MariaDB, in 596.4 s with the build. The full `--mariadb` pilot detected 10/10
+in 1,318.2 s. The strict fork ran 63 tests. The formerly unexecuted method now has
 12/12 instructions and 5/6 branches covered. The nullable resolution is exercised.
 The remaining branch would require a null creation date on a task, which the schema
 forbids. The table shows wall time per mutant including compilation and a new test JVM.
 Other builds shared this machine, so the timings are indicative only.
 
-## Two additional review checks
+## Additional review checks
 
-The initial five H2 cases passed both faulty variants in separate disposable copies. The six-case suite caught each fault with one assertion failure and no test errors.
-The ten-mutant sample above stays fixed for comparison.
+Three extra probes use isolated copies and stay outside the fixed ten-mutant sample.
+Each probe survived the preceding H2 suite. Each added check then caught the fault
+with one assertion failure and no test errors. Replay each change separately against
+`CaseHandoverMatrixRepairService` in a fresh test copy.
 
 1. In `atOrAfter`, replace `eventAt != null && attemptAt != null` with
    `eventAt == null || attemptAt != null`. A missing resolution now blocks a valid restore.
-   The new fourth parameter row detects the missing Matrix calls.
-2. In `recordResult`, replace the generation filter with the following code in a test copy.
+   The fourth parameter row detects the missing Matrix calls.
+2. In `restorePowerUnlessSuperseded`, omit the comparison between session and task
+   ownership revisions. A repair for an earlier revision now logs in and restores power.
+   The test advances the committed revision but keeps the same room and owner to isolate it.
+3. In `recordResult`, replace the generation filter with the following code.
    The old success still leaves the replacement row in place but dirty checking persists an
    extra attempt. Comparing every field after each stale result catches 1 instead of 0.
 
@@ -105,36 +112,32 @@ The ten-mutant sample above stays fixed for comparison.
 })
 ```
 
-With a fresh copy for each change, run the focused test as follows. The local probes used
-the pilot's javac and Surefire approach to avoid recompiling unrelated classes.
+The local probes used the pilot's javac and Surefire approach to avoid recompiling
+unrelated classes. To replay a probe with Maven, format the edited copy and run the test.
 
 ```sh
-./mvnw -B test -Dspotless.check.skip=true -Dtest=CaseHandoverPowerRestoreTest
+./mvnw -B spotless:apply -DspotlessFiles='.*CaseHandoverMatrixRepairService.java'
+./mvnw -B test -Dtest=CaseHandoverPowerRestoreTest
 ```
 
 ## Regression checks on dev
 
 ```sh
-# dev 12c87855a, including the review additions
-./mvnw -o -B -ntp package -Dspring.test.context.cache.maxSize=8 -Dtest='*Test,CaseHandoverPowerRestoreMariaDbIT'
-# 12,145 unit tests and 6 MariaDB cases, 0 failures, 0 errors, 0 skipped (28:28)
-# dev 1c53d4481
-./mvnw -o -B -ntp clean package -Dtest='CaseHandover*Test,CaseHandoverPowerRestoreMariaDbIT'
-# 714 tests, 0 failures, 0 errors, 0 skipped (13:51)
+./mvnw -o -B -ntp clean package -Dspring.test.context.cache.maxSize=8 -Dtest='*Test,CaseHandoverPowerRestoreMariaDbIT'
 python3 scripts/ci/check-no-test-quarantine.py
 git diff --check origin/dev
 ```
 
-These counts overlap. Both package builds passed the configured Spotless check.
-Offline Maven commands assume a warm dependency cache. Omit `-o` on a fresh machine.
-The handover files and build configuration remained unchanged through `7c260a792`.
-The mutation runner stays opt-in. The existing CI selection and production sources are unchanged.
+On `7c260a792`, the build before adding the ownership-revision case passed 12,213 tests
+with no failures, errors or skips (20:41). The seven-case results are in the pilot above.
+See the PR for the final package and CI results. Offline Maven commands assume a warm
+dependency cache. Omit `-o` on a fresh machine. The mutation runner stays opt-in.
+The existing CI selection, build configuration and production sources are unchanged.
 
 ## Local environment and limits
 
 ```text
 Initial dev cbc21c3b1c61abbd989e8e6ca380e48ad74c9088
-Pilot repeat 12c87855a64c18f5c125ee84b6c731d9fbc8f45a
 PR base after refresh 7c260a792a7d9a03731f76a07b420efbdc43bf12
 Temurin JDK 21.0.13.1 (eclipse-temurin:21-jdk), Maven wrapper 3.9.15
 Docker Engine 28.4.0, Testcontainers 1.21.4, MariaDB 10.11.20 (mariadb:10.11)
@@ -163,7 +166,7 @@ racing during remote I/O. There was no deployment or shared-environment change.
 
 ## Parallel work
 
-The four new paths avoid the existing files under review for #1959 and #1454.
+The four new paths do not overlap files under review for #1959 or #1454.
 PR #2003 changes both classes targeted by the pilot. All ten source matches were unique
 on that snapshot. In a separate export of its head with only the two new test classes
 copied in, the following compatibility check passed. After the review additions, the
@@ -173,5 +176,5 @@ again using Surefire. No branch was merged.
 ```sh
 # PR #2003 at 9ea7b46241fc41084f1254bf6072e25fe9f2b412
 ./mvnw -B -ntp -o test -Dtest='CaseHandoverPowerRestoreTest,CaseHandoverPowerRestoreMariaDbIT,CaseHandoverGrantRulesTest,CaseHandoverTransitionsTest,CaseHandoverMatrixRepairService*Test,CaseHandoverServiceTest'
-# Initial 506 passed (04:50). After review 508 passed, 0 failures, 0 errors, 0 skipped (03:15).
+# Final rerun with surefire:test and the same selection: 510 passed, 0 failures, 0 errors, 0 skipped (02:55).
 ```
