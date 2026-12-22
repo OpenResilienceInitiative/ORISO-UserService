@@ -29,6 +29,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -133,8 +134,8 @@ class CaseHandoverPowerRestoreTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"-1, true", "0, false", "1, false"})
-  void onlyAnEarlierResolutionAllowsRestoringWriteAccess(int seconds, boolean restore) {
+  @CsvSource({"-1, true", "0, false", "1, false", ", true"})
+  void restoreUnlessResolvedInTheSameSecondOrLater(Integer seconds, boolean restore) {
     var task = queueFailedRollback(ATTEMPT, PRIOR_POWER);
     // Expired, created earlier and unrelated to the failed operation. Only resolvedAt can win.
     requests.saveAndFlush(
@@ -154,7 +155,7 @@ class CaseHandoverPowerRestoreTest {
             .accessType(CaseHandoverRequest.AccessType.CO_ACCESS)
             .status(CaseHandoverRequest.Status.EXPIRED)
             .createdAt(ATTEMPT.minusHours(1))
-            .resolvedAt(ATTEMPT.plusSeconds(seconds))
+            .resolvedAt(seconds == null ? null : ATTEMPT.plusSeconds(seconds))
             .expiresAt(ATTEMPT.minusMinutes(1))
             .build());
     allowRestore(PRIOR_POWER);
@@ -205,16 +206,18 @@ class CaseHandoverPowerRestoreTest {
     assertThat(next.getGeneration()).isEqualTo(first.getGeneration() + 1);
     assertThat(next.getAttemptOperationId()).isNotEqualTo(first.getAttemptOperationId());
 
-    worker.recordResult(first.getId(), first.getGeneration(), false);
-    assertThat(tasks.findById(next.getId()))
-        .hasValueSatisfying(
-            pending -> {
-              assertThat(pending.getAttemptCount()).isZero();
-              assertThat(pending.getLastAttemptAt()).isNull();
-              assertThat(pending.getPreviousPowerLevel()).isEqualTo(25);
-            });
-    worker.recordResult(first.getId(), first.getGeneration(), true);
-    assertThat(tasks.findById(next.getId())).isPresent();
+    assertThat(next.getAttemptCount()).isZero();
+    assertThat(next.getLastAttemptAt()).isNull();
+    assertThat(next.getPreviousPowerLevel()).isEqualTo(25);
+
+    for (boolean repaired : List.of(false, true)) {
+      worker.recordResult(first.getId(), first.getGeneration(), repaired);
+      assertThat(tasks.findById(next.getId()))
+          .as("replacement after stale result repaired=%s", repaired)
+          .get()
+          .usingRecursiveComparison()
+          .isEqualTo(next);
+    }
 
     allowRestore(25);
     at(ATTEMPT.plusSeconds(4)).process(next.getId());
