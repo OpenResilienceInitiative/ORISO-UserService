@@ -78,6 +78,8 @@ class AgencyInviteLinkServiceTest {
 
   @Mock private DirectInvitePolicy directInvitePolicy;
 
+  @Mock private de.caritas.cob.userservice.api.service.botprotection.AltchaService altchaService;
+
   @InjectMocks private AgencyInviteLinkService service;
 
   @Mock private AdminScope adminScope;
@@ -786,7 +788,7 @@ class AgencyInviteLinkServiceTest {
             any(), eq(true), eq("katze_sam_4821"), isNull()))
         .thenReturn(createdSession);
 
-    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821", null);
+    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821", null, null);
 
     var dtoCaptor = org.mockito.ArgumentCaptor.forClass(CreateAnonymousEnquiryDTO.class);
     verify(createAnonymousEnquiryFacade)
@@ -803,6 +805,29 @@ class AgencyInviteLinkServiceTest {
     assertThat(link.getUsedBySessionId()).isNull();
     verify(repository, org.mockito.Mockito.never()).save(link);
     verify(agencyService, org.mockito.Mockito.never()).getAgenciesByConsultingType(anyInt());
+  }
+
+  /** ORISO-Helm#99: no account, session or room for a visitor who did not solve the challenge. */
+  @Test
+  void redeem_Should_CreateNothing_When_TheBotCheckRefusesALiveChatVisitor() {
+    var link =
+        AgencyInviteLink.builder()
+            .token("live")
+            .status(InviteLinkStatus.ACTIVE.name())
+            .tenantId(83L)
+            .topicId(11L)
+            .consultingTypeId(1)
+            .chatType(InviteLinkChatType.LIVE_CHAT.name())
+            .build();
+    when(repository.findByTokenAndStatus("live", InviteLinkStatus.ACTIVE.name()))
+        .thenReturn(Optional.of(link));
+    var refused = new BadRequestException("refused");
+    Mockito.doThrow(refused).when(altchaService).requireSolved("forged");
+
+    assertThatThrownBy(() -> service.redeemWithContext("live", "katze_sam_4821", null, "forged"))
+        .isSameAs(refused);
+
+    verifyNoInteractions(createAnonymousEnquiryFacade);
   }
 
   @Test
@@ -825,7 +850,7 @@ class AgencyInviteLinkServiceTest {
             any(), eq(true), eq("katze_sam_4821"), isNull()))
         .thenReturn(createdSession);
 
-    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821", null);
+    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821", null, null);
 
     assertThat(ctx.getSession()).isSameAs(createdSession);
   }
@@ -850,7 +875,8 @@ class AgencyInviteLinkServiceTest {
             any(), eq(true), eq("katze_sam_4821"), eq("Mond-Eule-7-Wald")))
         .thenReturn(createdSession);
 
-    RedeemContext ctx = service.redeemWithContext("live", "katze_sam_4821", "Mond-Eule-7-Wald");
+    RedeemContext ctx =
+        service.redeemWithContext("live", "katze_sam_4821", "Mond-Eule-7-Wald", null);
 
     assertThat(ctx.getSession()).isSameAs(createdSession);
   }
@@ -876,6 +902,8 @@ class AgencyInviteLinkServiceTest {
     assertThat(ctx.getAgencyId()).isEqualTo(5L);
     verify(createAnonymousEnquiryFacade, org.mockito.Mockito.never())
         .createAnonymousEnquiry(any(), org.mockito.ArgumentMatchers.anyBoolean(), any(), any());
+    // Nothing is created here, so there is nothing to protect from bots (ORISO-Helm#99).
+    verifyNoInteractions(altchaService);
   }
 
   // --- list ---
@@ -975,7 +1003,7 @@ class AgencyInviteLinkServiceTest {
     when(repository.findByTokenAndStatus("tok", InviteLinkStatus.ACTIVE.name()))
         .thenReturn(Optional.of(link));
 
-    var ctx = service.redeemWithContext("tok", null, null);
+    var ctx = service.redeemWithContext("tok", null, null, null);
 
     assertThat(ctx).isNotNull();
     assertThat(ctx.getAgencyId()).isEqualTo(7L);

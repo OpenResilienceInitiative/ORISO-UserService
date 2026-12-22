@@ -23,6 +23,7 @@ Two concrete cases:
 | Situation | Status | Body |
 |---|---|---|
 | Input fails validation | `400` | message describing what is wrong |
+| Anonymous live-chat entry without a valid ALTCHA solution (missing, wrong, expired or used before), while the bot check is on | `400` | `X-Reason: BOT_CHECK_FAILED`; nothing was created, the client may retry with a fresh `GET /users/altcha/challenge` (`204` there means: no solution needed) |
 | Caller is authenticated but not allowed | `403` | none |
 | An admin switched the feature off for the Träger or Beratungsstelle, or the switch cannot be read (not served, refused or a 4xx other than 408/429 from the settings service) | `403` | `X-Reason: FEATURE_DISABLED`, so the app can say why instead of "failed". A settings service that times out, answers 408/429/5xx or sends an unreadable answer is `503`, never "allowed" |
 | Addressed entity does not exist | `404` | none |
