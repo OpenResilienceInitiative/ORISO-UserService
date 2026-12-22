@@ -272,8 +272,7 @@ class CandidateSearchMariaDbIT {
               .getBody();
       long elapsed = System.nanoTime() - start;
       long[] after = counters();
-      assertThat(after[0]).isGreaterThan(before[0]);
-      assertThat(after[1]).isGreaterThan(before[1]);
+      verifyBudget(n, scenario.name, page.getCount(), after[0] - before[0], after[1] - before[1]);
       assertThat(selection).isBetween(1L, elapsed);
       verifyPage(scenario, page);
       if (!phase.equals("warmup")) {
@@ -292,6 +291,25 @@ class CandidateSearchMariaDbIT {
             directoryCalls);
       }
     }
+  }
+
+  static void verifyBudget(int n, String scenario, int count, long selects, long reads) {
+    // Allow the original scan on both sides of the comparison. Two rooms per ten cases
+    // need a members-only check, one of those also needs the orphan check.
+    int roomBatches = Math.ceilDiv(n / 5, 200) + Math.ceilDiv(n / 10, 200);
+    int secondaryCandidates =
+        switch (scenario) {
+          case "none" -> 0;
+          case "narrow", "narrowText" -> n * 79 / 100; // 80% ordinary minus 1% main matches
+          default -> n / 5;
+        };
+    int batches = roomBatches + Math.ceilDiv(secondaryCandidates, 500);
+    // Four reader queries, the projection, then details and status for a nonempty page.
+    long selectLimit = 5L + batches + (count == 0 ? 0 : 2);
+    // Leave room for different join plans and a full chat or session_topic scan per batch.
+    long readLimit = 8L * n + (long) batches * (n / 5);
+    assertThat(selects).as("SELECTs for %s at %s", scenario, n).isBetween(1L, selectLimit);
+    assertThat(reads).as("Rows_read for %s at %s", scenario, n).isBetween(1L, readLimit);
   }
 
   private void verifyPage(Scenario scenario, ConsultantSessionListResponseDTO page) {
