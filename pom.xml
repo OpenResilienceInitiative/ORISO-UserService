@@ -62,7 +62,7 @@
 		     Drop this override once the Boot BOM manages >= 4.2.18. -->
 		<netty.version>4.2.18.Final</netty.version>
 		<!-- Spring Boot 4.0.7 still manages HttpCore 5.3.6; 5.4.3 fixes
-		     CVE-2026-54399 and is compatible with the managed HttpClient 5.5.2. -->
+		     CVE-2026-54399 and is compatible with the HttpClient 5.6.4 pinned below. -->
 		<httpcore5.version>5.4.3</httpcore5.version>
 		<!-- Spring Boot 4.0.7 manages Tomcat 11.0.22; 4.0.8 and 4.1.1 still
 		     manage 11.0.24. The image CVE gate fails on three CRITICAL findings
