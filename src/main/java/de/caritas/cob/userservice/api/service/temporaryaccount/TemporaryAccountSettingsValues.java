@@ -2,8 +2,7 @@ package de.caritas.cob.userservice.api.service.temporaryaccount;
 
 /**
  * Platform settings for temporary accounts (ADR-029 §3–§5), as read and written by the platform
- * admin. Boxed so a missing field is a validation error, not a silent zero; only a missing {@code
- * liveChatRetentionHours} keeps the stored value, because an older Admin does not know it.
+ * admin. Boxed so a missing field is a validation error, not a silent zero.
  */
 public record TemporaryAccountSettingsValues(
     Integer callDeleteAfterMinutes,
@@ -11,7 +10,6 @@ public record TemporaryAccountSettingsValues(
     Integer chatInactivityDays,
     Boolean hidePasswordField,
     MessageRetentionMode messageRetention,
-    Integer liveChatRetentionHours,
     Long revision) {
 
   public static final int DEFAULT_CALL_DELETE_AFTER_MINUTES = 15;
@@ -26,10 +24,4 @@ public record TemporaryAccountSettingsValues(
   public static final int MAX_CALL_LIFETIME_HOURS = 24;
 
   public static final int MAX_CHAT_INACTIVITY_DAYS = 365;
-
-  /** The clean-up runs hourly, so a shorter period cannot be kept. */
-  public static final int MIN_LIVE_CHAT_RETENTION_HOURS = 2;
-
-  /** Guests are told before they write that everything is gone after 48 hours. */
-  public static final int MAX_LIVE_CHAT_RETENTION_HOURS = 48;
 }

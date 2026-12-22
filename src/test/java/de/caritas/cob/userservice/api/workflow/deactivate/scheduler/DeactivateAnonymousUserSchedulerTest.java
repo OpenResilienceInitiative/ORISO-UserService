@@ -19,6 +19,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class DeactivateAnonymousUserSchedulerTest {
 
+  private static final ScheduledTaskClaimService.ClaimLease LEASE =
+      new ScheduledTaskClaimService.ClaimLease(
+          "anonymous-user-deactivation", java.time.LocalDateTime.of(2026, 12, 22, 12, 30));
+
   @InjectMocks private DeactivateAnonymousUserScheduler deactivateAnonymousUserScheduler;
 
   @Mock private DeactivateAnonymousUserService deactivateAnonymousUserService;
@@ -34,8 +38,8 @@ class DeactivateAnonymousUserSchedulerTest {
 
   @Test
   void performDeactivationWorkflow_Should_useService() {
-    when(taskClaimService.tryClaim("anonymous-user-deactivation", Duration.ofMinutes(30)))
-        .thenReturn(true);
+    when(taskClaimService.tryClaimLease("anonymous-user-deactivation", Duration.ofMinutes(30)))
+        .thenReturn(java.util.Optional.of(LEASE));
 
     this.deactivateAnonymousUserScheduler.performDeactivationWorkflow();
 
@@ -45,11 +49,26 @@ class DeactivateAnonymousUserSchedulerTest {
 
   @Test
   void performDeactivationWorkflowShouldSkipAllDownstreamCallsWhenClaimIsLost() {
-    when(taskClaimService.tryClaim("anonymous-user-deactivation", Duration.ofMinutes(30)))
-        .thenReturn(false);
+    when(taskClaimService.tryClaimLease("anonymous-user-deactivation", Duration.ofMinutes(30)))
+        .thenReturn(java.util.Optional.empty());
 
     deactivateAnonymousUserScheduler.performDeactivationWorkflow();
 
     verifyNoInteractions(tenantContextProvider, deactivateAnonymousUserService);
+  }
+
+  @Test
+  void releasesTheClaimAlsoAfterAFailure_soThatTheNextMinuteCanRun() {
+    when(taskClaimService.tryClaimLease("anonymous-user-deactivation", Duration.ofMinutes(30)))
+        .thenReturn(java.util.Optional.of(LEASE));
+    org.mockito.Mockito.doThrow(new IllegalStateException("database"))
+        .when(deactivateAnonymousUserService)
+        .deactivateStaleAnonymousUsers();
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            deactivateAnonymousUserScheduler::performDeactivationWorkflow)
+        .isInstanceOf(IllegalStateException.class);
+
+    verify(taskClaimService).release(LEASE);
   }
 }

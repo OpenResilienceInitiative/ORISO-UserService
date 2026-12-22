@@ -6,6 +6,9 @@ import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
+import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -13,29 +16,20 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 class LiveChatRetentionTest {
 
-  private static final int PERIOD = 2820;
+  private static final LiveChatSchedule PERIOD =
+      new LiveChatSchedule(
+          SettingTimeline.always(Duration.ofHours(48)), LocalDateTime.of(2026, 12, 5, 12, 0));
   private static final LocalDateTime CHANGED = LocalDateTime.of(2026, 12, 4, 14, 20, 5);
 
   @ParameterizedTest
   @EnumSource(
       value = SessionStatus.class,
       names = {"DONE", "IN_ARCHIVE"})
-  void anEndedOrArchivedLiveChatIsRemovedAtTheNextHourlyRunAfterThePeriod(SessionStatus status) {
+  void anEndedOrArchivedLiveChatIsRemovedWhenThePeriodIsOver(SessionStatus status) {
     var session = liveChat(status);
 
     assertThat(LiveChatRetention.deletionDateOf(session, PERIOD))
-        .contains(LocalDateTime.of(2026, 12, 6, 14, 0));
-  }
-
-  @Test
-  void aDueTimeOnTheFullHourGoesToTheNextRun() {
-    // The run at 15:00 deletes rows strictly older than its cut-off: a row due at exactly 15:00
-    // goes at 16:00, and the promised date must not be earlier than that.
-    var session = liveChat(SessionStatus.IN_ARCHIVE);
-    session.setUpdateDate(LocalDateTime.of(2026, 12, 4, 14, 0));
-
-    assertThat(LiveChatRetention.deletionDateOf(session, 60))
-        .contains(LocalDateTime.of(2026, 12, 4, 16, 0));
+        .contains(LocalDateTime.of(2026, 12, 6, 14, 20, 5));
   }
 
   @ParameterizedTest

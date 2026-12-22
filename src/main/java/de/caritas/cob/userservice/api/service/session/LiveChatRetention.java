@@ -4,17 +4,18 @@ import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
 import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.Set;
 
 /**
  * How long a Live Chat stays in the counsellor's archive. A guest's chat that ended (DONE) or that
  * the counsellor archived (IN_ARCHIVE) is removed by the anonymous clean-up a period after its last
- * status change (session.update_date, set by the database), at the next hourly run. The platform
- * admin sets the period ({@code LiveChatRetentionPeriod}, by default at the latest 48 hours). It
- * also applies when the guest kept the account; then only the chat goes.
+ * status change (session.update_date, set by the database). The platform admin sets the period in
+ * the "Löschen" card ({@link LiveChatPeriods#deletion()}, at the latest 48 hours). It also applies
+ * when the guest kept the account; then only the chat goes.
  */
 public final class LiveChatRetention {
 
@@ -75,11 +76,11 @@ public final class LiveChatRetention {
    * When the clean-up removes this chat at the latest. Only the guest accounts the clean-up selects
    * (registration type ANONYMOUS) get a date: other rows are never removed by it.
    */
-  public static Optional<LocalDateTime> deletionDateOf(Session session, int periodMinutes) {
+  public static Optional<LocalDateTime> deletionDateOf(Session session, LiveChatSchedule schedule) {
     if (session == null || !RETAINED_STATES.contains(session.getStatus())) {
       return Optional.empty();
     }
-    return deletionDateFrom(session, session.getUpdateDate(), periodMinutes);
+    return deletionDateFrom(session, session.getUpdateDate(), schedule);
   }
 
   /**
@@ -87,23 +88,19 @@ public final class LiveChatRetention {
    * one it has, a running one starts its period then.
    */
   public static Optional<LocalDateTime> deletionDateOnceArchived(
-      Session session, LocalDateTime archivedAt, int periodMinutes) {
-    return deletionDateOf(session, periodMinutes)
-        .or(() -> deletionDateFrom(session, archivedAt, periodMinutes));
+      Session session, LocalDateTime archivedAt, LiveChatSchedule schedule) {
+    return deletionDateOf(session, schedule)
+        .or(() -> deletionDateFrom(session, archivedAt, schedule));
   }
 
   private static Optional<LocalDateTime> deletionDateFrom(
-      Session session, LocalDateTime since, int periodMinutes) {
+      Session session, LocalDateTime since, LiveChatSchedule schedule) {
     if (session == null
         || session.getRegistrationType() != RegistrationType.ANONYMOUS
         || since == null
-        || periodMinutes <= 0
         || !isLiveChat(session)) {
       return Optional.empty();
     }
-    // The hourly run deletes rows strictly older than its cut-off, so a row due exactly on the
-    // hour goes one run later: the next full hour after the due time is the promise that holds.
-    var due = since.plusMinutes(periodMinutes);
-    return Optional.of(due.truncatedTo(ChronoUnit.HOURS).plusHours(1));
+    return schedule.endOf(since);
   }
 }

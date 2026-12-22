@@ -187,6 +187,23 @@ public class DeletionSettingsService {
     return Optional.ofNullable(effective(key).duration());
   }
 
+  /**
+   * The value with its history from the configuration log, for a job that must keep the value that
+   * applied when a period started (D2).
+   */
+  @Transactional(readOnly = true)
+  public SettingTimeline timelineOf(DeletionSettingKey key) {
+    var past =
+        changeRepository.findBySettingKeyOrderByChangedAtAscIdAsc(key.getKey()).stream()
+            .map(
+                change ->
+                    new SettingTimeline.Until(
+                        change.getChangedAt(),
+                        parseOrDefault(key, change.getOldValue()).duration()))
+            .toList();
+    return new SettingTimeline(past, effective(key).duration());
+  }
+
   private DeletionPeriod effective(DeletionSettingKey key) {
     return settingRepository
         .findById(key.getKey())

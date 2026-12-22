@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -164,7 +165,7 @@ class LiveChatAccountClaimServiceTest {
     when(sessions.findByUserForUpdate(user))
         .thenReturn(List.of(retained(Session.SessionStatus.DONE, cutoff.plusMinutes(5))));
 
-    assertThat(claims.claimOverdueCleanup("guest", cutoff)).isFalse();
+    assertThat(claims.claimOverdueCleanup("guest", dueUntil(cutoff))).isFalse();
     verify(records, never()).save(any());
   }
 
@@ -179,7 +180,7 @@ class LiveChatAccountClaimServiceTest {
                 retained(Session.SessionStatus.IN_ARCHIVE, cutoff.minusHours(2)),
                 retained(Session.SessionStatus.DONE, cutoff.minusHours(1))));
 
-    assertThat(claims.claimOverdueCleanup("guest", cutoff)).isTrue();
+    assertThat(claims.claimOverdueCleanup("guest", dueUntil(cutoff))).isTrue();
     verify(records).save(any());
   }
 
@@ -191,7 +192,7 @@ class LiveChatAccountClaimServiceTest {
     when(sessions.findByUserForUpdate(user))
         .thenReturn(List.of(retained(Session.SessionStatus.IN_PROGRESS, cutoff.minusHours(2))));
 
-    assertThat(claims.claimOverdueCleanup("guest", cutoff)).isFalse();
+    assertThat(claims.claimOverdueCleanup("guest", dueUntil(cutoff))).isFalse();
   }
 
   @Test
@@ -204,7 +205,7 @@ class LiveChatAccountClaimServiceTest {
     when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
     when(archivedBeforeStart.keeps(archived)).thenReturn(true);
 
-    assertThat(claims.claimOverdueCleanup("guest", cutoff)).isFalse();
+    assertThat(claims.claimOverdueCleanup("guest", dueUntil(cutoff))).isFalse();
     verify(records, never()).save(any());
   }
 
@@ -433,6 +434,11 @@ class LiveChatAccountClaimServiceTest {
         .containsExactly("pending");
   }
 
+  /** What changed its status up to {@code cutoff} is due. */
+  private static LiveChatSchedule dueUntil(java.time.LocalDateTime cutoff) {
+    return new LiveChatSchedule(SettingTimeline.always(LiveChatSchedule.JOB_INTERVAL), cutoff);
+  }
+
   private static Session retained(Session.SessionStatus status, java.time.LocalDateTime updated) {
     var session = new Session();
     session.setRegistrationType(Session.RegistrationType.ANONYMOUS);
@@ -448,7 +454,7 @@ class LiveChatAccountClaimServiceTest {
   void marksTheOverdueChatOfAKeptAccountAndKeepsTheAccount() {
     var chat = overdueChatOf(LiveChatAccountLifecycle.PROMOTED);
 
-    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isTrue();
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, dueUntil(CUTOFF))).isTrue();
 
     assertThat(chat.getDeleteDate()).isNotNull();
     verify(sessions).save(chat);
@@ -464,7 +470,7 @@ class LiveChatAccountClaimServiceTest {
   void marksNoChatUnlessTheAccountWasKept(LiveChatAccountLifecycle lifecycle) {
     var chat = overdueChatOf(lifecycle);
 
-    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, dueUntil(CUTOFF))).isFalse();
     assertThat(chat.getDeleteDate()).isNull();
   }
 
@@ -474,21 +480,21 @@ class LiveChatAccountClaimServiceTest {
 
     // Restored or ended in the meantime: its period started again.
     chat.setUpdateDate(CUTOFF.plusMinutes(1));
-    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, dueUntil(CUTOFF))).isFalse();
 
     // Running.
     chat.setUpdateDate(CUTOFF.minusDays(1));
     chat.setStatus(Session.SessionStatus.IN_PROGRESS);
-    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, dueUntil(CUTOFF))).isFalse();
 
     // Written counselling of the same person, even when it was archived long ago.
     chat.setStatus(Session.SessionStatus.IN_ARCHIVE);
     chat.setRegistrationType(Session.RegistrationType.REGISTERED);
-    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, dueUntil(CUTOFF))).isFalse();
     chat.setRegistrationType(Session.RegistrationType.ANONYMOUS);
     chat.setConversationType(
         de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING);
-    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, dueUntil(CUTOFF))).isFalse();
 
     verify(sessions, never()).save(any());
   }
@@ -499,7 +505,7 @@ class LiveChatAccountClaimServiceTest {
     when(archivedBeforeStart.guestsKept(java.util.Set.of("guest")))
         .thenReturn(java.util.Set.of("guest"));
 
-    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, dueUntil(CUTOFF))).isFalse();
     verify(sessions, never()).save(any());
   }
 

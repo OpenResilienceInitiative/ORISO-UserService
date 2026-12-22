@@ -23,6 +23,27 @@ class DeleteUserAnonymousServiceTest {
 
   @Mock private AnonymousUserDeletionBatch deletionBatch;
   @Mock private WorkflowErrorMailService workflowErrorMailService;
+  @Mock private de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService claims;
+
+  @org.junit.jupiter.api.BeforeEach
+  void noMailWasSentInThisHour() {
+    org.mockito.Mockito.lenient()
+        .when(claims.tryClaim("anonymous-user-deletion-error-mail", java.time.Duration.ofHours(1)))
+        .thenReturn(true);
+  }
+
+  @Test
+  void deleteInactiveAnonymousUsers_Should_sendOneMailAnHour_When_theMinuteRunsKeepFailing() {
+    var error = org.mockito.Mockito.mock(DeletionWorkflowError.class);
+    when(deletionBatch.deleteOverdueUsers()).thenReturn(List.of(error));
+    when(claims.tryClaim("anonymous-user-deletion-error-mail", java.time.Duration.ofHours(1)))
+        .thenReturn(true, false);
+
+    deletionService.deleteInactiveAnonymousUsers();
+    deletionService.deleteInactiveAnonymousUsers();
+
+    verify(workflowErrorMailService).buildAndSendErrorMail(List.of(error));
+  }
 
   @Test
   void deleteInactiveAnonymousUsers_Should_notifyOutsideTheDeletionTransaction() throws Exception {

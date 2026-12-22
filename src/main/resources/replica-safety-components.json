@@ -520,7 +520,7 @@
         "mechanism": "scheduled-task-claim",
         "evidence": [
           {
-            "contains": ["if (!taskClaimService.tryClaim(TASK_NAME, claimDuration))", "deactivateAnonymousUserService.deactivateStaleAnonymousUsers();"]
+            "contains": ["taskClaimService.tryClaimLease(TASK_NAME, claimDuration)", "deactivateAnonymousUserService.deactivateStaleAnonymousUsers();"]
           }
         ]
       }
@@ -742,7 +742,7 @@
         "mechanism": "scheduled-task-claim",
         "evidence": [
           {
-            "contains": ["if (!taskClaimService.tryClaim(TASK_NAME, claimDuration))", "deleteUserAnonymousService.deleteInactiveAnonymousUsers();"]
+            "contains": ["taskClaimService.tryClaimLease(TASK_NAME, claimDuration)", "deleteUserAnonymousService.deleteInactiveAnonymousUsers();"]
           }
         ]
       }

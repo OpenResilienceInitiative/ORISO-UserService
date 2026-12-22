@@ -45,7 +45,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -80,6 +79,13 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
   @Autowired private UserService userService;
 
   @Autowired
+  private de.caritas.cob.userservice.api.port.out.DeletionSettingRepository deletionSettings;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.ConfigurationChangeRepository
+      configurationChanges;
+
+  @Autowired
   private de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimRepository
       liveChatAccountClaims;
 
@@ -89,8 +95,7 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
 
   private de.caritas.cob.userservice.api.testHelper.DpaOwnerHttpFixtures dpaOwner;
 
-  @Value("${user.anonymous.deleteworkflow.periodMinutes}")
-  private long deletionPeriodInMinutes;
+  private static final long deletionPeriodInMinutes = 2880;
 
   @MockitoBean AgencyServiceApiControllerFactory agencyServiceApiControllerFactory;
 
@@ -151,6 +156,9 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
 
   private void deleteSchedulerClaim() {
     claimRepository.findById(TASK_NAME).ifPresent(claimRepository::delete);
+    claimRepository
+        .findById("anonymous-user-deletion-error-mail")
+        .ifPresent(claimRepository::delete);
   }
 
   @Test
@@ -172,7 +180,7 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
   void performDeletionWorkflow_Should_notDeleteUser_When_SessionAreDoneWithinDeletionPeriod() {
     currentSession.setStatus(SessionStatus.DONE);
     var oneMinuteBeforeDeletionPeriodIsOver =
-        LocalDateTime.now().minusMinutes(deletionPeriodInMinutes).plusMinutes(1L);
+        LocalDateTime.now().minusMinutes(deletionPeriodInMinutes).plusMinutes(2L);
     currentSession.setUpdateDate(oneMinuteBeforeDeletionPeriodIsOver);
     sessionRepository.save(currentSession);
 
@@ -209,6 +217,50 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
 
     assertSessionAndUserDoNotExistInDatabase(
         currentSession.getId(), currentSession.getUser().getUserId());
+  }
+
+  /** ADR-049 D2: a shorter period applies only to chats that end after it was saved. */
+  @Test
+  void performDeletionWorkflow_Should_keepTheOldPeriod_When_theChatEndedBeforeTheChange() {
+    var key =
+        de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKey
+            .LIVE_CHAT_RETENTION
+            .getKey();
+    var before = deletionSettings.findById(key);
+    var change =
+        configurationChanges.save(
+            de.caritas.cob.userservice.api.model.ConfigurationChange.builder()
+                .changedAt(LocalDateTime.now().minusHours(1))
+                .settingKey(key)
+                .settingGroup("DELETION")
+                .changedByRole("PLATFORM_ADMIN")
+                .oldValue("P2D")
+                .newValue("PT0S")
+                .appliesTo("NEW_ADVICE_SEEKERS")
+                .build());
+    deletionSettings.save(
+        new de.caritas.cob.userservice.api.model.DeletionSetting(key, "PT0S", null, null));
+    try {
+      endedAt(currentSession, LocalDateTime.now().minusHours(30));
+      var endedAfterTheChange = createAnotherAnonymousSession();
+      endedAt(endedAfterTheChange, LocalDateTime.now().minusMinutes(5));
+
+      deleteUserAnonymousScheduler.performDeletionWorkflow();
+
+      assertSessionAndUserArePresent(currentSession.getId());
+      assertSessionAndUserDoNotExistInDatabase(
+          endedAfterTheChange.getId(), endedAfterTheChange.getUser().getUserId());
+    } finally {
+      configurationChanges.delete(change);
+      deletionSettings.deleteById(key);
+      before.ifPresent(deletionSettings::save);
+    }
+  }
+
+  private void endedAt(Session session, LocalDateTime end) {
+    session.setStatus(SessionStatus.DONE);
+    session.setUpdateDate(end);
+    sessionRepository.save(session);
   }
 
   private void prepareCurrentSessionForDeletion() {

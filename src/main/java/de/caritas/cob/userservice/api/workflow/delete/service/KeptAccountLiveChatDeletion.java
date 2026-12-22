@@ -2,13 +2,14 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.NonNull;
@@ -32,16 +33,21 @@ public class KeptAccountLiveChatDeletion {
   private final @NonNull MarkedSessionPurgeService markedSessionPurgeService;
 
   /**
-   * @param cutoff chats whose last status change is older are due
+   * @param schedule tells which chats are due
    * @return the errors; a chat that failed stays marked and the nightly deletion tries again
    */
-  public List<DeletionWorkflowError> deleteOverdue(LocalDateTime cutoff) {
+  public List<DeletionWorkflowError> deleteOverdue(LiveChatSchedule schedule) {
     var errors = new ArrayList<DeletionWorkflowError>();
-    for (Long sessionId :
-        sessionRepository.findOverdueLiveChatIdsOfKeptAccounts(
-            LiveChatRetention.RETAINED_STATES, cutoff)) {
+    var due =
+        sessionRepository
+            .findEndedLiveChatsOfKeptAccounts(LiveChatRetention.RETAINED_STATES)
+            .stream()
+            .filter(chat -> schedule.isDue(chat.getUpdateDate()))
+            .map(Session::getId)
+            .toList();
+    for (Long sessionId : due) {
       try {
-        if (claims.claimOverdueChatOfKeptAccount(sessionId, cutoff)) {
+        if (claims.claimOverdueChatOfKeptAccount(sessionId, schedule)) {
           sessionRepository
               .findById(sessionId)
               .ifPresent(chat -> errors.addAll(markedSessionPurgeService.purgeMarkedSession(chat)));
