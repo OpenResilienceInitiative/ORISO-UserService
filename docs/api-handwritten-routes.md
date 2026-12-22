@@ -142,6 +142,7 @@ GET /users/addon-context
 GET /users/addon-context/client-profile
 GET /users/admin/temporary-account-settings
 PUT /users/admin/temporary-account-settings
+GET /users/altcha/challenge
 GET /users/availability/{username}
 GET /users/deletion-audit-logs
 DELETE /users/drafts
