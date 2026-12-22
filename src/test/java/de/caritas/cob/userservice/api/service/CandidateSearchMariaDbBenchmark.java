@@ -91,7 +91,7 @@ import org.testcontainers.containers.MariaDBContainer;
       CaseSharingGate.class,
       TeamSessionReadOnlyService.class
     })
-class CandidateSearchMariaDbIT {
+class CandidateSearchMariaDbBenchmark {
   private static final boolean LARGE_POOL = Boolean.getBoolean("candidate.largePool");
 
   @DynamicPropertySource
