@@ -150,7 +150,7 @@ class OpenApiContractGateTest(unittest.TestCase):
             workflow,
             re.compile(
                 r"repository: OpenResilienceInitiative/ORISO-AgencyService.*"
-                r"75ef864fbfee2896708e7d59328f270b4de58f1e",
+                r"2dc74da61b547aef5d1f7e0df3311dc546e02539",
                 re.DOTALL,
             ),
         )

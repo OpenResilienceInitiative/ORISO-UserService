@@ -39,8 +39,8 @@ jobs:
       uses: actions/checkout@v6
       with:
         repository: OpenResilienceInitiative/ORISO-AgencyService
-        # AgencyService #402 adds opt-in multiple supervisors. Merge the provider first.
-        ref: ${{ github.event_name != 'push' && '75ef864fbfee2896708e7d59328f270b4de58f1e' || 'dev' }}
+        # AgencyService #422 reports centres without their own legal texts. Merge the provider first.
+        ref: ${{ github.event_name != 'push' && '2dc74da61b547aef5d1f7e0df3311dc546e02539' || 'dev' }}
         path: .providers/agency
         persist-credentials: false
 
