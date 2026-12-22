@@ -140,6 +140,39 @@ class CalendarEntryActionsTest {
     assertThat(dto.getMovable()).isTrue();
   }
 
+  /** Review of #1977: the list matches what CalendarGroupService.answer accepts. */
+  @Test
+  void anAdviceSeeker_Should_AnswerAPendingPrivateGroupInvitation_UntilItEnds() {
+    var pending = appointment(START, END, null, false, group(false, true));
+    var running = appointment(NOW.minusSeconds(60), END, null, false, group(false, true));
+    var accepted = appointment(START, END, null, false, group(true, true));
+
+    assertThat(CalendarService.actionsOf(pending, false, true, NOW))
+        .containsExactly(ACCEPT, DECLINE);
+    assertThat(CalendarService.actionsOf(running, false, true, NOW))
+        .containsExactly(ACCEPT, DECLINE);
+    // Answered, the advice seeker neither answers again nor calls the group off.
+    assertThat(CalendarService.actionsOf(accepted, false, true, NOW)).isEmpty();
+    assertThat(CalendarService.actionsOf(pending, false, true, END)).isEmpty();
+  }
+
+  /** Review of #1977: CalendarGroupService.cancel answers 409 once the group has started. */
+  @Test
+  void theOrganizerOfAPrivateGroup_Should_CancelItBeforeItStartsOnly() {
+    var upcoming = appointment(START, END, null, false, group(true, false));
+    var atStart = appointment(NOW, END, null, false, group(true, false));
+    var running = appointment(NOW.minusSeconds(60), END, null, false, group(true, false));
+
+    assertThat(CalendarService.actionsOf(upcoming, false, false, NOW)).containsExactly(CANCEL);
+    assertThat(CalendarService.actionsOf(atStart, false, false, NOW)).isEmpty();
+    assertThat(CalendarService.actionsOf(running, false, false, NOW)).isEmpty();
+  }
+
+  private static CalendarEntry.Meeting group(boolean confirmed, boolean invited) {
+    return new CalendarEntry.Meeting(
+        null, null, confirmed, invited, null, null, java.util.List.of(), true, null, 2);
+  }
+
   private static CalendarEntry appointment(
       Instant start,
       Instant end,
