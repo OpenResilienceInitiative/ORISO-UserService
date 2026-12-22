@@ -354,8 +354,8 @@
   <include file="db/changelog/changeset/20261210_call_identity_erasure_indexes_1627/changeSet.xml"/>
   <include file="db/changelog/changeset/20261217_consultant_list_indexes/changeSet.xml"/>
   <include file="db/changelog/changeset/20261211_session_deletion_window_2974/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261222_live_chat_retention_1366/changeSet.xml"/>
   <include file="db/changelog/changeset/20261211_deletion_settings_config_log_adr049/changeSet.xml"/>
   <include file="db/changelog/changeset/20261222_circle_deletion_window_2730/changeSet.xml"/>
   <include file="db/changelog/changeset/20261222_case_handover_retention_setting_1115/changeSet.xml"/>
-  <include file="db/changelog/changeset/20261222_live_chat_retention_1366/changeSet.xml"/>
 </databaseChangeLog>

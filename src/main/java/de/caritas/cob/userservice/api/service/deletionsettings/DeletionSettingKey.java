@@ -12,9 +12,8 @@ import lombok.RequiredArgsConstructor;
  * change affects (D2), whether a deletion job reads it yet, and whether it can be switched off.
  * Every period starts at "immediately" (decided 2026-12-22). A read window cannot be off: the
  * advice seeker's deletion would then never be carried out. Applied today are the mail read window
- * after an advice seeker's deletion and the case handover retention. The group-chat read window is
- * looked up by chat type, but no deletion reaches it yet: an advice seeker deletes only their own
- * 1:1 chats, and a self-help group's session belongs to no advice seeker. The others are stored and
+ * after an advice seeker's deletion, the group-chat read window after a self-help circle's owner
+ * deletes it (ORISO-Frontend#2730) and the case handover retention. The others are stored and
  * logged so the card and the log are complete, and are wired to their jobs in follow-ups.
  */
 @Getter
