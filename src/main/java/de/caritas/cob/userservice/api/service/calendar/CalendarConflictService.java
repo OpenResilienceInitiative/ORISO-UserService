@@ -131,6 +131,13 @@ public class CalendarConflictService {
     if (blocker == null) {
       return Reason.BLOCKER_REMOVED;
     }
+    // A case handed over belongs to another counsellor's calendar: the former counsellor's
+    // blocker must not cancel it.
+    var session = appointment.getSession();
+    var responsible = session == null ? null : session.getConsultant();
+    if (responsible == null || !responsible.getId().equals(blocker.getConsultantId())) {
+      return Reason.COUNSELLOR_CHANGED;
+    }
     return overlaps(blocker, appointment) ? null : Reason.NO_LONGER_OVERLAPPING;
   }
 

@@ -100,6 +100,12 @@ public class CalendarConflictSweep {
       conflict.close(Status.RESOLVED, gone, now);
       return Outcome.RESOLVED;
     }
+    // A sweep that runs late (switched off and on again, a long outage) must not cancel a
+    // meeting that already started or took place.
+    if (!appointment.getStartTime().isAfter(now)) {
+      conflict.close(Status.RESOLVED, Reason.APPOINTMENT_STARTED, now);
+      return Outcome.RESOLVED;
+    }
     if (now.isBefore(conflict.deadline(appointment.getStartTime()))) {
       return Outcome.NOTHING;
     }

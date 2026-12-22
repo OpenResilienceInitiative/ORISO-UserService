@@ -18,6 +18,11 @@ import org.springframework.stereotype.Component;
  * Settles open calendar conflicts every five minutes (ADR-020, ORISO-UserService#1000): the latest
  * a conflict cancels its appointment is 15 minutes before the start, so the run must be well below
  * that. One replica runs each sweep; the sweep itself is safe to repeat.
+ *
+ * <p>Off unless {@code calendar.conflict-sweep.enabled=true}: the app does not show the conflict,
+ * its deadline or the {@code appointment.cancelled.conflict} notice yet (review of #1978), so
+ * nothing is cancelled automatically until that part is released with it. Conflicts are still
+ * recorded and returned by the calendar.
  */
 @Component
 @RequiredArgsConstructor
@@ -30,7 +35,7 @@ public class CalendarConflictSweepScheduler {
   private final ScheduledTaskClaimService taskClaimService;
   private final Clock clock;
 
-  @Value("${calendar.conflict-sweep.enabled:true}")
+  @Value("${calendar.conflict-sweep.enabled:false}")
   private Boolean enabled;
 
   @Scheduled(cron = "${calendar.conflict-sweep.cron:0 */5 * * * ?}")

@@ -157,6 +157,23 @@ class CalendarConflictServiceTest {
     verify(conflicts, never()).save(any());
   }
 
+  /** Review of #1978: a case handed over is no longer in conflict with the old blocker. */
+  @Test
+  void why_Should_SayCounsellorChanged_When_TheCaseWentToAnotherCounsellor() {
+    var blocker = blocker(hours(24), hours(26));
+    var appointment = appointment(hours(25), hours(27), SessionAppointment.Status.SCHEDULED);
+
+    assertThat(CalendarConflictService.why(appointment, blocker)).isNull();
+
+    appointment.setSession(sessionOf("successor"));
+    assertThat(CalendarConflictService.why(appointment, blocker))
+        .isEqualTo(Reason.COUNSELLOR_CHANGED);
+
+    appointment.getSession().setConsultant(null);
+    assertThat(CalendarConflictService.why(appointment, blocker))
+        .isEqualTo(Reason.COUNSELLOR_CHANGED);
+  }
+
   @Test
   void blockerRemoved_Should_ResolveItsOpenConflicts() {
     var blocker = blocker(hours(24), hours(26));
@@ -217,7 +234,16 @@ class CalendarConflictServiceTest {
     appointment.setStartTime(start);
     appointment.setEndTime(end);
     appointment.setStatus(status);
+    appointment.setSession(sessionOf(ME));
     return appointment;
+  }
+
+  private static de.caritas.cob.userservice.api.model.Session sessionOf(String consultantId) {
+    var consultant = new de.caritas.cob.userservice.api.model.Consultant();
+    consultant.setId(consultantId);
+    var session = new de.caritas.cob.userservice.api.model.Session();
+    session.setConsultant(consultant);
+    return session;
   }
 
   private static CalendarConflict conflict(

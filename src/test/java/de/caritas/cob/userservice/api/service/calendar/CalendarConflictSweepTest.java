@@ -64,9 +64,11 @@ class CalendarConflictSweepTest {
     appointment.setStartTime(CREATED.plus(Duration.ofDays(30)));
     appointment.setEndTime(CREATED.plus(Duration.ofDays(30)).plus(Duration.ofHours(1)));
     appointment.setStatus(SessionAppointment.Status.SCHEDULED);
+    appointment.setSession(sessionOf("counsellor"));
     blocker = new CalendarBlocker();
     blocker.setId(UUID.randomUUID());
     blocker.setSource(Source.ORISO);
+    blocker.setConsultantId("counsellor");
     blocker.setStartTime(appointment.getStartTime());
     blocker.setEndTime(appointment.getEndTime());
     conflict = new CalendarConflict();
@@ -170,6 +172,51 @@ class CalendarConflictSweepTest {
     var result = sweep.run(CREATED.plus(Duration.ofDays(7)));
 
     assertThat(result.cancelled()).isEqualTo(1);
+  }
+
+  /** Review of #1978: the former counsellor's blocker never cancels a handed-over case. */
+  @Test
+  void run_Should_ResolveWithoutCancelling_When_TheCaseWentToAnotherCounsellor() {
+    stageBoth();
+    appointment.setSession(sessionOf("successor"));
+
+    var result = sweep.run(CREATED.plus(Duration.ofDays(8)));
+
+    assertThat(result).isEqualTo(new CalendarConflictSweep.Result(1, 0));
+    assertThat(conflict.getStatus()).isEqualTo(Status.RESOLVED);
+    assertThat(conflict.getReason()).isEqualTo(Reason.COUNSELLOR_CHANGED);
+    assertThat(appointment.getStatus()).isEqualTo(SessionAppointment.Status.SCHEDULED);
+    verify(statistics, never()).retract(any());
+    verify(notifications, never()).createAppointmentCancelledForConflictNotifications(any());
+  }
+
+  /** Review of #1978: a sweep that runs late never cancels a meeting that started or is over. */
+  @Test
+  void run_Should_ResolveWithoutCancelling_When_TheAppointmentAlreadyStarted() {
+    stageBoth();
+    var start = appointment.getStartTime();
+
+    var atStart = sweep.run(start);
+
+    assertThat(atStart).isEqualTo(new CalendarConflictSweep.Result(1, 0));
+    assertThat(conflict.getReason()).isEqualTo(Reason.APPOINTMENT_STARTED);
+    assertThat(appointment.getStatus()).isEqualTo(SessionAppointment.Status.SCHEDULED);
+
+    conflict.setStatus(Status.OPEN);
+    sweep.run(start.plus(Duration.ofDays(3)));
+
+    assertThat(conflict.getStatus()).isEqualTo(Status.RESOLVED);
+    assertThat(appointment.getStatus()).isEqualTo(SessionAppointment.Status.SCHEDULED);
+    verify(statistics, never()).retract(any());
+    verify(notifications, never()).createAppointmentCancelledForConflictNotifications(any());
+  }
+
+  private static de.caritas.cob.userservice.api.model.Session sessionOf(String consultantId) {
+    var consultant = new de.caritas.cob.userservice.api.model.Consultant();
+    consultant.setId(consultantId);
+    var session = new de.caritas.cob.userservice.api.model.Session();
+    session.setConsultant(consultant);
+    return session;
   }
 
   private void stageBoth() {

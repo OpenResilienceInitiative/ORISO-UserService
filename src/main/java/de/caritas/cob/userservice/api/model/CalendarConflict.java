@@ -52,6 +52,12 @@ public class CalendarConflict {
     BLOCKER_REMOVED,
     NO_LONGER_OVERLAPPING,
     APPOINTMENT_NOT_SCHEDULED,
+    /** The case went to another counsellor; the blocker is no longer the responsible one's. */
+    COUNSELLOR_CHANGED,
+    /**
+     * The appointment started before the conflict was settled; a past meeting is never cancelled.
+     */
+    APPOINTMENT_STARTED,
     DEADLINE_PASSED
   }
 
