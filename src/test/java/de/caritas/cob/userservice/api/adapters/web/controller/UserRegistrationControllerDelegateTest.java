@@ -156,6 +156,34 @@ class UserRegistrationControllerDelegateTest {
     verifyNoInteractions(userHelper, createUserFacade);
   }
 
+  /**
+   * ORISO-Frontend#3072: the share link of a group call names no topic, so its guest has none to
+   * send. Whether this link may go without one is decided where the link is known.
+   */
+  @Test
+  void registerUserShouldLeaveAMissingMainTopicToTheLinkWhenRegisteringThroughADirectLink() {
+    var user = newUserDto();
+    user.setMainTopicId(null);
+    user.setDirectLinkToken("group-call-link");
+    when(userHelper.isUsernameValid(USERNAME)).thenReturn(true);
+
+    var response = delegate.registerUser(user);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    verify(createUserFacade).createUserAccountWithInitializedConsultingType(user);
+  }
+
+  @Test
+  void registerUserShouldRejectMissingMainTopicWhenTheDirectLinkTokenIsBlank() {
+    var user = newUserDto();
+    user.setMainTopicId(null);
+    user.setDirectLinkToken(" ");
+
+    assertThatThrownBy(() -> delegate.registerUser(user)).isInstanceOf(BadRequestException.class);
+
+    verifyNoInteractions(userHelper, createUserFacade);
+  }
+
   @Test
   void registerUserShouldReturnInternalServerErrorWhenDirectConsultantMarkFails() {
     var user = newUserDto();

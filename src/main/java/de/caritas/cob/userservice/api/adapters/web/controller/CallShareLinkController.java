@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
+import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.GuestAccountMode;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.CallShareLinkService;
@@ -38,6 +39,7 @@ public class CallShareLinkController {
   private final CallShareLinkService service;
   private final AuthenticatedUser authenticatedUser;
   private final UserAccountService userAccountService;
+  private final MatrixConfig matrixConfig;
 
   @Value("${app.base.url:}")
   private String appBaseUrl;
@@ -140,7 +142,8 @@ public class CallShareLinkController {
         InviteLinkStatus.ACTIVE.name().equals(link.getStatus()),
         link.getExpiresAt() == null ? null : link.getExpiresAt().atOffset(ZoneOffset.UTC),
         view.guestAccountMode(),
-        view.allowedGuestAccountModes().stream().sorted().toList());
+        view.allowedGuestAccountModes().stream().sorted().toList(),
+        List.of("@" + matrixConfig.getAdminUsername() + ":" + matrixConfig.getServerName()));
   }
 
   private static JoinResponse toResponse(Join join) {
@@ -182,6 +185,8 @@ public class CallShareLinkController {
    * @param temporaryAccount effective value: the setting, and allowed by platform and Träger
    * @param guestAccountMode effective mode (#1662); PERMANENT while the chosen one is not allowed
    * @param allowedGuestAccountModes the modes the counsellor may choose now (the select's options)
+   * @param serviceMatrixUserIds the server's own accounts in the call room, which the app must not
+   *     list as guests (ORISO-Frontend#3072)
    */
   public record CallShareLinkResponse(
       Long id,
@@ -194,7 +199,8 @@ public class CallShareLinkController {
       boolean active,
       OffsetDateTime expiresAt,
       GuestAccountMode guestAccountMode,
-      List<GuestAccountMode> allowedGuestAccountModes) {}
+      List<GuestAccountMode> allowedGuestAccountModes,
+      List<String> serviceMatrixUserIds) {}
 
   public record JoinResponse(
       String medium,

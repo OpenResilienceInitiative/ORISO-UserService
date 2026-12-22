@@ -90,6 +90,7 @@ class TemporaryAccountLinkResolverTest {
     var dto = new UserDTO();
     dto.setDirectLinkToken(token);
     dto.setTemporary(temporary);
+    dto.setMainTopicId(3L);
     return dto;
   }
 
@@ -109,6 +110,35 @@ class TemporaryAccountLinkResolverTest {
     var registration = callRegistration(true);
 
     assertThat(resolver.resolve(registration)).contains(link);
+  }
+
+  /** ORISO-Frontend#3072: the link of a group call has no topic, and neither has its guest. */
+  @Test
+  void acceptsRegistrationWithoutATopicForALiveGroupCall() {
+    var registration = callRegistration(true);
+    link.setTopicId(null);
+    registration.setMainTopicId(null);
+
+    assertThat(resolver.resolve(registration)).contains(link);
+  }
+
+  @Test
+  void rejectsRegistrationWithoutTheTopicTheSharedCallNames() {
+    var registration = callRegistration(true);
+    registration.setMainTopicId(null);
+
+    assertThatThrownBy(() -> resolver.resolve(registration)).isInstanceOf(ForbiddenException.class);
+  }
+
+  /** Only a call link can go without a topic; a counsellor's direct link still needs one. */
+  @Test
+  void rejectsRegistrationWithoutATopicThroughACounsellorsDirectLink() {
+    var registration = registration("tok", true);
+    registration.setMainTopicId(null);
+
+    assertThatThrownBy(() -> resolver.resolve(registration))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("Main topic id is required");
   }
 
   @Test

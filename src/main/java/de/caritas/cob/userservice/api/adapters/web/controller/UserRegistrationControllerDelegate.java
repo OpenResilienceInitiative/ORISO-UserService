@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
 import static de.caritas.cob.userservice.api.model.NewSessionValidationConstraint.ONE_SESSION_PER_CONSULTING_TYPE;
+import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import com.google.common.collect.Lists;
 import de.caritas.cob.userservice.api.adapters.web.dto.CreateEnquiryMessageResponseDTO;
@@ -121,8 +122,12 @@ class UserRegistrationControllerDelegate {
     return ResponseEntity.status(status).build();
   }
 
+  /**
+   * A direct link decides itself whether its registration needs a topic, before any account exists
+   * (TemporaryAccountLinkResolver): the link of a group call has none (ORISO-Frontend#3072).
+   */
   private void validateUserHasChosenMainTopic(UserDTO user) {
-    if (user.getMainTopicId() == null) {
+    if (user.getMainTopicId() == null && isBlank(user.getDirectLinkToken())) {
       throw new BadRequestException("Main topic id is required");
     }
   }
