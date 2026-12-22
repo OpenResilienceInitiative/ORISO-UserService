@@ -18,7 +18,9 @@ import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.conversation.service.AnonymousConversationCreatorService;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AgencyVerifier;
 import de.caritas.cob.userservice.api.helper.UserVerifier;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
@@ -64,6 +66,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
 
@@ -247,6 +250,9 @@ public class CreateUserFacade {
               TenantContext.getCurrentTenant(),
               de.caritas.cob.userservice.api.service.AccountInactivityEnrollmentService.Group
                   .ASKER);
+      if (!guest) {
+        refuseUsernameOfErasedChatAccount(plainCreds, userDTO);
+      }
       CreatedIdentity response = identityClient.createUser(userDTO);
       String identityUserId = CreatedIdentity.requireUserId(response);
       provisioningAttempt =
@@ -372,6 +378,24 @@ public class CreateUserFacade {
     }
   }
 
+  /**
+   * The chat account behind a released username may have been erased; it is never reactivated
+   * (Frank's decision of 21 Dec 2026), so the name is taken. Refused before any account exists. A
+   * guest's rolled name is already checked against every chat account, erased or not.
+   */
+  private void refuseUsernameOfErasedChatAccount(
+      de.caritas.cob.userservice.api.helper.PlainCredentialsHolder.PlainCredentials plainCreds,
+      UserDTO userDTO) {
+    String plainUsername =
+        plainCreds != null && plainCreds.getUsername() != null
+            ? plainCreds.getUsername()
+            : new UsernameTranscoder().decodeUsername(userDTO.getUsername());
+    if (!isBlank(plainUsername) && matrixSynapseService.isHeldByErasedAccount(plainUsername)) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
+    }
+  }
+
   /** Provisions and persists the Matrix identity needed by browser token bootstrap. */
   private void provisionMatrixUser(
       User user, String plainUsername, ProvisioningAttempt provisioningAttempt) {
@@ -395,7 +419,10 @@ public class CreateUserFacade {
             CHAT_IDENTITY,
             matrixUserId,
             () -> {
-              if (!matrixSynapseService.deactivateUser(matrixUserId)) {
+              // Without erasure: an erased account is never reactivated, so erasing the account of
+              // a failed attempt would keep its name from the retry. Should the account be one an
+              // earlier person left deactivated, this also puts it back as it was.
+              if (!matrixSynapseService.deactivateUser(matrixUserId, false)) {
                 throw new IllegalStateException("Chat identity deactivation was not acknowledged");
               }
             });
@@ -405,6 +432,12 @@ public class CreateUserFacade {
       } else {
         throw new IllegalStateException("Matrix user creation response is missing user_id");
       }
+    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException e) {
+      // The chat account behind this released name was erased and is never reactivated (Frank's
+      // decision of 21 Dec 2026). Answered like any taken name, so the advice seeker picks another
+      // one; the attempt is compensated on the way out.
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
     } catch (Exception e) {
       throw new InternalServerErrorException("Could not provision chat identity", e);
     }
