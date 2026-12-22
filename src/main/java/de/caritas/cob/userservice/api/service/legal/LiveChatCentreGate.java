@@ -37,17 +37,18 @@ public class LiveChatCentreGate {
   }
 
   private boolean onlyBlockedCentresServe(Long topicId) {
-    // One topic queue is shared by all Träger, as in TopicConsultantRoutingService.
-    var agencyIds = TenantContext.supplyAcrossTenants(() -> agencyIdsServing(topicId));
-    if (agencyIds.isEmpty()) {
-      return false;
-    }
+    List<Long> agencyIds;
     List<AgencyDTO> agencies;
     try {
+      // One topic queue is shared by all Träger, as in TopicConsultantRoutingService.
+      agencyIds = TenantContext.supplyAcrossTenants(() -> agencyIdsServing(topicId));
+      if (agencyIds.isEmpty()) {
+        return false;
+      }
+      var ids = agencyIds;
       // Across tenants too: AgencyService hides the centres of other Träger from the caller's.
       agencies =
-          TenantContext.supplyAcrossTenants(
-              () -> agencyService.getAgenciesWithoutCaching(agencyIds));
+          TenantContext.supplyAcrossTenants(() -> agencyService.getAgenciesWithoutCaching(ids));
     } catch (RuntimeException failure) {
       log.warn(
           "Legal texts of the centres for topic {} not readable: {}",

@@ -44,7 +44,15 @@ class LiveChatCentreGateTest {
 
   @Test
   void readsTheCentresOfEveryTraegerAndRestoresTheCallersTenant() {
-    givenRelations(1L, 2L);
+    when(consultantTopicRepository.findConsultantIdsByTopicId(TOPIC))
+        .thenAnswer(
+            call -> TenantContext.isTechnicalOrSuperAdminContext() ? List.of("c") : List.of());
+    when(consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(Set.of("c")))
+        .thenAnswer(
+            call ->
+                TenantContext.isTechnicalOrSuperAdminContext()
+                    ? List.of(relation(1L), relation(2L))
+                    : List.of(relation(1L)));
     var own = centre(1L).tenantId(1L).legalTextsMissing(true);
     var other = centre(2L).tenantId(2L).legalTextsMissing(true);
     // As AgencyService answers: a tenant sees only its own centres, the technical one sees all.
@@ -100,6 +108,14 @@ class LiveChatCentreGateTest {
   }
 
   @Test
+  void leavesTheDecisionToAcceptanceWhenTheCounsellorsAreNotReadable() {
+    when(consultantTopicRepository.findConsultantIdsByTopicId(TOPIC))
+        .thenThrow(new IllegalStateException());
+
+    assertAllowed();
+  }
+
+  @Test
   void allowsATopicWithoutCounsellorsAndAChatWithoutTopic() {
     when(consultantTopicRepository.findConsultantIdsByTopicId(TOPIC)).thenReturn(List.of());
 
@@ -120,13 +136,14 @@ class LiveChatCentreGateTest {
   private void givenRelations(Long... agencyIds) {
     when(consultantTopicRepository.findConsultantIdsByTopicId(TOPIC)).thenReturn(List.of("c"));
     when(consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(Set.of("c")))
-        .thenReturn(
-            List.of(agencyIds).stream()
-                .map(id -> ConsultantAgency.builder().agencyId(id).build())
-                .toList());
+        .thenReturn(List.of(agencyIds).stream().map(LiveChatCentreGateTest::relation).toList());
   }
 
   private static AgencyDTO centre(Long id) {
     return new AgencyDTO().id(id).topicIds(List.of(TOPIC));
+  }
+
+  private static ConsultantAgency relation(Long agencyId) {
+    return ConsultantAgency.builder().agencyId(agencyId).build();
   }
 }
