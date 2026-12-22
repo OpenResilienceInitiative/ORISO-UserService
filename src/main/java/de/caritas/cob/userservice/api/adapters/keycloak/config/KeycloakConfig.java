@@ -134,13 +134,13 @@ public class KeycloakConfig {
   }
 
   String adminClientServerUrl() {
-    return hasText(adminServerUrl) ? adminServerUrl : authServerUrl;
+    return hasText(internalAdminUrl) ? internalAdminUrl : authServerUrl;
   }
 
   @URL private String authServerUrl;
 
   /** Optional internal address for admin API calls only; issuer checks keep authServerUrl. */
-  @URL private String adminServerUrl;
+  @URL private String internalAdminUrl;
 
   @NotBlank private String realm;
 

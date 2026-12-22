@@ -122,12 +122,12 @@ class KeycloakConfigTest {
   }
 
   @Test
-  void keycloakAdminClient_ShouldUseAdminServerUrl_WhenSet() throws IOException {
+  void keycloakAdminClient_ShouldUseInternalAdminUrl_WhenSet() throws IOException {
     startKeycloakStub();
     configureKeycloak();
     var stubUrl = keycloakConfig.getAuthServerUrl();
     keycloakConfig.setAuthServerUrl("https://public.invalid/auth");
-    keycloakConfig.setAdminServerUrl(stubUrl);
+    keycloakConfig.setInternalAdminUrl(stubUrl);
 
     try (var keycloak =
         keycloakConfig.keycloak(new OutboundHttpMetrics(new SimpleMeterRegistry()))) {
@@ -137,9 +137,9 @@ class KeycloakConfigTest {
   }
 
   @Test
-  void adminClientServerUrl_ShouldFallBackToAuthServerUrl_WhenAdminServerUrlIsBlank() {
+  void adminClientServerUrl_ShouldFallBackToAuthServerUrl_WhenInternalAdminUrlIsBlank() {
     keycloakConfig.setAuthServerUrl("https://public.example/auth");
-    keycloakConfig.setAdminServerUrl("");
+    keycloakConfig.setInternalAdminUrl("");
 
     assertThat(keycloakConfig.adminClientServerUrl()).isEqualTo("https://public.example/auth");
   }
