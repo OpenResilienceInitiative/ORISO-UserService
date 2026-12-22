@@ -141,13 +141,13 @@ class InquiryAcceptedMailDeliveryTest {
 
   @ParameterizedTest
   @CsvSource({
-    "de,true,Neue Nachricht bei Träger Sieben,Bitte melden Sie sich an.",
-    "de,false,Neue Nachricht bei Träger Sieben,Bitte melde dich an.",
-    "en,true,New message at Träger Sieben,Please sign in.",
-    "fr,true,Nouveau message chez Träger Sieben,Veuillez vous connecter.",
-    "ru,true,Новое сообщение в Träger Sieben,'Пожалуйста, войдите в систему.'",
-    "ti,true,ሓድሽ መልእኽቲ ኣብ Träger Sieben,በጃኹም እተዉ።",
-    "tr,true,Träger Sieben bünyesinde yeni mesaj,Lütfen giriş yapın."
+    "de,true,Sie haben eine neue Nachricht,Bitte melden Sie sich an.",
+    "de,false,Du hast eine neue Nachricht,Bitte melde dich an.",
+    "en,true,You have a new message,Please sign in.",
+    "fr,true,Vous avez un nouveau message,Veuillez vous connecter.",
+    "ru,true,Для Вас есть новое сообщение,'Пожалуйста, войдите в систему.'",
+    "ti,true,ሓድሽ መልእኽቲ በጺሑኩም ኣሎ,በጃኹም እተዉ።",
+    "tr,true,Yeni bir mesajınız var,Lütfen giriş yapın."
   })
   void automaticNoticeReachesActualMimeUsingAdminSettingsInAllSevenVariants(
       LanguageCode language, boolean formal, String subject, String prompt) throws Exception {
@@ -206,7 +206,7 @@ class InquiryAcceptedMailDeliveryTest {
     var email = ArgumentCaptor.forClass(OrisoEmailRenderer.RenderedEmail.class);
     verify(tenantClient)
         .deliver(eq(7L), eq("FREE_TEXT_NOTICE"), eq("asker@example.org"), email.capture());
-    assertThat(email.getValue().subject()).isEqualTo("New message at Träger Sieben");
+    assertThat(email.getValue().subject()).isEqualTo("You have a new message");
     assertThat(email.getValue().html()).contains(TENANT_URL, "Please sign in.");
     verifyNoInteractions(settings, upstream);
   }

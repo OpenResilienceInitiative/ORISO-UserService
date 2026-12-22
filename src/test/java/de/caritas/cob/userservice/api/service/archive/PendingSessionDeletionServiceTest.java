@@ -100,6 +100,18 @@ class PendingSessionDeletionServiceTest {
             eq(DeletionAuditOutcome.SCHEDULED));
   }
 
+  /** ORISO-Admin#1366: a chat the retention clean-up marked is not brought back. */
+  @Test
+  void aChatMarkedByTheCleanUpCannotBeUndone() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+    session.setDeleteDate(java.time.LocalDateTime.now());
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(session, "asker-1"))
+        .isInstanceOf(CustomValidationHttpStatusException.class);
+    org.assertj.core.api.Assertions.assertThat(session.isDeletionPending()).isTrue();
+  }
+
   @Test
   void schedule_takesTheConfiguredWindow_evenOneMinute() {
     service.setReadWindow(Duration.ofMinutes(1));

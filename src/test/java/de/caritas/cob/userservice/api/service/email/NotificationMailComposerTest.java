@@ -59,18 +59,17 @@ class NotificationMailComposerTest {
 
   @ParameterizedTest
   @CsvSource({
-    "DE,FORMAL,Neue Nachricht bei Träger Sieben,Bitte melden Sie sich an.",
-    "DE,INFORMAL,Neue Nachricht bei Träger Sieben,Bitte melde dich an.",
-    "EN,FORMAL,New message at Träger Sieben,Please sign in.",
-    "FR,FORMAL,Nouveau message chez Träger Sieben,Veuillez vous connecter.",
-    "RU,FORMAL,Новое сообщение в Träger Sieben,'Пожалуйста, войдите в систему.'",
-    "TI,FORMAL,ሓድሽ መልእኽቲ ኣብ Träger Sieben,በጃኹም እተዉ።",
-    "TR,FORMAL,Träger Sieben bünyesinde yeni mesaj,Lütfen giriş yapın."
+    "DE,FORMAL,Sie haben eine neue Nachricht,Bitte melden Sie sich an.",
+    "DE,INFORMAL,Du hast eine neue Nachricht,Bitte melde dich an.",
+    "EN,FORMAL,You have a new message,Please sign in.",
+    "FR,FORMAL,Vous avez un nouveau message,Veuillez vous connecter.",
+    "RU,FORMAL,Для Вас есть новое сообщение,'Пожалуйста, войдите в систему.'",
+    "TI,FORMAL,ሓድሽ መልእኽቲ በጺሑኩም ኣሎ,በጃኹም እተዉ።",
+    "TR,FORMAL,Yeni bir mesajınız var,Lütfen giriş yapın."
   })
-  // Frank, 11 Dec (ORISO-Frontend#2926, decision B): these mails carry the Träger's name and logo
-  // like every other Träger mail. He accepted that a lock screen then shows which Träger wrote.
-  // The body stays case-neutral: no topic, counsellor or case text.
-  void automaticInquiryAcceptedRendersTraegerSubjectAndBothMimePartsInEveryVariant(
+  // The advice seeker's subject names no organisation: others may see the preview on a phone
+  // (ORISO-Frontend#2926). Name and logo stay inside the mail; no topic, counsellor or case text.
+  void automaticInquiryAcceptedRendersNeutralSubjectAndBothMimePartsInEveryVariant(
       LanguageCode language, Dialect dialect, String subject, String prompt) throws Exception {
     var mail = mail("inquiry-accepted-notification").language(language).dialect(dialect);
     mail.addTemplateDataItem(new TemplateDataDTO().key("subject").value("PrivateTopic"));
@@ -78,7 +77,9 @@ class NotificationMailComposerTest {
     mail.addTemplateDataItem(new TemplateDataDTO().key("messageBody").value("ConfidentialCase"));
 
     var result = composer.compose(mail, 7L);
-    assertThat(result.subject()).isEqualTo(subject).doesNotContain("Independent Platform");
+    assertThat(result.subject())
+        .isEqualTo(subject)
+        .doesNotContain("Träger", "Independent Platform");
     var mime = OrisoEmailMime.alternative(result);
     assertThat(mime.getContentType()).contains("multipart/alternative");
     assertThat(mime.getCount()).isEqualTo(2);
@@ -99,11 +100,25 @@ class NotificationMailComposerTest {
 
     var result = composer.compose(mail, 7L);
 
-    assertThat(result.subject()).isEqualTo("Neue Nachricht bei Träger Sieben");
+    assertThat(result.subject()).isEqualTo("Sie haben eine neue Nachricht");
     assertThat(result.html())
         .contains("Bitte melden Sie sich an.", "https://tenant.example.org")
         .doesNotContain("AddonTitle", "AddonText", "{{");
     assertThat(result.text()).doesNotContain("AddonTitle", "AddonText", "{{");
+  }
+
+  @Test
+  void addonNotificationForACounsellorNamesTheTraegerInTheSubject() {
+    var mail = mail("addon-notification");
+    mail.addTemplateDataItem(new TemplateDataDTO().key("recipientRole").value("consultant"));
+
+    var result = composer.compose(mail, 7L);
+
+    assertThat(result.subject()).isEqualTo("Neue Nachricht bei Träger Sieben");
+    assertThat(result.html())
+        .contains("Bitte melden Sie sich an.", "mail=mitteilung-beratung")
+        .doesNotContain("{{");
+    assertThat(result.text()).doesNotContain("{{");
   }
 
   @Test
@@ -115,7 +130,7 @@ class NotificationMailComposerTest {
 
     var result = composer.compose(mail("inquiry-accepted-notification"), 7L);
 
-    assertThat(result.subject()).isEqualTo("Neue Nachricht bei Träger Sieben");
+    assertThat(result.subject()).isEqualTo("Sie haben eine neue Nachricht");
     assertThat(result.html())
         .contains("https://tenant.example.org/service/tenant/public/branding/7/logo")
         .doesNotContain("Independent Platform");

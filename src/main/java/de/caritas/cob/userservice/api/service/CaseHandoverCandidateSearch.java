@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository.CandidateStatusRequest;
 import de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.chat.CrossTraegerNames;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.session.SessionMapper;
 import java.time.Clock;
@@ -52,6 +53,7 @@ final class CaseHandoverCandidateSearch {
   private final SessionRepository sessionRepository;
   private final CaseHandoverRequestRepository caseHandoverRequestRepository;
   private final MembersOnlyChatAccess membersOnlyChatAccess;
+  private final CrossTraegerNames crossTraegerNames;
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
   private final SessionMapper sessionMapper = new SessionMapper();
 
@@ -138,11 +140,12 @@ final class CaseHandoverCandidateSearch {
                         CandidateStatusRequest::getSessionId, RequestStatus::from));
     var teamRooms = new HashMap<Long, String>();
     var page = new ArrayList<ConsultantSessionResponseDTO>(pageSessions.size());
+    var realNameShown = crossTraegerNames.shownFor(pageSessions);
     for (var candidate : pageSessions) {
       if (CaseHandoverScope.eligibleForTeamRead(candidate)) {
         teamRooms.put(candidate.getId(), candidate.getMatrixRoomId());
       }
-      page.add(toCandidateDto(candidate));
+      page.add(toCandidateDto(candidate, realNameShown.test(candidate)));
     }
     var result =
         new ConsultantSessionListResponseDTO()
@@ -242,6 +245,8 @@ final class CaseHandoverCandidateSearch {
       return true;
     }
 
+    // A name the row does not show must not be found by searching for it either.
+    var realNameShown = crossTraegerNames.inCallerScope(session.getConsultantTenantId());
     List<String> haystack =
         List.of(
             String.valueOf(session.getId()),
@@ -250,12 +255,16 @@ final class CaseHandoverCandidateSearch {
             nullable(session.getMainTopicId()),
             nullable(session.getAskerUsername()),
             nullable(decodeUsername(session.getAskerUsername())),
-            nullable(session.getConsultantUsername()),
-            nullable(decodeUsername(session.getConsultantUsername())),
+            realNameShown ? nullable(session.getConsultantUsername()) : "",
+            realNameShown ? nullable(decodeUsername(session.getConsultantUsername())) : "",
             nullable(decodeUsername(session.getConsultantDisplayName())),
-            nullable(session.getConsultantFirstName()),
-            nullable(session.getConsultantLastName()),
-            nullable(decodeUsername(session.getConsultantInternalDisplayNameOrRealName())));
+            realNameShown ? nullable(session.getConsultantFirstName()) : "",
+            realNameShown ? nullable(session.getConsultantLastName()) : "",
+            nullable(
+                decodeUsername(
+                    realNameShown
+                        ? session.getConsultantInternalDisplayNameOrRealName()
+                        : session.getConsultantInternalDisplayName())));
 
     return haystack.stream()
         .map(this::normalizeSearchText)
@@ -270,7 +279,12 @@ final class CaseHandoverCandidateSearch {
     return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
   }
 
-  private ConsultantSessionResponseDTO toCandidateDto(Session session) {
+  /**
+   * {@code realNameShown}: false for a counsellor of another Träger (a Live Chat accepted from
+   * there, #774, or a counsellor who moved, #1419). The row then keeps the display and internal
+   * name, but no real name and no username, and the internal name has no real-name fallback.
+   */
+  private ConsultantSessionResponseDTO toCandidateDto(Session session, boolean realNameShown) {
     ConsultantSessionResponseDTO dto =
         new ConsultantSessionResponseDTO().session(sessionMapper.convertToSessionDTO(session));
     if (session.getAgencyId() != null) {
@@ -293,12 +307,16 @@ final class CaseHandoverCandidateSearch {
       dto.consultant(
           new SessionConsultantForConsultantDTO()
               .id(consultant.getId())
-              .firstName(consultant.getFirstName())
-              .lastName(consultant.getLastName())
-              .username(decodeUsername(consultant.getUsername()))
+              .firstName(realNameShown ? consultant.getFirstName() : null)
+              .lastName(realNameShown ? consultant.getLastName() : null)
+              .username(realNameShown ? decodeUsername(consultant.getUsername()) : null)
               // #1725: public profile name; colleagues read internalName (#996)
               .displayName(decodeUsername(consultant.getDisplayName()))
-              .internalName(decodeUsername(consultant.getInternalDisplayNameOrRealName()))
+              .internalName(
+                  decodeUsername(
+                      realNameShown
+                          ? consultant.getInternalDisplayNameOrRealName()
+                          : consultant.getInternalDisplayName()))
               .avatarKind(
                   consultant.getAvatarKind() == null ? null : consultant.getAvatarKind().name())
               .avatarId(consultant.getAvatarId()));
