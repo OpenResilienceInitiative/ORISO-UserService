@@ -50,14 +50,14 @@ public enum DeletionSettingKey {
       AppliesTo.NEW_ADVICE_SEEKERS,
       false,
       true),
-  /** Not in effect until a self-help member's deletion reaches it (review on #1941). */
+  /** In effect: deleting a self-help circle waits this long (ORISO-Frontend#2730). */
   GROUP_CHAT_READ_WINDOW(
       "deletion.chatType.GROUP_CHAT.readWindow",
       Duration.ofDays(14),
       Duration.ZERO,
       Duration.ofDays(30),
       AppliesTo.NEW_ADVICE_SEEKERS,
-      false,
+      true,
       false),
   GROUP_CHAT_RETENTION(
       "deletion.chatType.GROUP_CHAT.retention",
