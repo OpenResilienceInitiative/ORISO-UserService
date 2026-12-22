@@ -701,10 +701,12 @@ public class SecurityConfig {
                 .hasAnyAuthority(USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
                 // Called by TenantService when the platform administrator deletes a Träger
                 // (ORISO-Admin#1525). Only that person may empty a Träger, never a Träger admin.
+                // No shape constraint on the id: Spring also reads "+5" or "0x5" as 5, and such a
+                // spelling must not fall through to the /useradmin/** catch-all below.
                 .requestMatchers(
                     HttpMethod.POST,
-                    "/useradmin/tenants/{tenantId:[0-9]+}/deletion",
-                    "/service/useradmin/tenants/{tenantId:[0-9]+}/deletion")
+                    "/useradmin/tenants/{tenantId}/deletion",
+                    "/service/useradmin/tenants/{tenantId}/deletion")
                 .access(this::isHumanPlatformAdmin)
                 .requestMatchers(HttpMethod.GET, "/useradmin/tenantadmins/search")
                 .hasAnyAuthority(TENANT_ADMIN, USER_ADMIN)
@@ -743,10 +745,11 @@ public class SecurityConfig {
                 .hasAnyAuthority(CONSULTANT_UPDATE, TECHNICAL_DEFAULT)
                 // Moving a counsellor to another Träger crosses the boundary between two Träger:
                 // platform admin only (tenant 0 and both admin roles), not even a Träger admin.
+                // No shape constraint on the id, so no spelling of it reaches the catch-all below.
                 .requestMatchers(
                     HttpMethod.PUT,
-                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/tenant",
-                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/tenant")
+                    "/useradmin/consultants/{consultantId}/tenant",
+                    "/service/useradmin/consultants/{consultantId}/tenant")
                 .access(this::isPlatformAdmin)
                 // Repairing a missing chat identity changes the consultant, so it follows the
                 // consultant-update authority rather than the /useradmin/** catch-all, which only
