@@ -479,6 +479,17 @@ public class UserAdminController implements UseradminApi {
   }
 
   /**
+   * Stamps the centre's unstamped cases before AgencyService changes its case sharing setting.
+   *
+   * @param agencyId the id of the agency whose setting changes
+   */
+  @Override
+  public ResponseEntity<Void> stampCaseSharingBeforeSettingChange(Long agencyId) {
+    this.consultantAdminFacade.stampCaseSharingBeforeSettingChange(agencyId);
+    return new ResponseEntity<>(HttpStatus.OK);
+  }
+
+  /**
    * GET /useradmin/askers: advice seekers within the caller's reach, newest first.
    *
    * @param page page to return, 1-based (required)
