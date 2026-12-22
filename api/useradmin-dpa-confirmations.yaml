@@ -1,0 +1,79 @@
+openapi: 3.0.1
+info:
+  title: Contract confirmation mails
+  version: 1.0.0
+  description: >-
+    State of the mail that tells a Träger's administrator that the forwarded contract documents were
+    confirmed, and the release of a held one (ORISO-Admin#1624). Platform admin only. A Träger whose
+    administrator signed directly has no such mail and no entry. Both prefixes are supported.
+servers:
+  - url: /
+  - url: /service
+paths:
+  /useradmin/dpa-confirmations:
+    get:
+      operationId: listDpaConfirmations
+      security: [{Bearer: []}]
+      parameters:
+        - in: query
+          name: tenant_ids
+          required: true
+          description: At most 100 ids, comma separated.
+          schema:
+            type: array
+            items: {type: integer, format: int64}
+      responses:
+        '200':
+          description: The newest confirmation of each Träger that has one.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/DpaConfirmation'}
+        '400': {description: Tenant ids missing or too many}
+        '403': {description: Caller is not a platform admin}
+  /useradmin/dpa-confirmations/{id}/send:
+    post:
+      operationId: sendHeldDpaConfirmation
+      security: [{Bearer: []}]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: integer, format: int64}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                recipientEmail:
+                  type: string
+                  description: Corrected address; the recorded one is used when absent or blank.
+      responses:
+        '200':
+          description: Sent.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DpaConfirmation'}
+        '400': {description: Invalid address}
+        '403': {description: Caller is not a platform admin}
+        '404': {description: Unknown confirmation}
+        '409': {description: Not held any more, or its signature could not be verified}
+        '502': {description: The mail server did not confirm the mail; it stays held}
+components:
+  securitySchemes:
+    Bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    DpaConfirmation:
+      type: object
+      required: [id, tenantId, state, recipientEmail]
+      properties:
+        id: {type: integer, format: int64}
+        tenantId: {type: integer, format: int64}
+        state:
+          type: string
+          enum: [SENT, PENDING, HELD_ADDRESS_CHANGED, HELD_DELIVERY_UNCLEAR]
+        recipientEmail: {type: string}
+        sentAt: {type: string, nullable: true}

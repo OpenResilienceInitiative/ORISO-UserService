@@ -6,8 +6,10 @@ import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.config.observability.DpaSignedNoticeMetrics;
 import de.caritas.cob.userservice.api.exception.SmtpSendException;
 import de.caritas.cob.userservice.api.exception.SmtpSendException.DeliveryDisposition;
+import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.DpaSignedNotice;
+import de.caritas.cob.userservice.api.model.DpaSignedNotice.AdminHeldReason;
 import de.caritas.cob.userservice.api.model.DpaSignedNotice.NoticeRole;
 import de.caritas.cob.userservice.api.model.InviteEmailTemplate;
 import de.caritas.cob.userservice.api.port.out.AccountInviteRepository;
@@ -43,8 +45,9 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -113,6 +116,9 @@ public class DpaSignedNoticeService {
   // A recorded recipient that still disagrees with the current one after this long is not a
   // transient read: the claim leaves automatic recovery and waits for an operator to reconcile it.
   private static final Duration ADMIN_RECIPIENT_MISMATCH_PARK_AFTER = Duration.ofHours(24);
+
+  /** A handoff younger than this may still be running; an older one without outcome is held. */
+  static final Duration ADMIN_HANDOFF_WINDOW = Duration.ofMinutes(5);
 
   static final String SOURCE_FORWARDED_EXTERNAL = "FORWARDED_EXTERNAL";
   static final String STATUS_SIGNED = "SIGNED";
@@ -516,7 +522,9 @@ public class DpaSignedNoticeService {
 
   private void deferMissingAdminProof(DpaSignedNotice claim, LocalDateTime reservedUntil) {
     if (transitionAdminPreparation(
-        claim.getId(), reservedUntil, now -> now.plus(ADMIN_PROOF_RETRY_DELAY))) {
+        claim.getId(),
+        reservedUntil,
+        (row, now) -> row.setAdminNextAttemptAt(now.plus(ADMIN_PROOF_RETRY_DELAY)))) {
       log.warn(
           "DPA administrator notice {} deferred because its delivery proof changed or is unavailable",
           claim.getId());
@@ -540,7 +548,13 @@ public class DpaSignedNoticeService {
       deferMissingAdminProof(claim, reservedUntil);
       return;
     }
-    if (transitionAdminPreparation(claim.getId(), reservedUntil, now -> null)) {
+    if (transitionAdminPreparation(
+        claim.getId(),
+        reservedUntil,
+        (row, now) -> {
+          row.setAdminNextAttemptAt(null);
+          row.setAdminHeldReason(AdminHeldReason.RECIPIENT_CHANGED);
+        })) {
       metrics.recordRecipientMismatchParked();
       log.error(
           "DPA administrator notice {} parked: its recorded recipient no longer matches; it stays"
@@ -550,7 +564,7 @@ public class DpaSignedNoticeService {
   }
 
   private boolean transitionAdminPreparation(
-      long id, LocalDateTime reservedUntil, UnaryOperator<LocalDateTime> nextAttempt) {
+      long id, LocalDateTime reservedUntil, BiConsumer<DpaSignedNotice, LocalDateTime> change) {
     return Boolean.TRUE.equals(
         requiresNewTransaction.execute(
             tx -> {
@@ -561,7 +575,7 @@ public class DpaSignedNoticeService {
               if (held.isEmpty() || !reservedUntil.isAfter(now)) {
                 return false;
               }
-              held.get().setAdminNextAttemptAt(nextAttempt.apply(now));
+              change.accept(held.get(), now);
               return true;
             }));
   }
@@ -762,24 +776,20 @@ public class DpaSignedNoticeService {
     // The row changes before I/O and only one contender can cross this boundary. A process
     // interruption after this point is ambiguous and stays outside automatic recovery.
     if (claim.getAdminRecoverySignatureAt() != null) {
-      if (!transitionAdminPreparation(claim.getId(), reservedUntil, now -> null)) {
+      if (!transitionAdminPreparation(
+          claim.getId(),
+          reservedUntil,
+          (row, now) -> {
+            row.setAdminNextAttemptAt(null);
+            row.setAdminHandoffAt(now);
+          })) {
         return;
       }
       claim.setAdminNextAttemptAt(null);
     }
 
     try {
-      // No primary action: the notice carries its link inline and the preview also passes null.
-      inviteMailDispatchService.send(
-          recipient.email(),
-          mail.subject(),
-          mail.body(),
-          null,
-          tenantId,
-          recipient.language(),
-          InviteMailOrigin.of(
-              senderTenant(tenantId, signature),
-              TenantSystemEmailDelivery.Purpose.DPA_SIGNED_NOTICE));
+      dispatch(tenantId, signature, recipient, mail);
     } catch (RuntimeException failure) {
       if (claim.getAdminSourceEventId() == null) {
         releaseClaim(claim, tenantId, failure);
@@ -809,6 +819,113 @@ public class DpaSignedNoticeService {
               + " claim is kept so the notice is not sent twice",
           tenantId,
           afterDispatch);
+    }
+  }
+
+  private void dispatch(
+      Long tenantId, DpaSignatureDTO signature, Recipient recipient, PreparedNotice mail) {
+    // No primary action: the notice carries its link inline and the preview also passes null.
+    inviteMailDispatchService.send(
+        recipient.email(),
+        mail.subject(),
+        mail.body(),
+        null,
+        tenantId,
+        recipient.language(),
+        InviteMailOrigin.of(
+            senderTenant(tenantId, signature),
+            TenantSystemEmailDelivery.Purpose.DPA_SIGNED_NOTICE));
+  }
+
+  /**
+   * An administrator's decision to send a held confirmation after all (ORISO-Admin#1624), to its
+   * recorded address or to a corrected one. The signature is proven again upstream first. Of two
+   * parallel calls one wins the row, the other gets a conflict. A mail that certainly did not go
+   * out leaves the row held as it was; an unclear outcome holds it as unclear.
+   */
+  void sendHeldAdminNotice(DpaSignedNotice held, String recipientEmail) {
+    TenantContext.runIn(held.getTenantId(), () -> sendHeldInTenant(held, recipientEmail));
+  }
+
+  private void sendHeldInTenant(DpaSignedNotice held, String recipientEmail) {
+    var tenantId = held.getTenantId();
+    var signatures =
+        forwardedSignatures(tenantId)
+            .filter(row -> held.getDpaVersion().equals(dedupKeyFor(row)))
+            .filter(
+                row ->
+                    held.getAdminRecoverySignatureAt() == null
+                        || held.getAdminRecoverySignatureAt().equals(row.getSignedAt()))
+            .limit(2)
+            .toList();
+    if (signatures.size() != 1) {
+      throw new ConflictException("The signature of this confirmation could not be verified");
+    }
+    var signature = signatures.getFirst();
+    var language =
+        resolveRecipient(tenantId, signature).map(Recipient::language).orElse(FALLBACK_LANGUAGE);
+    var recipient = new Recipient(recipientEmail, language);
+    var mail = prepareNotice(tenantId, signature, recipient, held);
+
+    var handoffAt = nowUtc();
+    var before = startHeldHandoff(held.getId(), recipientEmail, handoffAt);
+    try {
+      dispatch(tenantId, signature, recipient, mail);
+    } catch (RuntimeException failure) {
+      var disposition = dispositionOf(failure);
+      finishHeldHandoff(
+          held.getId(),
+          handoffAt,
+          row -> {
+            if (disposition == DeliveryDisposition.CONFIRMED_NOT_SENT) {
+              row.setRecipientEmail(before.recipientEmail());
+              row.setAdminHeldReason(before.reason());
+            }
+          });
+      log.warn("Held DPA administrator notice {} not sent: {}", held.getId(), disposition);
+      throw failure;
+    }
+    metrics.recordSent();
+    finishHeldHandoff(held.getId(), handoffAt, row -> row.setSentAt(LocalDateTime.now()));
+    log.info("Held DPA administrator notice {} sent on an administrator's request", held.getId());
+  }
+
+  private record HeldBefore(String recipientEmail, AdminHeldReason reason) {}
+
+  private HeldBefore startHeldHandoff(long id, String recipientEmail, LocalDateTime handoffAt) {
+    return requiresNewTransaction.execute(
+        tx -> {
+          var row =
+              noticeRepository
+                  .lockHeldAdminNotice(id, handoffAt.minus(ADMIN_HANDOFF_WINDOW))
+                  .orElseThrow(
+                      () -> new ConflictException("The confirmation is not held (any more)"));
+          var before = new HeldBefore(row.getRecipientEmail(), row.getAdminHeldReason());
+          row.setRecipientEmail(recipientEmail);
+          row.setAdminHeldReason(null);
+          row.setAdminHandoffAt(handoffAt);
+          return before;
+        });
+  }
+
+  /** Bookkeeping only: the mail's outcome stands, so a failure here must not replace it. */
+  private void finishHeldHandoff(
+      long id, LocalDateTime handoffAt, Consumer<DpaSignedNotice> outcome) {
+    try {
+      requiresNewTransaction.executeWithoutResult(
+          tx ->
+              noticeRepository
+                  .lockAdminHandoff(id, handoffAt)
+                  .ifPresent(
+                      row -> {
+                        row.setAdminHandoffAt(null);
+                        outcome.accept(row);
+                      }));
+    } catch (RuntimeException failure) {
+      log.error(
+          "Outcome of DPA administrator notice {} could not be recorded ({})",
+          id,
+          failure.getClass().getSimpleName());
     }
   }
 

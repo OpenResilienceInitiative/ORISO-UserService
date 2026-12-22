@@ -793,6 +793,13 @@ public class SecurityConfig {
                     "/useradmin/users/{userId:" + UUID_PATTERN + "}/identities",
                     "/service/useradmin/users/{userId:" + UUID_PATTERN + "}/identities")
                 .hasAnyAuthority(USER_ADMIN, TECHNICAL_DEFAULT)
+                // Contract confirmation mails across all Träger, with addresses: platform admin only.
+                .requestMatchers(
+                    "/useradmin/dpa-confirmations",
+                    "/useradmin/dpa-confirmations/**",
+                    "/service/useradmin/dpa-confirmations",
+                    "/service/useradmin/dpa-confirmations/**")
+                .access(this::isPlatformAdmin)
                 // Read-only statistics accounts (ORISO-UserService#1666): managed by platform
                 // admins
                 // only. Must precede the generic /useradmin/** rule, which Träger admins also pass.
