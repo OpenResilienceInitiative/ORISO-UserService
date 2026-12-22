@@ -28,6 +28,7 @@ import de.caritas.cob.userservice.api.service.session.AgencyPreAssignmentRoomSer
 import de.caritas.cob.userservice.api.service.session.DirectSessionMatrixRoomService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
+import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -81,6 +82,7 @@ public class CreateSessionFacade {
 
     var agencyDTO = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO);
     verifyAgencyServesMainTopic(userDTO, agencyDTO);
+    CentreLegalTextsPolicy.requireReleased(agencyDTO, userDTO.getMainTopicId());
     var groupChat = extendedConsultingTypeResponseDTO.getGroupChat();
     if (groupChat == null || !isTrue(groupChat.getIsGroupChat())) {
       dpaPolicy.requireForAgency(agencyDTO);
@@ -161,6 +163,7 @@ public class CreateSessionFacade {
       Consultant consultant) {
     var agencyDTO = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO);
     // Direct creation commences counselling immediately; check before persisting it.
+    CentreLegalTextsPolicy.requireReleased(agencyDTO, userDTO.getMainTopicId());
     dpaPolicy.requireForAgency(agencyDTO);
     // FE#2494 *4: the model is part of the first insert, so no separate stamp write joins a
     // surrounding transaction (direct appointment) and can mark it rollback-only.

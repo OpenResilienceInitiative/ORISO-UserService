@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.DpaGateStatusDTO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,13 +28,32 @@ public class NewCounsellingDpaPolicy {
   private boolean multitenancy;
 
   public void requireForAgency(Long agencyId) {
-    AgencyDTO agency;
+    requireForAgency(read(agencyId));
+  }
+
+  /**
+   * For an advice seeker who starts new counselling: the centre must also have published its own
+   * legal texts for the topic (ORISO-Frontend#3068).
+   */
+  public void requireForNewCase(Long agencyId, Long topicId) {
+    var agency = read(agencyId);
+    CentreLegalTextsPolicy.requireReleased(agency, topicId);
+    requireForAgency(agency);
+  }
+
+  /** The legal texts alone, for registrations the AVV decision does not cover. */
+  public void requireCentreLegalTexts(Long agencyId, Long topicId) {
+    if (agencyId != null) {
+      CentreLegalTextsPolicy.requireReleased(read(agencyId), topicId);
+    }
+  }
+
+  private AgencyDTO read(Long agencyId) {
     try {
-      agency = agencyService.getAgencyWithoutCaching(agencyId);
+      return agencyService.getAgencyWithoutCaching(agencyId);
     } catch (RuntimeException failure) {
       throw unavailable(failure);
     }
-    requireForAgency(agency);
   }
 
   public void requireForAgency(AgencyDTO agency) {

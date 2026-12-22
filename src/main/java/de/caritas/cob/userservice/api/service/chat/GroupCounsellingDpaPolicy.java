@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
+import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import de.caritas.cob.userservice.api.service.matrixgroup.MatrixGroupParticipationHistory;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -40,6 +41,7 @@ public class GroupCounsellingDpaPolicy {
         throw unavailable(failure);
       }
       if (agency == null || !ownerTenant.equals(agency.getTenantId())) throw unavailable();
+      CentreLegalTextsPolicy.requireReleased(agency, null);
       newCounselling.requireForAgency(agency);
     }
   }

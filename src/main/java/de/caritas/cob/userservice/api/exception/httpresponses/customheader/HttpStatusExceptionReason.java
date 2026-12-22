@@ -186,5 +186,10 @@ public enum HttpStatusExceptionReason {
    * ORISO-Admin#940: the e-mail second factor is active and sends its codes to the account's e-mail
    * address. Changing or removing the address needs DELETE /users/2fa first.
    */
-  EMAIL_SECOND_FACTOR_ACTIVE
+  EMAIL_SECOND_FACTOR_ACTIVE,
+  /**
+   * ORISO-Frontend#3068: the counselling centre has not published its own privacy policy, imprint
+   * and consent text, so it takes no new counselling. Counselling that already began continues.
+   */
+  CENTRE_LEGAL_TEXTS_MISSING
 }

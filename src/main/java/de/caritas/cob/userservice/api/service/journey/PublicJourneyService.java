@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.model.JourneyRecord;
 import de.caritas.cob.userservice.api.port.out.JourneyRecordRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -108,8 +109,11 @@ public class PublicJourneyService {
       // An unknown id or an AgencyService outage: either way no centre to build on.
       throw new NoSuchElementException("agency " + agencyId + " not readable");
     }
-    // A deleted centre comes back as nothing; an offline one takes no registrations.
-    if (agency == null || Boolean.TRUE.equals(agency.getOffline())) {
+    // A deleted centre comes back as nothing; an offline one takes no registrations, nor does one
+    // without its own published legal texts (ORISO-Frontend#3068).
+    if (agency == null
+        || Boolean.TRUE.equals(agency.getOffline())
+        || CentreLegalTextsPolicy.isBlocked(agency)) {
       throw new NoSuchElementException("no agency " + agencyId + " taking registrations");
     }
     // A centre of another Träger than the one whose domain asks is not this registration's.

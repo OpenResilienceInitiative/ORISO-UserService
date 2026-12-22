@@ -198,6 +198,17 @@ class PublicJourneyServiceTest {
   }
 
   @Test
+  void aCentreWithoutItsOwnLegalTextsTakesNoRegistrations() throws Exception {
+    // ORISO-Frontend#3068
+    platform(mail("j1"));
+    when(agencyService.getAgencyWithoutCaching(42L))
+        .thenReturn(new AgencyDTO().tenantId(7L).offline(false).legalTextsMissing(true));
+
+    assertThatThrownBy(() -> service.forRegistration(1, 42L))
+        .isInstanceOf(NoSuchElementException.class);
+  }
+
+  @Test
   void readsTheBodiesAgainOnlyWhenAJourneyChanged() throws Exception {
     platform(mail("j1"));
     when(repository.versionsOf(JourneyRecord.PLATFORM, 0L))
