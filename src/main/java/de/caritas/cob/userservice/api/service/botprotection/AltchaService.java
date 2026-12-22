@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
+import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -16,6 +17,13 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -24,6 +32,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
 import org.springframework.stereotype.Service;
 
 /**
@@ -44,6 +53,12 @@ public class AltchaService {
   private static final int MAX_PAYLOAD_LENGTH = 2048;
   private static final String USED_KEY_PREFIX = "altcha:used:";
 
+  /** The longest a visitor waits for Redis; its client would wait up to a minute. */
+  static final Duration REDIS_TIMEOUT = Duration.ofSeconds(1);
+
+  private static final int REDIS_THREADS = 4;
+  private static final int REDIS_QUEUE = 256;
+
   /**
    * Exactly what {@link #createChallenge()} writes. The closing '&' keeps salt and number apart, so
    * no digit of the number can be passed off as part of the salt or its expiry.
@@ -59,6 +74,9 @@ public class AltchaService {
   private final String hmacKey;
   private final int maxNumber;
   private final Duration ttl;
+
+  /** Only for the single-use check, so that its time limit does not touch other Redis users. */
+  private final ThreadPoolExecutor redisCalls = redisCalls();
 
   @Autowired
   public AltchaService(
@@ -150,19 +168,60 @@ public class AltchaService {
 
   /**
    * A Redis outage must not lock people out of counselling, so only this step is skipped then: the
-   * solution has already been checked and still expires within minutes.
+   * solution has already been checked and still expires within minutes. A Redis that does not
+   * answer counts as an outage after {@link #REDIS_TIMEOUT}.
    */
   private boolean isFirstUse(String challenge, Duration remaining) {
+    Future<Boolean> call = null;
     try {
-      return !Boolean.FALSE.equals(
-          redis.opsForValue().setIfAbsent(USED_KEY_PREFIX + challenge, "1", remaining));
-    } catch (DataAccessException unavailable) {
-      log.warn(
-          "Redis is unavailable: a live-chat proof of work was accepted without the single-use"
-              + " check ({})",
-          unavailable.getClass().getSimpleName());
-      return true;
+      call =
+          redisCalls.submit(
+              () -> redis.opsForValue().setIfAbsent(USED_KEY_PREFIX + challenge, "1", remaining));
+      return !Boolean.FALSE.equals(call.get(REDIS_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+    } catch (TimeoutException | RejectedExecutionException unanswered) {
+      return acceptedWithoutSingleUseCheck(unanswered);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return acceptedWithoutSingleUseCheck(interrupted);
+    } catch (ExecutionException failed) {
+      if (failed.getCause() instanceof DataAccessException unavailable) {
+        return acceptedWithoutSingleUseCheck(unavailable);
+      }
+      throw new IllegalStateException("The single-use check failed", failed.getCause());
+    } finally {
+      if (call != null) {
+        // Frees the thread when Redis did not answer; no effect on a finished call.
+        call.cancel(true);
+      }
     }
+  }
+
+  private static boolean acceptedWithoutSingleUseCheck(Exception reason) {
+    log.warn(
+        "Redis is unavailable: a live-chat proof of work was accepted without the single-use"
+            + " check ({})",
+        reason.getClass().getSimpleName());
+    return true;
+  }
+
+  private static ThreadPoolExecutor redisCalls() {
+    var threads = new CustomizableThreadFactory("altcha-redis-");
+    threads.setDaemon(true);
+    var pool =
+        new ThreadPoolExecutor(
+            REDIS_THREADS,
+            REDIS_THREADS,
+            30,
+            TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(REDIS_QUEUE),
+            threads);
+    pool.allowCoreThreadTimeOut(true);
+    return pool;
+  }
+
+  @PreDestroy
+  void stopRedisCalls() {
+    redisCalls.shutdownNow();
   }
 
   private static Solution parse(String payload) {

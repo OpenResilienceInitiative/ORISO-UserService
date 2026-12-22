@@ -636,11 +636,18 @@ public class AgencyInviteLinkService {
       String token, String chosenUsername, String chosenPassword, String altchaSolution) {
     // The remote policy reads must not run while the row lock below is held. Read the token
     // unlocked first; status, expiry and the other checks still decide on the locked row.
-    repository
-        .findByToken(token)
-        .filter(unlocked -> InviteLinkStatus.ACTIVE.name().equals(unlocked.getStatus()))
-        .filter(unlocked -> !InviteLinkKind.CALL.name().equals(unlocked.getLinkKind()))
-        .ifPresent(this::requireDirectInviteAllowed);
+    var unlockedLink =
+        repository
+            .findByToken(token)
+            .filter(unlocked -> InviteLinkStatus.ACTIVE.name().equals(unlocked.getStatus()))
+            .filter(unlocked -> !InviteLinkKind.CALL.name().equals(unlocked.getLinkKind()));
+    unlockedLink.ifPresent(this::requireDirectInviteAllowed);
+    // The bot check may wait for Redis, so it must not hold up other visitors of this link either.
+    boolean botCheckPassed =
+        unlockedLink.filter(AgencyInviteLinkService::opensLiveChat).isPresent();
+    if (botCheckPassed) {
+      altchaService.requireSolved(altchaSolution);
+    }
     AgencyInviteLink link =
         repository
             .findByTokenAndStatus(token, InviteLinkStatus.ACTIVE.name())
@@ -686,8 +693,11 @@ public class AgencyInviteLinkService {
       // enters the cross-agency/cross-tenant topic queue; binding to a concrete agency/tenant and
       // that agency's data-protection declaration happen only when a live consultant accepts.
       if (InviteLinkChatType.LIVE_CHAT.name().equals(link.getChatType())) {
-        // Last check before an account, a session and a room are created for an unknown visitor.
-        altchaService.requireSolved(altchaSolution);
+        // No account, session or room without the bot check, also when the link became usable only
+        // between the unlocked read and the lock.
+        if (!botCheckPassed) {
+          altchaService.requireSolved(altchaSolution);
+        }
         var dto = new CreateAnonymousEnquiryDTO(consultingTypeId).mainTopicId(link.getTopicId());
         var session =
             createAnonymousEnquiryFacade.createAnonymousEnquiry(
@@ -712,6 +722,12 @@ public class AgencyInviteLinkService {
         TenantContext.setCurrentTenant(previousTenant);
       }
     }
+  }
+
+  /** An expired link is refused as such later, not with a request to solve a challenge. */
+  private static boolean opensLiveChat(AgencyInviteLink link) {
+    return InviteLinkChatType.LIVE_CHAT.name().equals(link.getChatType())
+        && (link.getExpiresAt() == null || !link.getExpiresAt().isBefore(LocalDateTime.now()));
   }
 
   private Long resolveAgencyIdForRegistration(AgencyInviteLink link, Integer consultingTypeId) {

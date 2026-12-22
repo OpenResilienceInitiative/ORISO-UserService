@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.botprotection;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -12,6 +13,8 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
@@ -29,6 +32,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.http.HttpStatus;
@@ -162,6 +166,51 @@ class AltchaServiceTest {
 
     assertThatCode(() -> service.requireSolved(solution)).doesNotThrowAnyException();
     assertRefused(service, null);
+  }
+
+  /** The Redis client itself would wait up to a minute here. */
+  @Test
+  void aRedisThatHangsHoldsNobodyUp() throws Exception {
+    when(values.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+        .thenAnswer(
+            hangs -> {
+              Thread.sleep(60_000);
+              return true;
+            });
+
+    // More visitors than Redis threads: a hanging call must also give its thread back.
+    for (int visitor = 0; visitor < 6; visitor++) {
+      var solution = solve(service.createChallenge().orElseThrow());
+      assertTimeoutPreemptively(Duration.ofSeconds(5), () -> service.requireSolved(solution));
+    }
+    assertRefused(service, null);
+  }
+
+  /** The real client against a server that accepts the connection and never answers. */
+  @Test
+  void anUnresponsiveRedisServerHoldsNobodyUp() throws Exception {
+    try (var silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+      var connections =
+          new LettuceConnectionFactory(
+              silent.getInetAddress().getHostAddress(), silent.getLocalPort());
+      connections.afterPropertiesSet();
+      connections.start();
+      try {
+        var stuck =
+            new AltchaService(
+                new StringRedisTemplate(connections),
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                true,
+                KEY,
+                MAX,
+                Duration.ofMinutes(5));
+        var solution = solve(stuck.createChallenge().orElseThrow());
+
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> stuck.requireSolved(solution));
+      } finally {
+        connections.destroy();
+      }
+    }
   }
 
   @Test

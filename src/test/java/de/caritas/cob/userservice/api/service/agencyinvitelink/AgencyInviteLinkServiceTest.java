@@ -830,6 +830,60 @@ class AgencyInviteLinkServiceTest {
     verifyNoInteractions(createAnonymousEnquiryFacade);
   }
 
+  /** The bot check may wait for Redis; the row lock would make every other visitor wait too. */
+  @Test
+  void redeem_Should_RunTheBotCheckOnceAndBeforeTheRowLock_When_LinkIsLiveChat() {
+    var link =
+        AgencyInviteLink.builder()
+            .token("live")
+            .status(InviteLinkStatus.ACTIVE.name())
+            .tenantId(83L)
+            .topicId(11L)
+            .consultingTypeId(1)
+            .chatType(InviteLinkChatType.LIVE_CHAT.name())
+            .build();
+    when(repository.findByToken("live")).thenReturn(Optional.of(link));
+    when(repository.findByTokenAndStatus("live", InviteLinkStatus.ACTIVE.name()))
+        .thenReturn(Optional.of(link));
+
+    service.redeemWithContext("live", "katze_sam_4821", null, "solved");
+
+    var order = Mockito.inOrder(altchaService, repository);
+    order.verify(altchaService).requireSolved("solved");
+    order.verify(repository).findByTokenAndStatus("live", InviteLinkStatus.ACTIVE.name());
+    Mockito.verifyNoMoreInteractions(altchaService);
+  }
+
+  /** The link was switched on between the unlocked read and the lock: still no way around it. */
+  @Test
+  void redeem_Should_StillRunTheBotCheck_When_TheLinkBecameActiveMeanwhile() {
+    var before =
+        AgencyInviteLink.builder()
+            .token("live")
+            .status("PAUSED")
+            .chatType(InviteLinkChatType.LIVE_CHAT.name())
+            .build();
+    var link =
+        AgencyInviteLink.builder()
+            .token("live")
+            .status(InviteLinkStatus.ACTIVE.name())
+            .tenantId(83L)
+            .topicId(11L)
+            .consultingTypeId(1)
+            .chatType(InviteLinkChatType.LIVE_CHAT.name())
+            .build();
+    when(repository.findByToken("live")).thenReturn(Optional.of(before));
+    when(repository.findByTokenAndStatus("live", InviteLinkStatus.ACTIVE.name()))
+        .thenReturn(Optional.of(link));
+    var refused = new BadRequestException("refused");
+    Mockito.doThrow(refused).when(altchaService).requireSolved(null);
+
+    assertThatThrownBy(() -> service.redeemWithContext("live", "katze_sam_4821", null, null))
+        .isSameAs(refused);
+
+    verifyNoInteractions(createAnonymousEnquiryFacade);
+  }
+
   @Test
   void redeem_Should_CreateTheGuestUnderTheHandleTheyRolled_When_LinkIsLiveChat() {
     // The guest's rolled animal handle is the login, not only a display name (FE#2346).
