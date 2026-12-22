@@ -69,3 +69,108 @@ The unassigned reader has the same centre and no topics. Both the restricted
 search and the unassigned reader must yield zero results. Assertions on each
 timed response cover ordered IDs, counts, totals, name fields, internal-name
 fallback, agency, team read and remote call counts.
+
+## Local environment and commands
+
+The baseline adds the harness to dev without changing production code.
+Use the same Java, Maven, image and host for all four isolated forks. The
+Cloud workspace used a temporary Maven proxy setting and a JDK extracted
+from the Temurin image because the preinstalled Java 21 was a JRE. No
+repository configuration was changed.
+
+```text
+dev 12c87855a64c18f5c125ee84b6c731d9fbc8f45a
+A   dev with the benchmark only
+B   A with the three search files and corresponding tests from this PR
+Debian 13, 4 CPU quota, 16 GiB cgroup memory, Docker 28.4.0
+Temurin JDK 21.0.13.1, Maven wrapper 3.9.15, Spring Boot 4.0.8
+Hibernate 7.2.24.Final, MariaDB Connector/J 3.5.10, Testcontainers 1.21.4
+MariaDB 10.11.20 (mariadb:10.11)
+sha256:c337adf7a93246ddfda55015e45c8c7a0c7cb04674e4fcde7f8c471dd4f1cf71
+```
+
+From the PR head, with Java 21 and Docker ready,
+create two clean worktrees. Run the measurement outside coverage. Use
+`surefire:test` after compilation to avoid repeating source generation.
+Both local builds started clean. Pin both worktrees to the same measured
+revision. Later changes on dev are excluded from both sides.
+All output redirection below is local. Only the numeric candidate records
+should be shared, since infrastructure logs can contain connection details.
+
+```bash
+set -e
+out=$(mktemp -d)
+base=12c87855a64c18f5c125ee84b6c731d9fbc8f45a
+pr_base=7c260a792a7d9a03731f76a07b420efbdc43bf12
+tests=src/test/java/de/caritas/cob/userservice/api/service
+git worktree add --detach "$out/A" "$base"
+git worktree add --detach "$out/B" "$base"
+cp "$tests"/CandidateSearch{Dataset,MariaDbIT}.java "$out/A/$tests/"
+git diff "$pr_base" HEAD -- src | git -C "$out/B" apply -
+for tree in A B; do
+  (cd "$out/$tree" && ./mvnw -B -ntp clean test-compile) >"$out/$tree.build" 2>&1
+done
+for run in A1 B1 B2 A2; do
+  (cd "$out/${run:0:1}" && ./mvnw -B -ntp surefire:test \
+      -Dtest=CandidateSearchMariaDbIT -Dcandidate.benchmark=true \
+      -DargLine="-Xms1g -Xmx2g -Duser.timezone=UTC") >"$out/$run.log" 2>&1
+done
+python3 docs/agent-tasks/2026-12-22_handover-search/summarize.py \
+    "$out"/{A1,B1,B2,A2}.log >"$out/results.csv"
+```
+
+Use Python 3.10 or later. Each `CANDIDATE` line carries size, case, phase,
+three durations in nanoseconds (endpoint, selection, projection), projected
+rows, SELECT count, rows read, Matrix calls and Agency calls. The summary
+preserves the observed min–max range whenever a counter varies. It requires
+four successful runs and the full sample counts. The separate `check`
+records are correctness checks and do not enter the percentiles.
+
+## Larger pool control
+
+To check whether results hold with less pressure on the 16 MiB default
+InnoDB buffer pool, repeat both orders with 256 MiB in identical disposable
+containers. Keep the same data, JDBC connection pool and production code.
+Use the same benchmark class on both sides. The benchmark checks the
+configured pool size before inserting data.
+After retaining the first request separately, discard ten calls, then
+measure 120 warm calls. Keep these figures separate from the first series.
+
+```bash
+for run in A3 B3 B4 A4; do
+  (cd "$out/${run:0:1}" && ./mvnw -B -ntp surefire:test \
+      -Dtest=CandidateSearchMariaDbIT -Dcandidate.benchmark=true \
+      -DargLine="-Xms1g -Xmx2g -Duser.timezone=UTC" \
+      -Dcandidate.largePool=true -Dcandidate.cold=0 \
+      -Dcandidate.runs=120 -Dcandidate.warmup=10) >"$out/$run.log" 2>&1
+done
+python3 docs/agent-tasks/2026-12-22_handover-search/summarize.py --control \
+    "$out"/{A3,B3,B4,A4}.log >"$out/control.csv"
+```
+
+## Diagnostic profiling
+
+The first pair of series used the earlier dev (`cbc21c3b1`) with the topic
+prefilter and blank projection changes. The broad name query had worse
+p95 in both orders at both buffer sizes. This prompted a separate Java
+Flight Recorder check and the final short-circuit change. The published CSVs
+are the reruns from clean builds on the newer dev, with all changes applied.
+
+For the diagnostic only, use the benchmark fixture at 10,000 rows per
+status set and the `text` scenario. The two forks used the 256 MiB pool,
+10 warm-ups, 100 warm observations, the full-page and privacy checks, and
+the JVM option below. No timings from these forks enter the main tables.
+
+```text
+-XX:StartFlightRecording=settings=profile,filename=search.jfr
+```
+
+Sum the weights of `jdk.ObjectAllocationSample` events under
+`CaseHandoverCandidateSearch.select`, `matchesCandidateQuery` or
+`findHandoverCandidates`, counting each sample once. Before short-circuiting,
+stacks containing `UsernameTranscoder` accounted for 7.74 GB out of 11.44 GB.
+Afterwards the corresponding figures were 0.45 GB out of 3.81 GB. These
+are sampling estimates over the forks, sensitive to stack attribution and
+JIT compilation. They do not measure retained heap. The isolated endpoint
+p50 went from 169 to 144 ms and p95 from 253 to 260 ms. The allocation
+improvement alone gives no basis for claiming a tail latency improvement.
