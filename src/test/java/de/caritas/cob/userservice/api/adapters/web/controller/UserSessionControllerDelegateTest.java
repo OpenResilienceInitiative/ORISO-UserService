@@ -25,6 +25,7 @@ import de.caritas.cob.userservice.api.adapters.web.mapping.UserDtoMapper;
 import de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.container.SessionListQueryParameter;
+import de.caritas.cob.userservice.api.exception.httpresponses.AskerSessionNotVisibleException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignEnquiryFacade;
@@ -257,7 +258,8 @@ class UserSessionControllerDelegateTest {
 
   @Test
   void getSessionForId_Should_notLogTheAdviceSeekersUsername() {
-    // Logs are exported to SigNoz; a username can identify the advice seeker. Log the id only.
+    // Logs are exported to SigNoz; a username can identify the advice seeker. Keep user identifiers
+    // out of the event as well.
     var adviceSeeker =
         User.builder().userId("user-id").username("max.mustermann").email("m@example.org").build();
     var roles = Set.of(UserRole.USER.getValue());
@@ -271,7 +273,11 @@ class UserSessionControllerDelegateTest {
 
     var messages = logMessagesOf(() -> delegate.getSessionForId(1L));
 
-    assertThat(messages).anyMatch(message -> message.contains("user-id"));
+    assertThat(messages)
+        .singleElement()
+        .asString()
+        .contains("rows", "ms")
+        .doesNotContain("user-id");
     assertThat(messages).noneMatch(message -> message.contains("max.mustermann"));
   }
 
@@ -290,7 +296,11 @@ class UserSessionControllerDelegateTest {
 
     var messages = logMessagesOf(() -> delegate.getSessionForId(1L));
 
-    assertThat(messages).anyMatch(message -> message.contains("consultant-id"));
+    assertThat(messages)
+        .singleElement()
+        .asString()
+        .contains("rows", "ms")
+        .doesNotContain("consultant-id");
     assertThat(messages).noneMatch(message -> message.contains("erika.beraterin"));
   }
 
@@ -330,13 +340,52 @@ class UserSessionControllerDelegateTest {
   }
 
   @Test
-  void getSessionForIdShouldReturnNoContentWhenLookupFails() {
+  void aHiddenSessionDoesNotDiscloseItsExistenceOrTriggerAChatLookup() {
     when(authenticatedUser.isConsultant()).thenReturn(false);
-    when(userAccountProvider.retrieveValidatedUser()).thenThrow(new RuntimeException("boom"));
+    when(authenticatedUser.getRoles()).thenReturn(Set.of(UserRole.USER.getValue()));
+    when(userAccountProvider.retrieveValidatedUser()).thenReturn(user());
+    when(sessionListFacade.retrieveSessionsForAuthenticatedUserBySessionIds(
+            "user-id", List.of(1L), Set.of(UserRole.USER.getValue())))
+        .thenThrow(new AskerSessionNotVisibleException());
 
     var response = delegate.getSessionForId(1L);
 
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+    assertThat(response.getBody()).isNull();
+    verify(sessionListFacade, never()).retrieveChatsForUserByChatIds(any(), any());
+    verifyNoInteractions(consultantDataFacade);
+  }
+
+  @Test
+  void getSessionForIdPreservesAnOrdinaryRoleDenialDuringLookup() {
+    when(authenticatedUser.isConsultant()).thenReturn(false);
+    when(authenticatedUser.getRoles()).thenReturn(Set.of(UserRole.USER.getValue()));
+    when(userAccountProvider.retrieveValidatedUser()).thenReturn(user());
+    var denied = new ForbiddenException("Role required");
+    when(sessionListFacade.retrieveSessionsForAuthenticatedUserBySessionIds(
+            "user-id", List.of(1L), Set.of(UserRole.USER.getValue())))
+        .thenThrow(denied);
+
+    assertThatThrownBy(() -> delegate.getSessionForId(1L)).isSameAs(denied);
+
+    verify(sessionListFacade, never()).retrieveChatsForUserByChatIds(any(), any());
+    verifyNoInteractions(consultantDataFacade);
+  }
+
+  @Test
+  void getSessionForIdShouldPropagateFailuresInsteadOfReportingAnEmptyRoom() {
+    when(authenticatedUser.isConsultant()).thenReturn(false);
+    var denied = new ForbiddenException("synthetic");
+    when(userAccountProvider.retrieveValidatedUser())
+        .thenThrow(denied)
+        .thenThrow(new IllegalStateException("private-upstream-message"));
+
+    assertThatThrownBy(() -> delegate.getSessionForId(1L)).isSameAs(denied);
+    assertThatThrownBy(() -> delegate.getSessionForId(1L))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException
+                .class)
+        .hasMessageNotContaining("private-upstream-message");
     verifyNoInteractions(consultantDataFacade);
   }
 
@@ -722,5 +771,17 @@ class UserSessionControllerDelegateTest {
         .postcode("10115")
         .status(status)
         .build();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"0,1001", "0,2147483647", "0,0", "-1,10"})
+  void invalidOrOversizedListRequestsAreRejectedBeforeReadingAnyRows(int offset, int count) {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class,
+        () -> delegate.getSessionsForAuthenticatedConsultant(offset, count, "all", 2));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class,
+        () -> delegate.getTeamSessionsForAuthenticatedConsultant(offset, count, "all"));
+    verifyNoInteractions(sessionListFacade);
   }
 }

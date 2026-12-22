@@ -591,6 +591,45 @@ class MatrixCallObservationServiceTest {
             any(), anyString(), anyBoolean(), anyString(), anyString(), anyBoolean());
   }
 
+  @Test
+  void aCallWhoseCreatorWasErasedIsNotReadFromMatrixAsThePlaceholderAndEndsForEverybodyElse() {
+    // #1627 review: an erased creator's Matrix id is the placeholder "erased"; Matrix is never
+    // asked as that user, and the others hear the call ended as when the room cannot be read.
+    long now = System.currentTimeMillis();
+    var row =
+        MatrixCallObservation.builder()
+            .origin(MatrixCallObservation.ORIGIN_CREATOR_REGISTRATION)
+            .sourceRoomId(SOURCE)
+            .callId("call")
+            .mediaRoomId(MEDIA)
+            .creatorMatrixId(MatrixCallBinding.ERASED_IDENTITY)
+            .tenantId(7L)
+            .chatId(45L)
+            .registeredAt(now - 20 * 60_000)
+            .lastSeenAt(now - 20 * 60_000)
+            .expiresAt(now - 5 * 60_000)
+            .build();
+    when(repo.findBySourceRoomIdAndCallId(SOURCE, "call")).thenReturn(Optional.of(row));
+    when(repo.findForUpdateBySourceRoomIdAndCallId(SOURCE, "call")).thenReturn(Optional.of(row));
+    when(matrix.getCallRoomMembers(MEDIA)).thenReturn(Optional.of(List.of(OTHER)));
+    when(matrix.getCallRoomState(MEDIA, OTHER))
+        .thenReturn(Optional.of(List.of(departed(OTHER, now - 6 * 60_000))));
+    failInsideTransaction();
+
+    var state =
+        service.readState(
+            new MatrixCallConversation(SOURCE, 7L, null, 45L), "call", List.of(OTHER));
+
+    assertThat(state.orElseThrow().state()).isEqualTo("ended");
+    verify(matrix, never()).getCallRoomState(anyString(), eq(MatrixCallBinding.ERASED_IDENTITY));
+    verify(notifications)
+        .createCallEndedNotification(
+            any(), eq("other"), eq(false), eq("call"), eq(MEDIA), anyLong(), anyLong());
+    verify(notifications, never())
+        .createCallMissedNotification(
+            any(), anyString(), anyBoolean(), anyString(), anyString(), anyBoolean());
+  }
+
   // --- FE#2209 review (CodeRabbit): the session binding ends with the observation ---
 
   @Test

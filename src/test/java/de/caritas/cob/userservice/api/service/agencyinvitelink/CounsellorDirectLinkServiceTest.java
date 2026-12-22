@@ -854,6 +854,63 @@ class CounsellorDirectLinkServiceTest {
     verify(invitations).change(link, start, start.plusHours(1), 30);
   }
 
+  /**
+   * ORISO-Frontend#2926 (Frank, 19 Dec): a date set on an existing link without an appointment
+   * books a real appointment, as it does when the link is created. The old informational note stays
+   * as it is.
+   */
+  @Test
+  void update_Should_AttachANewAppointment_When_TheLinkHasNone() {
+    var link = ownLink(9L, "VIDEO", "ACTIVE");
+    var note = LocalDateTime.of(2026, 12, 1, 9, 0);
+    link.setScheduledAt(note);
+    var start = LocalDateTime.now().plusDays(3);
+
+    service.update(
+        owner,
+        9L,
+        new UpdateCommand(
+            null, null, null, null, null, false, start, start.plusHours(1), 1440, null, null));
+
+    verify(invitations).attachAppointment(link, start, start.plusHours(1), 1440);
+    verify(invitations, never()).change(any(), any(), any(), any());
+    verify(expiry, never()).expire(any());
+    assertThat(link.getScheduledAt()).isEqualTo(note);
+  }
+
+  @Test
+  void update_Should_RefuseANewAppointmentWithoutAnEnd_When_TheLinkHasNone() {
+    ownLink(10L, "VIDEO", "ACTIVE");
+    var start = LocalDateTime.now().plusDays(3);
+
+    assertThatThrownBy(
+            () ->
+                service.update(
+                    owner,
+                    10L,
+                    new UpdateCommand(
+                        null, null, null, null, null, false, start, null, null, null, null)))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class);
+    verify(invitations, never()).attachAppointment(any(), any(), any(), any());
+  }
+
+  @Test
+  void update_Should_RefuseAValidityAlone_When_TheLinkHasNoAppointment() {
+    ownLink(11L, "VIDEO", "ACTIVE");
+
+    assertThatThrownBy(
+            () ->
+                service.update(
+                    owner,
+                    11L,
+                    new UpdateCommand(
+                        null, null, null, null, null, false, null, null, 1440, null, null)))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class);
+    verify(invitations, never()).change(any(), any(), any(), any());
+  }
+
   @Test
   void switchingOffOrDeleting_Should_RemoveTheInvitedPeople_OfAnInvitationWithAppointment() {
     var link = ownLink(5L, "VIDEO", "ACTIVE");

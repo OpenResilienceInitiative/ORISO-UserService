@@ -1,0 +1,94 @@
+package de.caritas.cob.userservice.api.service.matrix;
+
+import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
+import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.MatrixCallBinding;
+import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
+import de.caritas.cob.userservice.api.service.chat.RecurringGroupStopCoordinator;
+import java.util.Objects;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+
+@Service
+@RequiredArgsConstructor
+public class CircleEndService {
+  private final MatrixCallStateService states;
+  private final MatrixCallBindingRepository bindings;
+  private final ConsultantRepository consultants;
+  private final ChatRepository chats;
+  private final RecurringGroupStopCoordinator stops;
+  private final MatrixCallGuestService guests;
+  private final MatrixCallLifecycleService lifecycle;
+
+  public void end(AuthenticatedUser actor, String room, String call, String media, long deadline) {
+    if (!actor.isConsultant() || room == null || call == null || media == null) throw changed();
+    states
+        .read(actor, room, call)
+        .filter(state -> Boolean.TRUE.equals(state.canResumeAsModerator()))
+        .filter(
+            state ->
+                media.equals(state.callRoomId())
+                    && Objects.equals(deadline, state.moderatorReconnectDeadline()))
+        .orElseThrow(CircleEndService::changed);
+    var consultant =
+        consultants
+            .findByIdAndDeleteDateIsNull(actor.getUserId())
+            .filter(c -> actor.getTenantId().equals(c.getTenantId()))
+            .orElseThrow(CircleEndService::changed);
+    var observed =
+        bindings
+            .findBySourceRoomIdAndCallId(room, call)
+            .filter(b -> b.getChatId() != null && actor.getTenantId().equals(b.getTenantId()))
+            .orElseThrow(CircleEndService::changed);
+    var chat =
+        chats
+            .findById(observed.getChatId())
+            .filter(
+                c ->
+                    c.isActive()
+                        && room.equals(c.getMatrixRoomId())
+                        && actor.getTenantId().equals(c.getChatOwner().getTenantId()))
+            .orElseThrow(CircleEndService::changed);
+    stops.stopWithCall(
+        chat,
+        consultant,
+        () -> {
+          var binding =
+              bindings
+                  .lockByMediaRoomId(media)
+                  .filter(b -> room.equals(b.getSourceRoomId()) && call.equals(b.getCallId()))
+                  .filter(
+                      b ->
+                          chat.getId().equals(b.getChatId())
+                              && actor.getTenantId().equals(b.getTenantId()))
+                  .filter(
+                      b ->
+                          Objects.equals(
+                              deadline, b.moderatorReconnectDeadline(System.currentTimeMillis())))
+                  .orElseThrow(CircleEndService::changed);
+          if (!bindings.findRunningMediaRoomIds(room).equals(java.util.List.of(media)))
+            throw changed();
+          return () -> {
+            if (!lifecycle.canResumeAsModerator(
+                binding, consultant.getMatrixUserId(), actor.getUserId())) throw changed();
+            finish(binding, deadline);
+          };
+        });
+  }
+
+  void finish(MatrixCallBinding binding, long deadline) {
+    long now = System.currentTimeMillis();
+    if (!Objects.equals(deadline, binding.moderatorReconnectDeadline(now))) throw changed();
+    var members =
+        binding.getDevices().values().stream().map(d -> d.getSenderMatrixId()).distinct().toList();
+    binding.finishExplicitly(now);
+    members.forEach(id -> guests.evictFromLiveKit(binding.getMediaRoomId(), id));
+    guests.revokeOutstanding(binding);
+  }
+
+  private static ConflictException changed() {
+    return new ConflictException("No matching moderated circle return window");
+  }
+}

@@ -31,7 +31,6 @@ import de.caritas.cob.userservice.api.service.CaseHandoverService.CaseHandoverRe
 import de.caritas.cob.userservice.api.service.CaseHandoverService.CaseHandoverRecipient;
 import de.caritas.cob.userservice.api.service.CaseHandoverService.CaseHandoverStatus;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
-import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
@@ -298,15 +297,41 @@ class CaseHandoverControllerTest {
   }
 
   @Test
-  void searchCandidates_parameters_haveMinAndMaxValidationAnnotations() throws Exception {
-    // Business reason: endpoint-level bounds keep candidate queries safe and predictable.
-    Method method =
-        CaseHandoverController.class.getMethod(
-            "searchCandidates", String.class, int.class, int.class, boolean.class);
+  void searchCandidates_bothPrefixesUseThePublishedDefaultsAndBounds() throws Exception {
+    var empty =
+        new ConsultantSessionListResponseDTO().sessions(List.of()).offset(0).count(0).total(0);
+    when(caseHandoverService.searchCandidates("", 0, 15, false)).thenReturn(empty);
+    when(caseHandoverService.searchCandidates("name", 3, 200, true))
+        .thenReturn(
+            new ConsultantSessionListResponseDTO().sessions(List.of()).offset(3).count(0).total(0));
+    for (String prefix : List.of("", "/service")) {
+      String path = prefix + "/users/case-handover/candidates";
+      mockMvc
+          .perform(get(path))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.offset").value(0));
+      mockMvc
+          .perform(
+              get(path)
+                  .param("query", "name")
+                  .param("offset", "3")
+                  .param("count", "200")
+                  .param("archived", "true"))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.offset").value(3));
+    }
+  }
 
-    assertTrue(method.getParameters()[1].isAnnotationPresent(Min.class));
-    assertTrue(method.getParameters()[2].isAnnotationPresent(Min.class));
-    assertTrue(method.getParameters()[2].isAnnotationPresent(Max.class));
+  @Test
+  void searchCandidates_rejectsOutOfRangePagesBeforeSearching() throws Exception {
+    for (String prefix : List.of("", "/service")) {
+      String path = prefix + "/users/case-handover/candidates";
+      for (String value : List.of("0", "201")) {
+        mockMvc.perform(get(path).param("count", value)).andExpect(status().isBadRequest());
+      }
+      mockMvc.perform(get(path).param("offset", "-1")).andExpect(status().isBadRequest());
+    }
+    verifyNoInteractions(caseHandoverService);
   }
 
   @Test

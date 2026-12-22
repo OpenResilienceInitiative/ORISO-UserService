@@ -2,11 +2,13 @@ package de.caritas.cob.userservice.api.service.tutorial;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.model.TutorialProgress;
+import de.caritas.cob.userservice.api.port.out.TransactionNamedLock;
 import de.caritas.cob.userservice.api.port.out.TutorialProgressRepository;
 import java.util.Objects;
 import java.util.function.Supplier;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -23,10 +25,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @RequiredArgsConstructor
 public class TutorialProgressStore {
 
-  private static final int USER_WRITE_LOCK_TIMEOUT_SECONDS = 5;
-
   private final @NonNull TutorialProgressRepository tutorialProgressRepository;
   private final @NonNull PlatformTransactionManager transactionManager;
+  private final @NonNull TransactionNamedLock userWrites;
 
   public TutorialProgress upsert(TutorialProgress desired, int maxRowsPerUser) {
     return inNewTransaction(() -> writeExistingOrWithUserLock(desired, maxRowsPerUser));
@@ -37,29 +38,9 @@ public class TutorialProgressStore {
     if (findScope(desired) != null) {
       return upsertAndReload(desired);
     }
-    return writeNewWithUserLock(desired, maxRowsPerUser);
-  }
-
-  private TutorialProgress writeNewWithUserLock(TutorialProgress desired, int maxRowsPerUser) {
-    var lockAcquired =
-        tutorialProgressRepository.acquireUserProgressLock(
-            desired.getUserId(), USER_WRITE_LOCK_TIMEOUT_SECONDS);
-    if (!Integer.valueOf(1).equals(lockAcquired)) {
-      throw new IllegalStateException("tutorial progress user write lock timed out");
-    }
-    Throwable writeFailure = null;
-    try {
-      return writeNewOrConcurrentExisting(desired, maxRowsPerUser);
-    } catch (RuntimeException | Error failure) {
-      writeFailure = failure;
-      throw failure;
-    } finally {
-      releaseUserWriteLock(desired.getUserId(), writeFailure);
-    }
-  }
-
-  private TutorialProgress writeNewOrConcurrentExisting(
-      TutorialProgress desired, int maxRowsPerUser) {
+    // Keep the existing MariaDB SHA2 key so mixed-version replicas coordinate. The
+    // next writer must see the committed row when it repeats the scope and quota checks.
+    userWrites.acquire(DigestUtils.sha256Hex("tutorial-progress:" + desired.getUserId()));
     var existing = findScope(desired);
     if (existing == null
         && tutorialProgressRepository.countByUserId(desired.getUserId()) >= maxRowsPerUser) {
@@ -89,32 +70,6 @@ public class TutorialProgressStore {
             desired.getTourVersion())
         .orElseThrow(
             () -> new IllegalStateException("atomic tutorial progress upsert lost its row"));
-  }
-
-  private void releaseUserWriteLock(String userId, Throwable writeFailure) {
-    Integer lockReleased;
-    try {
-      lockReleased = tutorialProgressRepository.releaseUserProgressLock(userId);
-    } catch (RuntimeException | Error releaseFailure) {
-      handleReleaseFailure(releaseFailure, writeFailure);
-      return;
-    }
-    if (!Integer.valueOf(1).equals(lockReleased)) {
-      handleReleaseFailure(
-          new IllegalStateException("tutorial progress user write lock was not released"),
-          writeFailure);
-    }
-  }
-
-  private void handleReleaseFailure(Throwable releaseFailure, Throwable writeFailure) {
-    if (writeFailure != null) {
-      writeFailure.addSuppressed(releaseFailure);
-      return;
-    }
-    if (releaseFailure instanceof RuntimeException runtimeException) {
-      throw runtimeException;
-    }
-    throw (Error) releaseFailure;
   }
 
   private TutorialProgress findScope(TutorialProgress desired) {

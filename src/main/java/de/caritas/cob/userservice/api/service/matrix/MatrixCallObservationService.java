@@ -539,6 +539,10 @@ public class MatrixCallObservationService {
    * creator; empty when the room cannot be read, so the caller falls back to "ended" for all.
    */
   private Optional<java.util.Set<String>> mediaRoomAttendees(MatrixCallObservation row) {
+    // #1627: an erased creator's id is a placeholder, not a Matrix user to read the room as.
+    if (MatrixCallBinding.ERASED_IDENTITY.equals(row.getCreatorMatrixId())) {
+      return Optional.empty();
+    }
     try {
       return matrix
           .getCallRoomState(row.getMediaRoomId(), row.getCreatorMatrixId())
@@ -610,7 +614,9 @@ public class MatrixCallObservationService {
                     end.getEndedAt(),
                     end.getEndedAt(),
                     0,
-                    List.of()));
+                    List.of(),
+                    null,
+                    null));
   }
 
   private static boolean needsLivenessCheck(MatrixCallObservation row, long now) {
@@ -730,7 +736,9 @@ public class MatrixCallObservationService {
         row.getRegisteredAt(),
         ended,
         duration,
-        List.of());
+        List.of(),
+        null,
+        null);
   }
 
   private static long nonNull(Long value) {

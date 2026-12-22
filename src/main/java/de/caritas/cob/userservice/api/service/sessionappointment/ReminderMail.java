@@ -12,15 +12,33 @@ import de.caritas.cob.userservice.api.service.notification.AskerNotificationChan
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailDelivery;
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailRouteService;
 import java.net.URI;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.util.HtmlUtils;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 class ReminderMail {
+  /** Why {@link #prepare} sends no mail. Logged with ids only (#1844). */
+  enum SkipReason {
+    NO_ADDRESS,
+    DUMMY_ADDRESS,
+    NOTIFICATIONS_OFF,
+    APPOINTMENT_NOTIFICATIONS_OFF,
+    TENANT_NOTIFICATION_EMAILS_OFF,
+    TENANT_UNAVAILABLE,
+    ASKER_POLICY_DENIED
+  }
+
+  private static final int LOGGED_SKIPS_LIMIT = 10_000;
+
   private final TenantService tenants;
   private final TenantSystemEmailRouteService routes;
   private final TenantSystemEmailDelivery delivery;
@@ -33,6 +51,17 @@ class ReminderMail {
   @Value("${app.base.url:}")
   private String appUrl;
 
+  // The scan re-evaluates a due reminder every minute until it starts (up to 7 days), so
+  // the same skip is logged once per reminder and reason, not on every tick.
+  private final Map<Long, SkipReason> loggedSkips =
+      Collections.synchronizedMap(
+          new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Long, SkipReason> eldest) {
+              return size() > LOGGED_SKIPS_LIMIT;
+            }
+          });
+
   record Prepared(
       String address, TenantSystemEmailRouteService.Route route, RenderedEmail content) {}
 
@@ -42,19 +71,24 @@ class ReminderMail {
     NotificationsAware recipient = consultant ? s.getConsultant() : s.getUser();
     var address = consultant ? s.getConsultant().getEmail() : s.getUser().getEmail();
     var dummy = identity.getEmailDummySuffix();
-    if (address == null
-        || address.isBlank()
-        || (dummy != null && !dummy.isBlank() && address.endsWith(dummy))
-        || !recipient.isNotificationsEnabled()
-        || !deserializeNotificationSettingsOrDefaultIfNull(recipient)
-            .isAppointmentNotificationEnabled()) return null;
+    if (address == null || address.isBlank())
+      return skip(reminder, tenantId, consultant, SkipReason.NO_ADDRESS);
+    if (dummy != null && !dummy.isBlank() && address.endsWith(dummy))
+      return skip(reminder, tenantId, consultant, SkipReason.DUMMY_ADDRESS);
+    if (!recipient.isNotificationsEnabled())
+      return skip(reminder, tenantId, consultant, SkipReason.NOTIFICATIONS_OFF);
+    if (!deserializeNotificationSettingsOrDefaultIfNull(recipient)
+        .isAppointmentNotificationEnabled())
+      return skip(reminder, tenantId, consultant, SkipReason.APPOINTMENT_NOTIFICATIONS_OFF);
     var route = routes.resolve(tenantId);
-    if (route.isEmpty()) return null;
+    if (route.isEmpty())
+      return skip(reminder, tenantId, consultant, SkipReason.TENANT_NOTIFICATION_EMAILS_OFF);
     var tenant = tenants.getRestrictedTenantDataFresh(tenantId);
-    if (tenant == null
-        || !Long.valueOf(tenantId).equals(tenant.getId())
-        || (!consultant && !AskerNotificationChannelPolicy.emailAllowed(s, tenant.getSettings())))
-      return null;
+    if (tenant == null || !Long.valueOf(tenantId).equals(tenant.getId()))
+      return skip(reminder, tenantId, consultant, SkipReason.TENANT_UNAVAILABLE);
+    if (!consultant && !AskerNotificationChannelPolicy.emailAllowed(s, tenant.getSettings()))
+      return skip(reminder, tenantId, consultant, SkipReason.ASKER_POLICY_DENIED);
+    loggedSkips.remove(reminder.getId());
     URI base = URI.create(multitenancy ? urls.getTenantBaseUrl(tenant) : appUrl);
     if (base.getHost() == null
         || base.getUserInfo() != null
@@ -68,6 +102,19 @@ class ReminderMail {
         "<a href=\"" + HtmlUtils.htmlEscape(url) + "\">" + HtmlUtils.htmlEscape(title) + "</a>";
     var content = new RenderedEmail(title, html, title + "\n" + url);
     return new Prepared(address, route.get(), content);
+  }
+
+  private Prepared skip(
+      PersonalReminder reminder, long tenantId, boolean consultant, SkipReason reason) {
+    var id = reminder.getId();
+    if (id == null || loggedSkips.put(id, reason) != reason)
+      log.info(
+          "Reminder e-mail skipped: reason={} reminderId={} tenantId={} recipientRole={}",
+          reason,
+          id,
+          tenantId,
+          consultant ? "CONSULTANT" : "ASKER");
+    return null;
   }
 
   Runnable prepareHandoff(long tenantId, Prepared mail) {
