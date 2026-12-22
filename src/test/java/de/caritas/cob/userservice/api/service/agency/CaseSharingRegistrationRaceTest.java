@@ -116,6 +116,6 @@ class CaseSharingRegistrationRaceTest {
         .id(CENTRE)
         .tenantId(TENANT)
         .teamAgency(team)
-        .settings(new Settings().caseSharing(new AgencyCaseSharingPolicy().value(model)));
+        .settings(new Settings(new AgencyCaseSharingPolicy().value(model)));
   }
 }
