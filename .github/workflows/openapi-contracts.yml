@@ -40,7 +40,7 @@ jobs:
       with:
         repository: OpenResilienceInitiative/ORISO-AgencyService
         # AgencyService #422 reports centres without their own legal texts. Merge the provider first.
-        ref: ${{ github.event_name != 'push' && '2dc74da61b547aef5d1f7e0df3311dc546e02539' || 'dev' }}
+        ref: ${{ github.event_name != 'push' && 'ae2cee99d9fcf37d91af56436a0013d0d8f03289' || 'dev' }}
         path: .providers/agency
         persist-credentials: false
 

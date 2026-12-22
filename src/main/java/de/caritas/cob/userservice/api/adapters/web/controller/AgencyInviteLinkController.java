@@ -191,6 +191,8 @@ public class AgencyInviteLinkController {
   // ORISO-Frontend#2346). The optional password, rolled with the handle, lets the guest sign in
   // again after the automatic sign-out (ORISO-Frontend#2988); a password shorter than the platform
   // minimum is refused with 400 and X-Reason PASSWORD_NOT_VALID before anything is created.
+  // While the bot check is on (ORISO-Helm#99), a Live Chat redeem also needs "altcha", a solved
+  // challenge from GET /users/altcha/challenge; otherwise 400 and X-Reason BOT_CHECK_FAILED.
   @PostMapping("/users/invitelinks/{token}/redeem")
   public ResponseEntity<RedeemResponseDTO> redeem(
       @PathVariable String token, @RequestBody(required = false) RedeemRequestDTO request) {
@@ -198,7 +200,8 @@ public class AgencyInviteLinkController {
         agencyInviteLinkService.redeemWithContext(
             token,
             request == null ? null : request.getUsername(),
-            request == null ? null : request.getPassword());
+            request == null ? null : request.getPassword(),
+            request == null ? null : request.getAltcha());
     CreateAnonymousEnquiryResponseDTO session = ctx.getSession();
 
     RedeemResponseDTO response = new RedeemResponseDTO();
@@ -457,6 +460,7 @@ public class AgencyInviteLinkController {
   public static class RedeemRequestDTO {
     private String username;
     private String password;
+    private String altcha;
 
     public String getUsername() {
       return username;
@@ -472,6 +476,14 @@ public class AgencyInviteLinkController {
 
     public void setPassword(String password) {
       this.password = password;
+    }
+
+    public String getAltcha() {
+      return altcha;
+    }
+
+    public void setAltcha(String altcha) {
+      this.altcha = altcha;
     }
 
     @Override

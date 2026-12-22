@@ -59,7 +59,6 @@ import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.HttpClientErrorException;
@@ -92,8 +91,9 @@ public class SessionService {
   private final @NonNull de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
       archivedBeforeCleanupStart;
 
-  @Value("${user.anonymous.deleteworkflow.periodMinutes:2820}")
-  private int liveChatDeletionPeriodMinutes;
+  private final @NonNull de.caritas.cob.userservice.api.service.temporaryaccount
+          .LiveChatRetentionPeriod
+      liveChatRetentionPeriod;
 
   /**
    * Returns the sessions for a user
@@ -963,22 +963,26 @@ public class SessionService {
     // #2856: a guest with a chat archived before the clean-up of archived chats is kept whole.
     keptAccounts.addAll(archivedBeforeCleanupStart.guestsKept(guests));
     var mapper = new SessionMapper(crossTraegerNames.shownFor(sessions));
+    var periodMinutes = liveChatRetentionPeriod.minutes();
     return sessions.stream()
-        .map(session -> toArchivedSessionDto(mapper, session, keptAccounts))
+        .map(session -> toArchivedSessionDto(mapper, session, keptAccounts, periodMinutes))
         .collect(Collectors.toList());
   }
 
   /**
-   * A Live Chat in the archive tells by when its clean-up removes it. A guest who kept their
-   * account (conversion), or who has a chat archived before the clean-up of archived chats was
-   * deployed (#2856), is not removed, so their chats get no date.
+   * A Live Chat in the archive tells by when its clean-up removes it. A guest who is just keeping
+   * their account (conversion), or who has a chat archived before the clean-up of archived chats
+   * was deployed (#2856), is not removed, so their chats get no date.
    */
   private ConsultantSessionResponseDTO toArchivedSessionDto(
-      SessionMapper mapper, Session session, java.util.Set<String> keptAccounts) {
+      SessionMapper mapper,
+      Session session,
+      java.util.Set<String> keptAccounts,
+      int periodMinutes) {
     var dto = mapper.toConsultantSessionDto(session);
     var kept = session.getUser() != null && keptAccounts.contains(session.getUser().getUserId());
     if (dto.getSession() != null && !kept) {
-      LiveChatRetention.deletionDateOf(session, liveChatDeletionPeriodMinutes)
+      LiveChatRetention.deletionDateOf(session, periodMinutes)
           .ifPresent(due -> dto.getSession().setLiveChatDeletionDate(toIsoTime(due)));
     }
     return dto;
