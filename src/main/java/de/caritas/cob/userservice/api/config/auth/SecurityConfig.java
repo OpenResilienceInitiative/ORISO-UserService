@@ -877,6 +877,14 @@ public class SecurityConfig {
                     "/useradmin/agencies/{agencyId:[0-9]+}/deletion",
                     "/service/useradmin/agencies/{agencyId:[0-9]+}/deletion")
                 .hasAnyAuthority(USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
+                // Stamp before a case sharing setting change (#1797). Every admin who may change
+                // the setting in AgencyService reaches it; the facade narrows to the AdminScope.
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/useradmin/agencies/{agencyId:[0-9]+}/casesharingstamp",
+                    "/service/useradmin/agencies/{agencyId:[0-9]+}/casesharingstamp")
+                .hasAnyAuthority(
+                    USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN, RESTRICTED_AGENCY_ADMIN)
                 // Contact person per counselling centre and Träger (ORISO-Admin#1534). Every admin
                 // role reaches it; ContactPersonAdminService narrows to the caller's AdminScope
                 // (agency admins: own centres only, never the Träger default).

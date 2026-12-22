@@ -540,7 +540,8 @@ class SessionServiceTest {
     when(consultingTypeManager.getConsultingTypeSettings(any()))
         .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
 
-    Session expectedSession = sessionService.initializeSession(USER, USER_DTO, IS_TEAM_SESSION);
+    Session expectedSession =
+        sessionService.initializeSession(USER, USER_DTO, IS_TEAM_SESSION, null);
 
     assertEquals(expectedSession, SESSION);
   }
@@ -553,7 +554,7 @@ class SessionServiceTest {
     when(consultingTypeManager.getConsultingTypeSettings(any()))
         .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
 
-    Session savedSession = sessionService.initializeSession(USER, USER_DTO, IS_TEAM_SESSION);
+    Session savedSession = sessionService.initializeSession(USER, USER_DTO, IS_TEAM_SESSION, null);
 
     verify(sessionRepository, times(2)).save(any(Session.class));
     assertThat(savedSession.getSessionTopics()).hasSize(2);
@@ -561,32 +562,23 @@ class SessionServiceTest {
         .allMatch(topic -> topic.getSession() == savedSession);
   }
 
-  /** CodeRabbit: when the snapshot stamped the case first, the stored stamp wins in memory. */
+  /** #1797: no moment exists in which the stored case has no model. */
   @Test
-  void stampCaseSharingModel_Should_KeepTheStoredStamp_When_AlreadyStamped() {
-    var session = new Session();
-    session.setId(9L);
-    var stored = new Session();
-    stored.setId(9L);
-    stored.setCaseSharingModel(CaseSharingModel.NONE);
-    when(sessionRepository.stampCaseSharingModel(9L, CaseSharingModel.CASE_HANDOVER)).thenReturn(0);
-    when(sessionRepository.findById(9L)).thenReturn(Optional.of(stored));
+  void initializeSession_Should_CarryTheCaseSharingModelInTheFirstSave() {
+    var savedModels = new ArrayList<CaseSharingModel>();
+    when(sessionRepository.save(any(Session.class)))
+        .thenAnswer(
+            invocation -> {
+              Session saved = invocation.getArgument(0);
+              savedModels.add(saved.getCaseSharingModel());
+              return saved;
+            });
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
 
-    sessionService.stampCaseSharingModel(session, CaseSharingModel.CASE_HANDOVER);
+    sessionService.initializeSession(USER, USER_DTO, false, CaseSharingModel.NONE);
 
-    assertThat(session.getCaseSharingModel()).isEqualTo(CaseSharingModel.NONE);
-  }
-
-  @Test
-  void stampCaseSharingModel_Should_SetTheModel_When_TheStampWasWritten() {
-    var session = new Session();
-    session.setId(9L);
-    when(sessionRepository.stampCaseSharingModel(9L, CaseSharingModel.CASE_HANDOVER)).thenReturn(1);
-
-    sessionService.stampCaseSharingModel(session, CaseSharingModel.CASE_HANDOVER);
-
-    assertThat(session.getCaseSharingModel()).isEqualTo(CaseSharingModel.CASE_HANDOVER);
-    verify(sessionRepository, never()).findById(any());
+    assertThat(savedModels.getFirst()).isEqualTo(CaseSharingModel.NONE);
   }
 
   /** FE#2494 *4 (Codex): the write-once model must already be in the very first insert. */
@@ -643,7 +635,7 @@ class SessionServiceTest {
     when(consultingTypeManager.getConsultingTypeSettings(any()))
         .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
 
-    var session = sessionService.initializeSession(USER, USER_DTO, false);
+    var session = sessionService.initializeSession(USER, USER_DTO, false, null);
 
     assertThat(session.getIsConsultantDirectlySet()).isFalse();
   }
@@ -662,7 +654,8 @@ class SessionServiceTest {
         .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
 
     try {
-      Session savedSession = sessionService.initializeSession(USER, USER_DTO, IS_TEAM_SESSION);
+      Session savedSession =
+          sessionService.initializeSession(USER, USER_DTO, IS_TEAM_SESSION, null);
 
       assertEquals(83L, savedSession.getTenantId());
     } finally {
@@ -676,7 +669,8 @@ class SessionServiceTest {
     when(consultingTypeManager.getConsultingTypeSettings(any()))
         .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
 
-    Session expectedSession = sessionService.initializeSession(USER, USER_DTO, IS_TEAM_SESSION);
+    Session expectedSession =
+        sessionService.initializeSession(USER, USER_DTO, IS_TEAM_SESSION, null);
 
     assertEquals(expectedSession, SESSION);
   }

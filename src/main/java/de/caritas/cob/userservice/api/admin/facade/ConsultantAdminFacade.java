@@ -31,6 +31,7 @@ import de.caritas.cob.userservice.api.admin.service.consultant.create.agencyrela
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -333,6 +334,21 @@ public class ConsultantAdminFacade {
     if (DEFAULT_AGENCY.equals(agencyTypeDTO.getAgencyType())) {
       this.consultantAgencyAdminService.endTeamCounsellingForNewCases(agencyId);
     }
+  }
+
+  /**
+   * Stamps a centre's cases that have no case sharing model yet with the setting that still
+   * applies, right before AgencyService changes that setting (#1797).
+   *
+   * @param agencyId the id of the agency whose setting changes
+   */
+  public void stampCaseSharingBeforeSettingChange(Long agencyId) {
+    adminScope.assertMay(Target.agencies(List.of(agencyId)));
+    var agency = agencyService.getAgency(agencyId);
+    if (agency == null) {
+      throw new NotFoundException("Agency %s not found", agencyId);
+    }
+    caseSharingTypeChangeStamper.stampBeforeSettingChange(agencyId, agency.getTenantId());
   }
 
   /**

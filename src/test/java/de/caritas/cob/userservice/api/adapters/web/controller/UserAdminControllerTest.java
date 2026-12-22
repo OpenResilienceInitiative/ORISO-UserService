@@ -469,6 +469,14 @@ class UserAdminControllerTest {
   }
 
   @Test
+  void stampCaseSharingBeforeSettingChange_Should_delegate() {
+    var response = controller.stampCaseSharingBeforeSettingChange(42L);
+
+    assertEquals(HttpStatus.OK, response.getStatusCode());
+    verify(consultantAdminFacade).stampCaseSharingBeforeSettingChange(42L);
+  }
+
+  @Test
   void changeAgencyType_Should_delegate() {
     var dto = new AgencyTypeDTO();
 
