@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionResponseDTO;
 import de.caritas.cob.userservice.api.facade.ChatConverter;
 import de.caritas.cob.userservice.api.helper.ColleagueChatDisplayName;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
+import de.caritas.cob.userservice.api.helper.CustomLocalDateTime;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
@@ -103,6 +104,8 @@ final class ChatListMapper {
     var profiles = chat.isMembersOnly() ? membersOnlyProfiles : localProfiles;
     result.setParticipants(
         participants.stream().map(p -> participantDto(chat, p, profiles)).toList());
+    // ORISO-Frontend#2730, ADR-049: read-only until this date, then deleted.
+    result.setDeletionDueAt(CustomLocalDateTime.toIsoTime(chat.getDeletionDueAt()));
     result.setSourceLanguage(chat.getSourceLanguage());
     result.setHintMessageTranslations(chat.getHintMessageTranslations());
     result.setGroupChatRulesTranslations(chat.getGroupChatRulesTranslations());

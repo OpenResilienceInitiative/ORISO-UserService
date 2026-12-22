@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.facade.AssignChatFacade;
 import de.caritas.cob.userservice.api.facade.CreateChatFacade;
+import de.caritas.cob.userservice.api.facade.DeleteCircleFacade;
 import de.caritas.cob.userservice.api.facade.GetChatFacade;
 import de.caritas.cob.userservice.api.facade.GetChatMembersFacade;
 import de.caritas.cob.userservice.api.facade.InternalChatInvitationFacade;
@@ -50,6 +51,7 @@ class UserChatControllerDelegate {
   private final @NonNull InternalSubsetChatFacade internalSubsetChatFacade;
   private final @NonNull InternalChatInvitationFacade internalChatInvitationFacade;
   private final @NonNull StopChatFacade stopChatFacade;
+  private final @NonNull DeleteCircleFacade deleteCircleFacade;
   private final @NonNull GetChatMembersFacade getChatMembersFacade;
   private final @NonNull AccountManaging accountManager;
   private final @NonNull Messaging messenger;
@@ -170,6 +172,12 @@ class UserChatControllerDelegate {
     stopChatFacade.stopChat(chat, callingConsultant);
 
     return new ResponseEntity<>(HttpStatus.OK);
+  }
+
+  ResponseEntity<Void> deleteChat(Long chatId) {
+    deleteCircleFacade.deleteCircle(chatId, this.userAccountProvider.retrieveValidatedConsultant());
+
+    return ResponseEntity.noContent().build();
   }
 
   ResponseEntity<ChatMembersResponseDTO> getChatMembers(Long chatId) {

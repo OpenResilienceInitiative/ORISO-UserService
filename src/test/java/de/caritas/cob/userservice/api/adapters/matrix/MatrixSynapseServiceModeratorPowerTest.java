@@ -169,4 +169,33 @@ class MatrixSynapseServiceModeratorPowerTest {
     assertThat(gateway.moderatorLevelHolders("")).isEmpty();
     assertThat(gateway.moderatorLevelHolders("!nowhere:oriso.test")).isEmpty();
   }
+
+  /** ORISO-Frontend#2730: a deleted circle is read, but nobody in it writes any more. */
+  @Test
+  void aDeletedCirclesRoomTakesNoMessagesFromMembersAndModerators() {
+    String room = homeserver.createRoom(CREATOR);
+    homeserver.member(room, CO_MODERATOR, 50).member(room, PARTICIPANT, 0);
+
+    assertThat(gateway.makeGroupRoomReadOnly(room, CREATOR)).isTrue();
+
+    assertThat(homeserver.canPost(room, PARTICIPANT)).isFalse();
+    assertThat(homeserver.canPost(room, CO_MODERATOR)).isFalse();
+    assertThat(homeserver.isMember(room, PARTICIPANT)).isTrue();
+  }
+
+  @Test
+  void afterATransferTheRoomCreatorClosesTheDeletedCirclesRoom() {
+    String room = homeserver.createRoom(CREATOR);
+    homeserver.member(room, NEW_OWNER, 50).member(room, PARTICIPANT, 0);
+
+    assertThat(gateway.makeGroupRoomReadOnly(room, NEW_OWNER)).isTrue();
+
+    assertThat(homeserver.canPost(room, PARTICIPANT)).isFalse();
+    assertThat(homeserver.canPost(room, NEW_OWNER)).isFalse();
+  }
+
+  @Test
+  void withoutARoomNothingIsConfirmed() {
+    assertThat(gateway.makeGroupRoomReadOnly(" ", CREATOR)).isFalse();
+  }
 }

@@ -2324,6 +2324,45 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     return false;
   }
 
+  /**
+   * Closes a group room for writing: nobody below the owner level (100) can send any more; reading
+   * stays. {@code preferredHolderId} (the group's current owner) is tried first, then every joined
+   * member with the owner level, as in {@link #syncModeratorPower}: after a transfer of ownership
+   * the room creator still holds it. Never throws and logs no Matrix user ID.
+   *
+   * @return true when Matrix confirmed the change
+   */
+  public boolean makeGroupRoomReadOnly(String roomId, String preferredHolderId) {
+    if (roomId == null || roomId.isBlank()) {
+      return false;
+    }
+    var holders = new java.util.LinkedHashSet<String>();
+    if (preferredHolderId != null && !preferredHolderId.isBlank()) {
+      holders.add(preferredHolderId);
+    }
+    try {
+      readRoomState(roomId)
+          .ifPresent(
+              state ->
+                  holders.addAll(
+                      joinedRoomOwners(
+                          state, powerLevelsOf(state), MatrixRoomClient.unlimitedCreators(state))));
+    } catch (RuntimeException unreadableState) {
+      log.warn(
+          "The power levels of room {} could not be read ({})",
+          roomId,
+          unreadableState.getClass().getSimpleName());
+    }
+    for (var holder : holders) {
+      var token = loginAsUserAccessToken(holder);
+      if (token != null && setRoomEventsDefaultPowerLevel(roomId, ROOM_OWNER_POWER_LEVEL, token)) {
+        return true;
+      }
+    }
+    log.warn("Nobody could make room {} read-only", roomId);
+    return false;
+  }
+
   @SuppressWarnings("unchecked")
   private static java.util.Map<String, Object> powerLevelsOf(
       java.util.List<java.util.Map<?, ?>> state) {

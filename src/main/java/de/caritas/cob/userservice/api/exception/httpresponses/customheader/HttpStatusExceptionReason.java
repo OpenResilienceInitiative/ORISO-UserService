@@ -104,6 +104,13 @@ public enum HttpStatusExceptionReason {
    * seeker can take it back out (ADR-049 D3).
    */
   SESSION_DELETION_PENDING,
+  /**
+   * 409 - the owner deleted this self-help circle: its dates are cancelled and it waits read-only
+   * in the archive until it is deleted (ORISO-Frontend#2730, ADR-049). Nothing brings it back.
+   */
+  GROUP_CHAT_DELETION_PENDING,
+  /** 502 - the circle's Matrix room could not be made read-only; nothing was deleted (#2730). */
+  MATRIX_ROOM_NOT_CLOSED,
   /** The advice seeker's account is deleted: the chat stays read-only and cannot be restored. */
   ACCOUNT_DELETED,
   /** The case owner changed after the case handover request or offer was created. */

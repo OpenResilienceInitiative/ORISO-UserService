@@ -31,6 +31,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -132,6 +133,26 @@ public class SessionDeleteService {
               .build());
     }
     return executeDeletion(session, true, false);
+  }
+
+  /**
+   * Deletes the session that stands next to a deleted self-help circle (ORISO-Frontend#2730). It is
+   * no counselling case: nobody gets a placeholder for it, and its technical user stays. The caller
+   * purges the Matrix room, which it shares with the circle.
+   *
+   * @throws IllegalStateException when a step failed, so the circle's deletion rolls back
+   */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void deleteTechnicalSession(Session session) {
+    var errors = new ArrayList<DeletionWorkflowError>();
+    actionsRegistry
+        .buildContainerForType(SessionDeletionWorkflowDTO.class)
+        .addActionToExecute(DeleteSingleRoomAndSessionAction.class)
+        .executeActions(new SessionDeletionWorkflowDTO(session, errors, true));
+    if (!errors.isEmpty()) {
+      throw new IllegalStateException(
+          "The technical session of a circle could not be deleted: " + errors.size() + " step(s)");
+    }
   }
 
   /**

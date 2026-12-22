@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
 import de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -270,6 +271,7 @@ public class GroupChatRoleService {
   }
 
   private Chat lockRecurringSeries(Chat observed) {
+    CircleDeletionGuard.requireNotDeleted(observed);
     if (observed == null
         || !observed.isRepetitive()
         || ChatConverter.conversationTypeOf(observed) != ConversationType.SELF_HELP)

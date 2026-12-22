@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatJoinRequestRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -58,6 +59,7 @@ public class GroupWaitingRoomService {
             .findById(chatId)
             .orElseThrow(() -> new NotFoundException("Chat %s not found", chatId));
     permissions.verifyPermissionForChat(chat);
+    CircleDeletionGuard.requireNotDeleted(chat);
     var now = LocalDateTime.now();
     var latest =
         repository.findFirstBySeriesIdAndUserIdAndViaOrderByIdDesc(

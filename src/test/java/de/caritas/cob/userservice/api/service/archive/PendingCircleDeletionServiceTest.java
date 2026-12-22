@@ -1,0 +1,223 @@
+package de.caritas.cob.userservice.api.service.archive;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConversationType;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.Session.SessionStatus;
+import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
+import de.caritas.cob.userservice.api.service.matrix.CircleEndService;
+import de.caritas.cob.userservice.api.service.notification.GroupAppointmentSeriesEventProducer;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
+import jakarta.persistence.EntityManager;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+/** ORISO-Frontend#2730, ADR-049: a deleted circle goes into the archive first. */
+@ExtendWith(MockitoExtension.class)
+class PendingCircleDeletionServiceTest {
+
+  private static final Instant NOW = Instant.parse("2026-12-25T10:00:00Z");
+  private static final LocalDateTime NOW_UTC = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
+  private static final String ROOM = "!circle:matrix";
+
+  @Mock ChatRepository chatRepository;
+  @Mock SessionRepository sessionRepository;
+  @Mock GroupChatMatrixCleanupService matrixCleanup;
+  @Mock MatrixSynapseService matrixSynapseService;
+  @Mock GroupAppointmentSeriesEventProducer appointmentEvents;
+  @Mock CircleEndService circleCalls;
+  @Mock DeletionSettingsService deletionSettingsService;
+  @Mock DeletionAuditService deletionAuditService;
+  @Mock EntityManager entityManager;
+
+  private final Consultant owner = consultant("owner");
+  private Chat circle;
+  private PendingCircleDeletionService service;
+
+  @BeforeEach
+  void setUp() {
+    circle =
+        Chat.builder()
+            .id(42L)
+            .topic("Circle")
+            .conversationType(ConversationType.SELF_HELP)
+            .chatOwner(owner)
+            .active(true)
+            .build();
+    circle.setMatrixRoomId(ROOM);
+    lenient().when(chatRepository.findById(42L)).thenReturn(Optional.of(circle));
+    lenient().when(chatRepository.findByIdForUpdate(42L)).thenReturn(Optional.of(circle));
+    lenient()
+        .when(deletionSettingsService.readWindowForAdviceSeekerDeletion(ConversationType.SELF_HELP))
+        .thenReturn(Duration.ofDays(14));
+    lenient().when(matrixSynapseService.makeGroupRoomReadOnly(ROOM, "@owner")).thenReturn(true);
+    service =
+        new PendingCircleDeletionService(
+            chatRepository,
+            sessionRepository,
+            matrixCleanup,
+            matrixSynapseService,
+            appointmentEvents,
+            circleCalls,
+            deletionSettingsService,
+            deletionAuditService,
+            entityManager,
+            Clock.fixed(NOW, ZoneOffset.UTC));
+  }
+
+  @Test
+  void schedule_cancelsTheDates_closesTheChat_andFixesTheDeletionDate() {
+    assertThat(service.schedule(42L, owner)).contains(circle);
+
+    var order = inOrder(matrixCleanup, chatRepository, appointmentEvents, matrixSynapseService);
+    order.verify(matrixCleanup).lockOwner(owner);
+    order.verify(chatRepository).findByIdForUpdate(42L);
+    order.verify(appointmentEvents).recordSeriesDeleted(circle);
+    order.verify(chatRepository).markDeletionPending(42L, NOW_UTC.plusDays(14));
+    order.verify(matrixSynapseService).makeGroupRoomReadOnly(ROOM, "@owner");
+    verify(circleCalls).endCallsOf(ROOM);
+    verify(deletionAuditService)
+        .recordAsCurrentActor(
+            DeletionAuditTargetType.GROUP_CHAT, "42", 7L, DeletionAuditOutcome.SCHEDULED);
+  }
+
+  @Test
+  void schedule_withAnImmediateWindow_isDueAtOnce() {
+    when(deletionSettingsService.readWindowForAdviceSeekerDeletion(ConversationType.SELF_HELP))
+        .thenReturn(Duration.ZERO);
+
+    service.schedule(42L, owner);
+
+    verify(chatRepository).markDeletionPending(42L, NOW_UTC);
+  }
+
+  @Test
+  void schedule_archivesOnlyTheTechnicalSessionOfTheRoom() {
+    var technical = session("group-chat-system-7");
+    when(sessionRepository.findByMatrixRoomId(ROOM)).thenReturn(Optional.of(technical));
+
+    service.schedule(42L, owner);
+
+    assertThat(technical.getStatus()).isEqualTo(SessionStatus.IN_ARCHIVE);
+    // The circle carries the date; a date here would let the session purge run on its own.
+    assertThat(technical.getDeletionDueAt()).isNull();
+  }
+
+  @Test
+  void schedule_neverTouchesThePersonalCaseOfAnAdviceSeeker() {
+    var personal = session("seeker");
+    when(sessionRepository.findByMatrixRoomId(ROOM)).thenReturn(Optional.of(personal));
+
+    service.schedule(42L, owner);
+
+    assertThat(personal.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  @Test
+  void schedule_isRefusedForEverybodyButTheOwner() {
+    var member = consultant("member");
+
+    assertThatThrownBy(() -> service.schedule(42L, member)).isInstanceOf(ForbiddenException.class);
+
+    verifyNothingHappened();
+  }
+
+  @Test
+  void schedule_isRefusedForAnyOtherGroup() {
+    circle.setConversationType(ConversationType.INTERNAL_GROUP);
+
+    assertThatThrownBy(() -> service.schedule(42L, owner)).isInstanceOf(BadRequestException.class);
+
+    verifyNothingHappened();
+  }
+
+  @Test
+  void schedule_ofAnUnknownCircle_isNotFound() {
+    when(chatRepository.findById(42L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.schedule(42L, owner)).isInstanceOf(NotFoundException.class);
+  }
+
+  @Test
+  void schedule_twice_changesAndAnnouncesNothing() {
+    circle.setDeletionDueAt(NOW_UTC.plusDays(3));
+
+    assertThat(service.schedule(42L, owner)).isEmpty();
+
+    verifyNothingHappened();
+  }
+
+  @Test
+  void schedule_failsWhenTheRoomStaysOpen() {
+    when(matrixSynapseService.makeGroupRoomReadOnly(ROOM, "@owner")).thenReturn(false);
+
+    assertThatThrownBy(() -> service.schedule(42L, owner))
+        .isInstanceOf(CustomValidationHttpStatusException.class);
+
+    verifyNoInteractions(circleCalls, deletionAuditService);
+  }
+
+  @Test
+  void schedule_worksWhenTheRoomIsAlreadyGone() {
+    when(matrixSynapseService.makeGroupRoomReadOnly(ROOM, "@owner")).thenReturn(false);
+    when(matrixSynapseService.isRoomConfirmedGone(ROOM)).thenReturn(true);
+
+    assertThat(service.schedule(42L, owner)).isPresent();
+  }
+
+  private void verifyNothingHappened() {
+    verify(chatRepository, never()).markDeletionPending(anyLong(), any());
+    verifyNoInteractions(
+        appointmentEvents, matrixSynapseService, circleCalls, deletionAuditService);
+  }
+
+  private static Session session(String userId) {
+    var user = new User();
+    user.setUserId(userId);
+    var session = new Session();
+    session.setUser(user);
+    session.setStatus(SessionStatus.IN_PROGRESS);
+    return session;
+  }
+
+  private static Consultant consultant(String id) {
+    var consultant = new Consultant();
+    consultant.setId(id);
+    consultant.setTenantId(7L);
+    consultant.setMatrixUserId("@" + id);
+    return consultant;
+  }
+}
