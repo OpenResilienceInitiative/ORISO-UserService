@@ -35,8 +35,8 @@ public class NotificationMailComposer {
     if (mail == null || isBlank(mail.getEmail()) || isBlank(mail.getTemplate()) || tenantId < 0) {
       throw new IllegalArgumentException("Notification recipient, occasion or tenant is missing");
     }
-    String template = templateFor(mail.getTemplate());
     Map<String, String> attributes = attributesOf(mail);
+    String template = templateFor(mail.getTemplate(), attributes.get("recipientRole"));
     String encodedTenantId = attributes.get("tenantId");
     if (encodedTenantId != null && !Long.toString(tenantId).equals(encodedTenantId)) {
       throw new IllegalArgumentException("Notification tenantId does not match recipient tenant");
@@ -60,8 +60,7 @@ public class NotificationMailComposer {
     if (TEMPLATE_INQUIRY_ACCEPTED_NOTIFICATION.equals(mail.getTemplate())
         || TEMPLATE_ADDON_NOTIFICATION.equals(mail.getTemplate())) {
       // Only catalogue-authored neutral copy enters the mail; input subject/text and case data do
-      // not. Name and logo are the Träger's like in every other Träger mail (Frank, 11 Dec,
-      // ORISO-Frontend#2926 decision B; he accepted that a lock screen then shows the Träger).
+      // not. Name and logo inside the mail are the Träger's (ORISO-Frontend#2926 decision B).
       String prompt = renderer.preheaderOf(template, tone);
       values.put("messageHeadline", prompt);
       values.put("messageBody", prompt);
@@ -87,13 +86,17 @@ public class NotificationMailComposer {
     return rendered;
   }
 
-  private static String templateFor(String occasion) {
+  // Others may see an advice seeker's subject on a phone, so only a mail explicitly addressed to
+  // a counsellor names the Träger there (ORISO-Frontend#2926).
+  private static String templateFor(String occasion, String recipientRole) {
     return switch (occasion) {
       case TEMPLATE_NEW_ENQUIRY_NOTIFICATION -> "neue-anfrage";
       case TEMPLATE_NEW_DIRECT_ENQUIRY_NOTIFICATION -> "direkte-anfrage";
       case TEMPLATE_ASSIGN_ENQUIRY_NOTIFICATION -> "anfrage-zugewiesen";
       case TEMPLATE_DAILY_ENQUIRY_NOTIFICATION -> "tagesuebersicht";
-      case TEMPLATE_INQUIRY_ACCEPTED_NOTIFICATION, TEMPLATE_ADDON_NOTIFICATION -> "mitteilung";
+      case TEMPLATE_INQUIRY_ACCEPTED_NOTIFICATION -> "mitteilung";
+      case TEMPLATE_ADDON_NOTIFICATION ->
+          "consultant".equals(recipientRole) ? "mitteilung-beratung" : "mitteilung";
       default ->
           throw new IllegalArgumentException("Unsupported notification occasion: " + occasion);
     };

@@ -14,7 +14,6 @@ import de.caritas.cob.userservice.api.service.temporaryaccount.TemporaryAccountS
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -22,7 +21,14 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class TemporaryAccountSettingsServiceTest {
 
   @Mock private TemporaryAccountSettingsRepository repository;
-  @InjectMocks private TemporaryAccountSettingsService service;
+  private TemporaryAccountSettingsService service;
+
+  @org.junit.jupiter.api.BeforeEach
+  void setUp() {
+    service =
+        new TemporaryAccountSettingsService(
+            repository, new LiveChatRetentionPeriod(repository, 2820));
+  }
 
   private static TemporaryAccountSettingsValues values(
       Integer afterMinutes,
@@ -30,7 +36,8 @@ class TemporaryAccountSettingsServiceTest {
       Integer chatDays,
       MessageRetentionMode mode,
       long rev) {
-    return new TemporaryAccountSettingsValues(afterMinutes, maxHours, chatDays, false, mode, rev);
+    return new TemporaryAccountSettingsValues(
+        afterMinutes, maxHours, chatDays, false, mode, null, rev);
   }
 
   @Test
@@ -61,6 +68,51 @@ class TemporaryAccountSettingsServiceTest {
     assertThat(saved.chatInactivityDays()).isEqualTo(7);
     assertThat(saved.messageRetention()).isEqualTo(MessageRetentionMode.ALWAYS_PERSISTENT);
     assertThat(saved.revision()).isEqualTo(1);
+  }
+
+  @Test
+  void current_Should_TellTodaysLiveChatPeriod_When_NobodyChoseOne() {
+    when(repository.findById(TemporaryAccountSettings.SINGLETON_ID)).thenReturn(Optional.empty());
+
+    assertThat(service.current().liveChatRetentionHours()).isEqualTo(48);
+  }
+
+  @Test
+  void update_Should_SaveTheLiveChatPeriod_And_KeepIt_When_AnOlderAdminDoesNotSendIt() {
+    var stored = TemporaryAccountSettings.defaults();
+    when(repository.findLockedById(TemporaryAccountSettings.SINGLETON_ID))
+        .thenReturn(Optional.of(stored));
+    when(repository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+    assertThat(service.update(withLiveChatHours(24, 0), "admin").liveChatRetentionHours())
+        .isEqualTo(24);
+    assertThat(service.update(withLiveChatHours(null, 1), "admin").liveChatRetentionHours())
+        .isEqualTo(24);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {-1, 0, 1, 49, 720})
+  void update_Should_Refuse_When_TheLiveChatPeriodIsOutOfRange(int hours) {
+    assertThatThrownBy(() -> service.update(withLiveChatHours(hours, 0), "admin"))
+        .isInstanceOf(TemporaryAccountSettingsService.InvalidSettingsException.class)
+        .hasMessageContaining("liveChatRetentionHours");
+  }
+
+  @Test
+  void update_Should_NotTurnTheDeploymentsPeriodIntoAChoice_When_AnotherCardIsSaved() {
+    var stored = TemporaryAccountSettings.defaults();
+    when(repository.findLockedById(TemporaryAccountSettings.SINGLETON_ID))
+        .thenReturn(Optional.of(stored));
+    when(repository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+    service.update(withLiveChatHours(48, 0), "admin");
+
+    assertThat(stored.getLiveChatRetentionHours()).isNull();
+  }
+
+  private static TemporaryAccountSettingsValues withLiveChatHours(Integer hours, long revision) {
+    return new TemporaryAccountSettingsValues(
+        15, 24, 30, false, MessageRetentionMode.GUEST_DECIDES, hours, revision);
   }
 
   @Test
