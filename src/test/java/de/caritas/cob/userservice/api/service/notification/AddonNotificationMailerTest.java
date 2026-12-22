@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
@@ -90,7 +91,7 @@ class AddonNotificationMailerTest {
 
   @Test
   void askerWhoWantsNewMessageMailGetsTheNeutralMail() {
-    var mail = mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L).orElseThrow();
+    var mail = mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, null).orElseThrow();
 
     assertThat(mail.getTemplate()).isEqualTo(EmailSupplier.TEMPLATE_ADDON_NOTIFICATION);
     assertThat(mail.getEmail()).isEqualTo("asker@example.org");
@@ -106,50 +107,123 @@ class AddonNotificationMailerTest {
   }
 
   @Test
+  void ownMailCarriesTheAddonsTextInTheRecipientsLanguageWithTheirName() {
+    asker.setUsername(new UsernameTranscoder().encodeUsername("lena_42"));
+    asker.setLanguageCode(com.neovisionaries.i18n.LanguageCode.en);
+
+    var mail = mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, invitation()).orElseThrow();
+
+    assertThat(mail.getTemplate()).isEqualTo(EmailSupplier.TEMPLATE_ADDON_MESSAGE);
+    assertThat(mail.getLanguage()).isEqualTo(LanguageCode.EN);
+    assertThat(attributes(mail))
+        .containsExactlyInAnyOrderEntriesOf(
+            Map.of(
+                "tenantId", "3",
+                "recipientTenantId", "3",
+                "recipientRole", "asker",
+                "url", "https://traeger.example.org",
+                "subject", "Your feedback",
+                "text", "Hello lena_42,\n\nplease take part.",
+                "actionLabel", "Take part",
+                "actionPath", "/addons/befragungen/umfragen"));
+  }
+
+  @Test
+  void ownMailFallsBackToGermanForALanguageTheAddonDidNotWrite() {
+    asker.setUsername("lena_42");
+    asker.setLanguageCode(com.neovisionaries.i18n.LanguageCode.tr);
+
+    var mail = mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, invitation()).orElseThrow();
+
+    assertThat(mail.getLanguage()).isEqualTo(LanguageCode.TR);
+    assertThat(attributes(mail))
+        .containsEntry("subject", "Ihre Rückmeldung")
+        .containsEntry("text", "Hallo lena_42,\n\nbitte nehmen Sie teil.")
+        .containsEntry("actionLabel", "Teilnehmen");
+  }
+
+  @Test
+  void ownMailToACounsellorNamesTheCounsellor() {
+    consultant.setUsername("berater.mueller");
+
+    var mail =
+        mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L, invitation()).orElseThrow();
+
+    assertThat(mail.getTemplate()).isEqualTo(EmailSupplier.TEMPLATE_ADDON_MESSAGE);
+    assertThat(attributes(mail))
+        .containsEntry("text", "Hallo berater.mueller,\n\nbitte nehmen Sie teil.");
+  }
+
+  @Test
+  void ownMailWithItsOwnButtonAddressHandsItOnAsUrl() {
+    var content =
+        new AddonMailContent(
+            Map.of("de", "Betreff"),
+            Map.of("de", "Text"),
+            Map.of("de", "Los"),
+            "https://umfrage.example.org/s/17");
+
+    var mail = mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, content).orElseThrow();
+
+    assertThat(attributes(mail))
+        .containsEntry("actionUrl", "https://umfrage.example.org/s/17")
+        .doesNotContainKey("actionPath");
+  }
+
+  @Test
+  void ownMailPassesTheSameGatesAsTheNeutralOne() {
+    asker.setNotificationsSettings(NEW_MESSAGE_OFF);
+    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, invitation())).isEmpty();
+
+    when(doNotDisturb.isInDoNotDisturb(CONSULTANT_ID)).thenReturn(true);
+    assertThat(mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L, invitation())).isEmpty();
+  }
+
+  @Test
   void askerWithNotificationsOffGetsNoMail() {
     asker.setNotificationsEnabled(false);
 
-    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L)).isEmpty();
+    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, null)).isEmpty();
   }
 
   @Test
   void askerWithNewMessageSwitchOffGetsNoMail() {
     asker.setNotificationsSettings(NEW_MESSAGE_OFF);
 
-    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L)).isEmpty();
+    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, null)).isEmpty();
   }
 
   @Test
   void askerWithoutStoredSettingsGetsNoMail() {
     asker.setNotificationsSettings(null);
 
-    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L)).isEmpty();
+    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, null)).isEmpty();
   }
 
   @Test
   void askerWithDummyAddressGetsNoMail() {
     asker.setEmail("anon@dummy.local");
 
-    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L)).isEmpty();
+    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, null)).isEmpty();
   }
 
   @Test
   void askerMailFollowsTheTenantsAskerMailSwitch() {
     tenantSettings.featureAskerEmailEnabled(false);
 
-    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L)).isEmpty();
+    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, null)).isEmpty();
   }
 
   @Test
   void inactiveAskerAccountGetsNoMail() {
     when(accountEligibility.allows(ASKER_ID)).thenReturn(false);
 
-    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L)).isEmpty();
+    assertThat(mailer.mailFor(RecipientKind.ASKER, ASKER_ID, 3L, null)).isEmpty();
   }
 
   @Test
   void consultantWhoWantsNewMessageMailGetsTheCounsellorCopy() {
-    var mail = mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L).orElseThrow();
+    var mail = mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L, null).orElseThrow();
 
     assertThat(mail.getEmail()).isEqualTo("consultant@example.org");
     assertThat(mail.getDialect()).isEqualTo(Dialect.FORMAL);
@@ -160,31 +234,31 @@ class AddonNotificationMailerTest {
   void consultantNewMessageToggleOffMeansNoMail() {
     consultant.setNotifyNewChatMessageFromAdviceSeeker(false);
 
-    assertThat(mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L)).isEmpty();
+    assertThat(mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L, null)).isEmpty();
   }
 
   @Test
   void consultantNewMessageSettingOffMeansNoMail() {
     consultant.setNotificationsSettings(NEW_MESSAGE_OFF);
 
-    assertThat(mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L)).isEmpty();
+    assertThat(mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L, null)).isEmpty();
   }
 
   @Test
   void consultantInDoNotDisturbGetsNoMail() {
     when(doNotDisturb.isInDoNotDisturb(CONSULTANT_ID)).thenReturn(true);
 
-    assertThat(mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L)).isEmpty();
+    assertThat(mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L, null)).isEmpty();
   }
 
   @Test
   void sendIfWantedSendsOnlyAWantedMail() {
-    mailer.sendIfWanted(RecipientKind.ASKER, ASKER_ID, 3L);
+    mailer.sendIfWanted(RecipientKind.ASKER, ASKER_ID, 3L, null);
     verify(mailService).sendEmailNotification(any());
 
     asker.setNotificationsEnabled(false);
     org.mockito.Mockito.clearInvocations(mailService);
-    mailer.sendIfWanted(RecipientKind.ASKER, ASKER_ID, 3L);
+    mailer.sendIfWanted(RecipientKind.ASKER, ASKER_ID, 3L, null);
     verify(mailService, never()).sendEmailNotification(any());
   }
 
@@ -192,9 +266,19 @@ class AddonNotificationMailerTest {
   void failuresStayInsideTheMailer() {
     when(tenants.getRestrictedTenantDataFresh(3L)).thenThrow(new IllegalStateException("down"));
 
-    mailer.sendIfWanted(RecipientKind.ASKER, ASKER_ID, 3L);
+    mailer.sendIfWanted(RecipientKind.ASKER, ASKER_ID, 3L, null);
 
     verify(mailService, never()).sendEmailNotification(any());
+  }
+
+  private static AddonMailContent invitation() {
+    return new AddonMailContent(
+        Map.of("de", "Ihre Rückmeldung", "en", "Your feedback"),
+        Map.of(
+            "de", "Hallo {{username}},\n\nbitte nehmen Sie teil.",
+            "en", "Hello {{username}},\n\nplease take part."),
+        Map.of("de", "Teilnehmen", "en", "Take part"),
+        "/addons/befragungen/umfragen");
   }
 
   private static Map<String, String> attributes(MailDTO mail) {

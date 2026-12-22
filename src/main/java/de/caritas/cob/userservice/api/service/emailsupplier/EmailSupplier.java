@@ -13,6 +13,7 @@ public interface EmailSupplier {
   String TEMPLATE_FREE_TEXT = "free-text";
   String TEMPLATE_INQUIRY_ACCEPTED_NOTIFICATION = "inquiry-accepted-notification";
   String TEMPLATE_ADDON_NOTIFICATION = "addon-notification";
+  String TEMPLATE_ADDON_MESSAGE = "addon-message";
   String TEMPLATE_DAILY_ENQUIRY_NOTIFICATION = "daily-enquiry-notification";
   String TEMPLATE_REASSIGN_REQUEST_NOTIFICATION = "reassign-request-notification";
   String TEMPLATE_REASSIGN_CONFIRMATION_NOTIFICATION = "reassign-confirmation-notification";
