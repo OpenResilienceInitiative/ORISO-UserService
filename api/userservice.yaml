@@ -3137,6 +3137,41 @@ paths:
           description: Session does not exist
       security:
         - Bearer: []
+  /users/sessions/{sessionId}/case-handover/consent-rule:
+    get:
+      tags: [case-handover-controller]
+      summary: Read the consent rule that applies to the owning advice seeker's conversation
+      description: >-
+        Agency counselling only. Also available with /service prefix. Teamberatung cases answer
+        TEAM_COUNSELLING. Otherwise the advice seeker's saved choice answers ALWAYS_ASK, else the
+        strictest consent mode among the currently allowed reasons decides between
+        ASK_BEFORE_ACCESS and INFORM. NO_ADDITIONAL_ACCESS means that case handover is not offered
+        for this conversation. Owner and tenant checks apply.
+      operationId: getCaseHandoverConsentRule
+      # Dedicated handwritten controller owns both prefixes; prevent a duplicate UsersApi mapping.
+      x-internal: true
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema: {type: integer, format: int64}
+      responses:
+        '200':
+          description: The effective rule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaseHandoverConsentRuleDTO'
+        '401':
+          description: Authentication required
+        '403':
+          description: Not the registered owning advice seeker, wrong tenant or unsupported modality
+        '404':
+          description: Session does not exist
+        '503':
+          description: The policy or the centre setting could not be read; no rule is guessed
+      security:
+        - Bearer: []
   /users/sessions/{sessionId}/case-handover/{requestId}:
     get:
       tags: [case-handover-controller]
@@ -5077,6 +5112,24 @@ components:
           type: boolean
           nullable: false
           description: Ask before future allowed additional access; not approval of a current request
+    CaseHandoverConsentRuleDTO:
+      type: object
+      required: [sessionId, rule, someAccessWithoutAsking]
+      properties:
+        sessionId:
+          type: integer
+          format: int64
+        rule:
+          type: string
+          enum:
+            - ASK_BEFORE_ACCESS
+            - INFORM
+            - ALWAYS_ASK
+            - TEAM_COUNSELLING
+            - NO_ADDITIONAL_ACCESS
+        someAccessWithoutAsking:
+          type: boolean
+          description: True if at least one way of additional access does not ask first
     DeletedAskerSessionDTO:
       type: object
       description: Placeholder for a deleted advice-seeker chat; contains no personal data.
