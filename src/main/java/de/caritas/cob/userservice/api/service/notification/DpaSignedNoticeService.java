@@ -745,6 +745,9 @@ public class DpaSignedNoticeService {
                               event == null ? null : event.signedAtEpochMillis())
                           .adminNextAttemptAt(
                               recoverableAdmin ? nowUtc().plus(ADMIN_RECOVERY_DELAY) : null)
+                          // Sent right after this claim, without a preparation step to mark it.
+                          .adminHandoffAt(
+                              role == NoticeRole.ADMIN && !recoverableAdmin ? nowUtc() : null)
                           .createDate(LocalDateTime.now())
                           .build())));
     } catch (DataIntegrityViolationException exception) {
