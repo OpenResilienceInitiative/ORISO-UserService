@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.service.archive.PendingCircleDeletionService;
 import de.caritas.cob.userservice.api.service.notification.GroupChatLifecycleNotificationService;
 import de.caritas.cob.userservice.api.service.notification.GroupChatNotificationRecipientService;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,7 +32,13 @@ class DeleteCircleFacadeTest {
   @InjectMocks DeleteCircleFacade facade;
 
   private final Consultant owner = new Consultant();
-  private final Chat circle = Chat.builder().id(42L).topic("Circle").build();
+  private final Chat circle =
+      Chat.builder()
+          .id(42L)
+          .topic("Circle")
+          .initialStartDate(LocalDateTime.of(2026, 12, 1, 10, 0))
+          .startDate(LocalDateTime.of(2026, 12, 29, 10, 0))
+          .build();
 
   @BeforeEach
   void setUp() {

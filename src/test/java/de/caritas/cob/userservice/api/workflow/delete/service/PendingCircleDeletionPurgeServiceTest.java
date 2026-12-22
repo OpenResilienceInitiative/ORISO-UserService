@@ -65,7 +65,14 @@ class PendingCircleDeletionPurgeServiceTest {
     var owner = new Consultant();
     owner.setId("owner");
     owner.setTenantId(7L);
-    circle = Chat.builder().id(42L).topic("Circle").chatOwner(owner).build();
+    circle =
+        Chat.builder()
+            .id(42L)
+            .topic("Circle")
+            .initialStartDate(LocalDateTime.of(2026, 12, 1, 10, 0))
+            .startDate(LocalDateTime.of(2026, 12, 29, 10, 0))
+            .chatOwner(owner)
+            .build();
     circle.setMatrixRoomId("!now");
     circle.setDeletionDueAt(NOW_UTC);
     lenient()

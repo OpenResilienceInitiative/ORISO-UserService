@@ -648,6 +648,9 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     }
     room.users.clear();
     room.users.putAll(next);
+    if (content.get("events_default") instanceof Number level) {
+      room.eventsDefault = level.intValue();
+    }
   }
 
   private void leaveOrKick(Room room, String sender, String target) {

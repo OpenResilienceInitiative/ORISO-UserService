@@ -72,6 +72,8 @@ class PendingCircleDeletionServiceTest {
         Chat.builder()
             .id(42L)
             .topic("Circle")
+            .initialStartDate(LocalDateTime.of(2026, 12, 1, 10, 0))
+            .startDate(LocalDateTime.of(2026, 12, 29, 10, 0))
             .conversationType(ConversationType.SELF_HELP)
             .chatOwner(owner)
             .active(true)
