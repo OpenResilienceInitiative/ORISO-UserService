@@ -21,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class TemporaryAccountSettingsService {
 
   private final @NonNull TemporaryAccountSettingsRepository repository;
+  private final @NonNull LiveChatRetentionPeriod liveChatRetentionPeriod;
 
   @Transactional(readOnly = true)
   public TemporaryAccountSettingsValues current() {
@@ -47,10 +48,24 @@ public class TemporaryAccountSettingsService {
     stored.setChatInactivityDays(values.chatInactivityDays());
     stored.setHidePasswordField(values.hidePasswordField());
     stored.setMessageRetention(values.messageRetention());
+    changeLiveChatRetention(stored, values.liveChatRetentionHours());
     stored.setRevision(stored.getRevision() + 1);
     stored.setUpdateDate(LocalDateTime.now(ZoneOffset.UTC));
     stored.setUpdatedBy(updatedBy);
     return toValues(repository.saveAndFlush(stored));
+  }
+
+  /** An unchanged value is left alone: it may be the deployment's own period, nobody's choice. */
+  private void changeLiveChatRetention(TemporaryAccountSettings stored, Integer hours) {
+    if (hours == null || hours == liveChatRetentionPeriod.effectiveHours(stored)) {
+      return;
+    }
+    requireRange(
+        "liveChatRetentionHours",
+        hours,
+        TemporaryAccountSettingsValues.MIN_LIVE_CHAT_RETENTION_HOURS,
+        TemporaryAccountSettingsValues.MAX_LIVE_CHAT_RETENTION_HOURS);
+    stored.setLiveChatRetentionHours(hours);
   }
 
   /** The copy a new temporary account keeps for its whole life. */
@@ -97,13 +112,14 @@ public class TemporaryAccountSettingsService {
     }
   }
 
-  private static TemporaryAccountSettingsValues toValues(TemporaryAccountSettings settings) {
+  private TemporaryAccountSettingsValues toValues(TemporaryAccountSettings settings) {
     return new TemporaryAccountSettingsValues(
         settings.getCallDeleteAfterMinutes(),
         settings.getCallMaxLifetimeHours(),
         settings.getChatInactivityDays(),
         settings.isHidePasswordField(),
         settings.getMessageRetention(),
+        liveChatRetentionPeriod.effectiveHours(settings),
         settings.getRevision());
   }
 

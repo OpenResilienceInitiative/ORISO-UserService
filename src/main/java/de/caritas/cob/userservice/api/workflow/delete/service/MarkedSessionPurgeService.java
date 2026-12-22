@@ -22,10 +22,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Purges the sessions a deleted Beratungsstelle left with advice seekers who keep their account
- * (ORISO-Admin#1524). Runs in the nightly account-deletion job. The Matrix room goes first: a room
- * that cannot be purged keeps its session, so the next night tries again; a room Synapse no longer
- * knows counts as gone. The database cleanup of each session runs in a transaction of its own: its
- * bulk deletes need one, and one session that fails does not undo the others.
+ * (ORISO-Admin#1524), and the overdue live chats of guests who kept their account
+ * (ORISO-Admin#1366, {@link KeptAccountLiveChatDeletion}). Runs in the nightly account-deletion
+ * job. The Matrix room goes first: a room that cannot be purged keeps its session, so the next
+ * night tries again; a room Synapse no longer knows counts as gone. The database cleanup of each
+ * session runs in a transaction of its own: its bulk deletes need one, and one session that fails
+ * does not undo the others.
  */
 @Slf4j
 @Service
@@ -43,15 +45,26 @@ public class MarkedSessionPurgeService {
    */
   public List<DeletionWorkflowError> purgeMarkedSessions() {
     var errors = new ArrayList<DeletionWorkflowError>();
+    for (Session session : sessionRepository.findAllByDeleteDateNotNull()) {
+      errors.addAll(purgeMarkedSession(session));
+    }
+    return errors;
+  }
+
+  /**
+   * Purges one marked session at once instead of in the nightly run, which retries it on failure.
+   *
+   * @return the errors; empty when the session and its Matrix room are gone
+   */
+  public List<DeletionWorkflowError> purgeMarkedSession(Session session) {
+    var errors = new ArrayList<DeletionWorkflowError>();
     var transaction = new TransactionTemplate(transactionManager);
     transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-    for (Session session : sessionRepository.findAllByDeleteDateNotNull()) {
-      try {
-        purge(session, transaction, errors);
-      } catch (RuntimeException e) {
-        log.error("Could not purge marked session {}", session.getId(), e);
-        errors.add(error(session, DeletionTargetType.DATABASE, "Unable to purge marked session"));
-      }
+    try {
+      purge(session, transaction, errors);
+    } catch (RuntimeException e) {
+      log.error("Could not purge marked session {}", session.getId(), e);
+      errors.add(error(session, DeletionTargetType.DATABASE, "Unable to purge marked session"));
     }
     return errors;
   }

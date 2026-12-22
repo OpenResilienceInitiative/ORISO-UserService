@@ -27,7 +27,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class AnonymousUserDeletionCandidatesTest {
@@ -40,10 +39,15 @@ class AnonymousUserDeletionCandidatesTest {
   @Mock private SessionRepository sessionRepository;
   @Mock private ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod
+      retentionPeriod;
+
   @BeforeEach
   public void setUp() {
-    ReflectionTestUtils.setField(
-        deletionCandidates, "deletionPeriodMinutes", DELETION_PERIOD_MINUTES);
+    org.mockito.Mockito.lenient()
+        .when(retentionPeriod.minutes())
+        .thenReturn(DELETION_PERIOD_MINUTES);
     org.mockito.Mockito.lenient()
         .when(archivedBeforeCleanupStart.snapshot())
         .thenReturn(session -> false);

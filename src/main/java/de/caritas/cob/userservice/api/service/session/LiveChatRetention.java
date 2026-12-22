@@ -11,9 +11,10 @@ import java.util.Set;
 
 /**
  * How long a Live Chat stays in the counsellor's archive. A guest's chat that ended (DONE) or that
- * the counsellor archived (IN_ARCHIVE) is removed by the anonymous clean-up {@code
- * user.anonymous.deleteworkflow.periodMinutes} after its last status change (session.update_date,
- * set by the database), at the next hourly run: at the latest 48 hours.
+ * the counsellor archived (IN_ARCHIVE) is removed by the anonymous clean-up a period after its last
+ * status change (session.update_date, set by the database), at the next hourly run. The platform
+ * admin sets the period ({@code LiveChatRetentionPeriod}, by default at the latest 48 hours). It
+ * also applies when the guest kept the account; then only the chat goes.
  */
 public final class LiveChatRetention {
 

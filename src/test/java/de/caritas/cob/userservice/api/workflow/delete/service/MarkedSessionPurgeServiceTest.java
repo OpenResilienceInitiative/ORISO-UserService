@@ -146,6 +146,18 @@ class MarkedSessionPurgeServiceTest {
     verify(matrixSynapseService, never()).purgeRoom(any());
   }
 
+  @Test
+  void purgeMarkedSession_Should_purgeOnlyTheGivenSession() {
+    var session = session(1L, "!room:matrix");
+    when(matrixSynapseService.purgeRoom("!room:matrix")).thenReturn(true);
+    when(deleteSessionService.performSessionDeletionKeepingFailed(session)).thenReturn(List.of());
+
+    assertThat(service.purgeMarkedSession(session)).isEmpty();
+
+    verify(sessionRepository, never()).findAllByDeleteDateNotNull();
+    verify(deleteSessionService).performSessionDeletionKeepingFailed(session);
+  }
+
   private static Session session(long id, String roomId) {
     var session = new Session();
     session.setId(id);
