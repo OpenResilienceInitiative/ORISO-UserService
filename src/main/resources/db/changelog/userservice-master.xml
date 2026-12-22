@@ -353,4 +353,6 @@
   <include file="db/changelog/changeset/20261217_circle_moderator_deadline_3032/changeSet.xml"/>
   <include file="db/changelog/changeset/20261210_call_identity_erasure_indexes_1627/changeSet.xml"/>
   <include file="db/changelog/changeset/20261217_consultant_list_indexes/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261211_user_first_message_date_1605/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261219_registration_deletion_activation_1605/changeSet.xml"/>
 </databaseChangeLog>

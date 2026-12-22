@@ -93,6 +93,24 @@ class DatabaseChangelogDriftIT {
         .isGreaterThanOrEqualTo(59);
   }
 
+  /**
+   * ORISO-Frontend#1605, decision of 19 Dec 2026: the deletion of registrations without a first
+   * message only reaches accounts registered since the changeset ran, recorded on the UTC clock.
+   */
+  @Test
+  void recordsWhenTheRegistrationDeletionRuleWasDeployed() {
+    Number minutesAgo =
+        (Number)
+            entityManager
+                .createNativeQuery(
+                    "SELECT TIMESTAMPDIFF(MINUTE, active_since, UTC_TIMESTAMP(6))"
+                        + " FROM feature_activation"
+                        + " WHERE feature = 'registration-without-first-message-deletion'")
+                .getSingleResult();
+    // The database was built empty for this run, so the changeset ran moments ago.
+    assertThat(minutesAgo.longValue()).isBetween(0L, 120L);
+  }
+
   @Test
   void migratedMariaDbColumnStoresProtectedCiphertextBeyondTheLegacyTextLimit() {
     Object type =

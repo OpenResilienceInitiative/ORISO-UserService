@@ -90,6 +90,25 @@ public class AccountInactivityService {
     }
   }
 
+  /**
+   * Closes the still active lifecycle of an asker that another deletion workflow deleted completely
+   * (ORISO-Frontend#1605), journaled like a confirmed lifecycle deletion, so no later scan acts on
+   * the missing identity. Like the lifecycle's own confirmed deletion it also drops the recovery
+   * state a past suspension left behind (Matrix id, Keycloak state). Runs in the caller's
+   * transaction; any other status is left alone.
+   */
+  public void closeAfterExternalDeletion(String identityId) {
+    if (jdbc.update(
+            "UPDATE account_inactivity SET status='DELETED',last_error=NULL"
+                + " WHERE identity_id=? AND status='ACTIVE'",
+            identityId)
+        == 1) {
+      jdbc.update("DELETE FROM account_inactivity_matrix_state WHERE identity_id=?", identityId);
+      jdbc.update("DELETE FROM account_inactivity_access_state WHERE identity_id=?", identityId);
+      audit(identityId, Status.DELETING.name(), "ALL", "CONFIRMED");
+    }
+  }
+
   /** Removes only the untouched snapshot owned by a failed account-provisioning attempt. */
   public boolean discardUncompletedCreation(
       String identityId, int assignedMonths, long revision, Instant capturedAt) {
