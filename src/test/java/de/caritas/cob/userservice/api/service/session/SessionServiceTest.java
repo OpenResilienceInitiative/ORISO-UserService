@@ -195,6 +195,7 @@ class SessionServiceTest {
           null,
           null,
           null,
+          null,
           null);
 
   private SessionService sessionService;
