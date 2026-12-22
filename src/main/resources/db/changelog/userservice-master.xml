@@ -354,4 +354,5 @@
   <include file="db/changelog/changeset/20261210_call_identity_erasure_indexes_1627/changeSet.xml"/>
   <include file="db/changelog/changeset/20261217_consultant_list_indexes/changeSet.xml"/>
   <include file="db/changelog/changeset/20261222_live_chat_retention_1366/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261222_dpa_admin_notice_held_state_1624/changeSet.xml"/>
 </databaseChangeLog>
