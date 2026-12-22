@@ -41,6 +41,7 @@ class PendingSessionDeletionServiceTest {
   @Mock UserRepository userRepository;
   @Mock DeletionAuditService deletionAuditService;
   @Mock DeletionSettingsService deletionSettingsService;
+  @Mock DeletedChatRooms deletedChatRooms;
 
   private PendingSessionDeletionService service;
 
@@ -55,6 +56,7 @@ class PendingSessionDeletionServiceTest {
             userRepository,
             deletionAuditService,
             deletionSettingsService,
+            deletedChatRooms,
             Clock.fixed(NOW, ZoneOffset.UTC));
     org.mockito.Mockito.lenient()
         .when(
@@ -105,6 +107,51 @@ class PendingSessionDeletionServiceTest {
             eq("7"),
             eq(3L),
             eq(DeletionAuditOutcome.SCHEDULED));
+  }
+
+  /** ADR-049: read-only for everyone, so Matrix takes no more messages either. */
+  @Test
+  void schedule_closesTheMatrixRoomForWriting() {
+    var session = session(SessionStatus.IN_PROGRESS);
+    session.setMatrixRoomId("!room:oriso.test");
+
+    service.schedule(session);
+
+    verify(deletedChatRooms).close("!room:oriso.test");
+  }
+
+  @Test
+  void schedule_failsAndRecordsNothingWhenTheRoomStaysOpen() {
+    var session = session(SessionStatus.IN_PROGRESS);
+    session.setMatrixRoomId("!room:oriso.test");
+    org.mockito.Mockito.doThrow(new IllegalStateException("open"))
+        .when(deletedChatRooms)
+        .close("!room:oriso.test");
+
+    assertThatThrownBy(() -> service.schedule(session)).isInstanceOf(IllegalStateException.class);
+    org.mockito.Mockito.verifyNoInteractions(deletionAuditService);
+  }
+
+  @Test
+  void undo_opensTheMatrixRoomAgain() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    session.setMatrixRoomId("!room:oriso.test");
+    service.schedule(session);
+
+    service.undoByAdviceSeeker(session, "asker-1");
+
+    verify(deletedChatRooms).reopen("!room:oriso.test");
+  }
+
+  @Test
+  void aRefusedUndoLeavesTheRoomClosed() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    session.setMatrixRoomId("!room:oriso.test");
+    service.schedule(session);
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(session, "consultant-9"))
+        .isInstanceOf(ForbiddenException.class);
+    verify(deletedChatRooms, never()).reopen(any());
   }
 
   @Test
@@ -191,6 +238,7 @@ class PendingSessionDeletionServiceTest {
             userRepository,
             deletionAuditService,
             deletionSettingsService,
+            deletedChatRooms,
             Clock.fixed(tenDaysLater, ZoneOffset.UTC));
     var due = later.schedule(session);
 

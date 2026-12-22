@@ -1,13 +1,10 @@
 package de.caritas.cob.userservice.api.service.archive;
 
-import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
-import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
-import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.facade.ChatConverter;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -30,7 +27,6 @@ import java.util.Objects;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -51,7 +47,7 @@ public class PendingCircleDeletionService {
   private final ChatRepository chatRepository;
   private final SessionRepository sessionRepository;
   private final GroupChatMatrixCleanupService matrixCleanup;
-  private final MatrixSynapseService matrixSynapseService;
+  private final DeletedChatRooms deletedChatRooms;
   private final GroupAppointmentSeriesEventProducer appointmentEvents;
   private final CircleEndService circleCalls;
   private final DeletionSettingsService deletionSettingsService;
@@ -81,7 +77,7 @@ public class PendingCircleDeletionService {
     entityManager.refresh(circle);
     if (StringUtils.isNotBlank(circle.getMatrixRoomId())) {
       archiveTechnicalSession(circle.getMatrixRoomId());
-      makeReadOnly(circle);
+      deletedChatRooms.close(circle.getMatrixRoomId());
       circleCalls.endCallsOf(circle.getMatrixRoomId());
     }
     deletionAuditService.recordAsCurrentActor(
@@ -130,16 +126,6 @@ public class PendingCircleDeletionService {
               session.setStatus(SessionStatus.IN_ARCHIVE);
               sessionRepository.save(session);
             });
-  }
-
-  private void makeReadOnly(Chat circle) {
-    var room = circle.getMatrixRoomId();
-    if (!matrixSynapseService.makeGroupRoomReadOnly(room, circle.getChatOwner().getMatrixUserId())
-        // Nothing is left to write into; the circle must still be deletable.
-        && !matrixSynapseService.isRoomConfirmedGone(room)) {
-      throw new CustomValidationHttpStatusException(
-          HttpStatusExceptionReason.MATRIX_ROOM_NOT_CLOSED, HttpStatus.BAD_GATEWAY);
-    }
   }
 
   private static NotFoundException notFound(Long chatId) {

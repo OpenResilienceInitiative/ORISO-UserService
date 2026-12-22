@@ -139,6 +139,9 @@ public class MatrixMessageController {
       return ResponseEntity.status(HttpStatus.CONFLICT)
           .body(Map.of("error", "Rejected conversation is read-only"));
     }
+    if (session.isDeletionPending()) {
+      return deletedIsReadOnly();
+    }
 
     try {
       if (session.getMatrixRoomId() == null) {
@@ -185,6 +188,12 @@ public class MatrixMessageController {
       return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
           .body(Map.of("error", "Internal server error"));
     }
+  }
+
+  /** ADR-049: a deleted chat waits for its deletion date and is only read meanwhile. */
+  private static ResponseEntity<?> deletedIsReadOnly() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(Map.of("error", "Deleted conversation is read-only"));
   }
 
   /**
@@ -331,6 +340,9 @@ public class MatrixMessageController {
             .body(Map.of("error", "Session not found or has no Matrix room"));
       }
       var authorizedRoom = roomAccess.get();
+      if (authorizedRoom.isDeletionPending()) {
+        return deletedIsReadOnly();
+      }
       if (authorizedRoom.isSession()
           && authorizedRoom.getSession().getStatus() == Session.SessionStatus.REJECTED) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
@@ -429,6 +441,10 @@ public class MatrixMessageController {
 
     boolean isSession() {
       return session != null;
+    }
+
+    boolean isDeletionPending() {
+      return isSession() ? session.isDeletionPending() : chat.isDeletionPending();
     }
   }
 

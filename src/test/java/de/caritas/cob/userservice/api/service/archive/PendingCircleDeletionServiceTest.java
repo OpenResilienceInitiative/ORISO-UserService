@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -11,11 +12,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
@@ -43,6 +44,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
 
 /** ORISO-Frontend#2730, ADR-049: a deleted circle goes into the archive first. */
 @ExtendWith(MockitoExtension.class)
@@ -55,12 +57,12 @@ class PendingCircleDeletionServiceTest {
   @Mock ChatRepository chatRepository;
   @Mock SessionRepository sessionRepository;
   @Mock GroupChatMatrixCleanupService matrixCleanup;
-  @Mock MatrixSynapseService matrixSynapseService;
   @Mock GroupAppointmentSeriesEventProducer appointmentEvents;
   @Mock CircleEndService circleCalls;
   @Mock DeletionSettingsService deletionSettingsService;
   @Mock DeletionAuditService deletionAuditService;
   @Mock EntityManager entityManager;
+  @Mock DeletedChatRooms deletedChatRooms;
 
   private final Consultant owner = consultant("owner");
   private Chat circle;
@@ -84,13 +86,12 @@ class PendingCircleDeletionServiceTest {
     lenient()
         .when(deletionSettingsService.readWindowForAdviceSeekerDeletion(ConversationType.SELF_HELP))
         .thenReturn(Duration.ofDays(14));
-    lenient().when(matrixSynapseService.makeGroupRoomReadOnly(ROOM, "@owner")).thenReturn(true);
     service =
         new PendingCircleDeletionService(
             chatRepository,
             sessionRepository,
             matrixCleanup,
-            matrixSynapseService,
+            deletedChatRooms,
             appointmentEvents,
             circleCalls,
             deletionSettingsService,
@@ -103,12 +104,12 @@ class PendingCircleDeletionServiceTest {
   void schedule_cancelsTheDates_closesTheChat_andFixesTheDeletionDate() {
     assertThat(service.schedule(42L, owner)).contains(circle);
 
-    var order = inOrder(matrixCleanup, chatRepository, appointmentEvents, matrixSynapseService);
+    var order = inOrder(matrixCleanup, chatRepository, appointmentEvents, deletedChatRooms);
     order.verify(matrixCleanup).lockOwner(owner);
     order.verify(chatRepository).findByIdForUpdate(42L);
     order.verify(appointmentEvents).recordSeriesDeleted(circle);
     order.verify(chatRepository).markDeletionPending(42L, NOW_UTC.plusDays(14));
-    order.verify(matrixSynapseService).makeGroupRoomReadOnly(ROOM, "@owner");
+    order.verify(deletedChatRooms).close(ROOM);
     verify(circleCalls).endCallsOf(ROOM);
     verify(deletionAuditService)
         .recordAsCurrentActor(
@@ -184,7 +185,11 @@ class PendingCircleDeletionServiceTest {
 
   @Test
   void schedule_failsWhenTheRoomStaysOpen() {
-    when(matrixSynapseService.makeGroupRoomReadOnly(ROOM, "@owner")).thenReturn(false);
+    doThrow(
+            new CustomValidationHttpStatusException(
+                HttpStatusExceptionReason.MATRIX_ROOM_NOT_CLOSED, HttpStatus.BAD_GATEWAY))
+        .when(deletedChatRooms)
+        .close(ROOM);
 
     assertThatThrownBy(() -> service.schedule(42L, owner))
         .isInstanceOf(CustomValidationHttpStatusException.class);
@@ -192,18 +197,9 @@ class PendingCircleDeletionServiceTest {
     verifyNoInteractions(circleCalls, deletionAuditService);
   }
 
-  @Test
-  void schedule_worksWhenTheRoomIsAlreadyGone() {
-    when(matrixSynapseService.makeGroupRoomReadOnly(ROOM, "@owner")).thenReturn(false);
-    when(matrixSynapseService.isRoomConfirmedGone(ROOM)).thenReturn(true);
-
-    assertThat(service.schedule(42L, owner)).isPresent();
-  }
-
   private void verifyNothingHappened() {
     verify(chatRepository, never()).markDeletionPending(anyLong(), any());
-    verifyNoInteractions(
-        appointmentEvents, matrixSynapseService, circleCalls, deletionAuditService);
+    verifyNoInteractions(appointmentEvents, deletedChatRooms, circleCalls, deletionAuditService);
   }
 
   private static Session session(String userId) {

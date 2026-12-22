@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetT
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,17 +41,20 @@ public class PendingSessionDeletionService {
   private final Clock clock;
 
   private final DeletionSettingsService deletionSettingsService;
+  private final DeletedChatRooms deletedChatRooms;
 
   public PendingSessionDeletionService(
       SessionRepository sessionRepository,
       UserRepository userRepository,
       DeletionAuditService deletionAuditService,
       DeletionSettingsService deletionSettingsService,
+      DeletedChatRooms deletedChatRooms,
       Clock clock) {
     this.sessionRepository = sessionRepository;
     this.userRepository = userRepository;
     this.deletionAuditService = deletionAuditService;
     this.deletionSettingsService = deletionSettingsService;
+    this.deletedChatRooms = deletedChatRooms;
     this.clock = clock;
   }
 
@@ -85,6 +89,9 @@ public class PendingSessionDeletionService {
     session.setDeletionDueAt(due);
     session.setDeletionRequestedBy(SessionDeletionRequester.ADVICE_SEEKER);
     sessionRepository.save(session);
+    if (StringUtils.isNotBlank(session.getMatrixRoomId())) {
+      deletedChatRooms.close(session.getMatrixRoomId());
+    }
     audit(session, DeletionAuditOutcome.SCHEDULED);
     return due;
   }
@@ -118,6 +125,9 @@ public class PendingSessionDeletionService {
     if (!now().isBefore(session.getDeletionDueAt())) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
+    if (StringUtils.isNotBlank(session.getMatrixRoomId())) {
+      deletedChatRooms.reopen(session.getMatrixRoomId());
     }
     var previous = session.getStatusBeforeDeletion();
     session.setStatus(previous != null ? previous : SessionStatus.IN_ARCHIVE);

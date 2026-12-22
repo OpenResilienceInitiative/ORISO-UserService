@@ -2183,6 +2183,11 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     if (adminToken == null) {
       return false;
     }
+    // The admin keeps the owner level in a deleted chat's room; this would hand it on.
+    if (readRoomState(roomId).filter(state -> writeClosure().isClosure(state)).isPresent()) {
+      log.info("No room power is handed out in a room closed for deletion");
+      return false;
+    }
     return matrixRoomClient.makeRoomAdmin(roomId, userId, adminToken);
   }
 
@@ -2325,47 +2330,35 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   }
 
   /**
-   * Closes a group room for writing: nobody below the owner level (100) can send any more; reading
-   * stays. {@code preferredHolderId} (the group's current owner) is tried first, then every joined
-   * member with the owner level, as in {@link #syncModeratorPower}: after a transfer of ownership
-   * the room creator still holds it. Never throws and logs no Matrix user ID.
+   * Closes a deleted chat's room for writing: no person can send or change anything any more,
+   * owners and former owners included; reading stays. See {@link MatrixRoomWriteClosure}. Never
+   * throws and logs no Matrix user ID.
    *
-   * @return true when Matrix confirmed the change
+   * @return true when the room state confirms the closure
    */
-  public boolean makeGroupRoomReadOnly(String roomId, String preferredHolderId) {
-    if (roomId == null || roomId.isBlank()) {
-      return false;
-    }
-    var holders = new java.util.LinkedHashSet<String>();
-    if (preferredHolderId != null && !preferredHolderId.isBlank()) {
-      holders.add(preferredHolderId);
-    }
-    try {
-      readRoomState(roomId)
-          .ifPresent(
-              state ->
-                  holders.addAll(
-                      joinedRoomOwners(
-                          state, powerLevelsOf(state), MatrixRoomClient.unlimitedCreators(state))));
-    } catch (RuntimeException unreadableState) {
-      log.warn(
-          "The power levels of room {} could not be read ({})",
-          roomId,
-          unreadableState.getClass().getSimpleName());
-    }
-    for (var holder : holders) {
-      var token = loginAsUserAccessToken(holder);
-      if (token != null && setRoomEventsDefaultPowerLevel(roomId, ROOM_OWNER_POWER_LEVEL, token)) {
-        return true;
-      }
-    }
-    log.warn("Nobody could make room {} read-only", roomId);
-    return false;
+  public boolean closeRoomForDeletion(String roomId) {
+    return roomId != null && !roomId.isBlank() && writeClosure().close(roomId);
+  }
+
+  /**
+   * Gives a room closed by {@link #closeRoomForDeletion} its previous power levels again. Never
+   * throws.
+   *
+   * @return true when nothing is left to restore
+   */
+  public boolean reopenRoomAfterDeletionUndo(String roomId) {
+    return roomId != null && !roomId.isBlank() && writeClosure().reopen(roomId);
+  }
+
+  private MatrixRoomWriteClosure writeClosure() {
+    return new MatrixRoomWriteClosure(
+        this,
+        matrixRoomClient,
+        "@" + matrixConfig.getAdminUsername() + ":" + matrixConfig.getServerName());
   }
 
   @SuppressWarnings("unchecked")
-  private static java.util.Map<String, Object> powerLevelsOf(
-      java.util.List<java.util.Map<?, ?>> state) {
+  static java.util.Map<String, Object> powerLevelsOf(java.util.List<java.util.Map<?, ?>> state) {
     return state.stream()
         .filter(event -> "m.room.power_levels".equals(event.get("type")))
         // Only the event with the empty state key is the room's power levels; any other is not.
@@ -2614,8 +2607,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
             });
   }
 
-  private java.util.Optional<java.util.List<java.util.Map<?, ?>>> readRoomState(
-      String matrixRoomId) {
+  java.util.Optional<java.util.List<java.util.Map<?, ?>>> readRoomState(String matrixRoomId) {
     return readRoomState(matrixRoomId, false);
   }
 
