@@ -727,7 +727,7 @@ paths:
         201:
           description: CREATED - user was created successfully
         400:
-          description: BAD REQUEST - invalid/incomplete request or body object, or X-Reason GROUP_INVITE_INVALID when a group invite link names an unknown group, a group of another agency or not a self-help group, or is combined with a consultant link
+          description: BAD REQUEST - invalid/incomplete request or body object, or X-Reason GROUP_INVITE_INVALID when a group invite link names an unknown group, a group of another agency or not a self-help group, or is combined with a consultant link, or X-Reason BOT_CHECK_FAILED when the bot check is switched on and `altcha` is missing, wrong, expired or already used
           headers:
             X-Reason:
               schema:
@@ -4694,6 +4694,12 @@ components:
             and this reference on the `oriso.lifecycle` exchange, so the add-on can link what it
             stored before the account existed. An invalid value answers 400.
           example: r3f_a1-B2
+        altcha:
+          type: string
+          description: >-
+            Solution of a challenge from `GET /users/altcha/challenge` (ALTCHA v1 payload, base64).
+            Needed only while the bot check is switched on; without a valid one the answer is then
+            400 with X-Reason BOT_CHECK_FAILED and nothing is created.
         directLinkToken:
           type: string
           description: >-
