@@ -301,11 +301,19 @@ public class SessionService {
    *
    * @param user the user
    * @param userDto the dto of the user
+   * @param caseSharingModel the model the case is created under, part of the first insert (#1797);
+   *     null leaves it to the snapshot job
    * @return the initialized session
    */
-  public Session initializeSession(User user, UserDTO userDto, boolean isTeamSession) {
+  public Session initializeSession(
+      User user, UserDTO userDto, boolean isTeamSession, CaseSharingModel caseSharingModel) {
     return initializeSession(
-        user, userDto, isTeamSession, RegistrationType.REGISTERED, SessionStatus.NEW);
+        user,
+        userDto,
+        isTeamSession,
+        RegistrationType.REGISTERED,
+        SessionStatus.NEW,
+        caseSharingModel);
   }
 
   /**
@@ -419,25 +427,6 @@ public class SessionService {
     current.setEnquiryMessageDate(nowInUtc());
     if (language != null) current.setLanguageCode(LanguageCode.getByCode(language));
     return saveSession(current);
-  }
-
-  /**
-   * FE#2494 *4: stamps the case sharing model once. The column is write-once, so this repository
-   * update is the only way the stamp is set and a later whole-entity save cannot overwrite it.
-   */
-  public void stampCaseSharingModel(Session session, CaseSharingModel model) {
-    if (session == null || session.getId() == null || model == null) {
-      return;
-    }
-    if (sessionRepository.stampCaseSharingModel(session.getId(), model) > 0) {
-      session.setCaseSharingModel(model);
-      return;
-    }
-    // Already stamped (by the snapshot job, for one): the stored write-once stamp wins.
-    sessionRepository
-        .findById(session.getId())
-        .map(Session::getCaseSharingModel)
-        .ifPresent(session::setCaseSharingModel);
   }
 
   /**
