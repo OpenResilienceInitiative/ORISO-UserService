@@ -36,8 +36,8 @@ import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Self-hosted ALTCHA proof of work (protocol v1, SHA-256) for the anonymous live-chat entry
- * (ORISO-Helm#99).
+ * Self-hosted ALTCHA proof of work (protocol v1, SHA-256) for the anonymous live-chat entry and the
+ * registration (ORISO-Helm#99).
  *
  * <p>A challenge is signed, not stored: the browser finds the number behind the hash, and the
  * signature proves that this service asked. Only used challenges are remembered, in Redis so that
@@ -198,8 +198,7 @@ public class AltchaService {
 
   private static boolean acceptedWithoutSingleUseCheck(Exception reason) {
     log.warn(
-        "Redis is unavailable: a live-chat proof of work was accepted without the single-use"
-            + " check ({})",
+        "Redis is unavailable: a proof of work was accepted without the single-use" + " check ({})",
         reason.getClass().getSimpleName());
     return true;
   }
@@ -236,7 +235,7 @@ public class AltchaService {
   }
 
   private static CustomValidationHttpStatusException refused(String why) {
-    log.info("Live-chat entry refused by the bot check: {}", why);
+    log.info("Refused by the bot check: {}", why);
     return new CustomValidationHttpStatusException(HttpStatusExceptionReason.BOT_CHECK_FAILED);
   }
 
