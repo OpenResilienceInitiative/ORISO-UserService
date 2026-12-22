@@ -6,12 +6,17 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.port.out.DraftMessageRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.session.DeletedAskerSessionService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
@@ -31,6 +36,7 @@ class MarkedSessionPurgeServiceTest {
   @Mock private DeleteSessionService deleteSessionService;
   @Mock private DraftMessageRepository draftMessageRepository;
   @Mock private PlatformTransactionManager transactionManager;
+  @Mock private DeletedAskerSessionService deletedAskerSessionService;
   @InjectMocks private MarkedSessionPurgeService service;
 
   @Test
@@ -144,6 +150,40 @@ class MarkedSessionPurgeServiceTest {
     assertThat(errors).hasSize(1);
     verify(deleteSessionService).performSessionDeletionKeepingFailed(fine);
     verify(matrixSynapseService, never()).purgeRoom(any());
+  }
+
+  @Test
+  void purgeMarkedSessions_Should_tellTheCounsellor_When_aRetriedLiveChatIsGone() {
+    var liveChat = withCounsellor(session(1L, null), RegistrationType.ANONYMOUS);
+    var written = withCounsellor(session(2L, null), RegistrationType.REGISTERED);
+    when(sessionRepository.findAllByDeleteDateNotNull()).thenReturn(List.of(liveChat, written));
+    when(deleteSessionService.performSessionDeletionKeepingFailed(any())).thenReturn(List.of());
+
+    service.purgeMarkedSessions();
+
+    verify(deletedAskerSessionService)
+        .recordDeletionAfterCommit(
+            DeletedAskerSessionService.Placeholder.of(liveChat).orElseThrow());
+    verifyNoMoreInteractions(deletedAskerSessionService);
+  }
+
+  @Test
+  void purgeMarkedSessions_Should_notTellTheCounsellor_When_theLiveChatIsStillThere() {
+    var liveChat = withCounsellor(session(1L, "!stuck:matrix"), RegistrationType.ANONYMOUS);
+    when(sessionRepository.findAllByDeleteDateNotNull()).thenReturn(List.of(liveChat));
+    when(matrixSynapseService.purgeRoom("!stuck:matrix")).thenReturn(false);
+
+    assertThat(service.purgeMarkedSessions()).hasSize(1);
+
+    verifyNoInteractions(deletedAskerSessionService);
+  }
+
+  private static Session withCounsellor(Session session, RegistrationType type) {
+    var consultant = new Consultant();
+    consultant.setId("counsellor");
+    session.setConsultant(consultant);
+    session.setRegistrationType(type);
+    return session;
   }
 
   @Test

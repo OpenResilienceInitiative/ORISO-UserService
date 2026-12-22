@@ -2,10 +2,8 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 
-import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
-import de.caritas.cob.userservice.api.service.session.DeletedAskerSessionService;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
@@ -32,7 +30,6 @@ public class KeptAccountLiveChatDeletion {
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull LiveChatAccountClaimService claims;
   private final @NonNull MarkedSessionPurgeService markedSessionPurgeService;
-  private final @NonNull DeletedAskerSessionService deletedAskerSessionService;
 
   /**
    * @param cutoff chats whose last status change is older are due
@@ -45,7 +42,9 @@ public class KeptAccountLiveChatDeletion {
             LiveChatRetention.RETAINED_STATES, cutoff)) {
       try {
         if (claims.claimOverdueChatOfKeptAccount(sessionId, cutoff)) {
-          sessionRepository.findById(sessionId).ifPresent(chat -> errors.addAll(delete(chat)));
+          sessionRepository
+              .findById(sessionId)
+              .ifPresent(chat -> errors.addAll(markedSessionPurgeService.purgeMarkedSession(chat)));
         }
       } catch (RuntimeException exception) {
         log.error(
@@ -61,16 +60,6 @@ public class KeptAccountLiveChatDeletion {
                 .timestamp(nowInUtc())
                 .build());
       }
-    }
-    return errors;
-  }
-
-  private List<DeletionWorkflowError> delete(Session chat) {
-    // Captured while the chat exists: its counsellor gets the same notice as for a deleted guest.
-    var placeholder = DeletedAskerSessionService.Placeholder.of(chat);
-    var errors = markedSessionPurgeService.purgeMarkedSession(chat);
-    if (errors.isEmpty()) {
-      placeholder.ifPresent(deletedAskerSessionService::recordDeletionAfterCommit);
     }
     return errors;
   }
