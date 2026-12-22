@@ -237,7 +237,7 @@ class CreateSessionFacadeTest {
         .thenReturn(USER_SESSION_RESPONSE_DTO_LIST_U25);
     when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(AGENCY_DTO_U25);
     when(sessionService.initializeSession(any(), any(), any(Boolean.class))).thenReturn(created);
-    when(caseSharingGate.modelForNewCase(created.getAgencyId(), created.getTenantId(), false))
+    when(caseSharingGate.modelForNewCase(AGENCY_DTO_U25, created.getTenantId(), false))
         .thenReturn(de.caritas.cob.userservice.api.model.CaseSharingModel.NONE);
 
     createSessionFacade.createUserSession(
@@ -258,7 +258,7 @@ class CreateSessionFacadeTest {
         .thenReturn(USER_SESSION_RESPONSE_DTO_LIST_U25);
     when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(AGENCY_DTO_U25);
     when(sessionService.initializeSession(any(), any(), any(Boolean.class))).thenReturn(created);
-    when(caseSharingGate.modelForNewCase(created.getAgencyId(), created.getTenantId(), false))
+    when(caseSharingGate.modelForNewCase(AGENCY_DTO_U25, created.getTenantId(), false))
         .thenReturn(de.caritas.cob.userservice.api.model.CaseSharingModel.NONE);
     org.mockito.Mockito.doThrow(new IllegalStateException("db"))
         .when(sessionService)
@@ -346,7 +346,7 @@ class CreateSessionFacadeTest {
     when(agencyVerifier.getVerifiedAgency(anyLong(), anyInt())).thenReturn(agencyDTO);
     when(sessionService.findSessionByConsultantAndUserAndConsultingType(any(), any(), any()))
         .thenReturn(Optional.empty());
-    when(caseSharingGate.modelForNewCase(agencyDTO.getId(), 41L, true))
+    when(caseSharingGate.modelForNewCase(agencyDTO, 41L, true))
         .thenReturn(de.caritas.cob.userservice.api.model.CaseSharingModel.TEAM_COUNSELLING);
     when(sessionService.initializeDirectSession(
             any(),

@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.service.agency;
 
 import de.caritas.cob.userservice.agencyserivce.generated.web.model.AgencyCaseSharingPolicy;
 import de.caritas.cob.userservice.agencyserivce.generated.web.model.Settings;
+import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
@@ -121,9 +122,28 @@ public class CaseSharingGate {
   }
 
   /**
+   * #1797: the model to stamp on a case being created from {@code agency}, the centre as the
+   * registration read it. That one response carries the team flag and the model together, so a type
+   * switch or a setting change that lands during the registration cannot mix the old flag with the
+   * new model. Only a response without a model (an AgencyService that predates #374, or the stub
+   * used when the centre could not be read) needs the separate read of {@link
+   * #modelForNewCase(Long, Long, boolean)}, as does a centre of another tenant, which is refused
+   * there.
+   */
+  public CaseSharingModel modelForNewCase(AgencyDTO agency, Long tenantId, boolean teamSession) {
+    boolean foreignTenant =
+        tenantId != null && agency.getTenantId() != null && !tenantId.equals(agency.getTenantId());
+    if (teamSession || agency.getCaseSharingModel() == null || foreignTenant) {
+      return modelForNewCase(agency.getId(), tenantId, teamSession);
+    }
+    var model = CaseSharingModel.valueOf(agency.getCaseSharingModel().name());
+    return model == CaseSharingModel.TEAM_COUNSELLING ? CaseSharingModel.NONE : model;
+  }
+
+  /**
    * FE#2494 *4: the model a default centre's running non-team cases were created under, read right
-   * before the centre becomes Teamberatung. Unlike {@link #currentModel}, a refused, missing or
-   * unreadable settings read is no model: it throws, so the type change is refused instead of
+   * before the centre becomes Teamberatung or changes its case sharing setting. Unlike {@link #currentModel}, a refused, missing or
+   * unreadable settings read is no model: it throws, so the change is refused instead of
    * stamping "none". A declared setting is returned as is ("none" only when declared).
    */
   public CaseSharingModel requirePreSwitchModel(Long agencyId, Long tenantId) {
@@ -150,11 +170,11 @@ public class CaseSharingGate {
 
   private static ServiceUnavailableException preSwitchModelUnknown(Long agencyId, String reason) {
     log.warn(
-        "Agency {} type change refused: case sharing model not established ({})", agencyId, reason);
+        "Agency {} change refused: case sharing model not established ({})", agencyId, reason);
     return new ServiceUnavailableException(
         "Case sharing settings of agency "
             + agencyId
-            + " could not be established; type not changed");
+            + " could not be established; centre not changed");
   }
 
   private Settings readSettings(Long agencyId, Long tenantId) {

@@ -171,7 +171,7 @@ public class CreateSessionFacade {
             userDTO,
             agencyDTO.getTeamAgency(),
             caseSharingGate.modelForNewCase(
-                agencyDTO.getId(), agencyDTO.getTenantId(), isTrue(agencyDTO.getTeamAgency())));
+                agencyDTO, agencyDTO.getTenantId(), isTrue(agencyDTO.getTeamAgency())));
     sessionDataService.saveInitialSessionData(session, user, fromUserDTO(userDTO));
     session.setConsultant(consultant);
     session.setStatus(SessionStatus.IN_PROGRESS);
@@ -205,7 +205,7 @@ public class CreateSessionFacade {
       initialized = nonNull(session) && nonNull(session.getId());
       sessionId = initialized ? session.getId() : null;
       sessionDataService.saveInitialSessionData(session, user, sessionData);
-      stampCaseSharingModel(session);
+      stampCaseSharingModel(session, agencyDTO);
 
       return session;
     } catch (Exception ex) {
@@ -232,16 +232,17 @@ public class CreateSessionFacade {
   }
 
   /**
-   * FE#2494 *4: the case keeps the model it was created under. A centre that is temporarily
+   * FE#2494 *4: the case keeps the model it was created under, taken from the same centre read as
+   * its team flag (#1797). A centre that is temporarily
    * unreachable, or a failed write, leaves the stamp to the snapshot job (see {@link
    * CaseSharingGate#modelForNewCase}); it never fails the registration.
    */
-  private void stampCaseSharingModel(Session session) {
+  private void stampCaseSharingModel(Session session, AgencyDTO agencyDTO) {
     try {
       sessionService.stampCaseSharingModel(
           session,
           caseSharingGate.modelForNewCase(
-              session.getAgencyId(), session.getTenantId(), session.isTeamSession()));
+              agencyDTO, session.getTenantId(), session.isTeamSession()));
     } catch (RuntimeException failure) {
       log.warn(
           "Case sharing model of session {} left to the snapshot job ({})",
