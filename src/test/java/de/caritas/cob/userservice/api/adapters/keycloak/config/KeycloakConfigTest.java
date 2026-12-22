@@ -121,6 +121,29 @@ class KeycloakConfigTest {
                     .doesNotContain("protocol", "admin", "oriso", "password"));
   }
 
+  @Test
+  void keycloakAdminClient_ShouldUseAdminServerUrl_WhenSet() throws IOException {
+    startKeycloakStub();
+    configureKeycloak();
+    var stubUrl = keycloakConfig.getAuthServerUrl();
+    keycloakConfig.setAuthServerUrl("https://public.invalid/auth");
+    keycloakConfig.setAdminServerUrl(stubUrl);
+
+    try (var keycloak =
+        keycloakConfig.keycloak(new OutboundHttpMetrics(new SimpleMeterRegistry()))) {
+      assertThat(keycloak.realm("oriso").users().count()).isZero();
+    }
+    assertThat(keycloakConfig.getAuthServerUrl()).isEqualTo("https://public.invalid/auth");
+  }
+
+  @Test
+  void adminClientServerUrl_ShouldFallBackToAuthServerUrl_WhenAdminServerUrlIsBlank() {
+    keycloakConfig.setAuthServerUrl("https://public.example/auth");
+    keycloakConfig.setAdminServerUrl("");
+
+    assertThat(keycloakConfig.adminClientServerUrl()).isEqualTo("https://public.example/auth");
+  }
+
   private void startKeycloakStub() throws IOException {
     server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
     server.createContext(

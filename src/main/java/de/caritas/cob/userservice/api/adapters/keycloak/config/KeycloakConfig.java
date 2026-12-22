@@ -130,10 +130,17 @@ public class KeycloakConfig {
   @Bean
   public Keycloak keycloak(OutboundHttpMetrics outboundHttpMetrics) {
     return new KeycloakAdminClientTransport(outboundHttpMetrics)
-        .create(authServerUrl, realm, config);
+        .create(adminClientServerUrl(), realm, config);
+  }
+
+  String adminClientServerUrl() {
+    return hasText(adminServerUrl) ? adminServerUrl : authServerUrl;
   }
 
   @URL private String authServerUrl;
+
+  /** Optional internal address for admin API calls only; issuer checks keep authServerUrl. */
+  @URL private String adminServerUrl;
 
   @NotBlank private String realm;
 
