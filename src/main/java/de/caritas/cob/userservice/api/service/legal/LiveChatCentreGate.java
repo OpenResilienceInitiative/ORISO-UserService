@@ -44,7 +44,10 @@ public class LiveChatCentreGate {
     }
     List<AgencyDTO> agencies;
     try {
-      agencies = agencyService.getAgenciesWithoutCaching(agencyIds);
+      // Across tenants too: AgencyService hides the centres of other Träger from the caller's.
+      agencies =
+          TenantContext.supplyAcrossTenants(
+              () -> agencyService.getAgenciesWithoutCaching(agencyIds));
     } catch (RuntimeException failure) {
       log.warn(
           "Legal texts of the centres for topic {} not readable: {}",

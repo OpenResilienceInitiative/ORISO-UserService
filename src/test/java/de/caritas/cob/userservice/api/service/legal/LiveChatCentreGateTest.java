@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.legal;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -12,6 +13,7 @@ import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -38,6 +40,28 @@ class LiveChatCentreGateTest {
 
     assertThatThrownBy(() -> gate.requireServingCentre(TOPIC))
         .isInstanceOf(CustomValidationHttpStatusException.class);
+  }
+
+  @Test
+  void readsTheCentresOfEveryTraegerAndRestoresTheCallersTenant() {
+    givenRelations(1L, 2L);
+    var own = centre(1L).tenantId(1L).legalTextsMissing(true);
+    var other = centre(2L).tenantId(2L).legalTextsMissing(true);
+    // As AgencyService answers: a tenant sees only its own centres, the technical one sees all.
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenAnswer(
+            call ->
+                TenantContext.isTechnicalOrSuperAdminContext()
+                    ? List.of(own, other)
+                    : List.of(own));
+    TenantContext.setCurrentTenant(1L);
+    try {
+      assertThatThrownBy(() -> gate.requireServingCentre(TOPIC))
+          .isInstanceOf(CustomValidationHttpStatusException.class);
+      assertThat(TenantContext.getCurrentTenant()).isEqualTo(1L);
+    } finally {
+      TenantContext.clear();
+    }
   }
 
   @Test
