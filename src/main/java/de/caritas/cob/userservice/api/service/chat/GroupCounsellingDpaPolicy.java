@@ -54,11 +54,24 @@ public class GroupCounsellingDpaPolicy {
 
   /** Called only after ordinary invite/tenant/role permission validation for this stored actor. */
   public void requireAuthorizedEnrolment(Chat chat, String matrixUserId) {
+    requireEnrolment(chat, matrixUserId, false);
+  }
+
+  /**
+   * For an advice seeker who is not yet a member of the group. This is new counselling, so the
+   * centre must also have published its own legal texts (ORISO-Frontend#3068). Members keep access:
+   * the caller passes them to {@link #requireAuthorizedEnrolment}.
+   */
+  public void requireNewAdviceSeeker(Chat chat, String matrixUserId) {
+    requireEnrolment(chat, matrixUserId, true);
+  }
+
+  private void requireEnrolment(Chat chat, String matrixUserId, boolean requireLegalTexts) {
     if (ChatConverter.conversationTypeOf(chat) != ConversationType.SELF_HELP) return;
     var participation = history.classify(chat, matrixUserId);
     if (participation.commenced()) return;
     try {
-      requireNewEnrolment(chat);
+      requireEnrolment(chat, requireLegalTexts);
     } catch (CustomValidationHttpStatusException refusal) {
       if (!participation.historyComplete()
           && refusal.getCustomHttpHeaders() != null
@@ -88,6 +101,10 @@ public class GroupCounsellingDpaPolicy {
   }
 
   public void requireNewEnrolment(Chat chat) {
+    requireEnrolment(chat, false);
+  }
+
+  private void requireEnrolment(Chat chat, boolean requireLegalTexts) {
     if (ChatConverter.conversationTypeOf(chat) != ConversationType.SELF_HELP) return;
     Long ownerTenant = chat.getChatOwner() == null ? null : chat.getChatOwner().getTenantId();
     if (ownerTenant == null || ownerTenant <= 0) throw unavailable();
@@ -97,6 +114,7 @@ public class GroupCounsellingDpaPolicy {
       for (var relation : chatAgencies.findByChat_Id(chat.getId())) {
         var agency = agencies.getAgencyWithoutCaching(relation.getAgencyId());
         if (agency == null || !ownerTenant.equals(agency.getTenantId())) throw unavailable();
+        if (requireLegalTexts) CentreLegalTextsPolicy.requireReleased(agency, null);
       }
     } catch (CustomValidationHttpStatusException refusal) {
       throw refusal;

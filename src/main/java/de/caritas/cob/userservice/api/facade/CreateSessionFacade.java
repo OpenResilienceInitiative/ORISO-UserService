@@ -266,6 +266,9 @@ public class CreateSessionFacade {
               + "Using registration agency id as fallback.",
           userDTO.getAgencyId(),
           ex.getMessage());
+      // The stand-in below says nothing about legal texts, so ask before using it
+      // (ORISO-Frontend#3068). Refuses when the centre cannot be read at all.
+      dpaPolicy.requireCentreLegalTexts(userDTO.getAgencyId(), userDTO.getMainTopicId());
       agencyDTO = new AgencyDTO().id(userDTO.getAgencyId()).teamAgency(false);
     }
 

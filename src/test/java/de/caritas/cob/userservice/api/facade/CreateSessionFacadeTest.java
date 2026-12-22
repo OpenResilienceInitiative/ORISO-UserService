@@ -610,6 +610,41 @@ class CreateSessionFacadeTest {
     assertEquals(SESSION_WITHOUT_CONSULTANT.getId(), result);
   }
 
+  // ORISO-Frontend#3068: a refused verification must not let a blocked centre through.
+  @Test
+  void createUserSession_Should_RefuseBlockedCentre_When_AgencyVerificationIsRefused() {
+    var facade =
+        new CreateSessionFacade(
+            sessionService,
+            de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.policy(true),
+            agencyVerifier,
+            sessionDataService,
+            rollbackFacade,
+            userAccountProvider,
+            consultantAgencyRepository,
+            agencyPreAssignmentRoomService,
+            directSessionMatrixRoomService,
+            caseSharingGate,
+            teamSessionReadOnly);
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
+        .thenThrow(
+            org.springframework.web.client.HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.FORBIDDEN, "Forbidden", null, null, null));
+
+    var refusal =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () ->
+                facade.createUserSession(
+                    userDtoWithMainTopic(TOPIC_ID_SERVED_BY_AGENCY),
+                    USER,
+                    CONSULTING_TYPE_SETTINGS_SUCHT,
+                    Lists.newArrayList()));
+
+    assertEquals("CENTRE_LEGAL_TEXTS_MISSING", refusal.getCustomHttpHeaders().getFirst("X-Reason"));
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class));
+  }
+
   private static UserDTO userDtoWithMainTopic(Long mainTopicId) {
     var userDto = new UserDTO();
     userDto.setUsername(USER_DTO_SUCHT.getUsername());
