@@ -274,7 +274,7 @@ class CreateSessionFacadeTest {
   /** FE#2494 *4 (Codex): a direct team case starts counselling without an acceptance. */
   @Test
   void createDirectUserSession_Should_MarkANewTeamCaseReadOnlyAndEnforceIt() {
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     var session = new Session();
     session.setId(77L);
@@ -314,7 +314,7 @@ class CreateSessionFacadeTest {
    */
   @Test
   void createDirectUserSession_Should_MarkANonTeamCaseReadOnlyToo() {
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     var session = new Session();
     session.setId(78L);
@@ -339,7 +339,7 @@ class CreateSessionFacadeTest {
   void createDirectUserSession_Should_InsertTheCaseWithItsModel() {
     // FE#2494 *4: part of the first insert, so no separate stamp write can mark a surrounding
     // (direct appointment) transaction rollback-only.
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     agencyDTO.setTeamAgency(true);
     var session = new EasyRandom().nextObject(Session.class);
@@ -401,7 +401,7 @@ class CreateSessionFacadeTest {
   @Test
   public void
       createDirectUserSession_Should_returnCreatedWithNewSession_When_userConsultantRelationIsNew() {
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     var session = new EasyRandom().nextObject(Session.class);
     when(agencyVerifier.getVerifiedAgency(anyLong(), anyInt())).thenReturn(agencyDTO);
@@ -421,7 +421,7 @@ class CreateSessionFacadeTest {
 
   @Test
   public void createDirectUserSession_Should_returnTheProvisionedRoom_When_theSessionIsNew() {
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     var session = new EasyRandom().nextObject(Session.class);
     session.setMatrixRoomId(null);
@@ -473,7 +473,7 @@ class CreateSessionFacadeTest {
   @Test
   public void
       createDirectUserSession_Should_returnCreatedWithNewSession_When_userConsultantRelationIsWithOtherConsultingType() {
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     var session = new EasyRandom().nextObject(Session.class);
     when(agencyVerifier.getVerifiedAgency(anyLong(), anyInt())).thenReturn(agencyDTO);
@@ -632,5 +632,13 @@ class CreateSessionFacadeTest {
         .offline(false)
         .consultingType(0)
         .topicIds(Lists.newArrayList(topicIds));
+  }
+
+  /** A random centre that may start new counselling (ORISO-Frontend#3068). */
+  private static AgencyDTO randomReleasedAgency() {
+    return new EasyRandom()
+        .nextObject(AgencyDTO.class)
+        .legalTextsMissing(false)
+        .legallyBlockedTopicIds(List.of());
   }
 }
