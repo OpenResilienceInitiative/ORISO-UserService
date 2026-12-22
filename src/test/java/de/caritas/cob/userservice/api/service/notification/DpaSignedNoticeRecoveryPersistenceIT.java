@@ -519,7 +519,8 @@ class DpaSignedNoticeRecoveryPersistenceIT {
 
   @Test
   void aParkedAddressChangeIsShownAsSuchAndCanBeSentToTheCorrectedAddressOnce() {
-    var notice = saveClaim(VERSION, NoticeRole.ADMIN, SIGNED_AT, utc(Instant.now().minusSeconds(1)));
+    var notice =
+        saveClaim(VERSION, NoticeRole.ADMIN, SIGNED_AT, utc(Instant.now().minusSeconds(1)));
     notice.setCreateDate(LocalDateTime.now().minusDays(3));
     notices.saveAndFlush(notice);
     service(mock(InviteMailDispatchService.class), Clock.systemUTC(), "new@example.test", () -> {})
@@ -568,8 +569,7 @@ class DpaSignedNoticeRecoveryPersistenceIT {
     var held = desk.latestOf(List.of(TENANT_ID)).getFirst();
     boolean certainlyNotSent = disposition == DeliveryDisposition.CONFIRMED_NOT_SENT;
     assertThat(held.state())
-        .isEqualTo(
-            certainlyNotSent ? State.HELD_ADDRESS_CHANGED : State.HELD_DELIVERY_UNCLEAR);
+        .isEqualTo(certainlyNotSent ? State.HELD_ADDRESS_CHANGED : State.HELD_DELIVERY_UNCLEAR);
     assertThat(held.recipientEmail()).isEqualTo(certainlyNotSent ? RECIPIENT : "new@example.test");
   }
 

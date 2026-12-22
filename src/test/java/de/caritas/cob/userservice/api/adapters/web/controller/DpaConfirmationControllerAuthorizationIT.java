@@ -65,11 +65,7 @@ class DpaConfirmationControllerAuthorizationIT {
   @ValueSource(strings = {"/useradmin", "/service/useradmin"})
   void nobodyElseMayReadOrSend(String prefix) throws Exception {
     for (var token :
-        List.of(
-            admin(1),
-            with(SINGLE_TENANT_ADMIN),
-            with(USER_ADMIN),
-            with(TECHNICAL_DEFAULT))) {
+        List.of(admin(1), with(SINGLE_TENANT_ADMIN), with(USER_ADMIN), with(TECHNICAL_DEFAULT))) {
       mvc.perform(list(prefix).with(token)).andExpect(status().isForbidden());
       mvc.perform(send(prefix).with(token)).andExpect(status().isForbidden());
     }

@@ -60,7 +60,7 @@ paths:
         '400': {description: Invalid address}
         '403': {description: Caller is not a platform admin}
         '404': {description: Unknown confirmation}
-        '409': {description: Not held any more, or its signature could not be verified}
+        '409': {description: 'Not held any more, or its signature could not be verified'}
         '502': {description: The mail server did not confirm the mail; it stays held}
 components:
   securitySchemes:

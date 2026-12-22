@@ -793,7 +793,8 @@ public class SecurityConfig {
                     "/useradmin/users/{userId:" + UUID_PATTERN + "}/identities",
                     "/service/useradmin/users/{userId:" + UUID_PATTERN + "}/identities")
                 .hasAnyAuthority(USER_ADMIN, TECHNICAL_DEFAULT)
-                // Contract confirmation mails across all Träger, with addresses: platform admin only.
+                // Contract confirmation mails across all Träger, with addresses: platform admin
+                // only.
                 .requestMatchers(
                     "/useradmin/dpa-confirmations",
                     "/useradmin/dpa-confirmations/**",
