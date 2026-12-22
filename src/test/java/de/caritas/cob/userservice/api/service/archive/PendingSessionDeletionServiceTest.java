@@ -107,6 +107,18 @@ class PendingSessionDeletionServiceTest {
             eq(DeletionAuditOutcome.SCHEDULED));
   }
 
+  /** ORISO-Admin#1366: a chat the retention clean-up marked is not brought back. */
+  @Test
+  void aChatMarkedByTheCleanUpCannotBeUndone() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+    session.setDeleteDate(java.time.LocalDateTime.now());
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(session, "asker-1"))
+        .isInstanceOf(CustomValidationHttpStatusException.class);
+    org.assertj.core.api.Assertions.assertThat(session.isDeletionPending()).isTrue();
+  }
+
   @Test
   void schedule_takesTheConfiguredWindow_evenOneMinute() {
     org.mockito.Mockito.when(
@@ -132,11 +144,16 @@ class PendingSessionDeletionServiceTest {
 
   @Test
   void schedule_ofAnAlreadyArchivedChat_restoresTheArchiveOnUndo() {
-    var session = session(SessionStatus.IN_ARCHIVE);
-
+    var session = stored(session(SessionStatus.IN_ARCHIVE));
     service.schedule(session);
-
     assertThat(session.getStatusBeforeDeletion()).isEqualTo(SessionStatus.IN_ARCHIVE);
+
+    service.undoByAdviceSeeker(session, "asker-1");
+
+    assertThat(session.getStatus()).isEqualTo(SessionStatus.IN_ARCHIVE);
+    assertThat(session.getDeletionDueAt()).isNull();
+    assertThat(session.getDeletionRequestedBy()).isNull();
+    assertThat(session.getStatusBeforeDeletion()).isNull();
   }
 
   @Test

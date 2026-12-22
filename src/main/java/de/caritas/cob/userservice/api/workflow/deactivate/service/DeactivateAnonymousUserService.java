@@ -57,9 +57,19 @@ public class DeactivateAnonymousUserService {
             .distinct()
             .filter(this::tryClaimCleanup)
             .collect(Collectors.toSet());
+    var chatsOfKeptAccounts =
+        staleAnonymousSessions.stream()
+            .filter(session -> !claimedUsers.contains(session.getUser().getUserId()))
+            // The same person's written counselling is no live chat and never goes stale here.
+            .filter(session -> session.getRegistrationType() == ANONYMOUS)
+            .filter(session -> claims.accountWasKept(session.getUser().getUserId()))
+            .collect(Collectors.toSet());
     staleAnonymousSessions.removeIf(
         session -> !claimedUsers.contains(session.getUser().getUserId()));
     deactivateAnonymousUsersAndSessions(staleAnonymousSessions);
+    // A guest who kept the account (ORISO-Admin#1366): the forgotten chat ends, so that its
+    // deletion period starts. The account stays active.
+    performSessionDeactivationActions(chatsOfKeptAccounts);
   }
 
   private boolean tryClaimCleanup(String userId) {

@@ -220,8 +220,10 @@ public class Session implements TenantAware, SessionRoom {
   private LocalDateTime updateDate;
 
   /**
-   * Set when the session's Beratungsstelle is deleted while its advice seeker keeps the account
-   * (ORISO-Admin#1524). The nightly deletion job purges the session and its Matrix room.
+   * Set when the session is to be deleted while its account stays: an overdue live chat of a guest
+   * who kept the account, or when the session's Beratungsstelle is deleted while its advice seeker
+   * keeps the account (ORISO-Admin#1524). The nightly deletion job purges the session and its
+   * Matrix room.
    */
   @Column(name = "delete_date", columnDefinition = "datetime")
   private LocalDateTime deleteDate;
