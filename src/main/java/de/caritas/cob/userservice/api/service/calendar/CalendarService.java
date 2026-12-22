@@ -313,19 +313,28 @@ public class CalendarService {
         if (!upcoming) {
           yield List.of();
         }
+        var meeting = entry.meeting();
         if (asker) {
-          // An advice seeker calls off their own 1:1, never an appointment of a group.
-          yield entry.meeting() == null && entry.sessionId() != null
-              ? List.of(CalendarEntryAction.CANCEL)
-              : List.of();
+          // An advice seeker answers a pending invitation to a private group until it ends
+          // (CalendarGroupService.answer), and calls off their own 1:1, never a group's.
+          if (meeting != null) {
+            yield meeting.group() && meeting.invited() && !meeting.confirmed()
+                ? List.of(CalendarEntryAction.ACCEPT, CalendarEntryAction.DECLINE)
+                : List.of();
+          }
+          yield entry.sessionId() != null ? List.of(CalendarEntryAction.CANCEL) : List.of();
         }
         if (entry.requested()) {
           yield List.of(CalendarEntryAction.CONFIRM, CalendarEntryAction.DECLINE);
         }
-        var meeting = entry.meeting();
         if (meeting != null) {
           if (meeting.invited() && !meeting.confirmed()) {
             yield List.of(CalendarEntryAction.ACCEPT, CalendarEntryAction.DECLINE);
+          }
+          // A private group is called off before it starts only (CalendarGroupService.cancel
+          // answers 409 afterwards).
+          if (meeting.group() && !entry.start().isAfter(now)) {
+            yield List.of();
           }
           // Only the organizer calls off for a team; a pair cancels from either side.
           yield !meeting.invited() || !isTeam(meeting)
