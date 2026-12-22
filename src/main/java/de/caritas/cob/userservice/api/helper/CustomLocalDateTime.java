@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.helper;
 
 import static java.util.Objects.nonNull;
 
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -13,6 +14,11 @@ public class CustomLocalDateTime {
   private static final String ISO_DATE_FORMAT = "uuuu-MM-dd'T'HH:mm:ssX";
 
   private CustomLocalDateTime() {}
+
+  /** Database chat times are UTC regardless of the JVM's local time zone. */
+  public static Timestamp toUtcTimestamp(LocalDateTime stored) {
+    return Timestamp.from(stored.toInstant(ZoneOffset.UTC));
+  }
 
   /**
    * Creates a current {@link LocalDateTime} instance with {@link ZoneOffset} utc.
