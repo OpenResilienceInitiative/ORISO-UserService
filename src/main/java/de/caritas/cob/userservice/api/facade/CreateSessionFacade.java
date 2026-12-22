@@ -233,9 +233,9 @@ public class CreateSessionFacade {
 
   /**
    * FE#2494 *4: the case keeps the model it was created under, taken from the same centre read as
-   * its team flag (#1797). A centre that is temporarily
-   * unreachable, or a failed write, leaves the stamp to the snapshot job (see {@link
-   * CaseSharingGate#modelForNewCase}); it never fails the registration.
+   * its team flag (#1797). A centre that is temporarily unreachable, or a failed write, leaves the
+   * stamp to the snapshot job (see {@link CaseSharingGate#modelForNewCase}); it never fails the
+   * registration.
    */
   private void stampCaseSharingModel(Session session, AgencyDTO agencyDTO) {
     try {

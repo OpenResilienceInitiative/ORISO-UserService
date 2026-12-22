@@ -142,9 +142,10 @@ public class CaseSharingGate {
 
   /**
    * FE#2494 *4: the model a default centre's running non-team cases were created under, read right
-   * before the centre becomes Teamberatung or changes its case sharing setting. Unlike {@link #currentModel}, a refused, missing or
-   * unreadable settings read is no model: it throws, so the change is refused instead of
-   * stamping "none". A declared setting is returned as is ("none" only when declared).
+   * before the centre becomes Teamberatung or changes its case sharing setting. Unlike {@link
+   * #currentModel}, a refused, missing or unreadable settings read is no model: it throws, so the
+   * change is refused instead of stamping "none". A declared setting is returned as is ("none" only
+   * when declared).
    */
   public CaseSharingModel requirePreSwitchModel(Long agencyId, Long tenantId) {
     Settings settings;
@@ -169,8 +170,7 @@ public class CaseSharingGate {
   }
 
   private static ServiceUnavailableException preSwitchModelUnknown(Long agencyId, String reason) {
-    log.warn(
-        "Agency {} change refused: case sharing model not established ({})", agencyId, reason);
+    log.warn("Agency {} change refused: case sharing model not established ({})", agencyId, reason);
     return new ServiceUnavailableException(
         "Case sharing settings of agency "
             + agencyId
