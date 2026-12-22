@@ -92,11 +92,16 @@ import org.testcontainers.containers.MariaDBContainer;
       TeamSessionReadOnlyService.class
     })
 class CandidateSearchMariaDbIT {
+  private static final boolean LARGE_POOL = Boolean.getBoolean("candidate.largePool");
+
   @DynamicPropertySource
   static void database(DynamicPropertyRegistry registry) {
     var db =
         new MariaDBContainer<>(System.getProperty("it.mariadb.image", "mariadb:10.11"))
             .withDatabaseName("userservice");
+    if (LARGE_POOL) {
+      db.withCommand("--innodb-buffer-pool-size=256M");
+    }
     db.start();
     registry.add("spring.datasource.url", db::getJdbcUrl);
     registry.add("spring.datasource.username", db::getUsername);
@@ -173,6 +178,8 @@ class CandidateSearchMariaDbIT {
   @Test
   void benchmark() {
     TenantContext.setCurrentTenant(7L);
+    assertThat(db.queryForObject("select @@innodb_buffer_pool_size", Long.class))
+        .isEqualTo((LARGE_POOL ? 256L : 16L) * 1024 * 1024);
     wire();
     var fixture = new CandidateSearchDataset(db);
     for (int n : List.of(100, 1000, 10000)) {
