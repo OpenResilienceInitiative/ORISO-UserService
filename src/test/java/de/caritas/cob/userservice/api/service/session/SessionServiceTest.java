@@ -227,6 +227,10 @@ class SessionServiceTest {
   private de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
       archivedBeforeCleanupStart;
 
+  @Mock
+  private de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod
+      liveChatRetentionPeriod;
+
   @Mock private AgencyService agencyService;
   @Mock private ConsultantService consultantService;
   @Mock private ConsultingTypeManager consultingTypeManager;
@@ -255,9 +259,11 @@ class SessionServiceTest {
             supervisionMarkerService,
             sessionOwnershipService,
             membersOnlyChatAccess,
+            de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
             directInvitationMembers,
             liveChatAccountClaims,
-            archivedBeforeCleanupStart);
+            archivedBeforeCleanupStart,
+            liveChatRetentionPeriod);
 
     CONSULTANT_AGENCY_SET.add(CONSULTANT_AGENCY_1);
   }
@@ -355,8 +361,7 @@ class SessionServiceTest {
   void getArchivedSessionsForConsultant_Should_tellByWhenALiveChatIsRemoved() {
     // Product decision Dec 2026: an archived or ended Live Chat stays readable in the archive
     // until the anonymous clean-up (2820 minutes after its status change, hourly run).
-    org.springframework.test.util.ReflectionTestUtils.setField(
-        sessionService, "liveChatDeletionPeriodMinutes", 2820);
+    when(liveChatRetentionPeriod.minutes()).thenReturn(2820);
     Consultant consultant = mock(Consultant.class);
     var archivedLiveChat =
         archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
@@ -385,8 +390,7 @@ class SessionServiceTest {
   @Test
   void getArchivedSessionsForConsultant_Should_promiseNoDeletionForAChatArchivedBeforeTheCleanup() {
     // #2856: a Live Chat archived before the deploy stays, so it shows no deletion date.
-    org.springframework.test.util.ReflectionTestUtils.setField(
-        sessionService, "liveChatDeletionPeriodMinutes", 2820);
+    when(liveChatRetentionPeriod.minutes()).thenReturn(2820);
     Consultant consultant = mock(Consultant.class);
     var oldArchived = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
     oldArchived.setUpdateDate(java.time.LocalDateTime.of(2026, 12, 1, 10, 0));
@@ -440,10 +444,9 @@ class SessionServiceTest {
   }
 
   @Test
-  void getArchivedSessionsForConsultant_Should_promiseNoDeletionToAGuestWhoKeptTheirAccount() {
-    // A converted guest (claim PROMOTED) is skipped by the clean-up: no date may be shown.
-    org.springframework.test.util.ReflectionTestUtils.setField(
-        sessionService, "liveChatDeletionPeriodMinutes", 2820);
+  void getArchivedSessionsForConsultant_Should_promiseNoDeletionWhileAGuestIsKeepingTheirAccount() {
+    // A conversion in progress is skipped by the clean-up: no date may be shown.
+    when(liveChatRetentionPeriod.minutes()).thenReturn(2820);
     Consultant consultant = mock(Consultant.class);
     var kept = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
     kept.setUser(guestNamed("kept-guest"));
