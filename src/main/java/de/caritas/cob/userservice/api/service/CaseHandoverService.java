@@ -367,6 +367,8 @@ public class CaseHandoverService {
   private final @NonNull AgencyService agencyService;
   private final @NonNull AdminScope adminScope;
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
+  private final @NonNull de.caritas.cob.userservice.api.service.chat.CrossTraegerNames
+      crossTraegerNames;
 
   /** #374 / UserService#1687: case handover only where it is the centre's case sharing mode. */
   private final @NonNull CaseSharingGate caseSharingGate;
@@ -846,7 +848,10 @@ public class CaseHandoverService {
       String query, int offset, int count, boolean archived) {
     var search =
         new CaseHandoverCandidateSearch(
-            sessionRepository, caseHandoverRequestRepository, membersOnlyChatAccess);
+            sessionRepository,
+            caseHandoverRequestRepository,
+            membersOnlyChatAccess,
+            crossTraegerNames);
     var selection =
         readSnapshot(
             () ->
