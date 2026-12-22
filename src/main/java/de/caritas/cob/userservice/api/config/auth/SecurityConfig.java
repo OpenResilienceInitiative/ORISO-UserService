@@ -543,6 +543,8 @@ public class SecurityConfig {
                     "/users/sessions/{sessionId:[0-9]+}/data",
                     "/users/sessions/{sessionId:[0-9]+}/case-handover/consent-preference",
                     "/service/users/sessions/{sessionId:[0-9]+}/case-handover/consent-preference",
+                    "/users/sessions/{sessionId:[0-9]+}/case-handover/consent-rule",
+                    "/service/users/sessions/{sessionId:[0-9]+}/case-handover/consent-rule",
                     "/users/sessions/{sessionId:[0-9]+}/case-handover/{requestId:[0-9]+}/client-consent",
                     "/service/users/sessions/{sessionId:[0-9]+}/case-handover/{requestId:[0-9]+}/client-consent",
                     "/users/sessions/{sessionId:[0-9]+}/supervision/opt-out",
