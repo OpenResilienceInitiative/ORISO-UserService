@@ -27,7 +27,9 @@ class TemporaryAccountSettingsServiceTest {
   void setUp() {
     service =
         new TemporaryAccountSettingsService(
-            repository, new LiveChatRetentionPeriod(repository, 2820));
+            repository,
+            new LiveChatRetentionPeriod(repository, 2820),
+            new LiveChatEndPeriod(repository, 360));
   }
 
   private static TemporaryAccountSettingsValues values(
@@ -37,7 +39,7 @@ class TemporaryAccountSettingsServiceTest {
       MessageRetentionMode mode,
       long rev) {
     return new TemporaryAccountSettingsValues(
-        afterMinutes, maxHours, chatDays, false, mode, null, rev);
+        afterMinutes, maxHours, chatDays, false, mode, null, null, rev);
   }
 
   @Test
@@ -112,7 +114,41 @@ class TemporaryAccountSettingsServiceTest {
 
   private static TemporaryAccountSettingsValues withLiveChatHours(Integer hours, long revision) {
     return new TemporaryAccountSettingsValues(
-        15, 24, 30, false, MessageRetentionMode.GUEST_DECIDES, hours, revision);
+        15, 24, 30, false, MessageRetentionMode.GUEST_DECIDES, hours, null, revision);
+  }
+
+  private static TemporaryAccountSettingsValues withLiveChatEnd(Integer hours, long revision) {
+    return new TemporaryAccountSettingsValues(
+        15, 24, 30, false, MessageRetentionMode.GUEST_DECIDES, null, hours, revision);
+  }
+
+  @Test
+  void current_Should_TellTheDeploymentsEndOfAForgottenLiveChat_When_NobodyChoseOne() {
+    when(repository.findById(TemporaryAccountSettings.SINGLETON_ID)).thenReturn(Optional.empty());
+
+    assertThat(service.current().liveChatEndAfterHours()).isEqualTo(6);
+  }
+
+  @Test
+  void update_Should_SaveTheEndOfAForgottenLiveChat_And_KeepIt_When_ItIsNotSent() {
+    var stored = TemporaryAccountSettings.defaults();
+    when(repository.findLockedById(TemporaryAccountSettings.SINGLETON_ID))
+        .thenReturn(Optional.of(stored));
+    when(repository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+    service.update(withLiveChatEnd(6, 0), "admin");
+    assertThat(stored.getLiveChatEndAfterHours()).as("unchanged is nobody's choice").isNull();
+    assertThat(service.update(withLiveChatEnd(3, 1), "admin").liveChatEndAfterHours()).isEqualTo(3);
+    assertThat(service.update(withLiveChatEnd(null, 2), "admin").liveChatEndAfterHours())
+        .isEqualTo(3);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {-1, 0, 25})
+  void update_Should_Refuse_When_TheEndOfAForgottenLiveChatIsOutOfRange(int hours) {
+    assertThatThrownBy(() -> service.update(withLiveChatEnd(hours, 0), "admin"))
+        .isInstanceOf(TemporaryAccountSettingsService.InvalidSettingsException.class)
+        .hasMessageContaining("liveChatEndAfterHours");
   }
 
   @Test

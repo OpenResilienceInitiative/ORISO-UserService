@@ -58,6 +58,13 @@ public class TemporaryAccountSettings {
   @Column(name = "live_chat_retention_hours")
   private Integer liveChatRetentionHours;
 
+  /**
+   * After how many hours a live chat nobody ended is ended. Applies to every running live chat.
+   * Null until the platform admin chooses: then the deployment's period applies.
+   */
+  @Column(name = "live_chat_end_after_hours")
+  private Integer liveChatEndAfterHours;
+
   @Column(name = "revision", nullable = false)
   private long revision;
 

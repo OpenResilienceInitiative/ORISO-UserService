@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <!-- ORISO-Admin#1366: after how many hours a forgotten live chat ends, chosen by the platform admin.
+       NULL = nobody chose yet, the deployment's period applies. -->
+  <changeSet id="20261222-live-chat-end-1366" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not><columnExists tableName="temporary_account_settings" columnName="live_chat_end_after_hours"/></not>
+    </preConditions>
+    <addColumn tableName="temporary_account_settings">
+      <column name="live_chat_end_after_hours" type="INT"/>
+    </addColumn>
+    <rollback>
+      <dropColumn tableName="temporary_account_settings" columnName="live_chat_end_after_hours"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

@@ -85,6 +85,7 @@ class AgencyInviteLinkContextHttpTest {
                 de.caritas.cob.userservice.api.service.temporaryaccount.MessageRetentionMode
                     .ALWAYS_PERSISTENT,
                 null,
+                null,
                 3L));
     mvc =
         MockMvcBuilders.standaloneSetup(new AgencyInviteLinkController(service, topicService))

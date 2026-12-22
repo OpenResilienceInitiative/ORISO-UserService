@@ -22,6 +22,7 @@ public class TemporaryAccountSettingsService {
 
   private final @NonNull TemporaryAccountSettingsRepository repository;
   private final @NonNull LiveChatRetentionPeriod liveChatRetentionPeriod;
+  private final @NonNull LiveChatEndPeriod liveChatEndPeriod;
 
   @Transactional(readOnly = true)
   public TemporaryAccountSettingsValues current() {
@@ -49,6 +50,7 @@ public class TemporaryAccountSettingsService {
     stored.setHidePasswordField(values.hidePasswordField());
     stored.setMessageRetention(values.messageRetention());
     changeLiveChatRetention(stored, values.liveChatRetentionHours());
+    changeLiveChatEnd(stored, values.liveChatEndAfterHours());
     stored.setRevision(stored.getRevision() + 1);
     stored.setUpdateDate(LocalDateTime.now(ZoneOffset.UTC));
     stored.setUpdatedBy(updatedBy);
@@ -66,6 +68,19 @@ public class TemporaryAccountSettingsService {
         TemporaryAccountSettingsValues.MIN_LIVE_CHAT_RETENTION_HOURS,
         TemporaryAccountSettingsValues.MAX_LIVE_CHAT_RETENTION_HOURS);
     stored.setLiveChatRetentionHours(hours);
+  }
+
+  /** As above: the deployment's own period does not become a choice by saving another card. */
+  private void changeLiveChatEnd(TemporaryAccountSettings stored, Integer hours) {
+    if (hours == null || hours == liveChatEndPeriod.effectiveHours(stored)) {
+      return;
+    }
+    requireRange(
+        "liveChatEndAfterHours",
+        hours,
+        1,
+        TemporaryAccountSettingsValues.MAX_LIVE_CHAT_END_AFTER_HOURS);
+    stored.setLiveChatEndAfterHours(hours);
   }
 
   /** The copy a new temporary account keeps for its whole life. */
@@ -120,6 +135,7 @@ public class TemporaryAccountSettingsService {
         settings.isHidePasswordField(),
         settings.getMessageRetention(),
         liveChatRetentionPeriod.effectiveHours(settings),
+        liveChatEndPeriod.effectiveHours(settings),
         settings.getRevision());
   }
 
