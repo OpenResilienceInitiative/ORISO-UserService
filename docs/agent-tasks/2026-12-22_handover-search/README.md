@@ -6,7 +6,64 @@ discards centres without topics and cases with no matching main or additional
 topic before materializing the list. A blank search omits both person joins.
 Text search stops at the first visible match to avoid unnecessary decoding.
 
-## What got faster
+## Results on the PR base
+
+On dev `7c260a792`, a reader eligible for 100 out of 10,000 candidates
+saw **16.45× and 10.70× faster warm p95** for a blank first page. The
+ordinary reader, eligible for 7,000 cases, saw **3.99× and 1.07×**.
+Broad text searches and queries matching only restricted rooms can be
+slower. The 10× gain depends on how many cases can be discarded early.
+
+[Method and commands](method.md) · [PR base measurements](confirmation.csv) ·
+[Initial measurements](results.csv) · [Larger buffer pool](control.csv).
+Each file covers all three sizes and nine scenarios. It separates endpoint,
+selection and projection timings, row and call counts, and failures. The
+tests call the controller method using real JPA on local MariaDB with
+synthetic data. Matrix and Agency are counted doubles.
+
+The PR base series used a 16 MiB buffer pool and four clean container runs.
+There were no unexpected failures in 6,588 observations. Each cell below
+shows endpoint p50 / p95 in milliseconds from 40 warm calls. A is dev and
+B includes the change. Ratios divide the original p95 by the changed p95
+before rounding. A value below 1 means a slowdown.
+
+| Candidates | Case | A1 | B1 | A/B p95 | B2 | A2 | A/B p95 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | first | 22.4 / 41.8 | 22.7 / 41.2 | 1.02× | 24.4 / 43.5 | 25.7 / 34.6 | 0.80× |
+| 100 | narrow | 13.0 / 16.4 | 7.0 / 11.1 | 1.48× | 7.5 / 14.9 | 12.0 / 15.3 | 1.03× |
+| 1,000 | first | 27.7 / 41.7 | 19.7 / 27.9 | 1.49× | 19.9 / 53.8 | 29.4 / 41.2 | 0.77× |
+| 1,000 | narrow | 27.0 / 35.8 | 7.7 / 9.0 | 3.99× | 13.6 / 19.5 | 24.4 / 31.0 | 1.59× |
+| 10,000 | first | 274.9 / 413.0 | 88.2 / 103.4 | 3.99× | 188.0 / 309.3 | 250.4 / 331.9 | 1.07× |
+| 10,000 | deep | 266.3 / 358.8 | 86.0 / 133.5 | 2.69× | 190.3 / 229.7 | 262.0 / 354.5 | 1.54× |
+| 10,000 | empty | 321.5 / 530.2 | 79.5 / 91.3 | 5.80× | 190.2 / 218.5 | 230.4 / 297.2 | 1.36× |
+| 10,000 | archive | 260.4 / 333.2 | 88.9 / 136.0 | 2.45× | 178.0 / 237.2 | 262.2 / 347.1 | 1.46× |
+| 10,000 | text | 253.5 / 338.0 | 250.9 / 338.6 | 1.00× | 316.8 / 443.7 | 277.1 / 357.1 | 0.80× |
+| 10,000 | restricted | 288.1 / 378.0 | 267.5 / 389.7 | 0.97× | 301.5 / 363.3 | 242.2 / 314.9 | 0.87× |
+| 10,000 | none | 228.2 / 294.3 | 2.5 / 3.5 | 84.91× | 1.8 / 3.4 | 219.4 / 281.3 | 81.62× |
+| 10,000 | narrowText | 291.4 / 338.5 | 88.7 / 132.0 | 2.57× | 114.0 / 168.1 | 304.0 / 413.2 | 2.46× |
+| 10,000 | narrow | 321.8 / 446.9 | 19.9 / 27.2 | 16.45× | 27.1 / 35.9 | 307.0 / 384.6 | 10.70× |
+
+At 10,000 candidates, the narrow reader's projection shrank from 10,000
+rows to 100. Projection p95 fell from 241.2 to 20.7 ms and from 207.0 to
+24.6 ms. Selection p95 fell from 444.0 to 25.3 ms and from 379.8 to 31.6 ms.
+Both orders went from 38 to 7 SELECTs and 49,935 to 12,135 rows read,
+with zero Matrix calls and one Agency call. Connection-cold endpoint p95
+improved by 13.99× and 13.54×.
+
+The ordinary first page used 26 SELECTs before and 24 after, with one call
+to each dependency. A1 and A2 read 44,040 rows. B1 read 24,040 and B2 read
+59,040 despite both projecting 9,000 rows. From B1 to B2, median projection
+time rose from 40.9 to 77.0 ms. Median selection time outside the projection
+rose from 43.3 to 109.3 ms, computed by subtracting the nested durations
+within each request before taking the median. These request-level counters
+cannot identify the plan for each individual statement.
+
+Broad name search p95 rose by 0.6 ms and 86.6 ms. Restricted-room p95
+also rose in both orders. At 100 and 1,000 candidates even the ordinary
+first page was slower in the reverse order. These data do not establish
+a consistent gain for those workloads.
+
+## Initial comparison on dev `12c87855a`
 
 With 10,000 candidates and 100 eligible cases, warm p95 for a blank first
 page **improved by 16.2× and 15.3×** in the two run orders on the default
@@ -24,13 +81,7 @@ had mixed results. Neither supports a general 10× claim. For small datasets
 the fixed costs and run-to-run variation can dominate. For example, at 100
 candidates the narrow reader's p95 rose from 18.2 to 26.6 ms in reverse order.
 
-[Method and commands](method.md) · [Default container results](results.csv) ·
-[Larger buffer pool results](control.csv). Both CSVs cover every size and
-scenario, with separate endpoint, selection and projection timings, row and
-call counts, and failures. The tests use the controller method and real JPA
-on local MariaDB with synthetic data. Matrix and Agency are counted doubles.
-
-## Default container, 16 MiB InnoDB buffer pool
+### Default container, 16 MiB InnoDB buffer pool
 
 Ordinary first page. Times are endpoint p50 / p95 in milliseconds, 40 warm
 requests per cell. A is dev and B is the change. The two pairs run in opposite
@@ -70,7 +121,7 @@ reads even on repeated runs. Database buffer pressure is a possible source
 of variation. These diagnostics do not establish the cause of each slow
 sample.
 
-## Larger pool control, 256 MiB
+### Larger pool control, 256 MiB
 
 Same dataset, 120 warm calls per cell. First-page p95 improved by 2.39×
 and 1.75×. The broad name query improved in both orders here. The narrow
@@ -98,9 +149,9 @@ production limits. See the CSVs for all counter ranges.
 
 The comparison pins both sides to dev `12c87855a`. The branch was rebased
 after the runs. In particular #1997 added an unrelated retention query to
-`SessionRepository`. Applying the rebased source diff to the measured dev
-reproduced the exact source tree of B. The delivery checks below use the
-newer base `7c260a792`.
+`SessionRepository`. Applying the source diff at `79697c2b7` to the measured
+dev reproduced the exact source tree of B. The delivery checks below use
+the newer base `7c260a792`.
 
 ## Safety and verification
 
@@ -152,8 +203,18 @@ All 12,203 unit tests passed. Packaging and the bound Spotless check passed.
 All 510 tests in the focused run passed, including 33 repository and tenant
 integration tests on H2. The focused run overlaps the unit suite.
 
-One additional full default-container run after rebasing onto `7c260a792`
-passed all checks. At 10,000 candidates the ordinary first page measured
-91.2 / 146.1 ms warm p50 / p95, 24 SELECTs and 24,040 rows read. The narrow
-reader measured 22.2 / 28.3 ms, 7 SELECTs and 12,135 rows read. This
-standalone confirmation is excluded from the paired comparisons.
+Two standalone checks of the optimized version on `7c260a792` passed, one
+before and one after adding SQL and logical read limits to the benchmark.
+At 10,000 candidates the first page measured 91.2 / 146.1 and 91.1 / 127.0 ms
+warm p50 / p95, 24 SELECTs and 24,040 rows read. The narrow reader measured
+22.2 / 28.3 and 24.9 / 64.3 ms with identical counters, 7 SELECTs and 12,135
+rows read. These checks illustrate tail variation and are excluded from
+the paired comparisons.
+
+The original counter assertions accepted simulated per-case SELECTs and
+excessive reads. The new limits rejected both and accepted all 21,420
+recorded requests replayed from the first eight runs and the first standalone
+check, including the correctness checks. A local discovery test reproduced
+one skipped test in the mandatory H2 suite. Renaming the optional
+benchmark to `CandidateSearchMariaDbBenchmark` kept it out of that suite
+without changing CI. See the [explicit command](method.md#local-environment-and-commands).

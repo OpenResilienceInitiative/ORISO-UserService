@@ -1,4 +1,4 @@
-"""Summarize successful CandidateSearchMariaDbIT runs in ABBA order."""
+"""Summarize successful candidate benchmark runs in ABBA order."""
 
 import argparse
 import csv

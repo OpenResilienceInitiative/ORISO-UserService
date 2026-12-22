@@ -34,8 +34,10 @@ predict production network latency or throughput under concurrency.
   counter probe. Connection establishment is outside the timer. The JVM,
   query plans and InnoDB buffer pool can be warm. Discard five warm-ups,
   then take 40 measurements on the reused connection. Use nearest-rank
-  p50 and p95 within each run. A single first observation has no distribution.
-  No time threshold gates CI.
+  p50 and p95 within each run. Warm p95 is observation 38 of 40 in sorted
+  order, connection-cold p95 is 19 of 20. A few slow calls can therefore
+  move either result substantially. A single first observation has no
+  distribution. No time threshold gates CI.
 
 ## Fixture and independent checks
 
@@ -90,6 +92,18 @@ sha256:c337adf7a93246ddfda55015e45c8c7a0c7cb04674e4fcde7f8c471dd4f1cf71
 ```
 
 From the PR head, with Java 21 and Docker ready,
+run one check of the optimized version with the following commands.
+The benchmark has its own class name and opt-in flag. The mandatory H2
+suite discovers every unassigned `*IT` and rejects skipped tests.
+
+```bash
+./mvnw -B -ntp clean test-compile
+./mvnw -B -ntp surefire:test \
+    -Dtest=CandidateSearchMariaDbBenchmark -Dcandidate.benchmark=true \
+    -DargLine="-Xms1g -Xmx2g -Duser.timezone=UTC"
+```
+
+To reproduce the paired runs with the original benchmark class name,
 create two clean worktrees. Run the measurement outside coverage. Use
 `surefire:test` after compilation to avoid repeating source generation.
 Both local builds started clean. Pin both worktrees to the same measured
@@ -102,11 +116,14 @@ set -e
 out=$(mktemp -d)
 base=12c87855a64c18f5c125ee84b6c731d9fbc8f45a
 pr_base=7c260a792a7d9a03731f76a07b420efbdc43bf12
+measured_head=79697c2b7afe71610f255d9033a96e825811188b
 tests=src/test/java/de/caritas/cob/userservice/api/service
 git worktree add --detach "$out/A" "$base"
 git worktree add --detach "$out/B" "$base"
-cp "$tests"/CandidateSearch{Dataset,MariaDbIT}.java "$out/A/$tests/"
-git diff "$pr_base" HEAD -- src | git -C "$out/B" apply -
+for file in CandidateSearch{Dataset,MariaDbIT}.java; do
+  git show "$measured_head:$tests/$file" >"$out/A/$tests/$file"
+done
+git diff "$pr_base" "$measured_head" -- src | git -C "$out/B" apply -
 for tree in A B; do
   (cd "$out/$tree" && ./mvnw -B -ntp clean test-compile) >"$out/$tree.build" 2>&1
 done
@@ -147,6 +164,32 @@ done
 python3 docs/agent-tasks/2026-12-22_handover-search/summarize.py --control \
     "$out"/{A3,B3,B4,A4}.log >"$out/control.csv"
 ```
+
+## Confirmation on the PR base
+
+Repeat the default series in a fresh directory with `base=$pr_base` and
+`measured_head=3c8124031c02637f13cdf305c017bce6b1eb380c` after setting
+the revisions above. This revision added the counter checks and preceded
+the rename from `CandidateSearchMariaDbIT` to `CandidateSearchMariaDbBenchmark`.
+This keeps both sides on `7c260a792` including the later migrations. The
+new run labels A1, B1, B2 and A2 are local to [confirmation.csv](confirmation.csv).
+Do not pool these observations with the earlier results.
+
+The final harness checks counter limits after stopping the timer. These
+are guards for the synthetic population, allowing even the original query
+plan on either side. Budget four SELECTs for the reader, one projection,
+one lookup per 200 room IDs and per 500 secondary-topic candidates, and
+two page queries if the page has rows. In every ten cases, two rooms need
+a membership check and one needs an orphan check. The original scan checks
+additional topics for 20% of cases for the ordinary reader, 79% for the
+narrow reader and none for the unassigned reader.
+
+Allow eight logical reads per candidate for the initial scan, joins, sorting
+and page details, plus a full `chat` or `session_topic` scan per batch.
+Each table has one row per ten cases in each of two status sets. This
+conservative allowance accommodates the different MariaDB plans observed
+on identical fixtures. It catches gross increases in work without setting
+a production limit or a latency threshold.
 
 ## Diagnostic profiling
 
