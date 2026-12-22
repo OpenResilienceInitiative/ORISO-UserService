@@ -5441,6 +5441,25 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void searchCandidatesSkipsAskerDecodingForAnAlreadyMatchedCase() {
+    previous.setFirstName("Anna");
+    previous.setLastName("Berger");
+    previous.setInternalDisplayName(null);
+    asker.setUsername(new UsernameTranscoder().encodeUsername("synthetic"));
+    var statuses = List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE);
+    var row = org.mockito.Mockito.spy(givenCandidateScan(List.of(session), statuses).getFirst());
+    when(sessionRepository.findHandoverCandidates(any(), eq(requester), eq(statuses), any(), eq(true)))
+        .thenReturn(List.of(row));
+
+    for (String query : List.of("anna berger", String.valueOf(session.getId()))) {
+      var page = caseHandoverService.searchCandidates(query, 1, 15, false);
+      assertEquals(1, page.getTotal());
+      assertTrue(page.getSessions().isEmpty());
+    }
+    verify(row, never()).getAskerUsername();
+  }
+
+  @Test
   void searchCandidates_matchesDecodedUsernames() {
     UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
     asker.setUsername(usernameTranscoder.encodeUsername("codexasker1782348153159"));
