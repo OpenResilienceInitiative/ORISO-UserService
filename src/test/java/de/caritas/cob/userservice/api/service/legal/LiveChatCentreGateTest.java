@@ -33,7 +33,8 @@ class LiveChatCentreGateTest {
 
   @Test
   void refusesWhenEveryServingCentreIsBlocked() {
-    givenCentres(centre(1L).legalTextsMissing(true), centre(2L).legallyBlockedTopicIds(List.of(20L)));
+    givenCentres(
+        centre(1L).legalTextsMissing(true), centre(2L).legallyBlockedTopicIds(List.of(20L)));
 
     assertThatThrownBy(() -> gate.requireServingCentre(TOPIC))
         .isInstanceOf(CustomValidationHttpStatusException.class);

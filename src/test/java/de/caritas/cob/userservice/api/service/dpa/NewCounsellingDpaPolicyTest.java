@@ -40,8 +40,7 @@ class NewCounsellingDpaPolicyTest {
         assertThrows(
             CustomValidationHttpStatusException.class, () -> policy.requireForNewCase(5L, 20L));
 
-    assertEquals(
-        "CENTRE_LEGAL_TEXTS_MISSING", refusal.getCustomHttpHeaders().getFirst("X-Reason"));
+    assertEquals("CENTRE_LEGAL_TEXTS_MISSING", refusal.getCustomHttpHeaders().getFirst("X-Reason"));
     verifyNoInteractions(owner);
   }
 

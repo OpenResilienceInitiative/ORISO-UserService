@@ -531,6 +531,24 @@ class CreateSessionFacadeTest {
     assertEquals(SESSION_WITHOUT_CONSULTANT.getId(), result);
   }
 
+  /** ORISO-Frontend#3068: no new case at a centre without its own published legal texts. */
+  @Test
+  void createUserSession_Should_CreateNothing_When_TheTopicIsLegallyBlocked() {
+    var userDto = userDtoWithMainTopic(TOPIC_ID_SERVED_BY_AGENCY);
+    var agency = agencyServingTopics(TOPIC_ID_SERVED_BY_AGENCY);
+    agency.setLegallyBlockedTopicIds(List.of(TOPIC_ID_SERVED_BY_AGENCY));
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(agency);
+
+    assertThrows(
+        CustomValidationHttpStatusException.class,
+        () ->
+            createSessionFacade.createUserSession(
+                userDto, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints));
+
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class));
+    verify(sessionService, never()).saveSession(any());
+  }
+
   @Test
   void createUserSession_Should_CreateSession_When_RegistrationCarriesNoMainTopic() {
     when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))

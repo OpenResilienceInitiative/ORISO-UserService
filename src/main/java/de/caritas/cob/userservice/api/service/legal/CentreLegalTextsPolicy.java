@@ -40,8 +40,7 @@ public final class CentreLegalTextsPolicy {
 
   /** The refusal, worded in the language of the request: German, otherwise English. */
   public static CustomValidationHttpStatusException refusal() {
-    var german =
-        Locale.GERMAN.getLanguage().equals(LocaleContextHolder.getLocale().getLanguage());
+    var german = Locale.GERMAN.getLanguage().equals(LocaleContextHolder.getLocale().getLanguage());
     return new CustomValidationHttpStatusException(
         CENTRE_LEGAL_TEXTS_MISSING,
         HttpStatus.FORBIDDEN,
