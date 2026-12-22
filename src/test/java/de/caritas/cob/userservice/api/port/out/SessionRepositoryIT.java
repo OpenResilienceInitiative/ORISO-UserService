@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionData;
 import de.caritas.cob.userservice.api.model.SessionData.SessionDataType;
+import de.caritas.cob.userservice.api.model.SessionTopic;
 import de.caritas.cob.userservice.api.model.User;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
@@ -639,6 +640,37 @@ class SessionRepositoryIT {
     assertFalse(underTest.existsTeamCase(7103L, open), "a group chat is no team case");
     assertFalse(underTest.existsTeamCase(7104L, open), "the stamp wins over the flag");
     assertTrue(underTest.existsTeamCase(7105L, open), "a stamped team case counts");
+  }
+
+  @Test
+  void handoverScanPrunesUnrelatedTopicsButKeepsSecondaryMatchesOnce() {
+    givenAUser();
+    var consultants = consultantRepository.findAll();
+    var owner = consultants.get(0);
+    var requester = consultants.get(1);
+    long agencyId = 98766L;
+    var main = validSession(agencyId, 1);
+    var secondary = validSession(agencyId, 1);
+    var unrelated = validSession(agencyId, 1);
+    main.setMainTopicId(5L);
+    unrelated.setMainTopicId(7L);
+    for (var session : List.of(main, secondary, unrelated)) {
+      session.setConsultant(owner);
+      session.setStatus(SessionStatus.IN_PROGRESS);
+      underTest.save(session);
+    }
+    for (long topic : List.of(5L,6L)) {
+      entityManager.persist(SessionTopic.builder().session(secondary).topicId(topic).build());
+    }
+    entityManager.flush();
+    entityManager.clear();
+
+    var rows = underTest.findHandoverCandidates(
+        List.of(agencyId), requester, List.of(SessionStatus.IN_PROGRESS), false);
+
+    assertEquals(2, rows.size());
+    assertEquals(Set.of(main.getId(),secondary.getId()),
+        rows.stream().map(row -> row.getId()).collect(Collectors.toSet()));
   }
 
   @ParameterizedTest

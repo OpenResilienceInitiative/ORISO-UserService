@@ -6206,11 +6206,25 @@ class CaseHandoverServiceTest {
   @Test
   void searchCandidates_returnsNothingWhenRequesterHasNoTopics() {
     requester.setConsultantTopics(new HashSet<>());
-    givenCandidates(candidateSession(211L, 10L, 5L, true));
-
-    var response = caseHandoverService.searchCandidates("asker", 0, 15, false);
+    var response = caseHandoverService.searchCandidates("asker", 11, 15, false);
 
     assertEquals(0, response.getTotal());
+    assertEquals(11, response.getOffset());
+    assertTrue(response.getSessions().isEmpty());
+    verifyNoInteractions(sessionRepository, membersOnlyChatAccess, agencyService, matrixRoomMembershipLookup);
+  }
+
+  @Test
+  void searchCandidatesSkipsCentresWithoutAnyAssignedTopic() {
+    givenTwoRequesterCentres();
+    requester.setConsultantTopics(Set.of(requesterTopic(20L, 6L)));
+    givenCandidates(candidateSession(211L, 20L, 6L, false));
+
+    var response = caseHandoverService.searchCandidates("", 0, 15, false);
+
+    assertEquals(1, response.getTotal());
+    verify(sessionRepository).findHandoverCandidates(
+        List.of(20L), requester, List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE), false);
   }
 
   @Test
