@@ -253,6 +253,10 @@ public class SecurityConfig {
                 .permitAll()
                 .requestMatchers(HttpMethod.POST, "/users/identity-suggestions")
                 .permitAll()
+                // ORISO-Helm#99: a live-chat visitor has no account yet when they solve it.
+                .requestMatchers(
+                    HttpMethod.GET, "/users/altcha/challenge", "/service/users/altcha/challenge")
+                .permitAll()
                 // This cluster-internal endpoint authenticates with its own dedicated shared
                 // secret because the MatrixRTC gateway is not a Keycloak user. The controller
                 // rejects a missing or invalid secret in constant time.

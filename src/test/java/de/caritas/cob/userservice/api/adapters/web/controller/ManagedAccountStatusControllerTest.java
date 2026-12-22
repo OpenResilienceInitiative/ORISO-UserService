@@ -532,7 +532,8 @@ class ManagedAccountStatusControllerTest {
                 de.caritas.cob.userservice.api.service.agencyinvitelink.CallShareLinkService.class),
             null,
             null,
-            null);
+            null,
+            mock(de.caritas.cob.userservice.api.service.botprotection.AltchaService.class));
     var mvc =
         MockMvcBuilders.standaloneSetup(new AgencyInviteLinkController(links, topic))
             .setControllerAdvice(new ApiResponseEntityExceptionHandler())

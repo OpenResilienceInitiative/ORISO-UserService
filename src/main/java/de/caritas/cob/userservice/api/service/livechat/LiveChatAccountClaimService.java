@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
+import de.caritas.cob.userservice.api.helper.CustomLocalDateTime;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
@@ -14,7 +15,6 @@ import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import java.time.LocalDateTime;
 import java.util.Collection;
-import java.util.EnumSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -115,6 +115,47 @@ public class LiveChatAccountClaimService {
   }
 
   /**
+   * Marks one overdue live chat of a guest who kept the account for deletion (ORISO-Admin#1366).
+   * The account and its other conversations stay. Checked under the locks {@link
+   * #restoreArchivedLiveChat} takes, because the Matrix room goes next and cannot be brought back:
+   * a chat restored since the selection is no longer due, a marked one is no longer restored.
+   *
+   * @return whether the chat is marked now
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean claimOverdueChatOfKeptAccount(Long sessionId, LocalDateTime cutoff) {
+    var userId = sessions.findUserIdBySessionId(sessionId).orElse(null);
+    if (userId == null) return false;
+    inactivity.lockIfPresent(userId);
+    var user = users.findByUserIdForUpdate(userId).orElse(null);
+    if (user == null) return false;
+    var claim = records.findForUpdate(userId).orElse(null);
+    if (claim == null || claim.getLifecycle() != LiveChatAccountLifecycle.PROMOTED) return false;
+    if (archivedBeforeCleanupStart.guestsKept(Set.of(userId)).contains(userId)) return false;
+    var due =
+        sessions.findByUserForUpdate(user).stream()
+            .filter(session -> session.getId().equals(sessionId))
+            .filter(LiveChatRetention::isLiveChat)
+            .filter(session -> session.getRegistrationType() == RegistrationType.ANONYMOUS)
+            .filter(session -> LiveChatRetention.RETAINED_STATES.contains(session.getStatus()))
+            .filter(
+                session ->
+                    session.getUpdateDate() != null && session.getUpdateDate().isBefore(cutoff))
+            .findFirst();
+    due.ifPresent(
+        session -> {
+          session.setDeleteDate(CustomLocalDateTime.nowInUtc());
+          sessions.save(session);
+        });
+    return due.isPresent();
+  }
+
+  /** Whether the guest finished keeping the account. */
+  public boolean accountWasKept(String userId) {
+    return records.existsByUserIdAndLifecycle(userId, LiveChatAccountLifecycle.PROMOTED);
+  }
+
+  /**
    * Brings an archived Live Chat back as ended (product decision, Dec 2026), unless its clean-up
    * already started: then the guest's data is on its way out and the restore is refused. A chat
    * archived before the clean-up started (#2856) comes back ended as well: no Live Chat reappears
@@ -157,8 +198,8 @@ public class LiveChatAccountClaimService {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
     }
-    if (claim.isPresent()
-        && claim.get().getLifecycle() == LiveChatAccountLifecycle.CLEANUP_STARTED) {
+    if (claim.isPresent() && claim.get().getLifecycle() == LiveChatAccountLifecycle.CLEANUP_STARTED
+        || locked.getDeleteDate() != null) {
       throw new ConflictException("The clean-up of this Live Chat has started");
     }
     if (locked.getStatus() != SessionStatus.IN_ARCHIVE) {
@@ -171,18 +212,16 @@ public class LiveChatAccountClaimService {
   }
 
   /**
-   * The guests among {@code userIds} the anonymous clean-up keeps: they kept their account, or are
-   * keeping it, so their chats are not removed.
+   * The guests among {@code userIds} the clean-up leaves alone for now: they are just keeping their
+   * account. Once it is kept, its ended live chats are removed like any other.
    */
   @Transactional(readOnly = true)
   public Set<String> accountsTheCleanUpKeeps(Collection<String> userIds) {
     if (userIds.isEmpty()) {
       return Set.of();
     }
-    var kept =
-        EnumSet.of(LiveChatAccountLifecycle.PROMOTED, LiveChatAccountLifecycle.PROMOTION_PENDING);
     return StreamSupport.stream(records.findAllById(userIds).spliterator(), false)
-        .filter(claim -> kept.contains(claim.getLifecycle()))
+        .filter(claim -> claim.getLifecycle() == LiveChatAccountLifecycle.PROMOTION_PENDING)
         .map(LiveChatAccountClaim::getUserId)
         .collect(Collectors.toSet());
   }

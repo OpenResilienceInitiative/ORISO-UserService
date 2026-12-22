@@ -126,6 +126,11 @@ public class PendingSessionDeletionService {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
     }
+    // ORISO-Admin#1366: the retention clean-up marked this chat and its room goes; no way back.
+    if (session.getDeleteDate() != null) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
     if (StringUtils.isNotBlank(session.getMatrixRoomId())) {
       deletedChatRooms.reopen(session.getMatrixRoomId());
     }

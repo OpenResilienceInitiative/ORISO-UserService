@@ -17,6 +17,7 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 
@@ -33,6 +34,9 @@ final class ChatListMapper {
   private final Map<String, Consultant> membersOnlyProfiles;
   private final ConsultantDisplayNameResolver consultantDisplayNameResolver;
 
+  /** Whether the owner's real name and username may go out with this chat (CrossTraegerNames). */
+  private final Predicate<Chat> ownerNamed;
+
   UserSessionResponseDTO forUser(Chat chat) {
     return new UserSessionResponseDTO().chat(createUserChat(chat));
   }
@@ -40,15 +44,16 @@ final class ChatListMapper {
   ConsultantSessionResponseDTO forConsultant(Chat chat, String inviteToken) {
     var userChat = createUserChat(chat);
     var owner = chat.getChatOwner();
+    var named = ownerNamed.test(chat);
     userChat.setInviteToken(inviteToken);
     return new ConsultantSessionResponseDTO()
         .chat(userChat)
         .consultant(
             new SessionConsultantForConsultantDTO()
                 .id(owner.getId())
-                .firstName(owner.getFirstName())
-                .lastName(owner.getLastName())
-                .username(owner.getUsername())
+                .firstName(named ? owner.getFirstName() : null)
+                .lastName(named ? owner.getLastName() : null)
+                .username(named ? owner.getUsername() : null)
                 .avatarKind(owner.getAvatarKind() == null ? null : owner.getAvatarKind().name())
                 .avatarId(owner.getAvatarId()));
   }
