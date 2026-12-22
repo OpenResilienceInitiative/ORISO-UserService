@@ -376,7 +376,10 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/users/event-notifications/addon")
                 .hasAuthority(TECHNICAL_DEFAULT)
                 .requestMatchers(
-                    HttpMethod.GET, "/users/addon-context", "/users/addon-context/client-profile")
+                    HttpMethod.GET,
+                    "/users/addon-context",
+                    "/users/addon-context/client-profile",
+                    "/users/addon-context/audience")
                 .hasAuthority(TECHNICAL_DEFAULT)
                 .requestMatchers(
                     "/users/email",
