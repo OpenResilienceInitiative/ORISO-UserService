@@ -6060,7 +6060,8 @@ class CaseHandoverServiceTest {
                       consultant == null ? null : consultant.getTenantId());
                 })
             .toList();
-    when(sessionRepository.findHandoverCandidates(any(), eq(requester), eq(statuses), anyBoolean()))
+    when(sessionRepository.findHandoverCandidates(
+            any(), eq(requester), eq(statuses), any(), anyBoolean()))
         .thenReturn(candidates);
     lenient()
         .when(sessionRepository.findListDetailsByIds(anyCollection()))
@@ -6211,7 +6212,8 @@ class CaseHandoverServiceTest {
     assertEquals(0, response.getTotal());
     assertEquals(11, response.getOffset());
     assertTrue(response.getSessions().isEmpty());
-    verifyNoInteractions(sessionRepository, membersOnlyChatAccess, agencyService, matrixRoomMembershipLookup);
+    verifyNoInteractions(
+        sessionRepository, membersOnlyChatAccess, agencyService, matrixRoomMembershipLookup);
   }
 
   @Test
@@ -6223,8 +6225,13 @@ class CaseHandoverServiceTest {
     var response = caseHandoverService.searchCandidates("", 0, 15, false);
 
     assertEquals(1, response.getTotal());
-    verify(sessionRepository).findHandoverCandidates(
-        List.of(20L), requester, List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE), false);
+    verify(sessionRepository)
+        .findHandoverCandidates(
+            List.of(20L),
+            requester,
+            List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE),
+            Set.of(6L),
+            false);
   }
 
   @Test
@@ -6329,6 +6336,7 @@ class CaseHandoverServiceTest {
             argThat(ids -> ids.size() == 2 && ids.containsAll(List.of(10L, 20L))),
             eq(requester),
             eq(statuses),
+            eq(Set.of(5L, 6L)),
             eq(true));
     verify(membersOnlyChatAccess, times(requests)).membersOnlySessionIds(candidateRows);
     verify(sessionRepository, times(pages))
@@ -6354,7 +6362,11 @@ class CaseHandoverServiceTest {
     verifyNoInteractions(caseHandoverRequestRepository);
     verify(sessionRepository)
         .findHandoverCandidates(
-            List.of(10L), requester, List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE), false);
+            List.of(10L),
+            requester,
+            List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE),
+            Set.of(5L),
+            false);
   }
 
   @Test

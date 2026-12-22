@@ -442,9 +442,9 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    * list.
    *
    * <p>Team sessions are included: the silent-membership handover model is team-session based, so
-   * excluding them hid exactly the cases the feature exists for (#202). Agency is only the coarse
-   * half of the scope — {@code CaseHandoverService} narrows the result to the requester's
-   * departments (agency × topic) before anything is returned.
+   * excluding them hid exactly the cases the feature exists for (#202). The union of topics is only
+   * a prefilter. The search still checks the exact agency × topic pair and restricted rooms before
+   * counting and paging. EXISTS keeps a case with multiple matching topics unique.
    */
   @Query(
       """
@@ -456,12 +456,15 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       left join s.user asker on :includeNames = true
       left join s.consultant owner on :includeNames = true
       where s.agencyId in :agencyIds and s.consultant <> :requester and s.status in :statuses
+        and (s.mainTopicId in :topicIds or exists (
+          select 1 from SessionTopic t where t.session = s and t.topicId in :topicIds))
       order by s.updateDate desc, s.id asc
       """)
   List<HandoverCandidate> findHandoverCandidates(
       @Param("agencyIds") List<Long> agencyIds,
       @Param("requester") Consultant requester,
       @Param("statuses") List<SessionStatus> statuses,
+      @Param("topicIds") Set<Long> topicIds,
       @Param("includeNames") boolean includeNames);
 
   // Keep Session as the root so Hibernate applies the tenant filter. Load accounts in

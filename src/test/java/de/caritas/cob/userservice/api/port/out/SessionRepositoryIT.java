@@ -659,17 +659,23 @@ class SessionRepositoryIT {
       session.setStatus(SessionStatus.IN_PROGRESS);
       underTest.save(session);
     }
-    for (long topic : List.of(5L,6L)) {
+    for (long topic : List.of(5L, 6L)) {
       entityManager.persist(SessionTopic.builder().session(secondary).topicId(topic).build());
     }
     entityManager.flush();
     entityManager.clear();
 
-    var rows = underTest.findHandoverCandidates(
-        List.of(agencyId), requester, List.of(SessionStatus.IN_PROGRESS), false);
+    var rows =
+        underTest.findHandoverCandidates(
+            List.of(agencyId),
+            requester,
+            List.of(SessionStatus.IN_PROGRESS),
+            Set.of(5L, 6L),
+            false);
 
     assertEquals(2, rows.size());
-    assertEquals(Set.of(main.getId(),secondary.getId()),
+    assertEquals(
+        Set.of(main.getId(), secondary.getId()),
         rows.stream().map(row -> row.getId()).collect(Collectors.toSet()));
   }
 
@@ -690,6 +696,7 @@ class SessionRepositoryIT {
     long agencyId = 98_765L;
     var candidate = validSession(agencyId, 1);
     candidate.setConsultant(owner);
+    candidate.setMainTopicId(5L);
     candidate.setStatus(SessionStatus.IN_PROGRESS);
     candidate = underTest.save(candidate);
     entityManager.flush();
@@ -703,7 +710,11 @@ class SessionRepositoryIT {
     try {
       var results =
           underTest.findHandoverCandidates(
-              List.of(agencyId), requester, List.of(SessionStatus.IN_PROGRESS), includeNames);
+              List.of(agencyId),
+              requester,
+              List.of(SessionStatus.IN_PROGRESS),
+              Set.of(5L),
+              includeNames);
       assertEquals(1, results.size());
       var projected = results.getFirst();
       assertEquals(candidateId, projected.getId());
