@@ -86,6 +86,8 @@ class ArchivedCirclesTest {
   }
 
   private static ConsultantSessionResponseDTO circle(String room) {
-    return new ConsultantSessionResponseDTO().chat(new UserChatDTO().matrixRoomId(room));
+    var chat = new UserChatDTO();
+    chat.setMatrixRoomId(room);
+    return new ConsultantSessionResponseDTO().chat(chat);
   }
 }
