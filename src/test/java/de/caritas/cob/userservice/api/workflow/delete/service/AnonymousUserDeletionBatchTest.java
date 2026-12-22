@@ -34,6 +34,7 @@ class AnonymousUserDeletionBatchTest {
 
   @Mock private AnonymousUserDeletionUnit deletionUnit;
   @Mock private LiveChatAccountClaimService claims;
+  @Mock private KeptAccountLiveChatDeletion keptAccountLiveChatDeletion;
 
   @Mock
   private de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
@@ -54,6 +55,28 @@ class AnonymousUserDeletionBatchTest {
     var order = org.mockito.Mockito.inOrder(archivedBeforeCleanupStart, deletionCandidates);
     order.verify(archivedBeforeCleanupStart).forgetThoseNoLongerArchived();
     order.verify(deletionCandidates).findOverdueAnonymousUserIds(any());
+  }
+
+  @Test
+  void alsoDeletesTheOverdueLiveChatsOfGuestsWhoKeptTheirAccount() {
+    var cutoff = java.time.LocalDateTime.of(2026, 12, 5, 12, 0);
+    var error = mock(DeletionWorkflowError.class);
+    when(deletionCandidates.deletionCutoff()).thenReturn(cutoff);
+    when(keptAccountLiveChatDeletion.deleteOverdue(cutoff)).thenReturn(List.of(error));
+
+    assertThat(deletionBatch.deleteOverdueUsers()).containsExactly(error);
+    verifyNoInteractions(deletionUnit);
+  }
+
+  @Test
+  void keepsTheResultsOfTheGuests_When_theChatsOfKeptAccountsCannotBeRead() {
+    var error = mock(DeletionWorkflowError.class);
+    when(deletionCandidates.findOverdueAnonymousUserIds(any())).thenReturn(List.of("guest"));
+    when(deletionUnit.deleteUser("guest")).thenReturn(List.of(error));
+    when(keptAccountLiveChatDeletion.deleteOverdue(any()))
+        .thenThrow(new IllegalStateException("database"));
+
+    assertThat(deletionBatch.deleteOverdueUsers()).hasSize(2).contains(error);
   }
 
   @Test
