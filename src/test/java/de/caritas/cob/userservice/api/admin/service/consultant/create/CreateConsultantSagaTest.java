@@ -180,6 +180,68 @@ class CreateConsultantSagaTest {
     verify(consultantService, never()).saveConsultant(any());
   }
 
+  /**
+   * Frank's decision (21 Dec 2026): a username whose chat account was erased is taken, the same as
+   * a name Keycloak already holds. The admin chooses another one; nothing is created first.
+   */
+  @Test
+  void createNewConsultant_Should_refuseWithUsernameNotAvailable_When_anErasedChatAccountHoldsIt()
+      throws Exception {
+    var dto = validCreateConsultantDto();
+    org.mockito.Mockito.when(matrixSynapseService.isHeldByErasedAccount(dto.getUsername()))
+        .thenReturn(true);
+
+    var exception =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .ErasedChatAccountUsernameException.class,
+            () -> createConsultantSaga.createNewConsultant(dto));
+
+    assertThat(exception.getHttpStatus(), is(HttpStatus.CONFLICT));
+    assertThat(
+        exception.getCustomHttpHeaders().getFirst("X-Reason"),
+        is(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE
+                .name()));
+    verify(identityClient, never()).createUser(any(), any(), any());
+    verify(matrixSynapseService, never()).createUserId(any(), any(), any());
+    verify(consultantService, never()).saveConsultant(any());
+  }
+
+  /**
+   * The pre-check could not tell (the lookup failed), but reactivation found the account erased.
+   * The consultant would be left without a chat identity that no repair can mint, so creation is
+   * undone and answered like a taken name.
+   */
+  @Test
+  void createNewConsultant_Should_rollBackAndRefuse_When_theChatAccountTurnsOutErased()
+      throws Exception {
+    stubKeycloakUserCreation();
+    PlainCredentialsHolder.set(VALID_USERNAME, null);
+    when(userHelper.getRandomPassword()).thenReturn("MatrixPass1!");
+    when(matrixSynapseService.createUserId(any(), any(), any()))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
+                "erased"));
+
+    var exception =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .ErasedChatAccountUsernameException.class,
+            () -> createConsultantSaga.createNewConsultant(validCreateConsultantDto()));
+
+    assertThat(exception.getHttpStatus(), is(HttpStatus.CONFLICT));
+    assertThat(
+        exception.getCustomHttpHeaders().getFirst("X-Reason"),
+        is(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE
+                .name()));
+    verify(rollbackFacade).rollbackConsultantAccount(any(Consultant.class));
+    verify(consultantService, never()).saveConsultant(any());
+  }
+
   @Test
   void createNewConsultant_Should_returnResponse_When_happyPath() throws Exception {
     stubHappyPath();
@@ -376,6 +438,60 @@ class CreateConsultantSagaTest {
     assertThrows(BadRequestException.class, () -> createConsultantSaga.createNewConsultant(dto));
 
     verify(rollbackFacade).rollbackConsultantAccount(any(Consultant.class));
+  }
+
+  /**
+   * The chat account was provisioned (perhaps reactivated) by this attempt. Rolling it back through
+   * the deletion workflow would erase it, and an erased name can never be used again (Frank's
+   * decision, 21 Dec 2026). It is deactivated without erasure instead, which also puts back an
+   * account an earlier person left deactivated.
+   */
+  @Test
+  void createNewConsultant_Should_deactivateTheNewChatAccountWithoutErasure_When_rolledBack()
+      throws Exception {
+    stubKeycloakUserCreation();
+    givenMatrixProvisioningIsReachable();
+    when(matrixSynapseService.deactivateWithoutErasure(
+            "@" + VALID_USERNAME + ":matrix.example.org"))
+        .thenReturn(true);
+    when(consultantService.saveConsultant(any(Consultant.class)))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    CreateConsultantDTO dto = validCreateConsultantDto();
+    dto.setAgencyIds(List.of(5L));
+    doThrow(new BadRequestException("relation failed"))
+        .when(consultantAgencyRelationCreatorService)
+        .createNewConsultantAgency(eq(KEYCLOAK_USER_ID), any(CreateConsultantAgencyDTO.class));
+
+    assertThrows(BadRequestException.class, () -> createConsultantSaga.createNewConsultant(dto));
+
+    verify(matrixSynapseService)
+        .deactivateWithoutErasure("@" + VALID_USERNAME + ":matrix.example.org");
+    var rolledBack = ArgumentCaptor.forClass(Consultant.class);
+    verify(rollbackFacade).rollbackConsultantAccount(rolledBack.capture());
+    assertThat(rolledBack.getValue().getMatrixUserId(), nullValue());
+  }
+
+  /**
+   * Even when the non-erasing deactivation is not confirmed, the rollback must not reach the
+   * deletion workflow's erasing deactivation: that would take the username out of use for good. The
+   * account stays behind unreferenced; the chat-identity repair can adopt it.
+   */
+  @Test
+  void createNewConsultant_Should_neverHandTheNewChatAccountToTheErasingRollback()
+      throws Exception {
+    stubKeycloakUserCreation();
+    givenMatrixProvisioningIsReachable();
+    when(matrixSynapseService.deactivateWithoutErasure(anyString())).thenReturn(false);
+    when(consultantService.saveConsultant(any(Consultant.class)))
+        .thenThrow(new RuntimeException("db down"));
+
+    assertThrows(
+        DistributedTransactionException.class,
+        () -> createConsultantSaga.createNewConsultant(validCreateConsultantDto()));
+
+    var rolledBack = ArgumentCaptor.forClass(Consultant.class);
+    verify(rollbackFacade).rollbackConsultantAccount(rolledBack.capture());
+    assertThat(rolledBack.getValue().getMatrixUserId(), nullValue());
   }
 
   @Test
