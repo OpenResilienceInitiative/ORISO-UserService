@@ -5,12 +5,14 @@ import static de.caritas.cob.userservice.api.service.journey.JourneyFixtures.mai
 import static de.caritas.cob.userservice.api.service.journey.JourneyFixtures.phase;
 import static de.caritas.cob.userservice.api.service.journey.JourneyFixtures.step;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.model.JourneyRecord;
 import de.caritas.cob.userservice.api.port.out.JourneyRecordRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
@@ -19,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,6 +31,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.http.HttpStatus;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -198,14 +202,50 @@ class PublicJourneyServiceTest {
   }
 
   @Test
-  void aCentreWithoutItsOwnLegalTextsTakesNoRegistrations() throws Exception {
+  void aCentreWithoutItsOwnLegalTextsIsRefusedWithTheReason() throws Exception {
     // ORISO-Frontend#3068
     platform(mail("j1"));
     when(agencyService.getAgencyWithoutCaching(42L))
         .thenReturn(new AgencyDTO().tenantId(7L).offline(false).legalTextsMissing(true));
 
+    assertLegalTextsMissing(() -> service.forRegistration(1, 42L));
+    assertLegalTextsMissing(() -> service.forLink("schulden", 42L));
+  }
+
+  @Test
+  void onlyTheBlockedTopicOfACentreIsRefused() throws Exception {
+    platform(mail("j1"));
+    when(agencyService.getAgencyWithoutCaching(42L))
+        .thenReturn(
+            new AgencyDTO().tenantId(7L).offline(false).legallyBlockedTopicIds(List.of(1L)));
+
+    assertLegalTextsMissing(() -> service.forRegistration(1, 42L));
+    assertThatCode(() -> service.forRegistration(2, 42L)).doesNotThrowAnyException();
+  }
+
+  @Test
+  void anOfflineOrForeignCentreStaysNotFoundEvenWithoutLegalTexts() {
+    when(agencyService.getAgencyWithoutCaching(42L))
+        .thenReturn(new AgencyDTO().tenantId(7L).offline(true).legalTextsMissing(true));
+    when(agencyService.getAgencyWithoutCaching(43L))
+        .thenReturn(new AgencyDTO().tenantId(8L).offline(false).legalTextsMissing(true));
+    TenantContext.setCurrentTenant(7L);
+
     assertThatThrownBy(() -> service.forRegistration(1, 42L))
         .isInstanceOf(NoSuchElementException.class);
+    assertThatThrownBy(() -> service.forRegistration(1, 43L))
+        .isInstanceOf(NoSuchElementException.class);
+  }
+
+  private static void assertLegalTextsMissing(ThrowingCallable call) {
+    assertThatThrownBy(call)
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            refusal -> {
+              assertThat(refusal.getHttpStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+              assertThat(refusal.getCustomHttpHeaders().getFirst("X-Reason"))
+                  .isEqualTo("CENTRE_LEGAL_TEXTS_MISSING");
+            });
   }
 
   @Test
