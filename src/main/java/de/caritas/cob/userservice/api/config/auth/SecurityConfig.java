@@ -553,6 +553,8 @@ public class SecurityConfig {
                     "/users/sessions/{sessionId:[0-9]+}/data",
                     "/users/sessions/{sessionId:[0-9]+}/case-handover/consent-preference",
                     "/service/users/sessions/{sessionId:[0-9]+}/case-handover/consent-preference",
+                    "/users/sessions/{sessionId:[0-9]+}/case-handover/consent-rule",
+                    "/service/users/sessions/{sessionId:[0-9]+}/case-handover/consent-rule",
                     "/users/sessions/{sessionId:[0-9]+}/case-handover/{requestId:[0-9]+}/client-consent",
                     "/service/users/sessions/{sessionId:[0-9]+}/case-handover/{requestId:[0-9]+}/client-consent",
                     "/users/sessions/{sessionId:[0-9]+}/supervision/opt-out",
@@ -807,6 +809,14 @@ public class SecurityConfig {
                     "/useradmin/users/{userId:" + UUID_PATTERN + "}/identities",
                     "/service/useradmin/users/{userId:" + UUID_PATTERN + "}/identities")
                 .hasAnyAuthority(USER_ADMIN, TECHNICAL_DEFAULT)
+                // Contract confirmation mails across all Träger, with addresses: platform admin
+                // only.
+                .requestMatchers(
+                    "/useradmin/dpa-confirmations",
+                    "/useradmin/dpa-confirmations/**",
+                    "/service/useradmin/dpa-confirmations",
+                    "/service/useradmin/dpa-confirmations/**")
+                .access(this::isPlatformAdmin)
                 // Read-only statistics accounts (ORISO-UserService#1666): managed by platform
                 // admins
                 // only. Must precede the generic /useradmin/** rule, which Träger admins also pass.
@@ -879,6 +889,14 @@ public class SecurityConfig {
                     "/useradmin/agencies/{agencyId:[0-9]+}/deletion",
                     "/service/useradmin/agencies/{agencyId:[0-9]+}/deletion")
                 .hasAnyAuthority(USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
+                // Stamp before a case sharing setting change (#1797). Every admin who may change
+                // the setting in AgencyService reaches it; the facade narrows to the AdminScope.
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/useradmin/agencies/{agencyId:[0-9]+}/casesharingstamp",
+                    "/service/useradmin/agencies/{agencyId:[0-9]+}/casesharingstamp")
+                .hasAnyAuthority(
+                    USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN, RESTRICTED_AGENCY_ADMIN)
                 // Contact person per counselling centre and Träger (ORISO-Admin#1534). Every admin
                 // role reaches it; ContactPersonAdminService narrows to the caller's AdminScope
                 // (agency admins: own centres only, never the Träger default).

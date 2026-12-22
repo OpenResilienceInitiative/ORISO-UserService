@@ -1148,6 +1148,41 @@ paths:
       security:
         - Bearer: [ ]
 
+  /useradmin/agencies/{agencyId}/casesharingstamp:
+    post:
+      tags:
+        - admin-user-controller
+      summary: >-
+        Stamps the cases of a Beratungsstelle that have no case sharing model yet with the setting
+        that applies now. [Authorization: Role: user-admin, tenant-admin, single-tenant-admin or
+        restricted-agency-admin, within the caller's reach]
+      description: >-
+        Used only by AgencyService, right before it changes the case sharing setting of the
+        Beratungsstelle, so running cases keep the model they were created under. If the current
+        setting cannot be established nothing may be changed. Can be repeated.
+      operationId: stampCaseSharingBeforeSettingChange
+      parameters:
+        - name: agencyId
+          in: path
+          description: Agency Id
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        200:
+          description: OK - no case of the Beratungsstelle is left without a model
+        401:
+          description: UNAUTHORIZED - no/invalid authorization
+        403:
+          description: FORBIDDEN - the Beratungsstelle is outside the caller's reach
+        404:
+          description: NOT FOUND - the Beratungsstelle does not exist
+        503:
+          description: SERVICE UNAVAILABLE - the current setting could not be established
+      security:
+        - Bearer: [ ]
+
   /useradmin/agencyadmins:
     get:
       tags:

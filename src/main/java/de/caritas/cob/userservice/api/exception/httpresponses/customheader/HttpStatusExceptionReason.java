@@ -204,8 +204,8 @@ public enum HttpStatusExceptionReason {
    */
   EMAIL_SECOND_FACTOR_ACTIVE,
   /**
-   * ORISO-Helm#99: the ALTCHA solution for the anonymous live-chat entry is missing, wrong, expired
-   * or already used. Nothing was created; the client may retry with a fresh challenge.
+   * ORISO-Helm#99: the ALTCHA solution for a live-chat entry or registration is missing, wrong,
+   * expired or already used. Nothing was created; the client may retry with a fresh challenge.
    */
   BOT_CHECK_FAILED
 }

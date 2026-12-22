@@ -810,6 +810,31 @@ class UserAdminControllerAuthorizationIT {
   }
 
   @Test
+  @WithMockUser(authorities = {AuthorityValue.RESTRICTED_AGENCY_ADMIN})
+  void stampCaseSharing_Should_ReachTheFacade_When_restrictedAgencyAdmin() throws Exception {
+    mvc.perform(
+            post("/useradmin/agencies/1/casesharingstamp")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE))
+        .andExpect(status().isOk());
+
+    verify(consultantAdminFacade).stampCaseSharingBeforeSettingChange(1L);
+  }
+
+  @Test
+  @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT})
+  void stampCaseSharing_Should_ReturnForbiddenAndCallNoMethods_When_noAdminAuthority()
+      throws Exception {
+    mvc.perform(
+            post("/useradmin/agencies/1/casesharingstamp")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE))
+        .andExpect(status().isForbidden());
+
+    verifyNoMoreInteractions(consultantAdminFacade);
+  }
+
+  @Test
   void
       changeAgencyType_Should_ReturnUnauthorizedAndCallNoMethods_When_noKeycloakAuthorizationIsPresent()
           throws Exception {
