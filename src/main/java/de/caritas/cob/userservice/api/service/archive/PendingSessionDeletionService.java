@@ -10,11 +10,15 @@ import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
+import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
+import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,6 +41,8 @@ public class PendingSessionDeletionService {
   private final SessionRepository sessionRepository;
   private final UserRepository userRepository;
   private final DeletionAuditService deletionAuditService;
+  private final LiveChatRetentionPeriod liveChatRetentionPeriod;
+  private final ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
   private final Clock clock;
 
   private final DeletionSettingsService deletionSettingsService;
@@ -46,11 +52,15 @@ public class PendingSessionDeletionService {
       UserRepository userRepository,
       DeletionAuditService deletionAuditService,
       DeletionSettingsService deletionSettingsService,
+      LiveChatRetentionPeriod liveChatRetentionPeriod,
+      ArchivedBeforeCleanupStart archivedBeforeCleanupStart,
       Clock clock) {
     this.sessionRepository = sessionRepository;
     this.userRepository = userRepository;
     this.deletionAuditService = deletionAuditService;
     this.deletionSettingsService = deletionSettingsService;
+    this.liveChatRetentionPeriod = liveChatRetentionPeriod;
+    this.archivedBeforeCleanupStart = archivedBeforeCleanupStart;
     this.clock = clock;
   }
 
@@ -75,11 +85,12 @@ public class PendingSessionDeletionService {
     if (session.isDeletionPending()) {
       return session.getDeletionDueAt();
     }
-    var due =
+    var windowEnd =
         now()
             .plus(
                 deletionSettingsService.readWindowForAdviceSeekerDeletion(
                     session.getConversationType()));
+    var due = notAfterTheLiveChatCleanUp(session, windowEnd);
     session.setStatusBeforeDeletion(session.getStatus());
     session.setStatus(SessionStatus.IN_ARCHIVE);
     session.setDeletionDueAt(due);
@@ -119,6 +130,11 @@ public class PendingSessionDeletionService {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
     }
+    // ORISO-Admin#1366: the retention clean-up marked this chat and its room goes; no way back.
+    if (session.getDeleteDate() != null) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
     var previous = session.getStatusBeforeDeletion();
     session.setStatus(previous != null ? previous : SessionStatus.IN_ARCHIVE);
     session.setDeletionDueAt(null);
@@ -134,6 +150,26 @@ public class PendingSessionDeletionService {
         String.valueOf(session.getId()),
         session.getTenantId(),
         outcome);
+  }
+
+  /**
+   * ORISO-Admin#1366: the clean-up of ended live chats is the promised upper limit, also for a
+   * guest who kept the account, and deleting a chat never keeps it longer. An ended chat keeps the
+   * date it had already; a running one ends with this deletion, so its period starts now. Without
+   * this the advice seeker would see an undo date the chat does not live to see.
+   */
+  private LocalDateTime notAfterTheLiveChatCleanUp(Session session, LocalDateTime windowEnd) {
+    if (!LiveChatRetention.isLiveChat(session)
+        || session.getUser() == null
+        || !archivedBeforeCleanupStart
+            .guestsKept(Set.of(session.getUser().getUserId()))
+            .isEmpty()) {
+      return windowEnd;
+    }
+    return LiveChatRetention.deletionDateOnceArchived(
+            session, now(), liveChatRetentionPeriod.minutes())
+        .filter(cleanUp -> cleanUp.isBefore(windowEnd))
+        .orElse(windowEnd);
   }
 
   private LocalDateTime now() {

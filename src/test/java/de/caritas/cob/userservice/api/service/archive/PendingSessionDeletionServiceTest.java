@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
@@ -16,6 +17,8 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
+import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
@@ -41,6 +44,8 @@ class PendingSessionDeletionServiceTest {
   @Mock UserRepository userRepository;
   @Mock DeletionAuditService deletionAuditService;
   @Mock DeletionSettingsService deletionSettingsService;
+  @Mock LiveChatRetentionPeriod liveChatRetentionPeriod;
+  @Mock ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
   private PendingSessionDeletionService service;
 
@@ -55,6 +60,8 @@ class PendingSessionDeletionServiceTest {
             userRepository,
             deletionAuditService,
             deletionSettingsService,
+            liveChatRetentionPeriod,
+            archivedBeforeCleanupStart,
             Clock.fixed(NOW, ZoneOffset.UTC));
     org.mockito.Mockito.lenient()
         .when(
@@ -107,6 +114,78 @@ class PendingSessionDeletionServiceTest {
             eq(DeletionAuditOutcome.SCHEDULED));
   }
 
+  /** ORISO-Admin#1366: a chat the retention clean-up marked is not brought back. */
+  @Test
+  void aChatMarkedByTheCleanUpCannotBeUndone() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    service.schedule(session);
+    session.setDeleteDate(java.time.LocalDateTime.now());
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(session, "asker-1"))
+        .isInstanceOf(CustomValidationHttpStatusException.class);
+    org.assertj.core.api.Assertions.assertThat(session.isDeletionPending()).isTrue();
+  }
+
+  /**
+   * ORISO-Admin#1366: the clean-up takes an ended live chat first, so no later date is promised.
+   */
+  @Test
+  void schedule_ofAnEndedLiveChat_keepsTheDateItsCleanUpHadAlready() {
+    var chat = liveChat(SessionStatus.DONE);
+    chat.setUpdateDate(NOW_UTC.minusHours(40));
+
+    // Ended 40 of 47 hours ago: due in 7 hours, gone with the next hourly run.
+    assertThat(service.schedule(chat)).isEqualTo(NOW_UTC.plusHours(8));
+    assertThat(chat.getDeletionDueAt()).isEqualTo(NOW_UTC.plusHours(8));
+  }
+
+  @Test
+  void schedule_ofARunningLiveChat_startsTheRetentionNow() {
+    var chat = liveChat(SessionStatus.IN_PROGRESS);
+    chat.setUpdateDate(NOW_UTC.minusDays(5));
+
+    assertThat(service.schedule(chat)).isEqualTo(NOW_UTC.plusHours(48));
+  }
+
+  @Test
+  void schedule_ofALiveChat_keepsAReadWindowThatEndsEarlier() {
+    org.mockito.Mockito.when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
+        .thenReturn(Duration.ofMinutes(30));
+
+    assertThat(service.schedule(liveChat(SessionStatus.IN_PROGRESS)))
+        .isEqualTo(NOW_UTC.plusMinutes(30));
+  }
+
+  /** #2856: the clean-up leaves these guests alone, so the read window decides. */
+  @Test
+  void schedule_ofALiveChatTheCleanUpKeeps_takesTheReadWindow() {
+    var chat = liveChat(SessionStatus.IN_ARCHIVE);
+    chat.setUpdateDate(NOW_UTC.minusHours(40));
+    org.mockito.Mockito.when(archivedBeforeCleanupStart.guestsKept(java.util.Set.of("asker-1")))
+        .thenReturn(java.util.Set.of("asker-1"));
+
+    assertThat(service.schedule(chat)).isEqualTo(NOW_UTC.plusDays(14));
+  }
+
+  /** The clean-up selects guests only; a registered advice seeker's live chat is not one. */
+  @Test
+  void schedule_ofARegisteredAdviceSeekersLiveChat_takesTheReadWindow() {
+    var chat = liveChat(SessionStatus.IN_PROGRESS);
+    chat.setRegistrationType(Session.RegistrationType.REGISTERED);
+
+    assertThat(service.schedule(chat)).isEqualTo(NOW_UTC.plusDays(14));
+  }
+
+  private Session liveChat(SessionStatus status) {
+    var chat = session(status);
+    chat.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    chat.setConversationType(ConversationType.LIVE_CHAT);
+    org.mockito.Mockito.lenient().when(liveChatRetentionPeriod.minutes()).thenReturn(47 * 60);
+    return chat;
+  }
+
   @Test
   void schedule_takesTheConfiguredWindow_evenOneMinute() {
     org.mockito.Mockito.when(
@@ -132,11 +211,16 @@ class PendingSessionDeletionServiceTest {
 
   @Test
   void schedule_ofAnAlreadyArchivedChat_restoresTheArchiveOnUndo() {
-    var session = session(SessionStatus.IN_ARCHIVE);
-
+    var session = stored(session(SessionStatus.IN_ARCHIVE));
     service.schedule(session);
-
     assertThat(session.getStatusBeforeDeletion()).isEqualTo(SessionStatus.IN_ARCHIVE);
+
+    service.undoByAdviceSeeker(session, "asker-1");
+
+    assertThat(session.getStatus()).isEqualTo(SessionStatus.IN_ARCHIVE);
+    assertThat(session.getDeletionDueAt()).isNull();
+    assertThat(session.getDeletionRequestedBy()).isNull();
+    assertThat(session.getStatusBeforeDeletion()).isNull();
   }
 
   @Test
@@ -191,6 +275,8 @@ class PendingSessionDeletionServiceTest {
             userRepository,
             deletionAuditService,
             deletionSettingsService,
+            liveChatRetentionPeriod,
+            archivedBeforeCleanupStart,
             Clock.fixed(tenDaysLater, ZoneOffset.UTC));
     var due = later.schedule(session);
 

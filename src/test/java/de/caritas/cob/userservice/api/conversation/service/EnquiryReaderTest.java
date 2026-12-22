@@ -41,7 +41,12 @@ class EnquiryReaderTest {
   private final UserAccountService accounts = mock(UserAccountService.class);
   private final Consultant viewer = mock(Consultant.class);
   private final EnquiryReader enquiries =
-      new EnquiryReader(sessions, topics, new LiveChatQueuePresence(15, 15), accounts);
+      new EnquiryReader(
+          sessions,
+          topics,
+          new LiveChatQueuePresence(15, 15),
+          de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
+          accounts);
   private static final Set<Long> TOPICS = Set.of(11L, 22L);
   private static final Set<Long> AGENCIES = Set.of(7L, 8L);
 
