@@ -377,7 +377,11 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
         MatrixSessionRoomGateway.encodeLocalpart(localpart).toLowerCase(java.util.Locale.ROOT));
     return forms.stream()
         .map(form -> "@" + form + ":" + matrixConfig.getServerName())
-        .anyMatch(id -> readAdminUser(id).map(MatrixSynapseService::isErased).orElse(false));
+        .anyMatch(
+            id ->
+                readAdminUser(id)
+                    .map(account -> isErased(account) || isLocked(account))
+                    .orElse(false));
   }
 
   /**
@@ -390,13 +394,21 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       return false;
     }
     return readAdminUser(matrixUserId)
-        .map(account -> Boolean.FALSE.equals(account.get("deactivated")))
+        .map(account -> Boolean.FALSE.equals(account.get("deactivated")) && !isLocked(account))
         .orElse(false);
   }
 
   @Override
   public boolean deactivateWithoutErasure(String matrixUserId) {
     return deactivateUser(matrixUserId, false);
+  }
+
+  /**
+   * The deletion of a direct-link account locks it, and Synapse keeps the lock through
+   * deactivation. So a locked account that is not erased still holds that person's kept messages.
+   */
+  private static boolean isLocked(java.util.Map<String, Object> adminUser) {
+    return Boolean.TRUE.equals(adminUser.get("locked"));
   }
 
   /** Synapse marks an account erased when it was deactivated with {@code erase: true}. */
@@ -517,6 +529,16 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       var existingUser =
           restTemplate.exchange(
               userUri, org.springframework.http.HttpMethod.GET, adminRequest, java.util.Map.class);
+      // Checked before "already active": a deletion that keeps the messages locks the account
+      // first and may still have to deactivate it.
+      if (existingUser.getBody() != null && isLocked(existingUser.getBody())) {
+        log.warn(
+            "Matrix user ({}) is locked; it is not reactivated and its localpart stays taken",
+            redactor.pseudonym(username));
+        throw new MatrixErasedAccountException(
+            String.format(
+                "Matrix user (%s) is locked and is not reactivated", redactor.pseudonym(username)));
+      }
       if (existingUser.getBody() == null
           || !Boolean.TRUE.equals(existingUser.getBody().get("deactivated"))) {
         throw new MatrixCreateUserException(

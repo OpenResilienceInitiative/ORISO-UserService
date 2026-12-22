@@ -68,6 +68,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private final Map<String, String> displayNames = new HashMap<>();
   private final Set<String> deactivatedAccounts = new LinkedHashSet<>();
   private final Set<String> erasedAccounts = new LinkedHashSet<>();
+  private final Set<String> lockedAccounts = new LinkedHashSet<>();
   private boolean erasedStatusUnreported;
   private int adminUserUpdates;
   private boolean userLookupsFail;
@@ -474,6 +475,8 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       user.put("name", mxid);
       user.put("displayname", displayNames.get(mxid));
       user.put("deactivated", deactivatedAccounts.contains(mxid));
+      // Neither deactivating nor reactivating touches the lock, as in Synapse.
+      user.put("locked", lockedAccounts.contains(mxid));
       if (!erasedStatusUnreported) {
         user.put("erased", erasedAccounts.contains(mxid));
       }
@@ -481,6 +484,13 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     }
     if (method == HttpMethod.PUT) {
       adminUserUpdates++;
+      if (body.containsKey("locked")) {
+        if (Boolean.TRUE.equals(body.get("locked"))) {
+          lockedAccounts.add(mxid);
+        } else {
+          lockedAccounts.remove(mxid);
+        }
+      }
       accounts.add(mxid);
       if (Boolean.FALSE.equals(body.get("deactivated"))
           && deactivatedAccounts.contains(mxid)

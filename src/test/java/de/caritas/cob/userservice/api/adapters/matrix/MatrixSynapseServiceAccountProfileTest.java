@@ -60,6 +60,36 @@ class MatrixSynapseServiceAccountProfileTest {
   }
 
   @Test
+  void anAccountWhoseMessagesAreKeptAfterDeletionIsNeverHandedOn() {
+    // Frank's decision (22 Dec 2026): a direct-link account with kept messages counts as taken.
+    // Its deletion locks the Matrix account and deactivates it without erasure.
+    synapse.account(mxid("kept.guest"), "Guest");
+    assertThat(gateway.setAccountSuspended(mxid("kept.guest"), true)).isTrue();
+    assertThat(gateway.deactivateUser(mxid("kept.guest"), false)).isTrue();
+    var updates = synapse.adminUserUpdates();
+
+    assertThat(gateway.isHeldByErasedAccount("kept.guest")).isTrue();
+    assertThatThrownBy(() -> gateway.createUserId("kept.guest", "pw", "New Person"))
+        .isInstanceOf(MatrixErasedAccountException.class)
+        .hasMessageNotContaining("kept.guest");
+    assertThat(synapse.isDeactivated(mxid("kept.guest"))).isTrue();
+    assertThat(synapse.adminUserUpdates()).isEqualTo(updates);
+  }
+
+  @Test
+  void aHalfFinishedDeletionThatOnlyLockedTheAccountAlsoHoldsTheName() {
+    // The sign-in is already gone, so the name looks free; the deactivation is retried later.
+    synapse.account(mxid("kept.guest"), "Guest");
+    assertThat(gateway.setAccountSuspended(mxid("kept.guest"), true)).isTrue();
+    var sessionRooms = new MatrixSessionRoomGateway(gateway, synapse.config());
+
+    assertThat(gateway.isHeldByErasedAccount("kept.guest")).isTrue();
+    assertThat(sessionRooms.isUsableAccount(mxid("kept.guest"))).isFalse();
+    assertThatThrownBy(() -> gateway.createUserId("kept.guest", "pw", "New Person"))
+        .isInstanceOf(MatrixErasedAccountException.class);
+  }
+
+  @Test
   void reactivationFailsClosedWhenTheErasedStatusIsNotReported() {
     // Without the field nobody can tell an erased account from a merely deactivated one.
     synapse.deactivatedKeepingProfile(mxid("alex.counsellor")).erasedStatusUnreported();
