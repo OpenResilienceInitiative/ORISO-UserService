@@ -5448,7 +5448,8 @@ class CaseHandoverServiceTest {
     asker.setUsername(new UsernameTranscoder().encodeUsername("synthetic"));
     var statuses = List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE);
     var row = org.mockito.Mockito.spy(givenCandidateScan(List.of(session), statuses).getFirst());
-    when(sessionRepository.findHandoverCandidates(any(), eq(requester), eq(statuses), any(), eq(true)))
+    when(sessionRepository.findHandoverCandidates(
+            any(), eq(requester), eq(statuses), any(), eq(true)))
         .thenReturn(List.of(row));
 
     for (String query : List.of("anna berger", String.valueOf(session.getId()))) {

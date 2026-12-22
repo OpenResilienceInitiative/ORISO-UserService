@@ -251,32 +251,35 @@ final class CaseHandoverCandidateSearch {
 
     // A name the row does not show must not be found by searching for it either.
     var realNameShown = crossTraegerNames.inCallerScope(session.getConsultantTenantId());
-    List<String> haystack =
-        List.of(
-            String.valueOf(session.getId()),
-            nullable(session.getAgencyId()),
-            nullable(session.getPostcode()),
-            nullable(session.getMainTopicId()),
-            nullable(session.getAskerUsername()),
-            nullable(decodeUsername(session.getAskerUsername())),
-            realNameShown ? nullable(session.getConsultantUsername()) : "",
-            realNameShown ? nullable(decodeUsername(session.getConsultantUsername())) : "",
-            nullable(decodeUsername(session.getConsultantDisplayName())),
-            realNameShown ? nullable(session.getConsultantFirstName()) : "",
-            realNameShown ? nullable(session.getConsultantLastName()) : "",
-            nullable(
-                decodeUsername(
-                    realNameShown
-                        ? session.getConsultantInternalDisplayNameOrRealName()
-                        : session.getConsultantInternalDisplayName())));
-
-    return haystack.stream()
-        .map(this::normalizeSearchText)
-        .anyMatch(value -> value.contains(normalizedQuery));
+    // Decoding an encoded username allocates a Base32 buffer. Stop at the first match,
+    // including the visible internal name, before decoding an unrelated asker's username.
+    if (contains(String.valueOf(session.getId()), normalizedQuery)
+        || contains(session.getAgencyId(), normalizedQuery)
+        || contains(session.getPostcode(), normalizedQuery)
+        || contains(session.getMainTopicId(), normalizedQuery)) {
+      return true;
+    }
+    if (realNameShown
+        && (contains(session.getConsultantFirstName(), normalizedQuery)
+            || contains(session.getConsultantLastName(), normalizedQuery))) {
+      return true;
+    }
+    String internalName =
+        realNameShown
+            ? session.getConsultantInternalDisplayNameOrRealName()
+            : session.getConsultantInternalDisplayName();
+    return contains(decodeUsername(internalName), normalizedQuery)
+        || contains(decodeUsername(session.getConsultantDisplayName()), normalizedQuery)
+        || (realNameShown && matchesUsername(session.getConsultantUsername(), normalizedQuery))
+        || matchesUsername(session.getAskerUsername(), normalizedQuery);
   }
 
-  private String nullable(Object value) {
-    return value == null ? "" : String.valueOf(value);
+  private boolean matchesUsername(String username, String query) {
+    return contains(username, query) || contains(decodeUsername(username), query);
+  }
+
+  private boolean contains(Object value, String query) {
+    return value != null && normalizeSearchText(value.toString()).contains(query);
   }
 
   private String normalizeSearchText(String value) {
