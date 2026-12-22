@@ -59,6 +59,7 @@ POST /users/sessions/{sessionId}/team-discussion/join
 ## Matrix calls and device sessions
 
 ```text
+POST /matrix/calls/circle/end
 POST /matrix/calls/guests
 POST /matrix/calls/observations
 POST /matrix/calls/observations/end

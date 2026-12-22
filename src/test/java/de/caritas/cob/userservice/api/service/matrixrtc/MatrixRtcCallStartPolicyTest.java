@@ -66,8 +66,9 @@ class MatrixRtcCallStartPolicyTest {
     jdbc.execute("CREATE TABLE consultant(consultant_id VARCHAR(36),matrix_user_id VARCHAR(255))");
     jdbc.execute("CREATE TABLE account_inactivity(identity_id VARCHAR(36),status VARCHAR(20))");
     jdbc.execute(
-        "CREATE TABLE matrix_call_binding(id BIGINT PRIMARY KEY,source_room_id VARCHAR(255),"
-            + "media_room_id VARCHAR(255),ended_at BIGINT,session_id BIGINT)");
+        "CREATE TABLE matrix_call_binding(id BIGINT PRIMARY KEY,source_room_id"
+            + " VARCHAR(255),media_room_id VARCHAR(255),ended_at BIGINT,session_id"
+            + " BIGINT,moderator_deadline BIGINT)");
     jdbc.execute(
         "CREATE TABLE matrix_call_guest(id BIGINT AUTO_INCREMENT PRIMARY KEY,binding_id BIGINT,"
             + "matrix_user_id VARCHAR(255),admitted_by_matrix_id VARCHAR(255),admitted_at BIGINT,"
@@ -141,6 +142,18 @@ class MatrixRtcCallStartPolicyTest {
 
     assertThat(service.resolve(SOURCE, ASKER).denialReason())
         .isEqualTo("call_start_requires_counsellor");
+  }
+
+  @Test
+  void aCounsellorCannotGetAnotherTokenForAnExpiredCircleRoom() {
+    jdbc.update(
+        "INSERT INTO matrix_call_binding(id,source_room_id,media_room_id,moderator_deadline) VALUES"
+            + " (1,?,?,1)",
+        SOURCE,
+        MEDIA);
+    assertThat(service.resolve(SOURCE, COUNSELLOR, MEDIA)).isEqualTo(CallMediaPolicy.denied());
+    assertThat(service.resolve(SOURCE, COUNSELLOR, "!new:example"))
+        .isEqualTo(new CallMediaPolicy(true, true));
   }
 
   @Test
