@@ -350,6 +350,22 @@ class CallShareLinkIT {
                 .doesNotExist("X-Reason"));
   }
 
+  /**
+   * ORISO-Frontend#3072: the server's own Matrix account joins every call room to observe it. The
+   * counsellor's app cannot tell it from a guest, so the link names it.
+   */
+  @Test
+  void create_Should_NameTheServersOwnAccountInTheCallRoom() throws Exception {
+    mvc(counsellor.getId(), "consultant", null)
+        .perform(
+            post("/matrix/calls/share-links")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(CREATE))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.serviceMatrixUserIds.length()").value(1))
+        .andExpect(jsonPath("$.serviceMatrixUserIds[0]").value("@synthetic-admin:example"));
+  }
+
   @Test
   void audioSwitchedOff_Should_RefuseTheShareLink_ButNotTheOtherMedia() throws Exception {
     allowDirectInvites(true, false, true);
@@ -1501,11 +1517,18 @@ class CallShareLinkIT {
     actor.setRoles(java.util.Set.of("user"));
     var accounts = mock(UserAccountService.class);
     when(accounts.retrieveValidatedUser()).thenReturn(user);
-    var controller = new CallShareLinkController(shareLinks, actor, accounts);
+    var controller = new CallShareLinkController(shareLinks, actor, accounts, matrixConfig());
     ReflectionTestUtils.setField(controller, "appBaseUrl", "https://app.example/");
     return MockMvcBuilders.standaloneSetup(controller)
         .setControllerAdvice(new ApiResponseEntityExceptionHandler())
         .build();
+  }
+
+  private static de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig matrixConfig() {
+    var config = new de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig();
+    config.setAdminUsername("synthetic-admin");
+    config.setServerName("example");
+    return config;
   }
 
   private MatrixCallGuestService callGuestService() {
@@ -1517,7 +1540,9 @@ class CallShareLinkIT {
     actor.setUserId(id);
     actor.setTenantId(tenant == null ? 7L : tenant);
     actor.setRoles(java.util.Set.of(role));
-    var controller = new CallShareLinkController(shareLinks, actor, mock(UserAccountService.class));
+    var controller =
+        new CallShareLinkController(
+            shareLinks, actor, mock(UserAccountService.class), matrixConfig());
     ReflectionTestUtils.setField(controller, "appBaseUrl", "https://app.example/");
     return MockMvcBuilders.standaloneSetup(controller)
         .setControllerAdvice(new ApiResponseEntityExceptionHandler())

@@ -67,6 +67,10 @@ public class TemporaryAccountLinkResolver {
         || !InviteLinkChatType.isDirectMedium(link.getChatType())) {
       throw new ForbiddenException("The direct link is not valid");
     }
+    // Only a call link may name no topic (a group call, ORISO-Frontend#3072); it is matched above.
+    if (userDTO.getMainTopicId() == null) {
+      throw new BadRequestException("Main topic id is required");
+    }
     if (InviteLinkStatus.DISABLED.name().equals(link.getStatus())) {
       throw new DirectLinkInactiveException();
     }
