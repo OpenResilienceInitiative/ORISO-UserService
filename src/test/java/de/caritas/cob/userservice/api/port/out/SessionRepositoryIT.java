@@ -716,6 +716,12 @@ class SessionRepositoryIT {
               Set.of(5L),
               includeNames);
       assertEquals(1, results.size());
+      // An ON false join can still cost an indexed person lookup for each case on MariaDB.
+      if (!includeNames) {
+        assertEquals(1, statistics.getQueries().length);
+        String query = statistics.getQueries()[0];
+        assertFalse(query.contains("username"), query);
+      }
       var projected = results.getFirst();
       assertEquals(candidateId, projected.getId());
       var expectedNames =
