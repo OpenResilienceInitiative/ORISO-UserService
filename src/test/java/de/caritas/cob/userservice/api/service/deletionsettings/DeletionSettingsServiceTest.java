@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -96,7 +97,9 @@ class DeletionSettingsServiceTest {
     assertThat(mail.validSince()).isNull();
     assertThat(mail.appliesTo()).isEqualTo("NEW_ADVICE_SEEKERS");
     assertThat(mail.inEffect()).isTrue();
-    assertThat(mail.min()).isEqualTo("PT1M");
+    assertThat(mail.min()).isEqualTo("PT0S");
+    assertThat(mail.offAllowed()).isFalse();
+    assertThat(byKey(current, "deletion.chatType.MAIL.retention").offAllowed()).isTrue();
     assertThat(mail.max()).isEqualTo("P30D");
     assertThat(byKey(current, "deletion.chatType.INTERNAL_GROUP_CHAT.retention").appliesTo())
         .isEqualTo("STAFF_IMMEDIATELY");
@@ -104,20 +107,21 @@ class DeletionSettingsServiceTest {
   }
 
   /**
-   * "In effect" means a deletion reads the value today. Only the mail read window does: an advice
-   * seeker deletes only their own 1:1 chats, and a self-help group's session belongs to no advice
-   * seeker, so no deletion reaches the group-chat window yet (review on #1941). Everything else is
-   * only stored and logged so far.
+   * "In effect" means a deletion reads the value today. The mail read window and the case handover
+   * retention do. An advice seeker deletes only their own 1:1 chats, and a self-help group's
+   * session belongs to no advice seeker, so no deletion reaches the group-chat window yet (review
+   * on #1941). Everything else is only stored and logged so far.
    */
   @Test
-  void current_marksOnlyTheMailReadWindowAsInEffect() {
+  void current_marksOnlyTheValuesAJobReadsAsInEffect() {
     var inEffect =
         service.current().stream()
             .filter(DeletionSettingsService.SettingView::inEffect)
             .map(DeletionSettingsService.SettingView::key)
             .toList();
 
-    assertThat(inEffect).containsExactly("deletion.chatType.MAIL.readWindow");
+    assertThat(inEffect)
+        .containsExactly("deletion.chatType.MAIL.readWindow", "deletion.caseHandover.retention");
   }
 
   @Test
@@ -185,7 +189,8 @@ class DeletionSettingsServiceTest {
             new Change("deletion.chatType.MAIL.readWindow", "P1D"),
             new Change("deletion.chatType.MAIL.readWindow", "P2D")));
     assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "P12M")));
-    assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "PT30S")));
+    assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "-PT1S")));
+    assertInvalid(List.of(new Change("deletion.chatType.MAIL.retention", "off")));
     assertInvalid(List.of(new Change("deletion.chatType.MAIL.readWindow", "P31D")));
     assertInvalid(List.of());
     assertInvalid(null);
@@ -222,7 +227,7 @@ class DeletionSettingsServiceTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"garbage", "P31D", "PT30S", "PT0S", "-P1D", "PT1M0.5S"})
+  @ValueSource(strings = {"garbage", "P31D", "OFF", "-P1D", "PT1M0.5S"})
   void readWindowForAdviceSeekerDeletion_fallsBackToTheDefaultOnABrokenOrOutOfRangeRow(
       String broken) {
     setStored("deletion.chatType.MAIL.readWindow", broken);
@@ -237,7 +242,7 @@ class DeletionSettingsServiceTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"garbage", "P31D", "PT30S"})
+  @ValueSource(strings = {"garbage", "P31D", "OFF"})
   void update_repairsABrokenRowWithoutMovingValidSinceWhenTheEffectiveValueStaysTheSame(
       String broken) {
     var since = LocalDateTime.of(2026, 1, 2, 3, 4, 5);
@@ -291,10 +296,58 @@ class DeletionSettingsServiceTest {
   }
 
   @Test
-  void format_writesWholeDaysAsDaysThenHoursThenMinutes() {
+  void format_writesTheLargestUnitWithoutARest() {
     assertThat(DeletionSettingsService.format(Duration.ofHours(48))).isEqualTo("P2D");
     assertThat(DeletionSettingsService.format(Duration.ofHours(36))).isEqualTo("PT36H");
     assertThat(DeletionSettingsService.format(Duration.ofMinutes(90))).isEqualTo("PT90M");
+    assertThat(DeletionSettingsService.format(Duration.ofSeconds(90))).isEqualTo("PT90S");
+    assertThat(DeletionSettingsService.format(Duration.ZERO)).isEqualTo("PT0S");
+  }
+
+  /** Decided 2026-12-22: every period goes down to seconds and to "immediately". */
+  @ParameterizedTest
+  @EnumSource(DeletionSettingKey.class)
+  void update_acceptsHalfAMinuteAndImmediatelyForEveryValue(DeletionSettingKey key) {
+    for (var value : List.of("PT30S", "PT0S")) {
+      var saved =
+          byKey(service.update(List.of(new Change(key.getKey(), value)), null), key.getKey());
+
+      assertThat(saved.value()).isEqualTo(value);
+      assertThat(service.periodOf(key)).contains(Duration.parse(value));
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(DeletionSettingKey.class)
+  void update_switchesEveryRetentionOff_butNeverAReadWindow(DeletionSettingKey key) {
+    var off = List.of(new Change(key.getKey(), "OFF", key.getDefaultValue().toString()));
+    if (key.name().endsWith("READ_WINDOW")) {
+      assertInvalid(off);
+      assertThat(service.periodOf(key)).contains(key.getDefaultValue());
+      return;
+    }
+
+    assertThat(byKey(service.update(off, null), key.getKey()).value()).isEqualTo("OFF");
+    assertThat(service.periodOf(key)).isEmpty();
+
+    // Back on: the log names both sides, and the stale check knows "off".
+    service.update(List.of(new Change(key.getKey(), "P1D", "OFF")), null);
+    var logged = ArgumentCaptor.forClass(ConfigurationChange.class);
+    verify(changeRepository, org.mockito.Mockito.times(2)).save(logged.capture());
+    assertThat(logged.getAllValues())
+        .extracting(ConfigurationChange::getNewValue)
+        .containsExactly("OFF", "P1D");
+    assertThat(logged.getValue().getOldValue()).isEqualTo("OFF");
+  }
+
+  @Test
+  void periodOf_fallsBackToTheDefaultForAMissingOrBrokenRow() {
+    var key = DeletionSettingKey.CASE_HANDOVER_RETENTION;
+    setStored(key.getKey(), "garbage");
+    assertThat(service.periodOf(key)).contains(Duration.ofDays(365));
+
+    stored.removeIf(s -> s.getKey().equals(key.getKey()));
+    assertThat(service.periodOf(key)).contains(Duration.ofDays(365));
   }
 
   @Test
