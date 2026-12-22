@@ -49,10 +49,10 @@ class LiveChatCentreGateTest {
             call -> TenantContext.isTechnicalOrSuperAdminContext() ? List.of("c") : List.of());
     when(consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(Set.of("c")))
         .thenAnswer(
-            call ->
-                TenantContext.isTechnicalOrSuperAdminContext()
-                    ? List.of(relation(1L), relation(2L))
-                    : List.of(relation(1L)));
+            call -> {
+              assertThat(TenantContext.isTechnicalOrSuperAdminContext()).isTrue();
+              return List.of(relation(1L), relation(2L));
+            });
     var own = centre(1L).tenantId(1L).legalTextsMissing(true);
     var other = centre(2L).tenantId(2L).legalTextsMissing(true);
     // As AgencyService answers: a tenant sees only its own centres, the technical one sees all.
