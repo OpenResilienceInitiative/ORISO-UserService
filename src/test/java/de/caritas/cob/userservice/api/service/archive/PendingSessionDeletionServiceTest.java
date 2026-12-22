@@ -110,11 +110,16 @@ class PendingSessionDeletionServiceTest {
 
   @Test
   void schedule_ofAnAlreadyArchivedChat_restoresTheArchiveOnUndo() {
-    var session = session(SessionStatus.IN_ARCHIVE);
-
+    var session = stored(session(SessionStatus.IN_ARCHIVE));
     service.schedule(session);
-
     assertThat(session.getStatusBeforeDeletion()).isEqualTo(SessionStatus.IN_ARCHIVE);
+
+    service.undoByAdviceSeeker(session, "asker-1");
+
+    assertThat(session.getStatus()).isEqualTo(SessionStatus.IN_ARCHIVE);
+    assertThat(session.getDeletionDueAt()).isNull();
+    assertThat(session.getDeletionRequestedBy()).isNull();
+    assertThat(session.getStatusBeforeDeletion()).isNull();
   }
 
   @Test
