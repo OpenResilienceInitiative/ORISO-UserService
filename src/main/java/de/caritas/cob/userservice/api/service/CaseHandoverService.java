@@ -890,6 +890,86 @@ public class CaseHandoverService {
     return new ConsentPreference(session.getId(), session.isAlwaysAskBeforeAdditionalAccess());
   }
 
+  /** What the advice seeker is told about additional readers of this conversation (FE#2400). */
+  public enum ConsentRule {
+    ASK_BEFORE_ACCESS,
+    INFORM,
+    ALWAYS_ASK,
+    TEAM_COUNSELLING,
+    NO_ADDITIONAL_ACCESS
+  }
+
+  public record EffectiveConsentRule(
+      Long sessionId, ConsentRule rule, boolean someAccessWithoutAsking) {}
+
+  private record ConsentRuleSubject(
+      boolean teamCase,
+      boolean alwaysAsk,
+      Long tenantId,
+      Long agencyId,
+      ConversationType conversationType,
+      CaseSharingModel caseSharingModel,
+      String language) {}
+
+  /**
+   * FE#2400: the rule that applies to this conversation now. A Teamberatung case is read by the
+   * team. Otherwise the advice seeker's own choice to be asked wins, then the strictest consent
+   * mode among the reasons that currently allow access. {@code someAccessWithoutAsking} tells that
+   * a reason is less strict than the reported {@code ASK_BEFORE_ACCESS}. Policy and centre settings
+   * are read outside any transaction; an unavailable provider answers 503 rather than a guess.
+   */
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  public EffectiveConsentRule getEffectiveConsentRule(Long sessionId) {
+    ConsentRuleSubject subject =
+        readSnapshot(
+            () -> {
+              Session session = getSession(sessionId);
+              verifyPreferenceOwner(session);
+              boolean teamCase = session.isTeamCounsellingCase();
+              return new ConsentRuleSubject(
+                  teamCase,
+                  session.isAlwaysAskBeforeAdditionalAccess(),
+                  teamCase ? null : policyTenant(session),
+                  session.getAgencyId(),
+                  AskerNotificationChannelPolicy.conversationType(session),
+                  session.getCaseSharingModel(),
+                  resolveSessionLanguage(session));
+            });
+    if (subject.teamCase()) {
+      return new EffectiveConsentRule(sessionId, ConsentRule.TEAM_COUNSELLING, true);
+    }
+    var none = new EffectiveConsentRule(sessionId, ConsentRule.NO_ADDITIONAL_ACCESS, false);
+    var current = caseHandoverPolicyCacheService.getCurrent(subject.tenantId());
+    if (!current.enabled()) {
+      return none;
+    }
+    try {
+      caseSharingGate.requireCaseHandover(
+          subject.agencyId(),
+          subject.tenantId(),
+          subject.conversationType(),
+          subject.caseSharingModel());
+    } catch (CustomValidationHttpStatusException caseHandoverNotChosen) {
+      return none;
+    }
+    List<CaseHandoverConsentMode> modes =
+        current.policies().getReasons().values().stream()
+            .map(policy -> toReason(policy, subject.language()))
+            .filter(reason -> reason.isEnabled() && isAccessAllowed(reason))
+            .map(this::effectiveClientConsent)
+            .toList();
+    if (modes.isEmpty()) {
+      return none;
+    }
+    if (subject.alwaysAsk()) {
+      return new EffectiveConsentRule(sessionId, ConsentRule.ALWAYS_ASK, false);
+    }
+    boolean asks = modes.contains(CaseHandoverConsentMode.OPT_IN);
+    boolean withoutAsking = modes.stream().anyMatch(mode -> mode != CaseHandoverConsentMode.OPT_IN);
+    return new EffectiveConsentRule(
+        sessionId, asks ? ConsentRule.ASK_BEFORE_ACCESS : ConsentRule.INFORM, withoutAsking);
+  }
+
   private void verifyPreferenceOwner(Session session) {
     User user = userAccountService.retrieveValidatedUser();
     Long tenantId = TenantContext.getCurrentTenant();
