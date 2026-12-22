@@ -12,9 +12,10 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Runs every minute by default, because the read window can be as short as one minute (ADR-049 D1).
- * One replica at a time: each chat is purged only while this run still holds its lease, so a long
- * run is never overlapped by the next one.
+ * Runs every minute by default, because the read window can be as short as "immediately" (ADR-049
+ * D1): a due chat goes with the next run, so at most about a minute later. One replica at a time:
+ * each chat is purged only while this run still holds its lease, so a long run is never overlapped
+ * by the next one.
  */
 @Slf4j
 @Component
