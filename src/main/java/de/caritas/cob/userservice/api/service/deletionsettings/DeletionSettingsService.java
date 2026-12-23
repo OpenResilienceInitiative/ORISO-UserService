@@ -10,13 +10,13 @@ import de.caritas.cob.userservice.api.port.out.DeletionSettingRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
@@ -53,7 +53,7 @@ public class DeletionSettingsService {
     }
   }
 
-  private record Parsed(Duration value, Duration expected) {}
+  private record Parsed(DeletionPeriod value, DeletionPeriod expected) {}
 
   public record SettingView(
       String key,
@@ -63,7 +63,8 @@ public class DeletionSettingsService {
       String appliesTo,
       boolean inEffect,
       String min,
-      String max) {}
+      String max,
+      boolean offAllowed) {}
 
   private final DeletionSettingRepository settingRepository;
   private final ConfigurationChangeRepository changeRepository;
@@ -99,12 +100,11 @@ public class DeletionSettingsService {
     var locked = storedByKey(settingRepository.findAllForUpdate(parsed.keySet()));
     // What applies now, read once per key: a broken row is reported once, and the stale check and
     // the write below compare against the same value.
-    var current = new HashMap<String, Duration>();
+    var current = new HashMap<String, DeletionPeriod>();
     for (var keyName : parsed.keySet()) {
       var key = DeletionSettingKey.fromKey(keyName).orElseThrow();
       var row = locked.get(keyName);
-      current.put(
-          keyName, row == null ? key.getDefaultValue() : parseOrDefault(key, row.getValue()));
+      current.put(keyName, row == null ? defaultOf(key) : parseOrDefault(key, row.getValue()));
     }
     // Checked under the row lock and before anything is written, so a stale save changes nothing.
     for (var entry : parsed.entrySet()) {
@@ -129,7 +129,7 @@ public class DeletionSettingsService {
       if (row == null) {
         row = new DeletionSetting(key.getKey(), null, null, null);
       }
-      row.setValue(format(newValue));
+      row.setValue(newValue.format());
       row.setUpdatedBy(actorId);
       // A broken row that is only repaired keeps its date: what applied did not change, and every
       // "Gilt seit" date has a matching log entry.
@@ -152,8 +152,8 @@ public class DeletionSettingsService {
               .changedById(actorId)
               .changedByDisplayName(actorName.isEmpty() ? null : actorName)
               .changedByRole("PLATFORM_ADMIN")
-              .oldValue(format(oldValue))
-              .newValue(format(newValue))
+              .oldValue(oldValue.format())
+              .newValue(newValue.format())
               .appliesTo(key.getAppliesTo().name())
               .preset(preset == null ? null : preset.name())
               .build());
@@ -174,21 +174,28 @@ public class DeletionSettingsService {
         conversationType == ConversationType.SELF_HELP
             ? DeletionSettingKey.GROUP_CHAT_READ_WINDOW
             : DeletionSettingKey.MAIL_READ_WINDOW;
+    // A read window is never off (DeletionSettingKey), so there is always a duration.
+    return effective(key).duration();
+  }
+
+  /**
+   * The stored period of a value, for the job that applies it; empty when the platform admin
+   * switched this deletion off. A broken row falls back to the default and is logged.
+   */
+  @Transactional(readOnly = true)
+  public Optional<Duration> periodOf(DeletionSettingKey key) {
+    return Optional.ofNullable(effective(key).duration());
+  }
+
+  private DeletionPeriod effective(DeletionSettingKey key) {
     return settingRepository
         .findById(key.getKey())
         .map(row -> parseOrDefault(key, row.getValue()))
-        .orElse(key.getDefaultValue());
+        .orElseGet(() -> defaultOf(key));
   }
 
-  /** Whole days as days, then whole hours, then minutes, so the card and the log read the same. */
   public static String format(Duration duration) {
-    if (duration.toMinutes() % (24 * 60) == 0) {
-      return "P" + duration.toDays() + "D";
-    }
-    if (duration.toMinutes() % 60 == 0) {
-      return "PT" + duration.toHours() + "H";
-    }
-    return "PT" + duration.toMinutes() + "M";
+    return new DeletionPeriod(duration).format();
   }
 
   private Map<String, Parsed> validate(List<Change> changes) {
@@ -208,23 +215,26 @@ public class DeletionSettingsService {
       if (!seen.add(key.getKey())) {
         throw new InvalidDeletionSettingsException("Setting given twice: " + key.getKey());
       }
-      var value = parse(change.value());
-      if (value == null
-          || !isWholeMinutes(value)
-          || value.compareTo(key.getMin()) < 0
-          || value.compareTo(key.getMax()) > 0) {
-        throw new InvalidDeletionSettingsException(
-            String.format(
-                "%s must be whole minutes between %s and %s",
-                key.getKey(), format(key.getMin()), format(key.getMax())));
-      }
-      Duration expected = null;
+      var value =
+          DeletionPeriod.parse(change.value())
+              .filter(period -> isAllowed(key, period))
+              .orElseThrow(
+                  () ->
+                      new InvalidDeletionSettingsException(
+                          String.format(
+                              "%s must be whole seconds between %s and %s%s",
+                              key.getKey(),
+                              format(key.getMin()),
+                              format(key.getMax()),
+                              key.isOffAllowed() ? ", or OFF" : "")));
+      DeletionPeriod expected = null;
       if (change.expectedValue() != null) {
-        expected = parse(change.expectedValue());
-        if (expected == null) {
-          throw new InvalidDeletionSettingsException(
-              "expectedValue of " + key.getKey() + " is not a duration");
-        }
+        expected =
+            DeletionPeriod.parse(change.expectedValue())
+                .orElseThrow(
+                    () ->
+                        new InvalidDeletionSettingsException(
+                            "expectedValue of " + key.getKey() + " is not a period"));
       }
       result.put(key.getKey(), new Parsed(value, expected));
     }
@@ -254,57 +264,51 @@ public class DeletionSettingsService {
         .map(
             key -> {
               var row = stored.get(key.getKey());
-              var value = row == null ? key.getDefaultValue() : parseOrDefault(key, row.getValue());
+              var value = row == null ? defaultOf(key) : parseOrDefault(key, row.getValue());
               return new SettingView(
                   key.getKey(),
-                  format(value),
+                  value.format(),
                   format(key.getDefaultValue()),
                   row == null ? null : row.getValidSince(),
                   key.getAppliesTo().name(),
                   key.isInEffect(),
                   format(key.getMin()),
-                  format(key.getMax()));
+                  format(key.getMax()),
+                  key.isOffAllowed());
             })
         .toList();
   }
 
-  private static Duration parseOrDefault(DeletionSettingKey key, String stored) {
+  private static DeletionPeriod parseOrDefault(DeletionSettingKey key, String stored) {
     if (!isUsable(key, stored)) {
       log.error(
           "Stored deletion setting {} is invalid; using the default {}",
           key.getKey(),
           format(key.getDefaultValue()));
-      return key.getDefaultValue();
+      return defaultOf(key);
     }
-    return parse(stored);
+    return DeletionPeriod.parse(stored).orElseThrow();
   }
 
-  /** The same rule for what is saved and for what is read back: whole minutes within the range. */
+  /** The same rule for what is saved and for what is read back. */
   private static boolean isUsable(DeletionSettingKey key, String stored) {
-    var value = parse(stored);
-    return value != null
-        && isWholeMinutes(value)
-        && value.compareTo(key.getMin()) >= 0
-        && value.compareTo(key.getMax()) <= 0;
+    return DeletionPeriod.parse(stored).filter(period -> isAllowed(key, period)).isPresent();
   }
 
-  private static boolean isWholeMinutes(Duration value) {
-    return value.getNano() == 0 && value.getSeconds() % 60 == 0;
+  private static boolean isAllowed(DeletionSettingKey key, DeletionPeriod period) {
+    if (period.isOff()) {
+      return key.isOffAllowed();
+    }
+    return period.duration().compareTo(key.getMin()) >= 0
+        && period.duration().compareTo(key.getMax()) <= 0;
+  }
+
+  private static DeletionPeriod defaultOf(DeletionSettingKey key) {
+    return new DeletionPeriod(key.getDefaultValue());
   }
 
   private static String nullToEmpty(String value) {
     return value == null ? "" : value;
-  }
-
-  private static Duration parse(String value) {
-    if (value == null || value.isBlank()) {
-      return null;
-    }
-    try {
-      return Duration.parse(value);
-    } catch (DateTimeParseException e) {
-      return null;
-    }
   }
 
   /** The stored value is no longer the one the admin's card was showing. */
