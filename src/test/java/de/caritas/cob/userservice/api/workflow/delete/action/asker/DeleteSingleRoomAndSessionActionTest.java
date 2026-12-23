@@ -403,4 +403,17 @@ class DeleteSingleRoomAndSessionActionTest {
                 .toList());
     return session;
   }
+
+  @Test
+  void execute_Should_tryEverySupervisionRoom_When_oneCannotBePurged() {
+    var session = supervisedSession("!stuck:oriso.test", "!second:oriso.test");
+    when(this.matrixSynapseService.purgeRoom("!stuck:oriso.test")).thenReturn(false);
+    when(this.matrixSynapseService.purgeRoom("!second:oriso.test")).thenReturn(true);
+
+    this.deleteSingleRoomAndSessionAction.execute(
+        new SessionDeletionWorkflowDTO(session, new ArrayList<>()));
+
+    verify(this.matrixSynapseService).purgeRoom("!second:oriso.test");
+    verify(this.sessionRepository, never()).delete(any());
+  }
 }
