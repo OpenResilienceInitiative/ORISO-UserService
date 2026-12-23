@@ -213,7 +213,7 @@ class AgencyPasswordFreeSynapseIT {
               transport,
               new MatrixRoomClient(
                   config, transport, mock(LiveChatDiagnosticMetrics.class), redactor),
-              new MatrixMediaClient(config, transport),
+              new MatrixMediaClient(config, transport, mock(MatrixUploadIntake.class)),
               redactor);
       gateway = new MatrixSessionRoomGateway(matrix, config);
     }
