@@ -712,9 +712,56 @@ class CreateSessionFacadeTest {
     var agencies = mock(de.caritas.cob.userservice.api.service.agency.AgencyService.class);
     when(agencies.getAgencyWithoutCaching(AGENCY_ID)).thenReturn(partlyBlockedAgency());
 
-    assertBlocked(() -> createSessionWithRefusedVerification(agencies));
+    assertBlocked(() -> createSessionWithRefusedVerification(agencies, null));
 
     verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  @Test
+  void createUserSession_Should_AcceptTheReleasedTopicOfAPartlyBlockedCentre() {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    var result =
+        createSessionFacade.createUserSession(
+            userDtoWithMainTopic(TOPIC_ID_SERVED_BY_AGENCY),
+            USER,
+            CONSULTING_TYPE_SETTINGS_SUCHT,
+            Lists.newArrayList());
+
+    assertEquals(SESSION_WITHOUT_CONSULTANT.getId(), result);
+  }
+
+  @Test
+  void createNewDirectUserSession_Should_AcceptTheReleasedTopicOfAPartlyBlockedCentre() {
+    var session = new EasyRandom().nextObject(Session.class);
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+    when(sessionService.initializeDirectSession(any(), any(), any(), anyBoolean(), any()))
+        .thenReturn(session);
+    when(sessionService.saveSession(session)).thenReturn(session);
+
+    var result =
+        createSessionFacade.createNewDirectUserSession(
+            null,
+            userDtoWithMainTopic(TOPIC_ID_SERVED_BY_AGENCY),
+            USER,
+            CONSULTING_TYPE_SETTINGS_SUCHT);
+
+    assertThat(result.getStatus(), is(HttpStatus.CREATED));
+    assertThat(result.getSessionId(), is(session.getId()));
+  }
+
+  @Test
+  void createUserSession_Should_AcceptFallback_When_TheNamedTopicIsReleased() {
+    var agencies = mock(de.caritas.cob.userservice.api.service.agency.AgencyService.class);
+    when(agencies.getAgencyWithoutCaching(AGENCY_ID)).thenReturn(partlyBlockedAgency());
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    createSessionWithRefusedVerification(agencies, TOPIC_ID_SERVED_BY_AGENCY);
+
+    verify(sessionService).initializeSession(any(), any(), any(Boolean.class), any());
   }
 
   @Test
@@ -724,7 +771,7 @@ class CreateSessionFacadeTest {
     var refusal =
         assertThrows(
             CustomValidationHttpStatusException.class,
-            () -> createSessionWithRefusedVerification(agencies));
+            () -> createSessionWithRefusedVerification(agencies, null));
 
     assertEquals("DPA_POLICY_UNAVAILABLE", refusal.getCustomHttpHeaders().getFirst("X-Reason"));
     verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
@@ -732,7 +779,7 @@ class CreateSessionFacadeTest {
 
   /** A group chat consulting type, so no AVV decision can refuse in the fallback's place. */
   private void createSessionWithRefusedVerification(
-      de.caritas.cob.userservice.api.service.agency.AgencyService agencies) {
+      de.caritas.cob.userservice.api.service.agency.AgencyService agencies, Long mainTopicId) {
     var facade =
         new CreateSessionFacade(
             sessionService,
@@ -756,7 +803,8 @@ class CreateSessionFacadeTest {
     when(settings.getId()).thenReturn(0);
     when(settings.getGroupChat().getIsGroupChat()).thenReturn(true);
 
-    facade.createUserSession(userDtoWithMainTopic(null), USER, settings, Lists.newArrayList());
+    facade.createUserSession(
+        userDtoWithMainTopic(mainTopicId), USER, settings, Lists.newArrayList());
   }
 
   /** Serves topics 3 and 4; topic 4 has no published legal texts. */

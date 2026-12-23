@@ -87,7 +87,7 @@ public class CreateEnquiryMessageFacade {
     checkIfEnquiryMessageIsAlreadyWrittenForSession(session);
     // INITIAL has a room but no first enquiry; NEW is still unaccepted counselling.
     if (session.getStatus() == SessionStatus.INITIAL || session.getStatus() == SessionStatus.NEW) {
-      dpaPolicy.requireForNewCase(session.getAgencyId(), session.getMainTopicId());
+      dpaPolicy.requireForUnsentEnquiry(session.getAgencyId(), session.getMainTopicId());
     }
     return session;
   }

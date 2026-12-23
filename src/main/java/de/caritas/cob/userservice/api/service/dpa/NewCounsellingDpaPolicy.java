@@ -41,6 +41,16 @@ public class NewCounsellingDpaPolicy {
     requireForAgency(agency);
   }
 
+  /**
+   * For a first enquiry not sent yet: as {@link #requireForNewCase}, but the stored topic must be
+   * one the centre has released, because the centre may have been partly blocked since.
+   */
+  public void requireForUnsentEnquiry(Long agencyId, Long topicId) {
+    var agency = read(agencyId);
+    CentreLegalTextsPolicy.requireReleasedTopic(agency, topicId);
+    requireForAgency(agency);
+  }
+
   /** The legal texts alone, for registrations the AVV decision does not cover. */
   public void requireCentreLegalTexts(Long agencyId, Long topicId) {
     if (agencyId != null) {
