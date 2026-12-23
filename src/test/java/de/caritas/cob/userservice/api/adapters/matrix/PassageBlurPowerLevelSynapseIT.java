@@ -282,7 +282,7 @@ class PassageBlurPowerLevelSynapseIT {
         .containsEntry("m.room.history_visibility", 100);
   }
 
-  // ── helpers ───────────────────────────────────────────────────────────────
+  // helpers
 
   private record MatrixUser(String id, String token) {}
 

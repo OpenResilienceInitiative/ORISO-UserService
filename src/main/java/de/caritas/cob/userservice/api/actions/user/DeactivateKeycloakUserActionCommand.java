@@ -10,7 +10,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-/** Deactivates a user in Keycloak. */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -18,11 +17,6 @@ public class DeactivateKeycloakUserActionCommand implements ActionCommand<User> 
 
   private final @NonNull IdentityDeactivator identityDeactivator;
 
-  /**
-   * Deactivates a user in Keycloak.
-   *
-   * @param user the user to deactivate in Keycloak.
-   */
   @Override
   public void execute(User user) {
     try {

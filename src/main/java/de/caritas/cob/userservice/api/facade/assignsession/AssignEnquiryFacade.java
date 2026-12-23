@@ -308,7 +308,6 @@ public class AssignEnquiryFacade {
         String existingRoomId = session.getMatrixRoomId();
 
         if (existingRoomId != null && !existingRoomId.isBlank()) {
-          // REUSE EXISTING ROOM (agency-user room)
           log.info(
               "Reusing existing Matrix room {} for session {} (agency-user room)",
               existingRoomId,

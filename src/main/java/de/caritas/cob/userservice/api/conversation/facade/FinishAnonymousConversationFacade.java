@@ -38,11 +38,6 @@ public class FinishAnonymousConversationFacade {
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
   private final @NonNull MatrixSessionSystemMessageService matrixSessionSystemMessageService;
 
-  /**
-   * Finishes the anonymous session with given id.
-   *
-   * @param sessionId the session id
-   */
   public void finishConversation(Long sessionId) {
     var visible = this.sessionService.getSession(sessionId);
     if (visible.isPresent()) {

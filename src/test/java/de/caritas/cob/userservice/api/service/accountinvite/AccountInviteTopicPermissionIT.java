@@ -148,7 +148,7 @@ class AccountInviteTopicPermissionIT {
     fixtures.removeAll();
   }
 
-  // --- prefill at invite time -------------------------------------------------------------------
+  // prefill at invite time
 
   @Test
   void createInvite_Should_LetTheCounsellorSelectTopics_When_TheAdminLeavesThePermissionOpen() {
@@ -327,7 +327,7 @@ class AccountInviteTopicPermissionIT {
     }
   }
 
-  // --- later changes from the invite table ------------------------------------------------------
+  // later changes from the invite table
 
   @Test
   void updatePermission_Should_ChangeTheInvite_When_TheAccountDoesNotExistYet() {
@@ -445,7 +445,7 @@ class AccountInviteTopicPermissionIT {
         .isInstanceOf(ForbiddenException.class);
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private void actAsTenantAdmin() {
     Tenants.actAs(
