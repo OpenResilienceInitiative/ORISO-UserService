@@ -9,6 +9,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -237,5 +238,99 @@ public class DeleteUserAccountServiceTest {
         .buildAndSendErrorMail(
             org.mockito.ArgumentMatchers.argThat(
                 errors -> errors.size() == 1 && errors.contains(purgeError)));
+  }
+
+  // ORISO-Frontend#2974: the minute run
+
+  @Test
+  void deleteDueAdviceSeekers_Should_deleteOnlyTheDueAdviceSeekers() {
+    givenDue("due-user");
+    when(this.actionsRegistry.buildContainerForType(AskerDeletionWorkflowDTO.class))
+        .thenReturn(this.commandMockProvider.getActionContainer(AskerDeletionWorkflowDTO.class));
+
+    deleteUserAccountService.deleteDueAdviceSeekers(() -> true);
+
+    verify(this.commandMockProvider.getActionMock(DeleteDatabaseAskerAction.class)).execute(any());
+    verify(userHardDeleteClaimService).release("due-user");
+    // Counsellors and the sessions of deleted Beratungsstellen stay with the nightly run.
+    verifyNoInteractions(
+        consultantRepository,
+        consultantHardDeleteClaimService,
+        markedSessionPurgeService,
+        workflowErrorMailService);
+  }
+
+  @Test
+  void deleteDueAdviceSeekers_Should_skipAnAccount_When_itsClaimIsLost() {
+    givenDue("cancelled-user");
+    when(userHardDeleteClaimService.claim("cancelled-user")).thenReturn(Optional.empty());
+
+    deleteUserAccountService.deleteDueAdviceSeekers(() -> true);
+
+    verifyNoInteractions(actionsRegistry, workflowErrorMailService);
+  }
+
+  @Test
+  void deleteDueAdviceSeekers_Should_goOnWithTheNext_When_oneClaimFails() {
+    givenDue("locked-user", "due-user");
+    when(userHardDeleteClaimService.claim("locked-user"))
+        .thenThrow(new org.springframework.dao.CannotAcquireLockException("lock wait timeout"));
+    when(this.actionsRegistry.buildContainerForType(AskerDeletionWorkflowDTO.class))
+        .thenReturn(this.commandMockProvider.getActionContainer(AskerDeletionWorkflowDTO.class));
+
+    deleteUserAccountService.deleteDueAdviceSeekers(() -> true);
+
+    verify(userHardDeleteClaimService).release("due-user");
+  }
+
+  @Test
+  void deleteDueAdviceSeekers_Should_recordAndMailTheErrors() {
+    givenDue("stuck-user");
+    when(this.actionsRegistry.buildContainerForType(AskerDeletionWorkflowDTO.class))
+        .thenReturn(this.commandMockProvider.getActionContainer(AskerDeletionWorkflowDTO.class));
+    doAnswer(
+            invocation -> {
+              AskerDeletionWorkflowDTO workflow = invocation.getArgument(0);
+              workflow
+                  .getDeletionWorkflowErrors()
+                  .add(
+                      DeletionWorkflowError.builder()
+                          .deletionTargetType(
+                              de.caritas.cob.userservice.api.workflow.delete.model
+                                  .DeletionTargetType.MATRIX)
+                          .reason("Unable to delete Matrix user account")
+                          .build());
+              return null;
+            })
+        .when(this.commandMockProvider.getActionMock(DeleteMatrixAskerAction.class))
+        .execute(any());
+
+    deleteUserAccountService.deleteDueAdviceSeekers(() -> true);
+
+    verify(userHardDeleteClaimService)
+        .recordFailure("stuck-user", "MATRIX: Unable to delete Matrix user account");
+    verify(workflowErrorMailService, times(1)).buildAndSendErrorMail(anyList());
+  }
+
+  @Test
+  void deleteDueAdviceSeekers_Should_stop_When_theRunIsNoLongerItsOwn() {
+    givenDue("first", "second");
+    when(this.actionsRegistry.buildContainerForType(AskerDeletionWorkflowDTO.class))
+        .thenReturn(this.commandMockProvider.getActionContainer(AskerDeletionWorkflowDTO.class));
+    var held = java.util.List.of(true, false).iterator();
+
+    deleteUserAccountService.deleteDueAdviceSeekers(held::next);
+
+    verify(userHardDeleteClaimService).claim("first");
+    verify(userHardDeleteClaimService, org.mockito.Mockito.never()).claim("second");
+  }
+
+  private void givenDue(String... userIds) {
+    when(userRepository.findIdsWithElapsedReadWindow(
+            org.mockito.ArgumentMatchers.eq(
+                de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState
+                    .READ_ONLY_SAFEGUARD),
+            any()))
+        .thenReturn(java.util.List.of(userIds));
   }
 }

@@ -2888,8 +2888,9 @@ paths:
     delete:
       tags:
         - user-controller
-      summary: 'Flags an asker account for deletion. The account will be deactivated and deleted
-       within 48 hours. [Authorization: Role: user]'
+      summary: 'Flags an asker account for deletion. The account is deactivated at once and deleted
+       after the read window set in the deletion settings (by default 48 hours).
+       [Authorization: Role: user]'
       operationId: deactivateAndFlagUserAccountForDeletion
       requestBody:
         content:

@@ -1,6 +1,8 @@
 package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.util.ReflectionTestUtils.setField;
@@ -12,6 +14,8 @@ import de.caritas.cob.userservice.api.workflow.delete.service.DeleteUserAccountS
 import de.caritas.cob.userservice.api.workflow.delete.service.UserHardDeleteClaimService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -22,6 +26,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 public class DeleteUserAccountSchedulerTest {
+
+  private static final String DUE_RUN = "due-advice-seeker-deletion";
+  private static final ScheduledTaskClaimService.ClaimLease DUE_RUN_LEASE =
+      new ScheduledTaskClaimService.ClaimLease(DUE_RUN, LocalDateTime.MAX);
 
   @InjectMocks private DeleteUserAccountScheduler deleteUserAccountScheduler;
 
@@ -44,6 +52,10 @@ public class DeleteUserAccountSchedulerTest {
   @BeforeEach
   void setUp() {
     setField(deleteUserAccountScheduler, "claimDuration", Duration.ofHours(12));
+    setField(deleteUserAccountScheduler, "dueRunClaimDuration", Duration.ofHours(1));
+    lenient()
+        .when(taskClaimService.tryClaimLease(DUE_RUN, Duration.ofHours(1)))
+        .thenReturn(Optional.of(DUE_RUN_LEASE));
   }
 
   @Test
@@ -71,6 +83,32 @@ public class DeleteUserAccountSchedulerTest {
     // A Träger goes only after the run that removes what was in it (ORISO-Admin#1525).
     inOrder.verify(tenantDeletionFinisher).finishMarkedTenants();
     inOrder.verifyNoMoreInteractions();
+  }
+
+  @Test
+  void performDeletionWorkflow_Should_giveTheMinuteRunItsLeaseBack_BeforeItDeletes() {
+    when(taskClaimService.tryClaim("account-deletion", Duration.ofHours(12))).thenReturn(true);
+
+    deleteUserAccountScheduler.performDeletionWorkflow();
+
+    var inOrder = inOrder(taskClaimService, userHardDeleteClaimService, deleteUserAccountService);
+    inOrder.verify(taskClaimService).tryClaimLease(DUE_RUN, Duration.ofHours(1));
+    inOrder.verify(userHardDeleteClaimService).releaseInterruptedClaims();
+    inOrder.verify(taskClaimService).release(DUE_RUN_LEASE);
+    inOrder.verify(deleteUserAccountService).deleteUserAccounts();
+  }
+
+  @Test
+  void performDeletionWorkflow_Should_leaveAdviceSeekerClaimsAlone_When_theMinuteRunIsDeleting() {
+    // ORISO-Frontend#2974: its claims are live. Taking one back would delete an account twice.
+    when(taskClaimService.tryClaim("account-deletion", Duration.ofHours(12))).thenReturn(true);
+    when(taskClaimService.tryClaimLease(DUE_RUN, Duration.ofHours(1))).thenReturn(Optional.empty());
+
+    deleteUserAccountScheduler.performDeletionWorkflow();
+
+    verifyNoInteractions(userHardDeleteClaimService);
+    verify(consultantHardDeleteClaimService).releaseInterruptedClaims();
+    verify(deleteUserAccountService).deleteUserAccounts();
   }
 
   @Test

@@ -107,6 +107,23 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
       @Param("claimedState") DeletionLifecycleState claimedState,
       @Param("readyState") DeletionLifecycleState readyState);
 
+  /**
+   * Accounts whose read window is over and whose deletion nobody has paused, oldest first
+   * (ORISO-Frontend#2974). Candidates only: each is checked again under its row lock.
+   */
+  @Query(
+      """
+      SELECT user.userId FROM User user
+       WHERE user.deleteDate IS NOT NULL
+         AND user.deletionLifecycleState = :readOnlyState
+         AND user.deletionReadOnlyUntil <= :now
+         AND (user.deletionPausedUntil IS NULL OR user.deletionPausedUntil <= :now)
+       ORDER BY user.deletionReadOnlyUntil
+      """)
+  List<String> findIdsWithElapsedReadWindow(
+      @Param("readOnlyState") DeletionLifecycleState readOnlyState,
+      @Param("now") LocalDateTime now);
+
   /** Returns report IDs using the same session membership as the mapped collection. */
   @Query(
       """

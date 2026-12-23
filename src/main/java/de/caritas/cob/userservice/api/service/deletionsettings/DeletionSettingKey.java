@@ -13,8 +13,9 @@ import lombok.RequiredArgsConstructor;
  * Every period starts at "immediately" (decided 2026-12-22). A read window cannot be off: the
  * advice seeker's deletion would then never be carried out. Applied today are the mail read window
  * after an advice seeker's deletion, the group-chat read window after a self-help circle's owner
- * deletes it (ORISO-Frontend#2730) and the case handover retention. The others are stored and
- * logged so the card and the log are complete, and are wired to their jobs in follow-ups.
+ * deletes it (ORISO-Frontend#2730), the read window after an advice seeker's whole account is
+ * deleted (ORISO-Frontend#2974) and the case handover retention. The others are stored and logged
+ * so the card and the log are complete, and are wired to their jobs in follow-ups.
  */
 @Getter
 @RequiredArgsConstructor
@@ -74,6 +75,20 @@ public enum DeletionSettingKey {
       AppliesTo.STAFF_IMMEDIATELY,
       false,
       true),
+  /**
+   * In effect: how long the counsellor can still read the chats of an advice seeker whose whole
+   * account was deleted, by themselves or by an admin (decided 2026-12-23, ORISO-Frontend#2974).
+   * Until then it was fixed at 48 hours. The end is fixed on the account when its deletion starts.
+   * Counsellor accounts do not use it.
+   */
+  ADVICE_SEEKER_ACCOUNT_READ_WINDOW(
+      "deletion.adviceSeekerAccount.readWindow",
+      Duration.ofHours(48),
+      Duration.ZERO,
+      Duration.ofDays(30),
+      AppliesTo.NEW_ADVICE_SEEKERS,
+      true,
+      false),
   DELETED_ADVICE_SEEKER_NOTICE(
       "deletion.deletedAdviceSeekerNotice",
       Duration.ofDays(30),

@@ -123,6 +123,7 @@ class DeletionSettingsServiceTest {
         .containsExactly(
             "deletion.chatType.MAIL.readWindow",
             "deletion.chatType.GROUP_CHAT.readWindow",
+            "deletion.adviceSeekerAccount.readWindow",
             "deletion.caseHandover.retention");
   }
 
@@ -236,6 +237,19 @@ class DeletionSettingsServiceTest {
 
     assertThat(service.readWindowForAdviceSeekerDeletion(ConversationType.AGENCY_COUNSELLING))
         .isEqualTo(Duration.ofDays(14));
+  }
+
+  /** ORISO-Frontend#2974: deleting the whole account has a window of its own, by default 48 h. */
+  @Test
+  void readWindowForAdviceSeekerAccountDeletion_isAValueOfItsOwn() {
+    setStored("deletion.chatType.MAIL.readWindow", "P30D");
+    assertThat(service.readWindowForAdviceSeekerAccountDeletion()).isEqualTo(Duration.ofHours(48));
+
+    setStored("deletion.adviceSeekerAccount.readWindow", "P7D");
+    assertThat(service.readWindowForAdviceSeekerAccountDeletion()).isEqualTo(Duration.ofDays(7));
+
+    setStored("deletion.adviceSeekerAccount.readWindow", "OFF");
+    assertThat(service.readWindowForAdviceSeekerAccountDeletion()).isEqualTo(Duration.ofHours(48));
   }
 
   @Test
