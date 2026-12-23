@@ -176,9 +176,26 @@ class SessionDeleteServiceTest {
         .when(container)
         .executeActions(any(SessionDeletionWorkflowDTO.class));
 
-    sessionDeleteService.deleteSession(sessionId);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
 
     verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+  }
+
+  /** A failed step keeps the chat, so the counsellor can try again and nothing is left behind. */
+  @Test
+  void deleteSession_Should_askToKeepTheChat_When_aCleanupStepFails() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    verify(delete)
+        .executeActions(
+            org.mockito.ArgumentMatchers.argThat(
+                SessionDeletionWorkflowDTO::isKeepSessionOnChildFailure));
   }
 
   @Test
