@@ -5,8 +5,10 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.ChatMatrixRoom;
 import de.caritas.cob.userservice.api.model.GroupAppointmentMailOutbox.EventType;
 import de.caritas.cob.userservice.api.model.GroupAppointmentMailOutbox.Status;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.port.out.DraftMessageRepository;
 import de.caritas.cob.userservice.api.port.out.GroupAppointmentMailOutboxRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
@@ -53,6 +55,7 @@ public class PendingCircleDeletionPurgeService {
   private final GroupChatMatrixCleanupService matrixCleanup;
   private final DeletionAuditService deletionAuditService;
   private final TransactionTemplate ownTransaction;
+  private final DraftMessageRepository draftMessageRepository;
   private final Clock clock;
 
   public PendingCircleDeletionPurgeService(
@@ -65,6 +68,7 @@ public class PendingCircleDeletionPurgeService {
       GroupChatMatrixCleanupService matrixCleanup,
       DeletionAuditService deletionAuditService,
       PlatformTransactionManager transactionManager,
+      DraftMessageRepository draftMessageRepository,
       Clock clock) {
     this.chatRepository = chatRepository;
     this.roomRepository = roomRepository;
@@ -73,6 +77,7 @@ public class PendingCircleDeletionPurgeService {
     this.chatService = chatService;
     this.sessionDeleteService = sessionDeleteService;
     this.matrixCleanup = matrixCleanup;
+    this.draftMessageRepository = draftMessageRepository;
     this.deletionAuditService = deletionAuditService;
     this.ownTransaction = new TransactionTemplate(transactionManager);
     this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -139,6 +144,10 @@ public class PendingCircleDeletionPurgeService {
         throw new IllegalStateException("A Matrix room of the circle could not be purged");
       }
     }
+    // What counsellors had typed for any of those rooms goes with it. Last, because the bulk
+    // delete detaches the loaded entities.
+    var sessionId = technicalSession.map(Session::getId).orElse(null);
+    rooms.forEach(room -> draftMessageRepository.deleteLegacyDraftsOfSession(sessionId, room));
     return tenantId;
   }
 

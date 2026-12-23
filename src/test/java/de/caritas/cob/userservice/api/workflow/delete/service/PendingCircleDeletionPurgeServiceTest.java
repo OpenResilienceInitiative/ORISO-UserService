@@ -56,6 +56,7 @@ class PendingCircleDeletionPurgeServiceTest {
   @Mock GroupChatMatrixCleanupService matrixCleanup;
   @Mock DeletionAuditService deletionAuditService;
   @Mock PlatformTransactionManager transactionManager;
+  @Mock de.caritas.cob.userservice.api.port.out.DraftMessageRepository drafts;
 
   private Chat circle;
   private PendingCircleDeletionPurgeService service;
@@ -92,6 +93,7 @@ class PendingCircleDeletionPurgeServiceTest {
             matrixCleanup,
             deletionAuditService,
             transactionManager,
+            drafts,
             Clock.fixed(NOW, ZoneOffset.UTC));
   }
 
@@ -180,6 +182,20 @@ class PendingCircleDeletionPurgeServiceTest {
     assertThat(service.purge(42L)).isFalse();
 
     verifyNothingDeleted();
+  }
+
+  @Test
+  void purge_deletesTheDraftsOfEveryRoomTheCircleUsed() {
+    var earlier = room("!earlier");
+    when(roomRepository.findBySeries_IdOrderByOccurrenceIndexAsc(42L)).thenReturn(List.of(earlier));
+    var technical = session("group-chat-system-7");
+    technical.setId(99L);
+    when(sessionRepository.findByMatrixRoomId("!now")).thenReturn(Optional.of(technical));
+
+    assertThat(service.purge(42L)).isTrue();
+
+    verify(drafts).deleteLegacyDraftsOfSession(99L, "!now");
+    verify(drafts).deleteLegacyDraftsOfSession(99L, "!earlier");
   }
 
   private void verifyNothingDeleted() {
