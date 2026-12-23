@@ -38,6 +38,22 @@ public final class CentreLegalTextsPolicy {
     }
   }
 
+  /**
+   * {@link #requireReleased} for a case that opens now. At a partly blocked centre the topic
+   * decides, so it must be one the centre serves and has released.
+   */
+  public static void requireReleasedTopic(AgencyDTO agency, Long topicId) {
+    var blockedTopics = agency == null ? null : agency.getLegallyBlockedTopicIds();
+    if (blockedTopics != null
+        && !blockedTopics.isEmpty()
+        && (topicId == null
+            || agency.getTopicIds() == null
+            || !agency.getTopicIds().contains(topicId))) {
+      throw refusal();
+    }
+    requireReleased(agency, topicId);
+  }
+
   /** The refusal, worded in the language of the request: German, otherwise English. */
   public static CustomValidationHttpStatusException refusal() {
     var german = Locale.GERMAN.getLanguage().equals(LocaleContextHolder.getLocale().getLanguage());

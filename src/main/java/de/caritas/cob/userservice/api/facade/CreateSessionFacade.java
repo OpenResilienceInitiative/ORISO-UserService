@@ -83,8 +83,9 @@ public class CreateSessionFacade {
     }
 
     var agencyDTO = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO);
+    // Before the topic check, so a partly blocked centre names its own reason.
+    CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     verifyAgencyServesMainTopic(userDTO, agencyDTO);
-    CentreLegalTextsPolicy.requireReleased(agencyDTO, userDTO.getMainTopicId());
     var groupChat = extendedConsultingTypeResponseDTO.getGroupChat();
     if (groupChat == null || !isTrue(groupChat.getIsGroupChat())) {
       dpaPolicy.requireForAgency(agencyDTO);
@@ -165,7 +166,7 @@ public class CreateSessionFacade {
       Consultant consultant) {
     var agencyDTO = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO);
     // Direct creation commences counselling immediately; check before persisting it.
-    CentreLegalTextsPolicy.requireReleased(agencyDTO, userDTO.getMainTopicId());
+    CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     dpaPolicy.requireForAgency(agencyDTO);
     // FE#2494 *4: the model is part of the first insert, so no separate stamp write joins a
     // surrounding transaction (direct appointment) and can mark it rollback-only.
@@ -271,7 +272,7 @@ public class CreateSessionFacade {
           ex.getMessage());
       // The stand-in below says nothing about legal texts, so ask before using it
       // (ORISO-Frontend#3068). Refuses when the centre cannot be read at all.
-      dpaPolicy.requireCentreLegalTexts(userDTO.getAgencyId(), userDTO.getMainTopicId());
+      dpaPolicy.requireFoundAndReleasedCentre(userDTO.getAgencyId(), userDTO.getMainTopicId());
       agencyDTO = new AgencyDTO().id(userDTO.getAgencyId()).teamAgency(false);
     }
 
