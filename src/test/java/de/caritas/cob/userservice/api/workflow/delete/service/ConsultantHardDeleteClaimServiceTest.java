@@ -22,13 +22,15 @@ class ConsultantHardDeleteClaimServiceTest {
 
   @Mock private ConsultantRepository consultantRepository;
   @Mock private DeletionLifecycleService deletionLifecycleService;
+  @Mock private ConsultantCircleDeletionGate circleDeletionGate;
 
   private ConsultantHardDeleteClaimService claimService;
 
   @BeforeEach
   void setUp() {
     claimService =
-        new ConsultantHardDeleteClaimService(consultantRepository, deletionLifecycleService);
+        new ConsultantHardDeleteClaimService(
+            consultantRepository, deletionLifecycleService, circleDeletionGate);
   }
 
   @Test
@@ -45,6 +47,21 @@ class ConsultantHardDeleteClaimServiceTest {
     assertSame(consultant, claimed);
     assertEquals(
         DeletionLifecycleState.HARD_DELETE_IN_PROGRESS, claimed.getDeletionLifecycleState());
+  }
+
+  @Test
+  void claimWaits_whileACircleOfTheCounsellorMustNotGoYet() {
+    Consultant consultant = deletedConsultant();
+    var before = consultant.getDeletionLifecycleState();
+    when(consultantRepository.findPictureOwnerForUpdate("consultant-1"))
+        .thenReturn(Optional.of(consultant));
+    when(deletionLifecycleService.normalizeConsultantLifecycle(consultant)).thenReturn(consultant);
+    when(deletionLifecycleService.isReadyForHardDelete(consultant)).thenReturn(true);
+    when(circleDeletionGate.holdsBack(consultant)).thenReturn(true);
+
+    assertEquals(Optional.empty(), claimService.claim("consultant-1"));
+
+    assertEquals(before, consultant.getDeletionLifecycleState());
   }
 
   @Test

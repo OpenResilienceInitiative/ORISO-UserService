@@ -1,0 +1,602 @@
+package de.caritas.cob.userservice.api.admin.service.consultant.delete;
+
+import static de.caritas.cob.userservice.api.model.Session.RegistrationType.REGISTERED;
+import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_PROGRESS;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.neovisionaries.i18n.LanguageCode;
+import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleAction;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.CaseHandoverConsentMode;
+import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
+import de.caritas.cob.userservice.api.model.CaseHandoverRequest.AccessType;
+import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Direction;
+import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Status;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatAgency;
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConsultantAgency;
+import de.caritas.cob.userservice.api.model.ConsultantStatus;
+import de.caritas.cob.userservice.api.model.ConversationType;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SessionSupervisor;
+import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.picture.ConsultantPictureStore;
+import de.caritas.cob.userservice.api.port.out.CaseHandoverMatrixRepairTaskRepository;
+import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ChatOccurrenceExceptionRepository;
+import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.CaseHandoverLogsService;
+import de.caritas.cob.userservice.api.service.CaseHandoverRetentionService;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
+import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
+import de.caritas.cob.userservice.api.service.archive.PendingCircleDeletionService;
+import de.caritas.cob.userservice.api.service.chat.CircleTakeoverService;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKey;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
+import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
+import de.caritas.cob.userservice.api.workflow.delete.service.ConsultantCircleDeletionGate;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
+import jakarta.persistence.EntityManager;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * MariaDB proof for ORISO-Frontend#2974: the locks that keep a circle from going without a decision
+ * hold between two replicas, and the case handover log outlives the counsellor's row until its own
+ * period is over.
+ */
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
+@Transactional(propagation = Propagation.NOT_SUPPORTED)
+class StaffAccountDeletionMariaDbIT {
+
+  private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 23, 12, 0);
+  private static final long AGENCY = 2974L;
+  private static final long TENANT = 7L;
+  private static final String ASKER = "staff-2974-asker";
+  private static final String A = "staff-2974-a";
+  private static final String B = "staff-2974-b";
+  private static final String C = "staff-2974-c";
+
+  @Autowired private ConsultantRepository consultants;
+  @Autowired private ConsultantAgencyRepository consultantAgencies;
+  @Autowired private ChatRepository chats;
+  @Autowired private ChatAgencyRepository chatAgencies;
+  @Autowired private ChatOccurrenceExceptionRepository occurrenceExceptions;
+  @Autowired private GroupChatParticipantRepository participants;
+  @Autowired private SessionRepository sessions;
+  @Autowired private SessionSupervisorRepository supervisors;
+  @Autowired private CaseHandoverRequestRepository handovers;
+  @Autowired private CaseHandoverMatrixRepairTaskRepository repairTasks;
+  @Autowired private UserRepository users;
+  @Autowired private EntityManager entityManager;
+  @Autowired private NamedParameterJdbcTemplate jdbc;
+  @Autowired private PlatformTransactionManager transactionManager;
+
+  private final DeletionSettingsService deletionSettings = mock(DeletionSettingsService.class);
+  private final AdminScope adminScope = mock(AdminScope.class);
+  private final AuthenticatedUser admin = mock(AuthenticatedUser.class);
+  private final List<Long> sessionIds = new ArrayList<>();
+  private TransactionTemplate transactions;
+  private StaffCircleService circles;
+
+  @DynamicPropertySource
+  private static void databaseProperties(DynamicPropertyRegistry registry) {
+    registry.add("spring.datasource.url", () -> System.getenv("LIQUIBASE_IT_DB_URL"));
+    registry.add(
+        "spring.datasource.username",
+        () -> System.getenv().getOrDefault("LIQUIBASE_IT_DB_USERNAME", "root"));
+    registry.add(
+        "spring.datasource.password",
+        () -> System.getenv().getOrDefault("LIQUIBASE_IT_DB_PASSWORD", "root"));
+    registry.add("spring.liquibase.enabled", () -> "true");
+    registry.add(
+        "spring.liquibase.change-log", () -> "classpath:db/changelog/userservice-master.xml");
+    registry.add("spring.liquibase.contexts", () -> "dev,seed");
+    registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
+  }
+
+  @BeforeEach
+  void seed() {
+    TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
+    transactions = new TransactionTemplate(transactionManager);
+    removeEverything();
+    TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
+    when(deletionSettings.circleRuleForStaffDeletion())
+        .thenReturn(StaffCircleRule.TAKEOVER_PROPOSED);
+    when(adminScope.current()).thenReturn(new AdminScope.Platform());
+    circles =
+        new StaffCircleService(
+            new ConsultantPictureStore(consultants, null, null, entityManager, null),
+            chats,
+            chatAgencies,
+            occurrenceExceptions,
+            consultantAgencies,
+            participants,
+            sessions,
+            deletionSettings,
+            mock(CircleTakeoverService.class),
+            mock(PendingCircleDeletionService.class),
+            adminScope,
+            admin,
+            entityManager,
+            Clock.fixed(NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
+    transactions.executeWithoutResult(
+        ignored -> {
+          for (String id : List.of(A, B, C)) {
+            var saved = consultants.save(consultant(id));
+            consultantAgencies.save(
+                ConsultantAgency.builder()
+                    .consultant(saved)
+                    .agencyId(AGENCY)
+                    .tenantId(TENANT)
+                    .createDate(NOW)
+                    .updateDate(NOW)
+                    .build());
+          }
+        });
+  }
+
+  @AfterEach
+  void removeEverything() {
+    TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
+    transactions.executeWithoutResult(
+        ignored -> {
+          for (Long sessionId : sessionIds) {
+            handovers.deleteAllBySessionId(sessionId);
+            supervisors.deleteAllBySessionId(sessionId);
+            sessions.deleteById(sessionId);
+          }
+          for (String id : List.of(A, B, C)) {
+            chats
+                .findByChatOwnerId(id)
+                .forEach(
+                    chat -> {
+                      chatAgencies.deleteAll(chatAgencies.findByChat_Id(chat.getId()));
+                      chats.deleteById(chat.getId());
+                    });
+            consultantAgencies.deleteAll(consultantAgencies.findByConsultantId(id));
+          }
+          entityManager.flush();
+          consultants.deleteAllById(List.of(A, B, C));
+          users.findById(ASKER).ifPresent(users::delete);
+        });
+    sessionIds.clear();
+    TenantContext.clear();
+  }
+
+  /** Each names the other's counsellor. Without the common lock order this is a deadlock. */
+  @Test
+  void ofTwoDeletionsThatNameEachOther_oneWins_andTheOtherLosesNothing() throws Exception {
+    Long ofA = circle(A);
+    Long ofB = circle(B);
+    var start = new CountDownLatch(1);
+    var executor = Executors.newFixedThreadPool(2);
+    List<String> outcomes;
+    try {
+      var first = executor.submit(afterStart(start, () -> handOverAndDelete(A, ofA, B)));
+      var second = executor.submit(afterStart(start, () -> handOverAndDelete(B, ofB, A)));
+      start.countDown();
+      outcomes = List.of(first.get(30, TimeUnit.SECONDS), second.get(30, TimeUnit.SECONDS));
+    } finally {
+      executor.shutdownNow();
+    }
+
+    assertThat(outcomes).containsExactlyInAnyOrder("deleted", "CIRCLE_NEW_OWNER_NOT_ELIGIBLE");
+    var survivor = outcomes.getFirst().equals("deleted") ? B : A;
+    assertThat(consultants.findById(survivor).orElseThrow().getDeleteDate()).isNull();
+    assertThat(ownerOf(ofA)).isEqualTo(survivor);
+    assertThat(ownerOf(ofB)).isEqualTo(survivor);
+  }
+
+  /** The waiting deletion must see the circle that came in between, not its own old snapshot. */
+  @Test
+  void aCircleCreatedWhileTheDeletionWaited_isNotDeletedWithoutADecision() throws Exception {
+    var ownerIsLocked = new CountDownLatch(1);
+    var mayCommit = new CountDownLatch(1);
+    var executor = Executors.newFixedThreadPool(2);
+    try {
+      var creation =
+          executor.submit(
+              inTechnicalTenant(
+                  () -> {
+                    transactions.executeWithoutResult(
+                        ignored -> {
+                          consultants.findPictureOwnerForUpdate(A).orElseThrow();
+                          circle(A);
+                          ownerIsLocked.countDown();
+                          await(mayCommit);
+                        });
+                    return "created";
+                  }));
+      assertThat(ownerIsLocked.await(10, TimeUnit.SECONDS)).isTrue();
+      var deletion =
+          executor.submit(
+              inTechnicalTenant(
+                  () ->
+                      reasonOf(
+                          () ->
+                              transactions.executeWithoutResult(
+                                  ignored -> {
+                                    assertThat(chats.findByChatOwnerId(A)).isEmpty();
+                                    circles.prepare(A, List.of());
+                                  }))));
+      org.assertj.core.api.Assertions.assertThatThrownBy(
+              () -> deletion.get(500, TimeUnit.MILLISECONDS))
+          .isInstanceOf(TimeoutException.class);
+      mayCommit.countDown();
+      creation.get(30, TimeUnit.SECONDS);
+
+      assertThat(deletion.get(30, TimeUnit.SECONDS)).isEqualTo("CIRCLE_DECISION_REQUIRED");
+    } finally {
+      mayCommit.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  /** The gate of the hard deletion, on real rows: a circle nobody decided about holds it back. */
+  @Test
+  void anUndecidedCircleHoldsTheAccountForTheOrdinaryWindow() {
+    circle(A);
+    var lifecycle = new DeletionLifecycleService(deletionSettings);
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        lifecycle, "globalReadOnlyHours", 48L);
+    var gate = new ConsultantCircleDeletionGate(chats, lifecycle);
+    var leaving = consultants.findById(A).orElseThrow();
+    var now = LocalDateTime.now(ZoneOffset.UTC);
+
+    leaving.setDeleteDate(now.minusHours(47));
+    assertThat(gate.holdsBack(leaving)).isTrue();
+    leaving.setDeleteDate(now.minusHours(49));
+    assertThat(gate.holdsBack(leaving)).isFalse();
+  }
+
+  @Test
+  void theMinuteRunFindsOnlyAccountsThatAreDueAndNotPaused() {
+    transactions.executeWithoutResult(
+        ignored -> {
+          due(A, NOW.minusMinutes(1), null);
+          due(B, NOW.plusHours(1), null);
+          due(C, NOW.minusMinutes(1), NOW.plusDays(1));
+        });
+
+    assertThat(
+            consultants.findIdsWithElapsedReadWindow(
+                DeletionLifecycleState.READ_ONLY_SAFEGUARD, NOW))
+        .contains(A)
+        .doesNotContain(B, C);
+  }
+
+  @Test
+  void onlySideRoomsNobodyElseKnowsGoWithTheAccount() {
+    Long sessionId = session(B, "!client-2974:test");
+    transactions.executeWithoutResult(
+        ignored -> {
+          supervision(sessionId, A, B, "!own-2974:test");
+          supervision(sessionId, A, B, "!shared-2974:test");
+          supervision(sessionId, C, B, "!shared-2974:test");
+          supervision(sessionId, A, B, "!client-2974:test");
+        });
+
+    assertThat(supervisors.findSideRoomsOnlyKnownThrough(A)).containsExactly("!own-2974:test");
+  }
+
+  /** The account row can go, the log stays readable, and only its own period deletes it. */
+  @Test
+  void theHandoverLogOutlivesTheAccount_untilItsOwnPeriodIsOver() {
+    Long sessionId = session(B, "!client-2974:test");
+    Long takenOver = handover(sessionId, A, C, AccessType.TAKEOVER, Status.GRANTED);
+    Long access = handover(sessionId, A, null, AccessType.CO_ACCESS, Status.GRANTED);
+    Long pending = handover(sessionId, A, null, null, Status.PENDING);
+    Long previous = handover(sessionId, B, A, AccessType.TAKEOVER, Status.GRANTED);
+
+    var workflow =
+        new ConsultantDeletionWorkflowDTO(consultants.findById(A).orElseThrow(), new ArrayList<>());
+    new DetachCaseHandoverRequestsFromConsultantAction(handovers, transactionManager)
+        .execute(workflow);
+    assertThat(workflow.getDeletionWorkflowErrors()).isEmpty();
+    transactions.executeWithoutResult(
+        ignored -> {
+          consultantAgencies.deleteAll(consultantAgencies.findByConsultantId(A));
+          entityManager.flush();
+          consultants.deleteById(A);
+        });
+
+    assertThat(consultants.findById(A)).isEmpty();
+    assertThat(statusOf(takenOver)).isEqualTo(Status.GRANTED);
+    assertThat(statusOf(access)).isEqualTo(Status.EXPIRED);
+    assertThat(statusOf(pending)).isEqualTo(Status.WITHDRAWN);
+    var log = log();
+    assertThat(log.getTotal()).isEqualTo(4);
+    assertThat(log.getData())
+        .filteredOn(entry -> entry.getRequestId().equals(takenOver))
+        .singleElement()
+        .satisfies(
+            entry -> {
+              assertThat(entry.getRequesterConsultantId()).isEqualTo(A);
+              assertThat(entry.getRequesterName())
+                  .isEqualTo("Deleted counselor #" + A.substring(0, 8));
+            });
+    assertThat(log.getData())
+        .filteredOn(entry -> entry.getRequestId().equals(previous))
+        .singleElement()
+        .satisfies(entry -> assertThat(entry.getPreviousConsultantId()).isEqualTo(A));
+
+    retentionAt(NOW.plusDays(300)).purgeExpired();
+    assertThat(handovers.findAllById(List.of(takenOver, access, pending, previous))).hasSize(4);
+    retentionAt(NOW.plusDays(400)).purgeExpired();
+    assertThat(handovers.findAllById(List.of(takenOver, access, pending, previous))).isEmpty();
+  }
+
+  private CaseHandoverLogsService.CaseHandoverLogsResult log() {
+    var reach = mock(AdminLogReach.class);
+    when(reach.current()).thenReturn(new AdminScope.Tenant(TENANT));
+    when(reach.tenantlessRowsOf(any())).thenReturn(AdminLogReach.TenantlessRows.NONE);
+    var names = mock(AdminLogPlaceNames.class);
+    when(names.resolve(any(), any()))
+        .thenReturn(new AdminLogPlaceNames.Names(Map.of(), Map.of(), 1L));
+    return new CaseHandoverLogsService(jdbc, reach, names)
+        .listCaseHandoverLogs(
+            1,
+            20,
+            AdminLogFilter.of(null, null, null, AGENCY, null, CaseHandoverLogsService.TYPES));
+  }
+
+  private CaseHandoverRetentionService retentionAt(LocalDateTime now) {
+    when(deletionSettings.periodOf(DeletionSettingKey.CASE_HANDOVER_RETENTION))
+        .thenReturn(Optional.of(Duration.ofDays(365)));
+    return new CaseHandoverRetentionService(
+        handovers,
+        repairTasks,
+        deletionSettings,
+        Clock.fixed(now.toInstant(ZoneOffset.UTC), ZoneOffset.UTC),
+        transactionManager);
+  }
+
+  private String handOverAndDelete(String leaving, Long circleId, String newOwner) {
+    return reasonOf(
+        () ->
+            transactions.executeWithoutResult(
+                ignored -> {
+                  var plan =
+                      circles.prepare(
+                          leaving,
+                          List.of(new CircleDecision(circleId, CircleAction.TAKE_OVER, newOwner)));
+                  var circle = chats.findById(circleId).orElseThrow();
+                  circle.setChatOwner(consultants.findById(newOwner).orElseThrow());
+                  chats.save(circle);
+                  plan.leaving().setDeleteDate(NOW);
+                  consultants.save(plan.leaving());
+                }));
+  }
+
+  private static String reasonOf(Runnable deletion) {
+    try {
+      deletion.run();
+      return "deleted";
+    } catch (CustomValidationHttpStatusException refused) {
+      return refused.getCustomHttpHeaders().getFirst("X-Reason");
+    }
+  }
+
+  private static Callable<String> afterStart(CountDownLatch start, Callable<String> work) {
+    return inTechnicalTenant(
+        () -> {
+          await(start);
+          return work.call();
+        });
+  }
+
+  private static Callable<String> inTechnicalTenant(Callable<String> work) {
+    return () -> {
+      TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
+      try {
+        return work.call();
+      } finally {
+        TenantContext.clear();
+      }
+    };
+  }
+
+  private static void await(CountDownLatch latch) {
+    try {
+      if (!latch.await(20, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("Timed out waiting for the other transaction");
+      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(interrupted);
+    }
+  }
+
+  private void due(String id, LocalDateTime until, LocalDateTime pausedUntil) {
+    var account = consultants.findById(id).orElseThrow();
+    account.setDeleteDate(NOW.minusDays(1));
+    account.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
+    account.setDeletionReadOnlyUntil(until);
+    account.setDeletionPausedUntil(pausedUntil);
+    consultants.save(account);
+  }
+
+  private String ownerOf(Long circleId) {
+    return transactions.execute(
+        ignored -> chats.findById(circleId).orElseThrow().getChatOwner().getId());
+  }
+
+  private Status statusOf(Long requestId) {
+    return handovers.findById(requestId).orElseThrow().getStatus();
+  }
+
+  private Long circle(String ownerId) {
+    return transactions.execute(
+        ignored -> {
+          var circle =
+              chats.save(
+                  Chat.builder()
+                      .topic("Circle of " + ownerId)
+                      .consultingTypeId(1)
+                      .initialStartDate(NOW.plusDays(1))
+                      .startDate(NOW.plusDays(1))
+                      .duration(60)
+                      .conversationType(ConversationType.SELF_HELP)
+                      .chatOwner(consultants.findById(ownerId).orElseThrow())
+                      .createDate(NOW)
+                      .updateDate(NOW)
+                      .build());
+          chatAgencies.save(new ChatAgency(circle, AGENCY));
+          return circle.getId();
+        });
+  }
+
+  private Long session(String ownerId, String roomId) {
+    Long id =
+        transactions.execute(
+            ignored -> {
+              var asker =
+                  users.save(
+                      User.builder()
+                          .userId(ASKER)
+                          .username(ASKER)
+                          .email(ASKER + "@example.invalid")
+                          .languageFormal(false)
+                          .encourage2fa(true)
+                          .magicLinkLoginEnabled(false)
+                          .languageCode(LanguageCode.de)
+                          .tenantId(TENANT)
+                          .notificationsEnabled(false)
+                          .createDate(NOW)
+                          .updateDate(NOW)
+                          .build());
+              return sessions
+                  .save(
+                      Session.builder()
+                          .user(asker)
+                          .consultant(consultants.findById(ownerId).orElseThrow())
+                          .tenantId(TENANT)
+                          .agencyId(AGENCY)
+                          .consultingTypeId(0)
+                          .registrationType(REGISTERED)
+                          .conversationType(ConversationType.AGENCY_COUNSELLING)
+                          .postcode("00000")
+                          .languageCode(LanguageCode.de)
+                          .status(IN_PROGRESS)
+                          .matrixRoomId(roomId)
+                          .teamSession(false)
+                          .isConsultantDirectlySet(false)
+                          .createDate(NOW)
+                          .updateDate(NOW)
+                          .ownershipRevision(0L)
+                          .rowVersion(0L)
+                          .build())
+                  .getId();
+            });
+    sessionIds.add(id);
+    return id;
+  }
+
+  private void supervision(Long sessionId, String supervisor, String addedBy, String roomId) {
+    supervisors.save(
+        SessionSupervisor.builder()
+            .session(sessions.findById(sessionId).orElseThrow())
+            .supervisorConsultant(consultants.findById(supervisor).orElseThrow())
+            .addedByConsultant(consultants.findById(addedBy).orElseThrow())
+            .addedDate(NOW)
+            .isActive(true)
+            .matrixRoomId(roomId)
+            .build());
+  }
+
+  private Long handover(
+      Long sessionId, String requester, String previous, AccessType accessType, Status status) {
+    return transactions.execute(
+        ignored ->
+            handovers
+                .save(
+                    CaseHandoverRequest.builder()
+                        .session(sessions.findById(sessionId).orElseThrow())
+                        .requesterConsultant(consultants.findById(requester).orElseThrow())
+                        .initiatorConsultant(consultants.findById(requester).orElseThrow())
+                        .previousConsultant(
+                            previous == null ? null : consultants.findById(previous).orElseThrow())
+                        .direction(Direction.PULL)
+                        .reasonCode("ASSIGNMENT_ENDED")
+                        .reasonLabel("ASSIGNMENT_ENDED")
+                        .explanation("")
+                        .status(status)
+                        .accessType(accessType)
+                        .clientConsentRequired(false)
+                        .clientConsent(CaseHandoverConsentMode.NONE)
+                        .policyAuthority("TENANT")
+                        .auditOutcome(status.name())
+                        .createdAt(NOW)
+                        .tenantId(TENANT)
+                        .build())
+                .getId());
+  }
+
+  private static Consultant consultant(String id) {
+    return Consultant.builder()
+        .id(id)
+        .matrixUserId("@" + id + ":matrix.test")
+        .username(id)
+        .firstName(id)
+        .lastName("Proof")
+        .email(id + "@example.invalid")
+        .encourage2fa(true)
+        .magicLinkLoginEnabled(false)
+        .notifyEnquiriesRepeating(true)
+        .notifyNewChatMessageFromAdviceSeeker(true)
+        .walkThroughEnabled(true)
+        .languageCode(LanguageCode.de)
+        .tenantId(7L)
+        .status(ConsultantStatus.IN_PROGRESS)
+        .createDate(NOW)
+        .updateDate(NOW)
+        .build();
+  }
+}

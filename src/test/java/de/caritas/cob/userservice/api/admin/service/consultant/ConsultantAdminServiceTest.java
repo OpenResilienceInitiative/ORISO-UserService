@@ -13,11 +13,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.AccountManager;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantAdminResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CreateConsultantDTO;
 import de.caritas.cob.userservice.api.admin.service.consultant.create.CreateConsultantSaga;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.ConsultantPreDeletionService;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService;
 import de.caritas.cob.userservice.api.admin.service.consultant.update.ConsultantUpdateService;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -75,6 +77,8 @@ public class ConsultantAdminServiceTest {
 
   @Mock private SessionSupervisorRepository sessionSupervisorRepository;
 
+  @Mock private StaffCircleService staffCircleService;
+  @Mock private MatrixSynapseService matrixSynapseService;
   @Mock private AuthenticatedUser authenticatedUser;
 
   @Mock private AccountManager accountManager;
@@ -584,5 +588,91 @@ public class ConsultantAdminServiceTest {
     verify(consultantPreDeletionService, never()).activateIdentity(any());
     verify(consultantRepository, never()).save(any());
     verify(deletionAuditService, never()).recordAsCurrentActor(any(), any(), any(), any());
+  }
+
+  // ORISO-Frontend#2974: the account goes at once, with a decision for every circle
+
+  @Test
+  void deleteConsultantNow_Should_settleTheCircles_BeforeTheAccountIsMarkedAndTheLoginGoes() {
+    var consultant = new Consultant();
+    consultant.setId("c-1");
+    var archivedUntil = java.time.LocalDateTime.of(2027, 1, 5, 12, 0);
+    var plan =
+        new StaffCircleService.Plan(
+            consultant, java.util.Map.of(7L, "c-2"), List.of(8L), archivedUntil);
+    var deletedCircle = mock(de.caritas.cob.userservice.api.model.Chat.class);
+    when(staffCircleService.prepare("c-1", List.of())).thenReturn(plan);
+    when(staffCircleService.carryOut(plan)).thenReturn(List.of(deletedCircle));
+    when(authenticatedUser.getUserId()).thenReturn("admin-1");
+
+    assertThat(consultantAdminService.deleteConsultantNow("c-1", false, List.of()))
+        .containsExactly(deletedCircle);
+
+    var order =
+        inOrder(
+            staffCircleService,
+            consultantPreDeletionService,
+            deletionLifecycleService,
+            consultantRepository);
+    order.verify(staffCircleService).prepare("c-1", List.of());
+    // The open cases are checked before anything happens in Matrix.
+    order.verify(consultantPreDeletionService).performPreDeletionSteps(any(), any(), any());
+    order.verify(staffCircleService).carryOut(plan);
+    order
+        .verify(deletionLifecycleService)
+        .beginImmediateConsultantDeletion(consultant, "admin-1", archivedUntil);
+    order.verify(consultantRepository).save(consultant);
+    order.verify(consultantPreDeletionService).deactivateIdentity(consultant);
+    verify(deletionLifecycleService, org.mockito.Mockito.never())
+        .beginConsultantDeletion(any(), any());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void markConsultantForDeletion_Should_purgeTheSupervisionRooms_BeforeTheLoginGoes() {
+    givenACaseWithSupervisionRooms("!side:matrix", "!client:matrix", null);
+    when(matrixSynapseService.purgeRoom("!side:matrix")).thenReturn(true);
+
+    consultantAdminService.markConsultantForDeletion("c-1", true);
+
+    var order = inOrder(consultantRepository, matrixSynapseService, consultantPreDeletionService);
+    order.verify(consultantRepository).save(any());
+    order.verify(matrixSynapseService).purgeRoom("!side:matrix");
+    order.verify(consultantPreDeletionService).deactivateIdentity(any());
+    verify(matrixSynapseService, org.mockito.Mockito.never()).purgeRoom("!client:matrix");
+  }
+
+  @Test
+  void markConsultantForDeletion_Should_fail_When_aSupervisionRoomCannotBePurged() {
+    givenACaseWithSupervisionRooms("!side:matrix");
+    when(matrixSynapseService.purgeRoom("!side:matrix")).thenReturn(false);
+
+    assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException
+            .class,
+        () -> consultantAdminService.markConsultantForDeletion("c-1", true));
+
+    verify(consultantPreDeletionService, org.mockito.Mockito.never()).deactivateIdentity(any());
+  }
+
+  private void givenACaseWithSupervisionRooms(String... rooms) {
+    var consultant = new Consultant();
+    consultant.setId("c-1");
+    var session = new de.caritas.cob.userservice.api.model.Session();
+    session.setId(77L);
+    session.setMatrixRoomId("!client:matrix");
+    when(pictureStore.lockActiveConsultant("c-1")).thenReturn(consultant);
+    when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any()))
+        .thenReturn(List.of(session));
+    when(sessionSupervisorRepository.findBySessionId(77L))
+        .thenReturn(
+            java.util.Arrays.stream(rooms)
+                .map(
+                    room -> {
+                      var row = new de.caritas.cob.userservice.api.model.SessionSupervisor();
+                      row.setMatrixRoomId(room);
+                      return row;
+                    })
+                .toList());
   }
 }

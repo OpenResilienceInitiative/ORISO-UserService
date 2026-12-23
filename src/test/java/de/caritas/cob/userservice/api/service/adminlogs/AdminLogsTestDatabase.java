@@ -41,7 +41,8 @@ final class AdminLogsTestDatabase implements AutoCloseable {
             + " VARCHAR(40), audit_outcome VARCHAR(100), reason_code VARCHAR(100), reason_label"
             + " VARCHAR(255), explanation TEXT, client_consent_required TINYINT, policy_authority"
             + " VARCHAR(255), created_at DATETIME, resolved_at DATETIME, extended_at DATETIME,"
-            + " requester_consultant_id VARCHAR(36), previous_consultant_id VARCHAR(36))");
+            + " requester_consultant_id VARCHAR(36), previous_consultant_id VARCHAR(36),"
+            + " deleted_requester_id VARCHAR(36), deleted_previous_consultant_id VARCHAR(36))");
   }
 
   void consultant(String id, String username, String displayName) {
@@ -77,12 +78,22 @@ final class AdminLogsTestDatabase implements AutoCloseable {
   void handover(long id, long sessionId, String status, String requester, LocalDateTime created) {
     jdbc.update(
         "INSERT INTO case_handover_request VALUES (?, ?, ?, 'OUTCOME', 'OTHER_EMERGENCY',"
-            + " 'Other emergency', 'why', 0, 'policy', ?, NULL, NULL, ?, NULL)",
+            + " 'Other emergency', 'why', 0, 'policy', ?, NULL, NULL, ?, NULL, NULL, NULL)",
         id,
         sessionId,
         status,
         created,
         requester);
+  }
+
+  /** What the account deletion leaves of the two counsellors of a handover (FE#2974). */
+  void deletedCounsellors(long handoverId, String requester, String previous) {
+    jdbc.update(
+        "UPDATE case_handover_request SET requester_consultant_id = NULL, previous_consultant_id ="
+            + " NULL, deleted_requester_id = ?, deleted_previous_consultant_id = ? WHERE id = ?",
+        requester,
+        previous,
+        handoverId);
   }
 
   @Override

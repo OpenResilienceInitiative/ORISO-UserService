@@ -70,6 +70,25 @@ class DueAdviceSeekerDeletionSchedulerTest {
     assertThat(TenantContext.getCurrentTenant()).isNull();
   }
 
+  /** An admin deletes a counsellor's account at once, not the night after. */
+  @Test
+  void deleteDue_deletesDueCounsellorsUnderTheSameLease() {
+    givenTheLease();
+    when(claims.renew(LEASE, CLAIM_DURATION)).thenReturn(Optional.empty());
+    doAnswer(
+            call -> {
+              assertThat(call.<BooleanSupplier>getArgument(0).getAsBoolean()).isFalse();
+              return null;
+            })
+        .when(deleteUserAccountService)
+        .deleteDueConsultants(any());
+
+    scheduler.deleteDue();
+
+    verify(deleteUserAccountService).deleteDueConsultants(any());
+    verify(claims).release(LEASE);
+  }
+
   /**
    * The nightly run recovers interrupted claims as soon as this lease is free. With one lease for
    * the whole run, an account started just before its end would still be in deletion then.

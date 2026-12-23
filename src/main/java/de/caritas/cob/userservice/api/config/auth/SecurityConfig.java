@@ -750,6 +750,18 @@ public class SecurityConfig {
                     "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}",
                     "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}")
                 .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
+                // The delete dialog (ORISO-Frontend#2974): the same callers, the same scoping, in
+                // ConsultantDeletionFacade.
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion",
+                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion")
+                .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion",
+                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion")
+                .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
                 .requestMatchers(
                     HttpMethod.PUT,
                     "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/agencies")

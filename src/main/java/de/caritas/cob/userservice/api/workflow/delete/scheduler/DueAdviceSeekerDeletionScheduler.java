@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.workflow.delete.service.DeleteUserAccountS
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -14,11 +15,10 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Deletes an advice seeker's account when its read window is over (ORISO-Frontend#2974). Runs every
- * minute, because the window in Admin &gt; Global settings &gt; Löschen can be as short as
- * "immediately" (ADR-049 D9): the account goes at most about a minute later. Everything else about
- * account deletion, counsellors and retries included, stays with the nightly {@link
- * DeleteUserAccountScheduler}. One replica at a time.
+ * Deletes an account when it is due (ORISO-Frontend#2974): an advice seeker's when its read window
+ * is over, a counsellor's right after an admin deleted it. Runs every minute, because "immediately"
+ * means at most about a minute later (ADR-049 D9). Retries of a failed deletion stay with the
+ * nightly {@link DeleteUserAccountScheduler}. One replica at a time.
  */
 @Slf4j
 @Component
@@ -46,19 +46,21 @@ public class DueAdviceSeekerDeletionScheduler {
       // Each account starts with the full claim duration, however long the run already takes: the
       // nightly run recovers interrupted claims as soon as this lease has expired. The deletion
       // itself must not run inside the lease's transaction: it commits step by step.
-      deleteUserAccountService.deleteDueAdviceSeekers(
+      BooleanSupplier runStillOwned =
           () -> {
             var renewed = claims.renew(lease.get(), claimDuration);
             renewed.ifPresent(lease::set);
             return renewed.isPresent();
-          });
+          };
+      deleteUserAccountService.deleteDueAdviceSeekers(runStillOwned);
+      deleteUserAccountService.deleteDueConsultants(runStillOwned);
     } finally {
       TenantContext.clear();
       try {
         claims.release(lease.get());
       } catch (RuntimeException exception) {
         log.warn(
-            "Could not release the due advice seeker deletion claim ({})",
+            "Could not release the due account deletion claim ({})",
             exception.getClass().getSimpleName());
       }
     }

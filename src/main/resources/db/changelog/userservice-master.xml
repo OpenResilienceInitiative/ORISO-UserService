@@ -360,4 +360,5 @@
   <include file="db/changelog/changeset/20261222_case_handover_retention_setting_1115/changeSet.xml"/>
   <include file="db/changelog/changeset/20261223_account_read_window_setting_2974/changeSet.xml"/>
   <include file="db/changelog/changeset/20261222_dpa_admin_notice_held_state_1624/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261223_staff_account_deletion_2974/changeSet.xml"/>
 </databaseChangeLog>

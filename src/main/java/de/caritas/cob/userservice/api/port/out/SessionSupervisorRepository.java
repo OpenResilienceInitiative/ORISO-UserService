@@ -142,6 +142,26 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
   int deleteAllBySessionId(@Param("sessionId") Long sessionId);
 
   /**
+   * The side rooms nobody would know any more once {@link #deleteAllByConsultantId} has run. Rows
+   * older than ADR-008 name the client's own room, which is not a side room.
+   */
+  @Query(
+      """
+      select distinct supervisor.matrixRoomId from SessionSupervisor supervisor
+        join supervisor.session session
+       where (supervisor.supervisorConsultant.id = :consultantId
+              or supervisor.addedByConsultant.id = :consultantId)
+         and supervisor.matrixRoomId is not null and supervisor.matrixRoomId <> ''
+         and (session.matrixRoomId is null or supervisor.matrixRoomId <> session.matrixRoomId)
+         and not exists (
+           select other.id from SessionSupervisor other
+            where other.matrixRoomId = supervisor.matrixRoomId
+              and other.supervisorConsultant.id <> :consultantId
+              and other.addedByConsultant.id <> :consultantId)
+      """)
+  List<String> findSideRoomsOnlyKnownThrough(@Param("consultantId") String consultantId);
+
+  /**
    * Deletes every supervision row that references the given consultant, through either the
    * supervisor or the "added by" column.
    *

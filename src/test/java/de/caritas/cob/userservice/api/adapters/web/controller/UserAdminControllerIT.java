@@ -29,6 +29,7 @@ import de.caritas.cob.userservice.api.adapters.web.mapping.AdminDtoMapper;
 import de.caritas.cob.userservice.api.admin.facade.AdminUserFacade;
 import de.caritas.cob.userservice.api.admin.facade.AskerUserAdminFacade;
 import de.caritas.cob.userservice.api.admin.facade.ConsultantAdminFacade;
+import de.caritas.cob.userservice.api.admin.facade.ConsultantDeletionFacade;
 import de.caritas.cob.userservice.api.admin.report.service.ViolationReportGenerator;
 import de.caritas.cob.userservice.api.admin.service.consultant.create.GrantConsultantIdentityService;
 import de.caritas.cob.userservice.api.admin.service.listpreference.AdminListPreferenceService;
@@ -97,6 +98,8 @@ class UserAdminControllerIT {
   @MockitoBean private SessionAdminService sessionAdminService;
 
   @MockitoBean private ConsultantAdminFacade consultantAdminFacade;
+
+  @MockitoBean private ConsultantDeletionFacade consultantDeletionFacade;
 
   @MockitoBean private ViolationReportGenerator violationReportGenerator;
 

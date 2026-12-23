@@ -174,6 +174,14 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
   @Query("select c from Chat c where c.chatOwner.id = :ownerId")
   List<Chat> findByChatOwnerId(@Param("ownerId") String ownerId);
 
+  /**
+   * The chats a counsellor owns, locked in id order. A locking read sees the committed rows, not
+   * the snapshot of a transaction that waited for the counsellor's lock.
+   */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select c from Chat c where c.chatOwner.id = :ownerId order by c.id")
+  List<Chat> findByChatOwnerIdForUpdate(@Param("ownerId") String ownerId);
+
   /** The chats an asker has joined (calendar, ADR-032). */
   @Query("select uc.chat from UserChat uc where uc.user.userId = :userId")
   List<Chat> findJoinedByUserId(@Param("userId") String userId);

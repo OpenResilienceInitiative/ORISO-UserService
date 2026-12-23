@@ -26,11 +26,11 @@ public class DeleteCircleFacade {
   public void deleteCircle(Long chatId, Consultant caller) {
     pendingCircleDeletionService
         .schedule(chatId, caller)
-        .ifPresent(circle -> publishCancelled(circle, caller));
+        .ifPresent(circle -> publishCancelled(circle, caller.getId()));
   }
 
   /** One notice per person for the whole circle; whoever deleted it needs none (FE#1211). */
-  private void publishCancelled(Chat circle, Consultant caller) {
+  public void publishCancelled(Chat circle, String deletedById) {
     try {
       lifecycleNotificationService.createCancelledNotifications(
           circle.getId(),
@@ -40,7 +40,7 @@ public class DeleteCircleFacade {
           null,
           circle.getChatModality() == Chat.ChatModality.VIDEO,
           notificationRecipientService.resolveRecipientIds(circle).stream()
-              .filter(recipientId -> !recipientId.equals(caller.getId()))
+              .filter(recipientId -> !recipientId.equals(deletedById))
               .toList());
     } catch (RuntimeException notificationException) {
       // The circle is deleted and the mails are queued; a missing notice must not undo that.

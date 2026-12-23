@@ -203,6 +203,23 @@ class CaseHandoverLogsQueryTest {
     verify(placeNames).resolve(Set.of(4L), Set.of(7L, 9L));
   }
 
+  /** ORISO-Frontend#2974: the log outlives the account, without the name. */
+  @Test
+  void rows_Should_StayReadable_When_TheCounsellorsAreDeleted() {
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(4L));
+    db.deletedCounsellors(204, "12345678-aaaa", "87654321-bbbb");
+
+    CaseHandoverLogsResult result = list(AdminLogFilter.none());
+
+    assertThat(result.getTotal()).isEqualTo(3);
+    CaseHandoverLogEntry deleted = result.getData().get(0);
+    assertThat(deleted.getRequestId()).isEqualTo(204L);
+    assertThat(deleted.getRequesterConsultantId()).isEqualTo("12345678-aaaa");
+    assertThat(deleted.getRequesterName()).isEqualTo("Deleted counselor #12345678");
+    assertThat(deleted.getPreviousConsultantId()).isEqualTo("87654321-bbbb");
+    assertThat(deleted.getPreviousName()).isEqualTo("Deleted counselor #87654321");
+  }
+
   private CaseHandoverLogsResult list(AdminLogFilter filter) {
     return service.listCaseHandoverLogs(1, 20, filter);
   }

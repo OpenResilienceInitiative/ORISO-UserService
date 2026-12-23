@@ -28,11 +28,16 @@ import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManag
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.Admin.AdminType;
 import de.caritas.cob.userservice.api.model.AgencyInviteLink;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
@@ -125,6 +130,8 @@ class UserAdminAgencyScopeIT {
 
   @Autowired private TenantFixtures fixtures;
   @Autowired private MockMvc mockMvc;
+  @Autowired private ChatRepository chatRepository;
+  @Autowired private ChatAgencyRepository chatAgencyRepository;
   @Autowired private AdminAgencyRepository adminAgencyRepository;
   @Autowired private ConsultantRepository consultantRepository;
   @Autowired private ConsultantAgencyRepository consultantAgencyRepository;
@@ -158,6 +165,10 @@ class UserAdminAgencyScopeIT {
   IdentityClient identityClient;
 
   @MockitoBean TenantService tenantService;
+
+  @MockitoBean
+  de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy groupCounsellingDpaPolicy;
+
   @MockitoBean TenantResolverService tenantResolverService;
   @MockitoBean SessionTopicEnrichmentService sessionTopicEnrichmentService;
   @MockitoBean MatrixSynapseService matrixSynapseService;
@@ -645,6 +656,8 @@ class UserAdminAgencyScopeIT {
                             + "\"email\":\"renamed@synthetic.oriso.test\","
                             + "\"formalLanguage\":true,\"absent\":false}")),
         route("DELETE consultant", id -> withCsrf(delete("/useradmin/consultants/" + id))),
+        route("GET deletion", id -> get("/useradmin/consultants/" + id + "/deletion")),
+        route("POST deletion", id -> deleteNow(id, "")),
         route(
             "POST chat-identity",
             id -> withCsrf(post("/useradmin/consultants/" + id + "/chat-identity"))),
@@ -755,6 +768,166 @@ class UserAdminAgencyScopeIT {
     assertThat(result.getResponse().getContentAsString())
         .doesNotContain(otherAgencyConsultant.getEmail());
     assertStatus(result, 403);
+  }
+
+  // --- GET/POST /useradmin/consultants/{consultantId}/deletion (ORISO-Frontend#2974) --------
+
+  @Test
+  @AsAgencyAdmin
+  void deleteNow_Should_Refuse_When_AgencyAdminTargetsCounsellorOfAnotherAgency() throws Exception {
+    actAsAgencyAdmin();
+    var circle = circleOf(otherAgencyConsultant, OTHER_AGENCY_OF_OWN_TENANT);
+
+    var preview =
+        mockMvc
+            .perform(get("/useradmin/consultants/" + otherAgencyConsultant.getId() + "/deletion"))
+            .andReturn();
+    var deletion =
+        mockMvc
+            .perform(deleteNow(otherAgencyConsultant.getId(), decision(circle, "DELETE", null)))
+            .andReturn();
+
+    assertStatus(preview, 403);
+    assertThat(preview.getResponse().getContentAsString()).doesNotContain(circle.getTopic());
+    assertThat(deleteDateOf(otherAgencyConsultant)).isNull();
+    assertThat(ownerOf(circle)).isEqualTo(otherAgencyConsultant.getId());
+    assertStatus(deletion, 403);
+  }
+
+  @Test
+  @AsAgencyAdmin
+  void deletionPreview_Should_NameTheCirclesAndOnlyColleaguesOfTheOwnCentre() throws Exception {
+    actAsAgencyAdmin();
+    var circle = circleOf(ownConsultant, OWN_AGENCY, OTHER_AGENCY_OF_OWN_TENANT);
+
+    var body =
+        mockMvc
+            .perform(get("/useradmin/consultants/" + ownConsultant.getId() + "/deletion"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+
+    assertThat(body)
+        .contains("\"rule\":\"TAKEOVER_PROPOSED\"")
+        .contains("\"id\":" + circle.getId())
+        .contains("\"proposedNewOwnerId\":\"" + sharedConsultant.getId() + "\"")
+        .doesNotContain(otherAgencyConsultant.getId());
+  }
+
+  @Test
+  @AsAgencyAdmin
+  void deleteNow_Should_ChangeNothing_When_ACircleHasNoDecision() throws Exception {
+    actAsAgencyAdmin();
+    var circle = circleOf(ownConsultant, OWN_AGENCY);
+
+    var result = mockMvc.perform(deleteNow(ownConsultant.getId(), "")).andReturn();
+
+    assertStatus(result, 409);
+    assertThat(result.getResponse().getHeader("X-Reason")).isEqualTo("CIRCLE_DECISION_REQUIRED");
+    assertThat(deleteDateOf(ownConsultant)).isNull();
+    assertThat(ownerOf(circle)).isEqualTo(ownConsultant.getId());
+  }
+
+  @Test
+  @AsAgencyAdmin
+  void deleteNow_Should_Refuse_When_TheNewOwnerIsNoColleagueOfTheAdminsCentre() throws Exception {
+    actAsAgencyAdmin();
+    var circle = circleOf(ownConsultant, OWN_AGENCY, OTHER_AGENCY_OF_OWN_TENANT);
+
+    var result =
+        mockMvc
+            .perform(
+                deleteNow(
+                    ownConsultant.getId(),
+                    decision(circle, "TAKE_OVER", otherAgencyConsultant.getId())))
+            .andReturn();
+
+    assertStatus(result, 409);
+    assertThat(result.getResponse().getHeader("X-Reason"))
+        .isEqualTo("CIRCLE_NEW_OWNER_NOT_ELIGIBLE");
+    assertThat(deleteDateOf(ownConsultant)).isNull();
+  }
+
+  @Test
+  @AsAgencyAdmin
+  void deleteNow_Should_MoveTheCircleAndLeaveNoWindow_When_AColleagueTakesOver() throws Exception {
+    actAsAgencyAdmin();
+    var circle = circleOf(ownConsultant, OWN_AGENCY);
+
+    var result =
+        mockMvc
+            .perform(
+                deleteNow(
+                    ownConsultant.getId(), decision(circle, "TAKE_OVER", sharedConsultant.getId())))
+            .andReturn();
+
+    assertStatus(result, 204);
+    assertThat(ownerOf(circle)).isEqualTo(sharedConsultant.getId());
+    assertThat(deleteDateOf(ownConsultant)).isNotNull();
+    assertThat(reload(ownConsultant).getDeletionReadOnlyUntil())
+        .isBeforeOrEqualTo(LocalDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(1));
+  }
+
+  @Test
+  @AsAgencyAdmin
+  void formerDelete_Should_KeepFortyEightHours_When_TheClientDoesNotKnowTheDialog()
+      throws Exception {
+    actAsAgencyAdmin();
+    var circle = circleOf(ownConsultant, OWN_AGENCY);
+
+    var result =
+        mockMvc
+            .perform(withCsrf(delete("/useradmin/consultants/" + ownConsultant.getId())))
+            .andReturn();
+
+    assertStatus(result, 200);
+    assertThat(ownerOf(circle)).isEqualTo(ownConsultant.getId());
+    assertThat(reload(ownConsultant).getDeletionReadOnlyUntil())
+        .isAfter(LocalDateTime.now(java.time.ZoneOffset.UTC).plusHours(47));
+  }
+
+  private Chat circleOf(Consultant owner, Long... agencyIds) {
+    return Tenants.in(
+        OWN_TENANT,
+        () -> {
+          var circle =
+              chatRepository.save(
+                  Chat.builder()
+                      .topic("Synthetic circle")
+                      .consultingTypeId(1)
+                      .initialStartDate(LocalDateTime.now().plusDays(1))
+                      .startDate(LocalDateTime.now().plusDays(1))
+                      .duration(60)
+                      .conversationType(ConversationType.SELF_HELP)
+                      .chatOwner(owner)
+                      .createDate(LocalDateTime.now())
+                      .updateDate(LocalDateTime.now())
+                      .build());
+          for (var agencyId : agencyIds) {
+            chatAgencyRepository.save(new ChatAgency(circle, agencyId));
+          }
+          return circle;
+        });
+  }
+
+  private String ownerOf(Chat circle) {
+    return Tenants.acrossAll(
+        () -> chatRepository.findById(circle.getId()).orElseThrow().getChatOwner().getId());
+  }
+
+  private static String decision(Chat circle, String action, String newOwnerId) {
+    return "{\"circleId\":%d,\"action\":\"%s\"%s}"
+        .formatted(
+            circle.getId(),
+            action,
+            newOwnerId == null ? "" : ",\"newOwnerId\":\"" + newOwnerId + "\"");
+  }
+
+  private static MockHttpServletRequestBuilder deleteNow(String consultantId, String circles) {
+    return withCsrf(post("/useradmin/consultants/" + consultantId + "/deletion"))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content("{\"forceDeleteSessions\":false,\"circles\":[" + circles + "]}");
   }
 
   @Test

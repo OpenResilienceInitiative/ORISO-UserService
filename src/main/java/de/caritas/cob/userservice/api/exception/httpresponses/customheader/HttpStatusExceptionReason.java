@@ -212,5 +212,26 @@ public enum HttpStatusExceptionReason {
    * ORISO-Helm#99: the ALTCHA solution for a live-chat entry or registration is missing, wrong,
    * expired or already used. Nothing was created; the client may retry with a fresh challenge.
    */
-  BOT_CHECK_FAILED
+  BOT_CHECK_FAILED,
+  /**
+   * ORISO-Frontend#2974: the counsellor owns self-help circles and the request does not say what
+   * happens to exactly these circles, or in a way the platform setting no longer offers. Nothing
+   * was deleted; the client reads the circles again and asks.
+   */
+  CIRCLE_DECISION_REQUIRED,
+  /**
+   * ORISO-Frontend#2974: the platform requires a new owner for every self-help circle, so the
+   * account cannot be deleted together with one.
+   */
+  CIRCLE_TAKEOVER_REQUIRED,
+  /**
+   * ORISO-Frontend#2974: the chosen person cannot own the circle: not an active counsellor of one
+   * of its counselling centres, or outside the caller's reach.
+   */
+  CIRCLE_NEW_OWNER_NOT_ELIGIBLE,
+  /**
+   * ORISO-Frontend#2974: the chat server did not make the chosen person the owner of the circle's
+   * room. Nothing was deleted or moved; the request can be repeated.
+   */
+  CIRCLE_TAKEOVER_FAILED
 }

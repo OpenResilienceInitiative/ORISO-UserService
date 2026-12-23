@@ -100,6 +100,16 @@ class PendingCircleDeletionServiceTest {
             Clock.fixed(NOW, ZoneOffset.UTC));
   }
 
+  /** ORISO-Frontend#2974: the same mails and the same closed chat, but no read window. */
+  @Test
+  void deleteWithOwnerAccount_isDueAtOnce() {
+    assertThat(service.deleteWithOwnerAccount(42L, owner)).contains(circle);
+
+    verify(appointmentEvents).recordSeriesDeleted(circle);
+    verify(chatRepository).markDeletionPending(42L, NOW_UTC);
+    verify(deletedChatRooms).close(ROOM);
+  }
+
   @Test
   void schedule_cancelsTheDates_closesTheChat_andFixesTheDeletionDate() {
     assertThat(service.schedule(42L, owner)).contains(circle);

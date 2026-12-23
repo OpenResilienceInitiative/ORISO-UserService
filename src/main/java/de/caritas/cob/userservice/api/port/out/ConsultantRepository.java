@@ -101,6 +101,23 @@ public interface ConsultantRepository
   Optional<Consultant> findByIdAndDeleteDateIsNull(String id);
 
   /**
+   * Accounts whose deletion is due and which nobody has paused, oldest first (ORISO-Frontend#2974).
+   * Candidates only: each is checked again under its row lock.
+   */
+  @Query(
+      """
+      SELECT consultant.id FROM Consultant consultant
+       WHERE consultant.deleteDate IS NOT NULL
+         AND consultant.deletionLifecycleState = :readOnlyState
+         AND consultant.deletionReadOnlyUntil <= :now
+         AND (consultant.deletionPausedUntil IS NULL OR consultant.deletionPausedUntil <= :now)
+       ORDER BY consultant.deletionReadOnlyUntil
+      """)
+  List<String> findIdsWithElapsedReadWindow(
+      @Param("readOnlyState") DeletionLifecycleState readOnlyState,
+      @Param("now") LocalDateTime now);
+
+  /**
    * Ends every standing supervision that points at {@code supervisorId} (#1419): a counsellor who
    * moves to another Träger must not stay attached, read-only, to the cases their former colleagues
    * accept.

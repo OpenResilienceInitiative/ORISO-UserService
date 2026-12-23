@@ -23,7 +23,9 @@ import org.springframework.stereotype.Service;
  * Security-05 lifecycle state machine and pause governance. An advice seeker's account stays
  * readable for the period set in Admin &gt; Global settings &gt; Löschen (ORISO-Frontend#2974); its
  * end is fixed when the deletion starts, so a later change of the setting does not move it (ADR-049
- * D2). Counsellor accounts keep the fixed window configured under {@code deletion.readOnlyWindow}.
+ * D2). A counsellor's account that an admin deletes with the delete dialog has no window (decided
+ * 2026-12-23); the fixed window configured under {@code deletion.readOnlyWindow} stays for a
+ * deletion together with the Träger or Beratungsstelle and for clients without that dialog.
  */
 @Service
 @Slf4j
@@ -54,6 +56,29 @@ public class DeletionLifecycleService {
     }
     user.setDeletionLifecycleState(DeletionLifecycleState.PENDING_DELETION);
     transitionToReadOnlySafeguard(user, actorId);
+  }
+
+  /**
+   * ORISO-Frontend#2974 (decided 2026-12-23): an admin deletes a counsellor's account at once.
+   * There is no window to cancel; the next minute run deletes the account. Only circles the
+   * counsellor had deleted before keep their promised date, and the account's data with them.
+   *
+   * @param notBefore the last date of such a circle; {@code null} when there is none
+   */
+  public void beginImmediateConsultantDeletion(
+      Consultant consultant, String actorId, LocalDateTime notBefore) {
+    if (consultant == null) {
+      return;
+    }
+    var now = LocalDateTime.now(ZoneOffset.UTC);
+    consultant.setDeletionReadOnlyUntil(
+        notBefore != null && notBefore.isAfter(now) ? notBefore : now);
+    beginConsultantDeletion(consultant, actorId);
+  }
+
+  /** When the ordinary window of a counsellor's deletion ends, whatever its own date says. */
+  LocalDateTime endOfOrdinaryWindow(Consultant consultant) {
+    return consultant.getDeleteDate().plusHours(resolveReadOnlyHours(consultant.getTenantId()));
   }
 
   public void beginConsultantDeletion(Consultant consultant, String actorId) {

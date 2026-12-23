@@ -60,6 +60,42 @@ class DeletionLifecycleServiceTest {
         .build();
   }
 
+  // beginImmediateConsultantDeletion (ORISO-Frontend#2974)
+
+  @Test
+  void beginImmediateConsultantDeletion_Should_leaveNoWindow() {
+    var consultant = newConsultant();
+
+    service.beginImmediateConsultantDeletion(consultant, "admin", null);
+
+    assertThat(consultant.getDeleteDate()).isNotNull();
+    assertThat(consultant.getDeletionLifecycleState())
+        .isEqualTo(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
+    assertThat(service.isReadyForHardDelete(consultant)).isTrue();
+  }
+
+  @Test
+  void beginImmediateConsultantDeletion_Should_waitForTheCirclesInTheArchive() {
+    var consultant = newConsultant();
+    var promised = LocalDateTime.now(java.time.ZoneOffset.UTC).plusDays(3);
+
+    service.beginImmediateConsultantDeletion(consultant, "admin", promised);
+
+    assertThat(consultant.getDeletionReadOnlyUntil()).isEqualTo(promised);
+    assertThat(service.isReadyForHardDelete(consultant)).isFalse();
+  }
+
+  @Test
+  void beginConsultantDeletion_Should_keepFortyEightHours_When_NoDecisionWasAskedFor() {
+    var consultant = newConsultant();
+
+    service.beginConsultantDeletion(consultant, "admin");
+
+    assertThat(consultant.getDeletionReadOnlyUntil())
+        .isAfter(LocalDateTime.now(java.time.ZoneOffset.UTC).plusHours(47));
+    assertThat(service.isReadyForHardDelete(consultant)).isFalse();
+  }
+
   // beginUserDeletion
 
   @Test

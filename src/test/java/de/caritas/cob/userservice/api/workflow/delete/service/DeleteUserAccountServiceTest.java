@@ -252,7 +252,7 @@ public class DeleteUserAccountServiceTest {
 
     verify(this.commandMockProvider.getActionMock(DeleteDatabaseAskerAction.class)).execute(any());
     verify(userHardDeleteClaimService).release("due-user");
-    // Counsellors and the sessions of deleted Beratungsstellen stay with the nightly run.
+    // Counsellors have their own call; the sessions of deleted Beratungsstellen wait for the night.
     verifyNoInteractions(
         consultantRepository,
         consultantHardDeleteClaimService,
@@ -332,5 +332,65 @@ public class DeleteUserAccountServiceTest {
                     .READ_ONLY_SAFEGUARD),
             any()))
         .thenReturn(java.util.List.of(userIds));
+  }
+
+  // ORISO-Frontend#2974: a counsellor whose account an admin deleted
+
+  @Test
+  void deleteDueConsultants_Should_deleteTheDueCounsellors_andLeaveAdviceSeekersAlone() {
+    givenDueConsultants("due-counsellor");
+    when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
+        .thenReturn(
+            this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
+
+    deleteUserAccountService.deleteDueConsultants(() -> true);
+
+    verify(this.commandMockProvider.getActionMock(DeleteDatabaseConsultantAction.class))
+        .execute(any());
+    verify(consultantHardDeleteClaimService).release("due-counsellor");
+    verifyNoInteractions(
+        userRepository,
+        userHardDeleteClaimService,
+        markedSessionPurgeService,
+        workflowErrorMailService);
+  }
+
+  @Test
+  void deleteDueConsultants_Should_goOnWithTheNext_When_oneClaimFails() {
+    givenDueConsultants("locked", "due");
+    when(consultantHardDeleteClaimService.claim("locked"))
+        .thenThrow(new org.springframework.dao.CannotAcquireLockException("lock wait timeout"));
+    when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
+        .thenReturn(
+            this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
+
+    deleteUserAccountService.deleteDueConsultants(() -> true);
+
+    verify(consultantHardDeleteClaimService).release("due");
+  }
+
+  @Test
+  void deleteDueConsultants_Should_stop_When_theLeaseIsLost() {
+    givenDueConsultants("due");
+
+    deleteUserAccountService.deleteDueConsultants(() -> false);
+
+    verifyNoInteractions(consultantHardDeleteClaimService, actionsRegistry);
+  }
+
+  private void givenDueConsultants(String... ids) {
+    when(consultantRepository.findIdsWithElapsedReadWindow(
+            org.mockito.ArgumentMatchers.eq(
+                de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState
+                    .READ_ONLY_SAFEGUARD),
+            any()))
+        .thenReturn(java.util.List.of(ids));
+    for (var id : ids) {
+      var consultant = new Consultant();
+      consultant.setId(id);
+      org.mockito.Mockito.lenient()
+          .when(consultantHardDeleteClaimService.claim(id))
+          .thenReturn(Optional.of(consultant));
+    }
   }
 }

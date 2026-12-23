@@ -18,7 +18,6 @@ import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteDatabas
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteKeycloakAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteMatrixAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.PublishAskerDeletedEventAction;
-import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteCaseHandoverRequestsForConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteChatAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantCalendarAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantCallIdentitiesAction;
@@ -26,10 +25,12 @@ import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteCo
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantEventNotificationsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageEmailDeliveriesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageStatsAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantSupervisionRoomsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAgencyAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteKeycloakConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteMatrixConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.PublishConsultantDeletedEventAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
@@ -99,6 +100,36 @@ public class DeleteUserAccountService {
       } catch (RuntimeException exception) {
         // One account must not keep the others waiting.
         log.error("Could not delete advice seeker {} after its read window", userId, exception);
+      }
+    }
+    if (isNotEmpty(workflowErrors)) {
+      this.workflowErrorMailService.buildAndSendErrorMail(workflowErrors);
+    }
+  }
+
+  /**
+   * The same for counsellors: an account an admin deletes goes within about a minute (decided
+   * 2026-12-23, ORISO-Frontend#2974).
+   *
+   * @param runStillOwned asked before each account; false ends the run
+   */
+  public void deleteDueConsultants(BooleanSupplier runStillOwned) {
+    var workflowErrors = new ArrayList<DeletionWorkflowError>();
+    var dueConsultantIds =
+        consultantRepository.findIdsWithElapsedReadWindow(
+            DeletionLifecycleState.READ_ONLY_SAFEGUARD, LocalDateTime.now(ZoneOffset.UTC));
+    for (var consultantId : dueConsultantIds) {
+      if (!runStillOwned.getAsBoolean()) {
+        break;
+      }
+      try {
+        consultantHardDeleteClaimService
+            .claim(consultantId)
+            .map(this::performClaimedConsultantDeletion)
+            .ifPresent(workflowErrors::addAll);
+      } catch (RuntimeException exception) {
+        // One account must not keep the others waiting.
+        log.error("Could not delete counsellor {} when due", consultantId, exception);
       }
     }
     if (isNotEmpty(workflowErrors)) {
@@ -199,7 +230,9 @@ public class DeleteUserAccountService {
         .addActionToExecute(DeleteDatabaseConsultantAgencyAction.class)
         .addActionToExecute(DeleteChatAction.class)
         .addActionToExecute(DeleteConsultantCallIdentitiesAction.class)
-        .addActionToExecute(DeleteCaseHandoverRequestsForConsultantAction.class)
+        .addActionToExecute(DetachCaseHandoverRequestsFromConsultantAction.class)
+        // Before the account row: its supervisions, and with them the room ids, go with that row.
+        .addActionToExecute(DeleteConsultantSupervisionRoomsAction.class)
         .addActionToExecute(DeleteConsultantDraftMessagesAction.class)
         .addActionToExecute(DeleteConsultantEventNotificationsAction.class)
         .addActionToExecute(DeleteConsultantMessageEmailDeliveriesAction.class)

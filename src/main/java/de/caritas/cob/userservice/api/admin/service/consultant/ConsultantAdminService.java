@@ -5,9 +5,11 @@ import static de.caritas.cob.userservice.api.model.Session.SessionStatus.INITIAL
 import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_ARCHIVE;
 import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_PROGRESS;
 import static de.caritas.cob.userservice.api.model.Session.SessionStatus.NEW;
+import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 import com.google.common.collect.Lists;
 import de.caritas.cob.userservice.api.AccountManager;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantAdminResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantTopicDTO;
@@ -17,13 +19,19 @@ import de.caritas.cob.userservice.api.adapters.web.dto.UpdateConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.mapping.ConsultantTopicsByAgencyMapper;
 import de.caritas.cob.userservice.api.admin.service.consultant.create.CreateConsultantSaga;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.ConsultantPreDeletionService;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
 import de.caritas.cob.userservice.api.admin.service.consultant.update.ConsultantUpdateService;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.DistributedTransactionException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NoContentException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
+import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
@@ -38,13 +46,18 @@ import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetT
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -78,6 +91,9 @@ public class ConsultantAdminService {
 
   private final @NonNull DeletionLifecycleService deletionLifecycleService;
   private final @NonNull DeletionAuditService deletionAuditService;
+
+  private final @NonNull StaffCircleService staffCircleService;
+  private final @NonNull MatrixSynapseService matrixSynapseService;
 
   private final @NonNull ConsultantTopicRepository consultantTopicRepository;
   private final @NonNull TopicService topicService;
@@ -216,16 +232,54 @@ public class ConsultantAdminService {
    */
   @Transactional
   public void markConsultantForDeletion(String consultantId, Boolean forceDeleteSessions) {
-    var consultant = pictureStore.lockActiveConsultant(consultantId);
+    markForDeletion(
+        consultantId,
+        pictureStore.lockActiveConsultant(consultantId),
+        forceDeleteSessions,
+        () -> {},
+        consultant ->
+            deletionLifecycleService.beginConsultantDeletion(
+                consultant, authenticatedUser.getUserId()));
+  }
 
+  /**
+   * Deletes the account at once, together with the admin's decision for every self-help circle of
+   * the counsellor (ORISO-Frontend#2974). There is no way back: the next minute run deletes it.
+   *
+   * @return the circles deleted with the account, to tell their members once this has committed
+   */
+  @Transactional
+  public List<Chat> deleteConsultantNow(
+      String consultantId, boolean forceDeleteSessions, List<CircleDecision> circleDecisions) {
+    var plan = staffCircleService.prepare(consultantId, circleDecisions);
+    var deletedCircles = new ArrayList<Chat>();
+    markForDeletion(
+        consultantId,
+        plan.leaving(),
+        forceDeleteSessions,
+        () -> deletedCircles.addAll(staffCircleService.carryOut(plan)),
+        consultant ->
+            deletionLifecycleService.beginImmediateConsultantDeletion(
+                consultant, authenticatedUser.getUserId(), plan.archivedUntil()));
+    return deletedCircles;
+  }
+
+  /** The caller holds the counsellor's row. */
+  private void markForDeletion(
+      String consultantId,
+      Consultant consultant,
+      Boolean forceDeleteSessions,
+      Runnable circles,
+      Consumer<Consultant> beginDeletion) {
     // One date for the counsellor and the relations removed with it: that pair marks the agencies
     // it belonged to when deleted, as opposed to those it had left before.
     var deletedAt = nowInUtc();
     this.consultantPreDeletionService.performPreDeletionSteps(
         consultant, forceDeleteSessions, deletedAt);
 
+    var supervisionRooms = new LinkedHashSet<String>();
     if (Boolean.TRUE.equals(forceDeleteSessions)) {
-      deleteAndUnassignSessions(consultant);
+      deleteAndUnassignSessions(consultant, supervisionRooms);
       log.info(
           "User with id {}, who has roles {}, has deleted in-progress and archived sessions of consultant with id {}",
           authenticatedUser.getUserId(),
@@ -233,14 +287,19 @@ public class ConsultantAdminService {
           consultantId);
     }
 
+    circles.run();
+
     // Private rooms are left now, in this transaction and while the chat account still works.
     membersOnlyRevocation.revokeAllAccessOf(consultant);
 
     consultant.setDeleteDate(deletedAt);
-    deletionLifecycleService.beginConsultantDeletion(consultant, authenticatedUser.getUserId());
+    beginDeletion.accept(consultant);
     pictureStore.removeForConsultantDeletion(consultantId);
     consultant.setStatus(ConsultantStatus.IN_DELETION);
     this.consultantRepository.save(consultant);
+
+    // A purged room does not come back, so only once the steps above have succeeded.
+    supervisionRooms.forEach(this::purgeSupervisionRoom);
 
     // Last: Keycloak is not rolled back with this transaction, so the login is only taken away
     // once nothing that can still fail (the strict leaves of the private rooms) is left.
@@ -301,8 +360,8 @@ public class ConsultantAdminService {
         DeletionAuditOutcome.CANCELLED);
   }
 
-  private void deleteAndUnassignSessions(Consultant consultant) {
-    deleteSessionsInProgressOrArchived(consultant);
+  private void deleteAndUnassignSessions(Consultant consultant, Set<String> supervisionRooms) {
+    deleteSessionsInProgressOrArchived(consultant, supervisionRooms);
     unassignNewOrInitialSessions(consultant);
   }
 
@@ -310,7 +369,19 @@ public class ConsultantAdminService {
     sessionOwnershipService.clearOwnerFromSessions(consultant, Lists.newArrayList(NEW, INITIAL));
   }
 
-  private void deleteSessionsInProgressOrArchived(Consultant consultant) {
+  /**
+   * The side rooms of the supervisions go with their case. Their rows are gone with this
+   * transaction, so a room that is left would stay on the chat server without anybody knowing it.
+   */
+  private void purgeSupervisionRoom(String roomId) {
+    if (!matrixSynapseService.purgeRoom(roomId)) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.MATRIX_ROOM_NOT_CLOSED, HttpStatus.BAD_GATEWAY);
+    }
+  }
+
+  private void deleteSessionsInProgressOrArchived(
+      Consultant consultant, Set<String> supervisionRooms) {
     sessionRepository
         .findByConsultantAndStatusIn(consultant, Lists.newArrayList(IN_PROGRESS, IN_ARCHIVE))
         .forEach(
@@ -323,6 +394,11 @@ public class ConsultantAdminService {
               }
               var deletedSession = DeletedSession.of(session);
               caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
+              sessionSupervisorRepository.findBySessionId(session.getId()).stream()
+                  .map(SessionSupervisor::getMatrixRoomId)
+                  // Rows older than ADR-008 name the client room.
+                  .filter(room -> isNotBlank(room) && !room.equals(session.getMatrixRoomId()))
+                  .forEach(supervisionRooms::add);
               sessionSupervisorRepository.deleteAllBySessionId(session.getId());
               // #1627: call observations have no foreign key on the session; its call bindings
               // go with the session row (ON DELETE CASCADE).

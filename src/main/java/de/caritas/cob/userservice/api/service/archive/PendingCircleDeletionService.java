@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditServi
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Objects;
 import java.util.Optional;
@@ -63,16 +64,29 @@ public class PendingCircleDeletionService {
    */
   @Transactional
   public Optional<Chat> schedule(Long chatId, Consultant caller) {
+    return delete(
+        chatId,
+        caller,
+        deletionSettingsService.readWindowForAdviceSeekerDeletion(ConversationType.SELF_HELP));
+  }
+
+  /**
+   * ORISO-Frontend#2974: an admin deletes the circle on purpose together with its owner's account.
+   * The same path, so everybody in it gets the cancellation mail, but without a read window: the
+   * next minute run deletes it once the mails are out.
+   */
+  @Transactional
+  public Optional<Chat> deleteWithOwnerAccount(Long chatId, Consultant owner) {
+    return delete(chatId, owner, Duration.ZERO);
+  }
+
+  private Optional<Chat> delete(Long chatId, Consultant caller, Duration readWindow) {
     var circle = lockedCircle(chatId, caller);
     if (circle.isDeletionPending()) {
       return Optional.empty();
     }
     appointmentEvents.recordSeriesDeleted(circle);
-    var due =
-        LocalDateTime.now(clock)
-            .plus(
-                deletionSettingsService.readWindowForAdviceSeekerDeletion(
-                    ConversationType.SELF_HELP));
+    var due = LocalDateTime.now(clock).plus(readWindow);
     chatRepository.markDeletionPending(chatId, due);
     entityManager.refresh(circle);
     if (StringUtils.isNotBlank(circle.getMatrixRoomId())) {

@@ -2,9 +2,9 @@ package de.caritas.cob.userservice.api.service.deletionsettings;
 
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import lombok.Getter;
-import lombok.RequiredArgsConstructor;
 
 /**
  * The deletion values of the "Löschen" card (ADR-049 D7). Each has a stable key (the log and the
@@ -14,11 +14,11 @@ import lombok.RequiredArgsConstructor;
  * advice seeker's deletion would then never be carried out. Applied today are the mail read window
  * after an advice seeker's deletion, the group-chat read window after a self-help circle's owner
  * deletes it (ORISO-Frontend#2730), the read window after an advice seeker's whole account is
- * deleted (ORISO-Frontend#2974) and the case handover retention. The others are stored and logged
- * so the card and the log are complete, and are wired to their jobs in follow-ups.
+ * deleted, what happens to a deleted counsellor's circles (both ORISO-Frontend#2974) and the case
+ * handover retention. The others are stored and logged so the card and the log are complete, and
+ * are wired to their jobs in follow-ups.
  */
 @Getter
-@RequiredArgsConstructor
 public enum DeletionSettingKey {
   MAIL_READ_WINDOW(
       "deletion.chatType.MAIL.readWindow",
@@ -89,6 +89,16 @@ public enum DeletionSettingKey {
       AppliesTo.NEW_ADVICE_SEEKERS,
       true,
       false),
+  /**
+   * In effect: what happens to the self-help circles of a counsellor whose account is deleted
+   * (decided 2026-12-23, ORISO-Frontend#2974). The one value of the card that is a choice and not a
+   * period; see {@link StaffCircleRule}.
+   */
+  STAFF_ACCOUNT_CIRCLES(
+      "deletion.staffAccount.circles",
+      StaffCircleRule.TAKEOVER_PROPOSED.name(),
+      Arrays.stream(StaffCircleRule.values()).map(Enum::name).toList(),
+      AppliesTo.STAFF_IMMEDIATELY),
   DELETED_ADVICE_SEEKER_NOTICE(
       "deletion.deletedAdviceSeekerNotice",
       Duration.ofDays(30),
@@ -122,9 +132,87 @@ public enum DeletionSettingKey {
   private final Duration defaultValue;
   private final Duration min;
   private final Duration max;
+
+  /** The values of a choice; {@code null} for a period. */
+  private final List<String> allowedValues;
+
+  private final String defaultChoice;
   private final AppliesTo appliesTo;
   private final boolean inEffect;
   private final boolean offAllowed;
+
+  /** A period between two limits. */
+  DeletionSettingKey(
+      String key,
+      Duration defaultValue,
+      Duration min,
+      Duration max,
+      AppliesTo appliesTo,
+      boolean inEffect,
+      boolean offAllowed) {
+    this.key = key;
+    this.defaultValue = defaultValue;
+    this.min = min;
+    this.max = max;
+    this.allowedValues = null;
+    this.defaultChoice = null;
+    this.appliesTo = appliesTo;
+    this.inEffect = inEffect;
+    this.offAllowed = offAllowed;
+  }
+
+  /** A choice between named rules, in effect from the start. */
+  DeletionSettingKey(
+      String key, String defaultChoice, List<String> allowedValues, AppliesTo appliesTo) {
+    this.key = key;
+    this.defaultValue = null;
+    this.min = null;
+    this.max = null;
+    this.allowedValues = allowedValues;
+    this.defaultChoice = defaultChoice;
+    this.appliesTo = appliesTo;
+    this.inEffect = true;
+    this.offAllowed = false;
+  }
+
+  public boolean isChoice() {
+    return allowedValues != null;
+  }
+
+  /** The default as it is stored and shown. */
+  public String defaultText() {
+    return isChoice() ? defaultChoice : new DeletionPeriod(defaultValue).format();
+  }
+
+  /**
+   * The value in its one stored notation; empty when this setting does not allow it. The same rule
+   * for what is saved and for what is read back.
+   */
+  public Optional<String> normalize(String text) {
+    if (isChoice()) {
+      return Optional.ofNullable(text).filter(allowedValues::contains);
+    }
+    return DeletionPeriod.parse(text).filter(this::isAllowed).map(DeletionPeriod::format);
+  }
+
+  private boolean isAllowed(DeletionPeriod period) {
+    if (period.isOff()) {
+      return offAllowed;
+    }
+    return period.duration().compareTo(min) >= 0 && period.duration().compareTo(max) <= 0;
+  }
+
+  /** What an admin may enter, for the error message. */
+  String describeAllowed() {
+    if (isChoice()) {
+      return "one of " + String.join(", ", allowedValues);
+    }
+    return String.format(
+        "whole seconds between %s and %s%s",
+        new DeletionPeriod(min).format(),
+        new DeletionPeriod(max).format(),
+        offAllowed ? ", or OFF" : "");
+  }
 
   public static Optional<DeletionSettingKey> fromKey(String key) {
     return Arrays.stream(values()).filter(k -> k.key.equals(key)).findFirst();
