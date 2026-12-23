@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AppointmentKind;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarColleagueDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarColleaguesDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarEntryAction;
+import de.caritas.cob.userservice.api.adapters.web.dto.CalendarEntryConflictDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarEntryDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarEntryStatus;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarEntryType;
@@ -64,6 +65,7 @@ public class CalendarService {
   private final AgencyService agencyService;
   private final CalendarParticipantPreviews previews;
   private final Clock clock;
+  private final CalendarConflictService conflicts;
 
   /** The caller's own calendar: a counsellor's with blockers and busy times, an asker's without. */
   public List<CalendarEntryDTO> ownEntries(OffsetDateTime from, OffsetDateTime to) {
@@ -94,7 +96,36 @@ public class CalendarService {
     var result =
         entries.stream().map(entry -> own(entry, me, isMovable(entry, now), false, now)).toList();
     previews.enrich(result, me, true);
+    attachConflicts(result, conflicts.openOf(me));
     return result;
+  }
+
+  /**
+   * #1000: an open conflict is named on both of its entries, each pointing at the other. Entries
+   * outside the window simply do not carry it.
+   */
+  static void attachConflicts(
+      List<CalendarEntryDTO> entries, List<CalendarConflictService.Open> open) {
+    for (var conflict : open) {
+      var id = conflict.conflict().getId().toString();
+      var appointmentId = conflict.conflict().getAppointmentId().toString();
+      var blockerId = conflict.conflict().getBlockerId().toString();
+      var resolveBy = conflict.deadline().atOffset(ZoneOffset.UTC);
+      for (var entry : entries) {
+        if (entry.getType() == CalendarEntryType.APPOINTMENT
+            && appointmentId.equals(entry.getId())) {
+          entry.addConflictsItem(
+              new CalendarEntryConflictDTO().id(id).conflictsWith(blockerId).resolveBy(resolveBy));
+        } else if (entry.getType() == CalendarEntryType.BLOCKER
+            && blockerId.equals(entry.getId())) {
+          entry.addConflictsItem(
+              new CalendarEntryConflictDTO()
+                  .id(id)
+                  .conflictsWith(appointmentId)
+                  .resolveBy(resolveBy));
+        }
+      }
+    }
   }
 
   /** The colleagues in the caller's scope, with the setting that selected them. */
@@ -238,6 +269,7 @@ public class CalendarService {
         .invitees(null)
         .sessionIds(null)
         .noticeSessionIds(null)
+        .conflicts(null)
         .id(entry.id())
         .type(entry.type())
         .start(entry.start().atOffset(ZoneOffset.UTC))
@@ -261,6 +293,7 @@ public class CalendarService {
         .invitees(null)
         .sessionIds(null)
         .noticeSessionIds(null)
+        .conflicts(null)
         .id(entry.id())
         .type(entry.type() == CalendarEntryType.BUSY ? CalendarEntryType.BLOCKER : entry.type())
         .start(entry.start().atOffset(ZoneOffset.UTC))

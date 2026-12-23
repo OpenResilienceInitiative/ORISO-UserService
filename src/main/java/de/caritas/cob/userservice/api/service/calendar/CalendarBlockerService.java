@@ -44,15 +44,18 @@ public class CalendarBlockerService {
   private final CalendarBlockerRepository blockers;
   private final Clock clock;
   private final ZoneId zone;
+  private final CalendarConflictService conflicts;
 
   @Autowired
   public CalendarBlockerService(
       AuthenticatedUser caller,
       CalendarBlockerRepository blockers,
       Clock clock,
-      @Value("${calendar.zone:Europe/Berlin}") String zone) {
+      @Value("${calendar.zone:Europe/Berlin}") String zone,
+      CalendarConflictService conflicts) {
     this.caller = caller;
     this.blockers = blockers;
+    this.conflicts = conflicts;
     this.clock = clock;
     this.zone = ZoneId.of(zone);
   }
@@ -81,6 +84,8 @@ public class CalendarBlockerService {
       blocker.setCreateDate(now);
       created.add(blockers.save(blocker));
     }
+    // #1000: a blocker over a confirmed appointment keeps the appointment and opens a conflict.
+    created.forEach(blocker -> conflicts.blockerSaved(blocker, now));
     return created.stream().map(this::toDto).toList();
   }
 
@@ -93,13 +98,16 @@ public class CalendarBlockerService {
     requireValidTime(start, end);
     blocker.setStartTime(start);
     blocker.setEndTime(end);
-    return toDto(blockers.save(blocker));
+    var moved = blockers.save(blocker);
+    conflicts.blockerSaved(moved, Instant.now(clock));
+    return toDto(moved);
   }
 
   @Transactional
   public void delete(UUID blockerId) {
     requireConsultant();
     blockers.delete(ownBlocker(blockerId));
+    conflicts.blockerRemoved(blockerId, Instant.now(clock));
   }
 
   /** One slot without a repeat, else the first day plus every chosen weekday through until. */
