@@ -2026,9 +2026,9 @@
       "owner": "identity-profile",
       "risk": "duplicate-side-effect",
       "components": [
-        "reportedWithoutClaim"
+        "reportedByThisInstance"
       ],
-      "decision": "Retain locally: the once-an-hour limit of a deletion error mail is a shared ScheduledTaskClaimService claim. Only when that claim cannot be stored does the replica remember the hashed failure itself, for one hour. A restart or another replica can then at most repeat an error mail; nothing is deleted or skipped because of it.",
+      "decision": "Retain locally: the once-an-hour limit of a deletion error mail is a shared ScheduledTaskClaimService claim. Each replica also remembers for one hour the hashed failures it reported itself, and uses that only when a claim cannot be stored. A restart or another replica can then at most repeat an error mail; nothing is deleted or skipped because of it.",
       "signals": [
         "userservice.replica.local_state"
       ],

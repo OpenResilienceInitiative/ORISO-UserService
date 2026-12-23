@@ -28,11 +28,12 @@ public class DeleteUserAnonymousService {
   private final @NonNull WorkflowErrorMailService workflowErrorMailService;
   private final @NonNull ScheduledTaskClaimService taskClaimService;
 
-  /** Failures whose claim could not be stored, by the time this instance reported them. */
-  private final Map<String, Instant> reportedWithoutClaim = new ConcurrentHashMap<>();
+  /** What this instance reported and when; it only counts while a claim cannot be stored. */
+  private final Map<String, Instant> reportedByThisInstance = new ConcurrentHashMap<>();
 
   /** Deletes all anonymous users with special constraints. */
   public void deleteInactiveAnonymousUsers() {
+    forgetOldReports();
     List<DeletionWorkflowError> workflowErrors = deletionBatch.deleteOverdueUsers();
 
     if (isNotEmpty(workflowErrors)) {
@@ -64,7 +65,11 @@ public class DeleteUserAnonymousService {
             error.getReason());
     var claimName = ERROR_MAIL_TASK_PREFIX + DigestUtils.sha256Hex(failure);
     try {
-      return taskClaimService.tryClaim(claimName, ERROR_MAIL_INTERVAL);
+      var claimed = taskClaimService.tryClaim(claimName, ERROR_MAIL_INTERVAL);
+      if (claimed) {
+        reportedByThisInstance.put(claimName, Instant.now());
+      }
+      return claimed;
     } catch (RuntimeException exception) {
       log.warn(
           "Could not claim a deletion error mail; it is limited in memory. Failure type: {}",
@@ -74,10 +79,13 @@ public class DeleteUserAnonymousService {
   }
 
   private boolean isNotReportedByThisInstance(String claimName) {
+    return reportedByThisInstance.putIfAbsent(claimName, Instant.now()) == null;
+  }
+
+  private void forgetOldReports() {
     var now = Instant.now();
-    reportedWithoutClaim
+    reportedByThisInstance
         .values()
         .removeIf(reportedAt -> !reportedAt.plus(ERROR_MAIL_INTERVAL).isAfter(now));
-    return reportedWithoutClaim.putIfAbsent(claimName, now) == null;
   }
 }

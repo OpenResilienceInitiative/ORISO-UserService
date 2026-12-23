@@ -88,6 +88,45 @@ class DeleteUserAnonymousServiceTest {
     org.mockito.Mockito.verifyNoMoreInteractions(workflowErrorMailService);
   }
 
+  @Test
+  void deleteInactiveAnonymousUsers_Should_notRepeatAClaimedFailure_When_theNextClaimFails() {
+    when(deletionBatch.deleteOverdueUsers())
+        .thenReturn(List.of(error("guest-1", 0)), List.of(error("guest-1", 1)));
+    org.mockito.Mockito.doReturn(true)
+        .doThrow(new org.springframework.dao.QueryTimeoutException("claims unavailable"))
+        .when(claims)
+        .tryClaim(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+    deletionService.deleteInactiveAnonymousUsers();
+    deletionService.deleteInactiveAnonymousUsers();
+
+    verify(workflowErrorMailService).buildAndSendErrorMail(List.of(error("guest-1", 0)));
+    org.mockito.Mockito.verifyNoMoreInteractions(workflowErrorMailService);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"59, 1", "60, 2"})
+  void deleteInactiveAnonymousUsers_Should_reportAgainAfterAnHour_When_noClaimCanBeStored(
+      long minutesLater, int mails) {
+    when(deletionBatch.deleteOverdueUsers()).thenReturn(List.of(error("guest-1", 0)));
+    org.mockito.Mockito.doThrow(
+            new org.springframework.dao.QueryTimeoutException("claims unavailable"))
+        .when(claims)
+        .tryClaim(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+    deletionService.deleteInactiveAnonymousUsers();
+    @SuppressWarnings("unchecked")
+    var reported =
+        (java.util.Map<String, java.time.Instant>)
+            org.springframework.test.util.ReflectionTestUtils.getField(
+                deletionService, "reportedByThisInstance");
+    reported.replaceAll((failure, at) -> at.minus(java.time.Duration.ofMinutes(minutesLater)));
+    deletionService.deleteInactiveAnonymousUsers();
+
+    verify(workflowErrorMailService, org.mockito.Mockito.times(mails))
+        .buildAndSendErrorMail(List.of(error("guest-1", 0)));
+  }
+
   /** The in-memory limit counts per failure, so one of them never hides another. */
   @Test
   void deleteInactiveAnonymousUsers_Should_reportEachFailureOnce_When_noClaimCanBeStored() {
