@@ -35,6 +35,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
+import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
@@ -245,8 +246,11 @@ public class ConsultantAdminService {
    */
   @Transactional
   public List<Chat> deleteConsultantNow(
-      String consultantId, boolean forceDeleteSessions, List<CircleDecision> circleDecisions) {
-    var plan = staffCircleService.prepare(consultantId, circleDecisions);
+      String consultantId,
+      boolean forceDeleteSessions,
+      StaffCircleRule shownRule,
+      List<CircleDecision> circleDecisions) {
+    var plan = staffCircleService.prepare(consultantId, shownRule, circleDecisions);
     var deletedCircles = new ArrayList<Chat>();
     markForDeletion(
         consultantId,

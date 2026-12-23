@@ -605,11 +605,13 @@ public class ConsultantAdminServiceTest {
         new StaffCircleService.Plan(
             consultant, java.util.Map.of(7L, "c-2"), List.of(8L), archivedUntil);
     var deletedCircle = mock(de.caritas.cob.userservice.api.model.Chat.class);
-    when(staffCircleService.prepare("c-1", List.of())).thenReturn(plan);
+    var rule =
+        de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule.TAKEOVER_PROPOSED;
+    when(staffCircleService.prepare("c-1", rule, List.of())).thenReturn(plan);
     when(staffCircleService.carryOut(plan)).thenReturn(List.of(deletedCircle));
     when(authenticatedUser.getUserId()).thenReturn("admin-1");
 
-    assertThat(consultantAdminService.deleteConsultantNow("c-1", false, List.of()))
+    assertThat(consultantAdminService.deleteConsultantNow("c-1", false, rule, List.of()))
         .containsExactly(deletedCircle);
 
     var order =
@@ -618,7 +620,7 @@ public class ConsultantAdminServiceTest {
             consultantPreDeletionService,
             deletionLifecycleService,
             consultantRepository);
-    order.verify(staffCircleService).prepare("c-1", List.of());
+    order.verify(staffCircleService).prepare("c-1", rule, List.of());
     // The open cases are checked before anything happens in Matrix.
     order.verify(consultantPreDeletionService).performPreDeletionSteps(any(), any(), any());
     order.verify(staffCircleService).carryOut(plan);

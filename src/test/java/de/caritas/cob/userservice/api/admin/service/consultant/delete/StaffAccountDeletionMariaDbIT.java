@@ -282,7 +282,8 @@ class StaffAccountDeletionMariaDbIT {
                               transactions.executeWithoutResult(
                                   ignored -> {
                                     assertThat(chats.findByChatOwnerId(A)).isEmpty();
-                                    circles.prepare(A, List.of());
+                                    circles.prepare(
+                                        A, StaffCircleRule.TAKEOVER_PROPOSED, List.of());
                                   }))));
       org.assertj.core.api.Assertions.assertThatThrownBy(
               () -> deletion.get(500, TimeUnit.MILLISECONDS))
@@ -506,6 +507,7 @@ class StaffAccountDeletionMariaDbIT {
                   var plan =
                       circles.prepare(
                           leaving,
+                          StaffCircleRule.TAKEOVER_PROPOSED,
                           List.of(new CircleDecision(circleId, CircleAction.TAKE_OVER, newOwner)));
                   var circle = chats.findById(circleId).orElseThrow();
                   circle.setChatOwner(consultants.findById(newOwner).orElseThrow());

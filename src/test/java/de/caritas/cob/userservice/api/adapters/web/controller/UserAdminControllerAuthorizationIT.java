@@ -1054,11 +1054,11 @@ class UserAdminControllerAuthorizationIT {
                 .cookie(CSRF_COOKIE)
                 .header(CSRF_HEADER, CSRF_VALUE)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"forceDeleteSessions\":false,\"circles\":[]}"))
+                .content("{\"rule\":\"TAKEOVER_PROPOSED\",\"circles\":[]}"))
         .andExpect(status().is2xxSuccessful());
 
     verify(consultantDeletionFacade).preview(any());
-    verify(consultantDeletionFacade).deleteNow(any(), anyBoolean(), any());
+    verify(consultantDeletionFacade).deleteNow(any(), anyBoolean(), any(), any());
   }
 
   @Test

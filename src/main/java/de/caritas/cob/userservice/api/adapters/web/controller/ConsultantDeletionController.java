@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.admin.facade.ConsultantDeletionFacade;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.Preview;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -26,10 +27,13 @@ import org.springframework.web.bind.annotation.RestController;
 public class ConsultantDeletionController {
 
   /**
+   * @param rule the rule of the preview the admin answered; where the counsellor has circles, a
+   *     setting changed since is refused with 409, so nobody confirms something they did not see
    * @param circles one entry for each circle of the preview, so an empty list for a counsellor
    *     without circles; an outdated list is refused with 409, a missing one with 400
    */
-  public record DeleteConsultantDTO(boolean forceDeleteSessions, List<CircleDecision> circles) {}
+  public record DeleteConsultantDTO(
+      boolean forceDeleteSessions, StaffCircleRule rule, List<CircleDecision> circles) {}
 
   private final @NonNull ConsultantDeletionFacade consultantDeletionFacade;
 
@@ -54,7 +58,7 @@ public class ConsultantDeletionController {
       throw new BadRequestException("The decision about the circles is required");
     }
     consultantDeletionFacade.deleteNow(
-        consultantId, deletion.forceDeleteSessions(), deletion.circles());
+        consultantId, deletion.forceDeleteSessions(), deletion.rule(), deletion.circles());
     return ResponseEntity.noContent().build();
   }
 }

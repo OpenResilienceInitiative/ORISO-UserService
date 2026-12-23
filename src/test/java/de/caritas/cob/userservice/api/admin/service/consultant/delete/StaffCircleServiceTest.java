@@ -53,6 +53,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -199,7 +200,11 @@ class StaffCircleServiceTest {
     circle(8L);
     colleagues(leaving, admin, anna);
 
-    var plan = service.prepare(leaving.getId(), List.of(takeOver(7L, admin), takeOver(8L, anna)));
+    var plan =
+        service.prepare(
+            leaving.getId(),
+            settings.circleRuleForStaffDeletion(),
+            List.of(takeOver(7L, admin), takeOver(8L, anna)));
 
     assertThat(plan.leaving()).isSameAs(leaving);
     assertThat(plan.takeovers()).containsEntry(7L, admin.getId()).containsEntry(8L, anna.getId());
@@ -265,8 +270,49 @@ class StaffCircleServiceTest {
   void prepare_answersNotFound_whenTheCounsellorIsDeletedMeanwhile() {
     when(rows.lockActiveConsultant(leaving.getId())).thenThrow(new NotFoundException("gone"));
 
-    assertThatThrownBy(() -> service.prepare(leaving.getId(), List.of()))
+    assertThatThrownBy(
+            () ->
+                service.prepare(leaving.getId(), settings.circleRuleForStaffDeletion(), List.of()))
         .isInstanceOf(NotFoundException.class);
+  }
+
+  static Stream<Arguments> changedRules() {
+    return Stream.of(StaffCircleRule.values())
+        .flatMap(
+            shown ->
+                Stream.of(StaffCircleRule.values())
+                    .filter(current -> current != shown)
+                    .map(current -> Arguments.of(shown, current)));
+  }
+
+  /** A deletion confirmed under one rule is no answer under another, also where it is allowed. */
+  @ParameterizedTest
+  @MethodSource("changedRules")
+  void prepare_asksAgain_whenTheSettingChangedWhileTheDialogWasOpen(
+      StaffCircleRule shown, StaffCircleRule current) {
+    circle(7L);
+    when(settings.circleRuleForStaffDeletion()).thenReturn(current);
+    var answer = List.of(shown == StaffCircleRule.ALWAYS_DELETE ? delete(7L) : takeOver(7L, admin));
+
+    assertThatThrownBy(() -> service.prepare(leaving.getId(), shown, answer))
+        .satisfies(
+            refused -> assertReason(refused, HttpStatusExceptionReason.CIRCLE_DECISION_REQUIRED));
+  }
+
+  /** Without circles the dialog said nothing that the setting could change. */
+  @Test
+  void prepare_ignoresAChangedSetting_whenThereAreNoCircles() {
+    var plan = service.prepare(leaving.getId(), StaffCircleRule.ALWAYS_DELETE, List.of());
+
+    assertThat(plan.deletions()).isEmpty();
+  }
+
+  @Test
+  void prepare_refusesAnAnswerThatDoesNotSayWhichSettingItWasGivenUnder() {
+    assertThatThrownBy(() -> service.prepare(leaving.getId(), null, List.of()))
+        .isInstanceOf(BadRequestException.class);
+
+    verifyNoInteractions(rows, chats);
   }
 
   static Stream<List<CircleDecision>> malformedAnswers() {
@@ -286,7 +332,8 @@ class StaffCircleServiceTest {
   @ParameterizedTest
   @MethodSource("malformedAnswers")
   void prepare_refusesAMalformedAnswerBeforeAnyLock(List<CircleDecision> answer) {
-    assertThatThrownBy(() -> service.prepare(leaving.getId(), answer))
+    assertThatThrownBy(
+            () -> service.prepare(leaving.getId(), settings.circleRuleForStaffDeletion(), answer))
         .isInstanceOf(BadRequestException.class);
 
     verifyNoInteractions(rows, chats);
@@ -297,7 +344,7 @@ class StaffCircleServiceTest {
     var due = LocalDateTime.of(2027, 1, 5, 12, 0);
     circle(7L).setDeletionDueAt(due);
 
-    var plan = service.prepare(leaving.getId(), List.of());
+    var plan = service.prepare(leaving.getId(), settings.circleRuleForStaffDeletion(), List.of());
 
     assertThat(plan.archivedUntil()).isEqualTo(due);
     assertThat(plan.deletions()).isEmpty();
@@ -308,7 +355,11 @@ class StaffCircleServiceTest {
     var deleted = circle(8L);
     circle(7L);
     colleagues(leaving, admin);
-    var plan = service.prepare(leaving.getId(), List.of(takeOver(7L, admin), delete(8L)));
+    var plan =
+        service.prepare(
+            leaving.getId(),
+            settings.circleRuleForStaffDeletion(),
+            List.of(takeOver(7L, admin), delete(8L)));
     when(circleDeletion.deleteWithOwnerAccount(8L, leaving)).thenReturn(Optional.of(deleted));
 
     assertThat(service.carryOut(plan)).containsExactly(deleted);
@@ -341,7 +392,8 @@ class StaffCircleServiceTest {
   }
 
   private void assertRefused(List<CircleDecision> answer, HttpStatusExceptionReason reason) {
-    assertThatThrownBy(() -> service.prepare(leaving.getId(), answer))
+    assertThatThrownBy(
+            () -> service.prepare(leaving.getId(), settings.circleRuleForStaffDeletion(), answer))
         .satisfies(refused -> assertReason(refused, reason));
   }
 

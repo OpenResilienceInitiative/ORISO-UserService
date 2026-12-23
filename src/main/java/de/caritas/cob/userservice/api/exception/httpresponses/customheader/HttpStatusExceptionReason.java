@@ -215,8 +215,8 @@ public enum HttpStatusExceptionReason {
   BOT_CHECK_FAILED,
   /**
    * ORISO-Frontend#2974: the counsellor owns self-help circles and the request does not say what
-   * happens to exactly these circles, or in a way the platform setting no longer offers. Nothing
-   * was deleted; the client reads the circles again and asks.
+   * happens to exactly these circles, or was confirmed under another platform setting. Nothing was
+   * deleted; the client reads the circles again and asks.
    */
   CIRCLE_DECISION_REQUIRED,
   /**

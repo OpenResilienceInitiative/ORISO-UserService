@@ -146,13 +146,14 @@ public class StaffCircleService {
   }
 
   /**
-   * Locks the counsellor, the new owners and the circles, checks the answer against them and takes
-   * the circles' technical sessions away from the counsellor, so they neither count as open cases
-   * nor are deleted with them. Database only; nothing has happened in Matrix yet.
+   * Locks the counsellor, the new owners and the circles, checks the answer against them and the
+   * rule the dialog showed, and takes the circles' technical sessions away from the counsellor, so
+   * they neither count as open cases nor are deleted with them. Database only; nothing has happened
+   * in Matrix yet.
    */
   @Transactional(propagation = Propagation.MANDATORY)
-  public Plan prepare(String consultantId, List<CircleDecision> answer) {
-    var decisions = validated(answer);
+  public Plan prepare(String consultantId, StaffCircleRule shownRule, List<CircleDecision> answer) {
+    var decisions = validated(shownRule, answer);
     // Always in the same order, so two deletions that name each other's counsellor cannot block
     // each other; counsellor rows before circles, as every other group writer.
     var accounts = lockAccounts(consultantId, decisions);
@@ -166,7 +167,7 @@ public class StaffCircleService {
     if (!live.stream().map(Chat::getId).collect(Collectors.toSet()).equals(decisions.keySet())) {
       throw conflict(HttpStatusExceptionReason.CIRCLE_DECISION_REQUIRED);
     }
-    requireAllowed(decisions);
+    requireAllowed(shownRule, decisions);
 
     var takeovers = new LinkedHashMap<Long, String>();
     var deletions = new ArrayList<Long>();
@@ -206,7 +207,11 @@ public class StaffCircleService {
         .toList();
   }
 
-  private static Map<Long, CircleDecision> validated(List<CircleDecision> answer) {
+  private static Map<Long, CircleDecision> validated(
+      StaffCircleRule shownRule, List<CircleDecision> answer) {
+    if (shownRule == null) {
+      throw new BadRequestException("The rule the decision was made under is required");
+    }
     // An empty list says "no circles"; a missing one says nothing and must not delete at once.
     if (answer == null) {
       throw new BadRequestException("The decision about the circles is required");
@@ -227,14 +232,24 @@ public class StaffCircleService {
     return decisions;
   }
 
-  private void requireAllowed(Map<Long, CircleDecision> decisions) {
+  /**
+   * The setting may have changed while the dialog was open. Even where the answer would still be
+   * allowed, the admin confirmed something else, so the dialog shows what applies now and asks
+   * again.
+   */
+  private void requireAllowed(StaffCircleRule shownRule, Map<Long, CircleDecision> decisions) {
+    if (decisions.isEmpty()) {
+      return;
+    }
     var rule = deletionSettingsService.circleRuleForStaffDeletion();
+    if (rule != shownRule) {
+      throw conflict(HttpStatusExceptionReason.CIRCLE_DECISION_REQUIRED);
+    }
     var actions =
         decisions.values().stream().map(CircleDecision::action).collect(Collectors.toSet());
     if (rule == StaffCircleRule.TAKEOVER_REQUIRED && actions.contains(CircleAction.DELETE)) {
       throw conflict(HttpStatusExceptionReason.CIRCLE_TAKEOVER_REQUIRED);
     }
-    // The setting changed while the dialog was open: it is shown again with what applies now.
     if (rule == StaffCircleRule.ALWAYS_DELETE && actions.contains(CircleAction.TAKE_OVER)) {
       throw conflict(HttpStatusExceptionReason.CIRCLE_DECISION_REQUIRED);
     }

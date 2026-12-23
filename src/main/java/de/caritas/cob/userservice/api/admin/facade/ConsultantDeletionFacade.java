@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircl
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.facade.DeleteCircleFacade;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -39,10 +40,13 @@ public class ConsultantDeletionFacade {
    * a cancelled circle that is still there.
    */
   public void deleteNow(
-      String consultantId, boolean forceDeleteSessions, List<CircleDecision> circleDecisions) {
+      String consultantId,
+      boolean forceDeleteSessions,
+      StaffCircleRule shownRule,
+      List<CircleDecision> circleDecisions) {
     adminScope.assertMay(Target.counsellor(consultantId));
     consultantAdminService
-        .deleteConsultantNow(consultantId, forceDeleteSessions, circleDecisions)
+        .deleteConsultantNow(consultantId, forceDeleteSessions, shownRule, circleDecisions)
         .forEach(circle -> deleteCircleFacade.publishCancelled(circle, consultantId));
   }
 

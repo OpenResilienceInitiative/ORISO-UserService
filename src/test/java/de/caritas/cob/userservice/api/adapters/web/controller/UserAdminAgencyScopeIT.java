@@ -830,6 +830,26 @@ class UserAdminAgencyScopeIT {
     assertThat(ownerOf(circle)).isEqualTo(ownConsultant.getId());
   }
 
+  /** The circle was shown as one that always goes; by now the platform proposes a takeover. */
+  @Test
+  @AsAgencyAdmin
+  void deleteNow_Should_ChangeNothing_When_TheSettingChangedWhileTheDialogWasOpen()
+      throws Exception {
+    actAsAgencyAdmin();
+    var circle = circleOf(ownConsultant, OWN_AGENCY);
+
+    var result =
+        mockMvc
+            .perform(
+                deleteNow(ownConsultant.getId(), "ALWAYS_DELETE", decision(circle, "DELETE", null)))
+            .andReturn();
+
+    assertStatus(result, 409);
+    assertThat(result.getResponse().getHeader("X-Reason")).isEqualTo("CIRCLE_DECISION_REQUIRED");
+    assertThat(deleteDateOf(ownConsultant)).isNull();
+    assertThat(ownerOf(circle)).isEqualTo(ownConsultant.getId());
+  }
+
   @Test
   @AsAgencyAdmin
   void deleteNow_Should_Refuse_When_TheNewOwnerIsNoColleagueOfTheAdminsCentre() throws Exception {
@@ -888,12 +908,20 @@ class UserAdminAgencyScopeIT {
         .isAfter(LocalDateTime.now(java.time.ZoneOffset.UTC).plusHours(47));
   }
 
-  /** Without circles an omitted list would "match" too; only a list that was sent may delete. */
+  /** Without circles an omitted answer would "match" too; only one that was sent may delete. */
   @ParameterizedTest
   @ValueSource(
-      strings = {"{}", "{\"forceDeleteSessions\":false}", "{\"circles\":null}", "null", ""})
+      strings = {
+        "{}",
+        "{\"rule\":\"TAKEOVER_PROPOSED\",\"forceDeleteSessions\":false}",
+        "{\"rule\":\"TAKEOVER_PROPOSED\",\"circles\":null}",
+        "{\"circles\":[]}",
+        "{\"rule\":\"SOMETHING_ELSE\",\"circles\":[]}",
+        "null",
+        ""
+      })
   @AsAgencyAdmin
-  void deleteNow_Should_ChangeNothing_When_TheListOfCirclesIsNotSent(String body) throws Exception {
+  void deleteNow_Should_ChangeNothing_When_TheAnswerIsIncomplete(String body) throws Exception {
     actAsAgencyAdmin();
 
     var result =
@@ -1028,9 +1056,16 @@ class UserAdminAgencyScopeIT {
   }
 
   private static MockHttpServletRequestBuilder deleteNow(String consultantId, String circles) {
+    return deleteNow(consultantId, "TAKEOVER_PROPOSED", circles);
+  }
+
+  private static MockHttpServletRequestBuilder deleteNow(
+      String consultantId, String shownRule, String circles) {
     return withCsrf(post("/useradmin/consultants/" + consultantId + "/deletion"))
         .contentType(MediaType.APPLICATION_JSON)
-        .content("{\"forceDeleteSessions\":false,\"circles\":[" + circles + "]}");
+        .content(
+            "{\"forceDeleteSessions\":false,\"rule\":\"%s\",\"circles\":[%s]}"
+                .formatted(shownRule, circles));
   }
 
   @Test
