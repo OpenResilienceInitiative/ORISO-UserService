@@ -531,12 +531,6 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    */
   Page<Session> findByUserUserId(String userId, Pageable pageable);
 
-  /**
-   * Find the {@link Session} by Matrix room ID.
-   *
-   * @param matrixRoomId the Matrix room ID
-   * @return an {@link Optional} of the session
-   */
   Optional<Session> findByMatrixRoomId(String matrixRoomId);
 
   @Query(DIRECT_SESSIONS + "s.matrixRoomId in :rooms")

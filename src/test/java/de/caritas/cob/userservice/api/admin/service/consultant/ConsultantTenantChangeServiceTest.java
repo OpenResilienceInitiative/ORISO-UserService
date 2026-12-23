@@ -610,7 +610,7 @@ class ConsultantTenantChangeServiceTest {
         .satisfies(refusal(HttpStatus.CONFLICT, "TENANT_CHANGE_LAST_COUNSELLOR"));
   }
 
-  // --- helpers ---------------------------------------------------------------------------
+  // helpers
 
   /** A refusal the Admin can map: the status and a stable X-Reason code. */
   private static org.assertj.core.api.ThrowingConsumer<Throwable> refusal(

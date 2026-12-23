@@ -811,7 +811,7 @@ class ConsultantTenantChangeMariaDbIT {
     assertThat(roomMembers.get(SECOND_ROOM_ID)).contains(matrixId(MOVER_ID));
   }
 
-  // --- helpers ---------------------------------------------------------------------------
+  // helpers
 
   private void givenTheNewCentreGivesTheRole(String role) {
     var roleSets = new java.util.LinkedHashMap<String, List<String>>();

@@ -239,7 +239,7 @@ class MatrixDisplayNameReconciliationTest {
     assertThat(MatrixDisplayNameReconciliation.isRealName("x", null, " ")).isFalse();
   }
 
-  // ── fixtures ──────────────────────────────────────────────────────────────
+  // fixtures
 
   private Consultant consultant(
       String id,
