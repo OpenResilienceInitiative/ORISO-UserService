@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -85,9 +86,9 @@ public class AnonymousEnquiryDepartmentResolver {
     the same accept always yields the same consent text: prefer an agency in the session's own
     tenant (its legal texts belong to the platform the help-seeker came through), then the lowest
     id (the oldest, stable pairing). */
-    Optional<Long> agencyId =
+    List<AgencyDTO> serving =
         isNull(agencies)
-            ? Optional.empty()
+            ? List.of()
             : agencies.stream()
                 .filter(Objects::nonNull)
                 .filter(agency -> nonNull(agency.getId()))
@@ -96,12 +97,21 @@ public class AnonymousEnquiryDepartmentResolver {
                 // never hold.
                 .filter(agency -> !Boolean.TRUE.equals(agency.getOffline()))
                 .filter(agency -> offersTopic(agency, topicId))
-                .min(
-                    Comparator.comparing(
-                            (AgencyDTO agency) ->
-                                !Objects.equals(agency.getTenantId(), session.getTenantId()))
-                        .thenComparing(AgencyDTO::getId))
-                .map(AgencyDTO::getId);
+                .toList();
+    Optional<Long> agencyId =
+        serving.stream()
+            .filter(agency -> !CentreLegalTextsPolicy.isBlocked(agency, topicId))
+            .min(
+                Comparator.comparing(
+                        (AgencyDTO agency) ->
+                            !Objects.equals(agency.getTenantId(), session.getTenantId()))
+                    .thenComparing(AgencyDTO::getId))
+            .map(AgencyDTO::getId);
+    if (agencyId.isEmpty() && !serving.isEmpty()) {
+      // ORISO-Frontend#3068: only blocked centres could serve this chat. Accepting it without a
+      // department would start counselling without the centre's legal texts.
+      throw CentreLegalTextsPolicy.refusal();
+    }
 
     if (agencyId.isEmpty()) {
       log.warn(

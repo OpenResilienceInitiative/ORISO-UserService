@@ -20,6 +20,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.TeamSessionRoomAccess;
+import de.caritas.cob.userservice.api.service.SessionOwnerLock;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -48,7 +49,9 @@ class TeamSessionReadOnlyServiceTest {
 
   @BeforeEach
   void setUp() {
-    service = new TeamSessionReadOnlyService(matrix, consultants, supervisors, sessions);
+    service =
+        new TeamSessionReadOnlyService(
+            matrix, consultants, supervisors, sessions, new SessionOwnerLock(sessions));
   }
 
   @Test
@@ -246,11 +249,11 @@ class TeamSessionReadOnlyServiceTest {
   }
 
   @Test
-  void aReassignmentCommittedDuringTheRestoreUndoesTheRaise() {
-    var session = session();
-    // The owner is still current at the first check, but not any more right after the raise.
-    when(sessions.findOwnerMatrixUserIdById(42L))
-        .thenReturn(Optional.of(OWNER), Optional.of(FORMER_OWNER));
+  void aReassignmentAtTheRestoreLockPreventsTheRaise() {
+    var session = current(session());
+    var changed = session();
+    changed.setOwnershipRevision(2);
+    when(sessions.findByIdForUpdate(42L)).thenReturn(Optional.of(changed));
     when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, FORMER_OWNER)));
     when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(FORMER_OWNER)))
         .thenReturn(List.of(consultant(FORMER_OWNER)));
@@ -258,14 +261,10 @@ class TeamSessionReadOnlyServiceTest {
     when(matrix.loginAsUserAccessToken(FORMER_OWNER)).thenReturn("former-token");
     when(matrix.getPowerLevels(ROOM, "owner-token"))
         .thenReturn(Optional.of(Map.of("users", Map.of(OWNER, -1, FORMER_OWNER, 100))));
-    when(matrix.setUserPowerLevel(ROOM, OWNER, 100, "former-token")).thenReturn(true);
-    when(matrix.setUserPowerLevel(ROOM, OWNER, -1, "owner-token")).thenReturn(true);
-
     assertThat(service.enforce(session)).isFalse();
 
-    var order = org.mockito.Mockito.inOrder(matrix);
-    order.verify(matrix).setUserPowerLevel(ROOM, OWNER, 100, "former-token");
-    order.verify(matrix).setUserPowerLevel(ROOM, OWNER, -1, "owner-token");
+    verify(matrix, never())
+        .setUserPowerLevel(any(), any(), org.mockito.ArgumentMatchers.anyInt(), any());
     verify(matrix, never()).makeUserReadOnly(any(), any(), eq(-1), any(), any(), any());
   }
 
@@ -378,6 +377,7 @@ class TeamSessionReadOnlyServiceTest {
   }
 
   private Session current(Session session) {
+    lenient().when(sessions.findByIdForUpdate(42L)).thenReturn(Optional.of(session));
     lenient().when(sessions.findById(42L)).thenReturn(Optional.of(session));
     lenient()
         .when(sessions.findOwnerMatrixUserIdById(42L))
@@ -405,5 +405,100 @@ class TeamSessionReadOnlyServiceTest {
     consultant.setId(matrixId.substring(1, matrixId.indexOf(':')));
     consultant.setMatrixUserId(matrixId);
     return consultant;
+  }
+
+  @Test
+  void reclaimRestoresTheOwnerUsingTheOnlyPrivilegedSupervisorWithoutLoweringThem() {
+    var marked = current(session());
+    marked.setTeamReadOnlySince(java.time.LocalDateTime.now());
+    var supervision = new SessionSupervisor();
+    supervision.setSupervisorConsultant(consultant(SUPERVISOR));
+    when(supervisors.findBySessionIdAndIsActiveTrue(42L)).thenReturn(List.of(supervision));
+    when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, ASKER, SUPERVISOR)));
+    when(matrix.loginAsUserAccessToken(OWNER)).thenReturn("owner-token");
+    when(matrix.loginAsUserAccessToken(SUPERVISOR)).thenReturn("supervisor-token");
+    when(matrix.getPowerLevels(ROOM, "owner-token"))
+        .thenReturn(Optional.of(Map.of("users", Map.of(OWNER, -1, SUPERVISOR, 100))));
+    when(matrix.setUserPowerLevel(ROOM, OWNER, 100, "supervisor-token")).thenReturn(true);
+
+    service.reenforceAfterCommitIfMarked(42L);
+
+    verify(matrix).setUserPowerLevel(ROOM, OWNER, 100, "supervisor-token");
+    verify(matrix, never()).makeUserReadOnly(any(), any(), eq(-1), any(), any(), any());
+  }
+
+  @Test
+  void aSecondOwnerChangeBeforeSelfDemotionStopsTheStaleRun() {
+    var stale = current(session());
+    var latest = session();
+    latest.setConsultant(consultant(FORMER_OWNER));
+    when(sessions.findByIdForUpdate(42L)).thenReturn(Optional.of(latest));
+    when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, FORMER_OWNER)));
+    when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(FORMER_OWNER)))
+        .thenReturn(List.of(consultant(FORMER_OWNER)));
+    when(matrix.loginAsUserAccessToken(OWNER)).thenReturn("owner-token");
+    when(matrix.loginAsUserAccessToken(FORMER_OWNER)).thenReturn("former-token");
+    when(matrix.getPowerLevels(ROOM, "owner-token"))
+        .thenReturn(Optional.of(Map.of("users", Map.of(OWNER, 100, FORMER_OWNER, 100))));
+
+    assertThat(service.enforce(stale)).isFalse();
+
+    verify(matrix, never()).makeUserReadOnly(any(), any(), eq(-1), any(), any(), any());
+  }
+
+  @Test
+  void aRoomWithTwoReadersMustNotBeReportedAsRepairedWithoutRestoringTheOwner() {
+    var marked = current(session());
+    marked.setTeamReadOnlySince(java.time.LocalDateTime.now());
+    when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, FORMER_OWNER)));
+    when(consultants.findAllByMatrixUserIdInAndDeleteDateIsNull(List.of(FORMER_OWNER)))
+        .thenReturn(List.of(consultant(FORMER_OWNER)));
+    when(matrix.loginAsUserAccessToken(OWNER)).thenReturn("owner-token");
+    when(matrix.getPowerLevels(ROOM, "owner-token"))
+        .thenReturn(Optional.of(Map.of("users", Map.of(OWNER, -1, FORMER_OWNER, -1))));
+
+    assertThat(service.enforce(marked)).isFalse();
+  }
+
+  @Test
+  void adminRecoveryIsVerifiedBeforeReportingSuccess() {
+    var marked = current(session());
+    marked.setTeamReadOnlySince(java.time.LocalDateTime.now());
+    givenOwnerAndColleagueAtPower(-1, -1);
+    when(matrix.getPowerLevels(ROOM, "owner-token"))
+        .thenReturn(
+            Optional.of(Map.of("users", Map.of(OWNER, -1, COLLEAGUE, -1))),
+            Optional.of(Map.of("users", Map.of(OWNER, 100, COLLEAGUE, -1))));
+    when(matrix.makeRoomAdmin(ROOM, OWNER)).thenReturn(true);
+
+    assertThat(service.enforce(marked)).isTrue();
+    verify(matrix).makeRoomAdmin(ROOM, OWNER);
+  }
+
+  @Test
+  void aSupervisorCanRestorePostingAtACustomRoomThreshold() {
+    var marked = current(session());
+    marked.setTeamReadOnlySince(java.time.LocalDateTime.now());
+    var supervision = new SessionSupervisor();
+    supervision.setSupervisorConsultant(consultant(SUPERVISOR));
+    when(supervisors.findBySessionIdAndIsActiveTrue(42L)).thenReturn(List.of(supervision));
+    when(matrix.getRoomMembers(ROOM)).thenReturn(Optional.of(List.of(OWNER, SUPERVISOR)));
+    when(matrix.loginAsUserAccessToken(OWNER)).thenReturn("owner-token");
+    when(matrix.loginAsUserAccessToken(SUPERVISOR)).thenReturn("supervisor-token");
+    when(matrix.getPowerLevels(ROOM, "owner-token"))
+        .thenReturn(
+            Optional.of(
+                Map.of(
+                    "users",
+                    Map.of(OWNER, 0, SUPERVISOR, 25),
+                    "events_default",
+                    10,
+                    "events",
+                    Map.of("m.room.power_levels", 25))));
+    when(matrix.setUserPowerLevel(ROOM, OWNER, 25, "supervisor-token")).thenReturn(true);
+
+    assertThat(service.enforce(marked)).isTrue();
+    verify(matrix).setUserPowerLevel(ROOM, OWNER, 25, "supervisor-token");
+    verify(matrix, never()).makeRoomAdmin(any(), any());
   }
 }

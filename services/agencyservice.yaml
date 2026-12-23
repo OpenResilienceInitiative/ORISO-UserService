@@ -254,6 +254,19 @@ components:
         offline:
           type: boolean
           example: 'false'
+        legalTextsMissing:
+          type: boolean
+          description: >-
+            true if the centre is blocked for new counselling because it has not published its own
+            privacy policy, imprint and consent text for any of its topics (ORISO-Frontend#3068).
+            Counselling that already began continues.
+          example: false
+        legallyBlockedTopicIds:
+          type: array
+          description: Topics of the centre that are blocked for the same reason.
+          items:
+            type: integer
+            format: int64
         consultingType:
           type: integer
           example: 0
