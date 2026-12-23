@@ -357,8 +357,7 @@ class TeamDiscussionFacadeTest {
                       () -> MockMvcRequestBuilders.delete(path),
                       () -> post(path + "/join"),
                       () -> MockMvcRequestBuilders.get(path));
-      for (var authority :
-          java.util.List.of(AuthorityValue.USER_DEFAULT, AuthorityValue.ANONYMOUS_DEFAULT)) {
+      for (var authority : java.util.List.of(AuthorityValue.USER_DEFAULT)) {
         for (var call : calls) {
           http.perform(
                   call.get()

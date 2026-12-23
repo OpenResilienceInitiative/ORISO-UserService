@@ -76,15 +76,6 @@ class AuthorityTest {
   }
 
   @Test
-  void getAuthoritiesByRoleName_Should_ReturnCorrectRoles_ForKeycloakRoleAnonymous() {
-    List<String> result = Authority.getAuthoritiesByUserRole(UserRole.ANONYMOUS);
-
-    assertNotNull(result);
-    assertTrue(result.contains(AuthorityValue.ANONYMOUS_DEFAULT));
-    assertEquals(1, result.size());
-  }
-
-  @Test
   void getAuthoritiesByRoleName_Should_ReturnCorrectRoles_ForKeycloakRoleTechnical() {
 
     List<String> result = Authority.getAuthoritiesByUserRole(UserRole.TECHNICAL);
@@ -120,12 +111,12 @@ class AuthorityTest {
     assertEquals(3, result.size());
   }
 
+  /**
+   * ORISO-Frontend#3081: guests hold one normal account with the role {@code user}. The retired
+   * role must not come back as a second kind of account.
+   */
   @Test
-  void getAuthoritiesByRoleName_Should_ReturnCorrectRoles_When_KeycloakRoleIsAnonymous() {
-    List<String> result = Authority.getAuthoritiesByUserRole(UserRole.ANONYMOUS);
-
-    assertNotNull(result);
-    assertTrue(result.contains(AuthorityValue.ANONYMOUS_DEFAULT));
-    assertEquals(1, result.size());
+  void theRetiredAnonymousRole_Should_GrantNothing() {
+    assertTrue(UserRole.getRoleByValue("anonymous").isEmpty());
   }
 }

@@ -4,6 +4,9 @@
 // Recognise a guest by stored facts instead: AnonymousSessionRegistration (registration type
 // ANONYMOUS or postcode 00000) or the session's stored conversation type.
 //
+// ORISO-Frontend#3081: a guest holds one normal account with the role `user`. The retired Keycloak
+// role `anonymous`, its authority and an account name built from `anon_%d` must not come back.
+//
 // Usage: node scripts/contracts/check-guest-prefix.mjs [repository root]
 // Exit 0 when clean, 1 with one line per finding otherwise. Comments are ignored, so docs may still
 // mention the old names. A file that truly must keep a prefix rule goes into
@@ -24,6 +27,8 @@ const RULES = [
   { name: 'SQL LIKE on a guest prefix', re: new RegExp(String.raw`\bLIKE\s+["']?\s*'?${PREFIX}`, 'i') },
   { name: 'regex on a guest prefix', re: new RegExp(String.raw`["']\^${PREFIX}|${PREFIX}(?:\\\\d|\\d|\[0-9\]|\.\*|\.\+)`, 'i') },
   { name: 'guest prefix constant', re: new RegExp(String.raw`["']${PREFIX}["']`, 'i') },
+  { name: 'guest name built from the old prefix', re: new RegExp(String.raw`["']${PREFIX}%`, 'i') },
+  { name: 'retired anonymous role', re: /\bANONYMOUS_DEFAULT\b|\bUserRole\.ANONYMOUS\b|\bANONYMOUS\("anonymous"\)|updateRole\s*\([^;]*"anonymous"/ },
   { name: 'number parsed after a guest prefix', re: new RegExp(String.raw`(?:parseInt|parseLong|valueOf)\s*\([^;]*${PREFIX}`, 'i') },
 ];
 

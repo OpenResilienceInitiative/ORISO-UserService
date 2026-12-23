@@ -94,6 +94,7 @@ public class DefaultAccountInactivityEffects implements AccountInactivityEffects
 
   private void classify(Set<Role> roles, String name) {
     if (name == null) roles.add(Role.UNKNOWN);
+    // "anonymous" is a retired role. Accounts that still hold it must stay in the cleanup.
     else if (name.equals("user") || name.equals("anonymous")) roles.add(Role.ASKER);
     else if (name.equals("consultant")) roles.add(Role.CONSULTANT);
     else roles.add(Role.OTHER);

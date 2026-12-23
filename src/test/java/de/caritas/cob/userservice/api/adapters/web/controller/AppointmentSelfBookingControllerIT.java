@@ -878,20 +878,6 @@ class AppointmentSelfBookingControllerIT {
   }
 
   @Test
-  // Replaces the class-level principal: only the anonymous authority reaches the booking route.
-  @WithMockUser(authorities = AuthorityValue.ANONYMOUS_DEFAULT)
-  void anonymousAsker_Should_BookLikeARegisteredOne() throws Exception {
-    opensEveryDay("00:00", "23:30");
-    Tenants.actAs(caller, asker.getUserId(), TENANT, UserRole.ANONYMOUS);
-    caller.setGrantedAuthorities(Set.of(AuthorityValue.ANONYMOUS_DEFAULT));
-    var start = firstSlotStart(session.getId(), Instant.now());
-
-    mockMvc
-        .perform(book(session.getId(), start, start.plus(Duration.ofHours(1)), "VIDEO"))
-        .andExpect(status().isCreated());
-  }
-
-  @Test
   void book_Should_AllowOnlyOneUpcomingAppointmentPerConversation() throws Exception {
     opensEveryDay("00:00", "23:30");
     actAsAsker(asker);

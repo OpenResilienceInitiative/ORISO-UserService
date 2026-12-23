@@ -200,10 +200,6 @@ class ConsultantPictureVisibilityHttpTest {
 
     when(store.readPublished(id)).thenThrow(new NotFoundException("Picture not found"));
     mvc.perform(get(published(prefix)).with(asker)).andExpect(status().isNotFound());
-    mvc.perform(
-            get(published(prefix))
-                .with(user("guest").authorities(new SimpleGrantedAuthority(ANONYMOUS_DEFAULT))))
-        .andExpect(status().isNotFound());
   }
 
   @ParameterizedTest

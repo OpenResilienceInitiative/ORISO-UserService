@@ -54,8 +54,7 @@ public class GetChatFacade {
     if (isTrue(includeCallerBan)
         && chat.isActive()
         && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP
-        && authenticatedUser.isAdviceSeeker()
-        && !authenticatedUser.isAnonymous()) {
+        && authenticatedUser.isAdviceSeeker()) {
       userService
           .getUserViaAuthenticatedUser(authenticatedUser)
           .filter(

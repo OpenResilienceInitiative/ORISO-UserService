@@ -210,16 +210,6 @@ public class GetChatFacadeTest {
   }
 
   @Test
-  void anonymousAdviceSeekerDoesNotGetBanState() {
-    activeCircle();
-    registerAdviceSeeker(false);
-    when(authenticatedUser.isAnonymous()).thenReturn(true);
-
-    assertNull(getChatFacade.getChat(CHAT_ID, true).getCallerBanState());
-    verifyNoInteractions(userService, groupChatMembershipService);
-  }
-
-  @Test
   void consultantDoesNotGetBanState() {
     activeCircle();
     when(authenticatedUser.isConsultant()).thenReturn(true);

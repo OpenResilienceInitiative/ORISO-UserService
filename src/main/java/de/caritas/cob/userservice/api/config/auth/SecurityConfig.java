@@ -209,7 +209,7 @@ public class SecurityConfig {
                     HttpMethod.GET,
                     "/users/consultants/{consultantId}/picture",
                     "/service/users/consultants/{consultantId}/picture")
-                .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT, CONSULTANT_DEFAULT)
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 // Onboarding picture step: the invitee has no session yet, so the raw
                 // invite token is the credential — the same arrangement the register and
                 // two-factor steps of this flow already use. The controller resolves the token to
@@ -344,15 +344,14 @@ public class SecurityConfig {
                 // Password-reset request/confirm are already permitted by the exact requestMatchers
                 // above (with and without the /service prefix); no broad regex needed.
                 .requestMatchers(HttpMethod.GET, "/conversations/anonymous/{sessionId:[0-9]+}")
-                .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT)
+                .hasAuthority(USER_DEFAULT)
                 .requestMatchers(
                     HttpMethod.GET, "/service/conversations/anonymous/{sessionId:[0-9]+}")
-                .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT)
+                .hasAuthority(USER_DEFAULT)
                 .requestMatchers("/users/data")
                 .access(
                     statisticsReaderOr(
                         StatisticsReaderAccess.PROFILE,
-                        ANONYMOUS_DEFAULT,
                         USER_DEFAULT,
                         CONSULTANT_DEFAULT,
                         SINGLE_TENANT_ADMIN,
@@ -526,11 +525,11 @@ public class SecurityConfig {
                     HttpMethod.POST,
                     "/users/sessions/{sessionId:[0-9]+}/contact-sheet-email",
                     "/service/users/sessions/{sessionId:[0-9]+}/contact-sheet-email")
-                .hasAnyAuthority(USER_DEFAULT, ANONYMOUS_DEFAULT)
+                .hasAuthority(USER_DEFAULT)
                 // Anonymous live-chat owners set the same session-scoped alias as registered
                 // askers. SessionDataService checks owner/session access before any mutation.
                 .requestMatchers(HttpMethod.PUT, "/users/sessions/{sessionId:[0-9]+}/data")
-                .hasAnyAuthority(USER_DEFAULT, ANONYMOUS_DEFAULT)
+                .hasAuthority(USER_DEFAULT)
                 .requestMatchers(
                     HttpMethod.GET, "/users/sessions/{sessionId:[0-9]+}/enquiry/permission")
                 .hasAuthority(USER_DEFAULT)
@@ -563,29 +562,29 @@ public class SecurityConfig {
                     "/service/users/sessions/{sessionId:[0-9]+}/further-counselling-recommendation")
                 .hasAuthority(CONSULTANT_DEFAULT)
                 /* Gate 2 consent pointer (ADR-022 decision 2). Anonymous help-seekers are the
-                main case — they hold ANONYMOUS_DEFAULT, not USER_DEFAULT — but a registered
+                main case; they hold USER_DEFAULT like every advice seeker, and a registered
                 help-seeker passes the same gate in the room. Ownership of the session is
                 verified in SessionConsentService, not here. */
                 .requestMatchers(
                     HttpMethod.PUT,
                     "/users/sessions/{sessionId:[0-9]+}/consent",
                     "/service/users/sessions/{sessionId:[0-9]+}/consent")
-                .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT)
+                .hasAuthority(USER_DEFAULT)
                 .requestMatchers(
                     HttpMethod.GET, "/users/sessions/room", "/service/users/sessions/room")
-                .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT, CONSULTANT_DEFAULT)
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers(
                     HttpMethod.GET,
                     "/users/sessions/{sessionId:[0-9]+}/case-handover/{requestId:[0-9]+}",
                     "/service/users/sessions/{sessionId:[0-9]+}/case-handover/{requestId:[0-9]+}")
                 .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers(HttpMethod.GET, "/users/sessions/askers")
-                .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT)
+                .hasAuthority(USER_DEFAULT)
                 .requestMatchers(
                     HttpMethod.GET,
                     "/users/sessions/room/{sessionId:[0-9]+}",
                     "/service/users/sessions/room/{sessionId:[0-9]+}")
-                .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT, CONSULTANT_DEFAULT)
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers(HttpMethod.GET, "/users/chat/room/{chatId:[0-9]+}")
                 .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers(
@@ -654,7 +653,7 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/conversations/anonymous/{sessionId:[0-9]+}/finish",
                     "/service/conversations/anonymous/{sessionId:[0-9]+}/finish")
-                .hasAnyAuthority(CONSULTANT_DEFAULT, ANONYMOUS_DEFAULT, USER_DEFAULT)
+                .hasAnyAuthority(CONSULTANT_DEFAULT, USER_DEFAULT)
                 .requestMatchers(
                     "/users/sessions/{sessionId:[0-9]+}/consultant/{consultantId:[0-9A-Za-z-]+}")
                 .hasAnyAuthority(ASSIGN_CONSULTANT_TO_ENQUIRY, ASSIGN_CONSULTANT_TO_SESSION)
@@ -1051,7 +1050,7 @@ public class SecurityConfig {
                     "/service/users/sessions/{sessionId:[0-9]+}/appointment-slots/booking",
                     "/users/appointments/upcoming",
                     "/service/users/appointments/upcoming")
-                .hasAnyAuthority(USER_DEFAULT, ANONYMOUS_DEFAULT, CONSULTANT_DEFAULT)
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers(
                     "/users/consultants/sessions/{sessionId:[0-9]+}",
                     "/users/consultants/sessions/{sessionId:[0-9]+}/enquiry/opened",
