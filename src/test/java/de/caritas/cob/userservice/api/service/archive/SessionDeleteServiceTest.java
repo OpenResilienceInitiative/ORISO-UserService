@@ -588,4 +588,46 @@ class SessionDeleteServiceTest {
 
     return actionContainer;
   }
+
+  @Mock de.caritas.cob.userservice.api.port.out.DraftMessageRepository draftMessageRepository;
+
+  /** ADR-049: what counsellors had typed for the chat goes with it. */
+  @Test
+  void purgeArchivedChat_Should_deleteTheDraftsOfTheChat() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId("!room:oriso");
+    when(matrixSynapseService.purgeRoom("!room:oriso")).thenReturn(true);
+    givenActionRegistryDeletesSession();
+
+    sessionDeleteService.purgeArchivedChat(session);
+
+    verify(draftMessageRepository).deleteLegacyDraftsOfSession(session.getId(), "!room:oriso");
+  }
+
+  /** A kept row is neither gone for the counsellor nor without its drafts. */
+  @Test
+  void purgeArchivedChat_Should_leaveDraftsAndNoPlaceholder_When_theRowWasKept() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId("!room:oriso");
+    when(matrixSynapseService.purgeRoom("!room:oriso")).thenReturn(true);
+    var delete = givenActionRegistryDeletesSession();
+    org.mockito.Mockito.doNothing().when(delete).executeActions(any());
+
+    sessionDeleteService.purgeArchivedChat(session);
+
+    org.mockito.Mockito.verifyNoInteractions(draftMessageRepository, deletedAskerSessionService);
+  }
+
+  @Test
+  void deleteSession_Should_leaveNoPlaceholder_When_theRowWasKept() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+    org.mockito.Mockito.doNothing().when(delete).executeActions(any());
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+  }
 }
