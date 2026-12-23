@@ -16,11 +16,13 @@ public class SessionDeletionWorkflowDTO {
    */
   private boolean keepSessionOnChildFailure;
 
-  /**
-   * Set by the deletion when the session row was kept, e.g. while a supervision side room is still
-   * being purged (#1117), so a caller can tell a kept session from one deleted with minor errors.
-   */
-  private boolean sessionKept;
+  /** Set by the deletion action once the session row is gone (not just its children). */
+  private boolean sessionDeleted;
+
+  public SessionDeletionWorkflowDTO(
+      Session session, List<DeletionWorkflowError> deletionWorkflowErrors) {
+    this(session, deletionWorkflowErrors, false);
+  }
 
   public SessionDeletionWorkflowDTO(
       Session session,
@@ -29,10 +31,5 @@ public class SessionDeletionWorkflowDTO {
     this.session = session;
     this.deletionWorkflowErrors = deletionWorkflowErrors;
     this.keepSessionOnChildFailure = keepSessionOnChildFailure;
-  }
-
-  public SessionDeletionWorkflowDTO(
-      Session session, List<DeletionWorkflowError> deletionWorkflowErrors) {
-    this(session, deletionWorkflowErrors, false);
   }
 }

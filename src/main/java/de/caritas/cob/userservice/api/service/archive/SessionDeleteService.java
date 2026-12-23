@@ -1,7 +1,11 @@
 package de.caritas.cob.userservice.api.service.archive;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
+import static org.apache.commons.lang3.StringUtils.isNotBlank;
+
 import de.caritas.cob.userservice.api.actions.registry.ActionsRegistry;
 import de.caritas.cob.userservice.api.actions.user.DeactivateKeycloakUserActionCommand;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
@@ -16,15 +20,21 @@ import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageS
 import de.caritas.cob.userservice.api.service.session.DeletedAskerSessionService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
 import jakarta.validation.constraints.NotNull;
 import java.util.ArrayList;
+import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 @RequiredArgsConstructor
@@ -46,6 +56,10 @@ public class SessionDeleteService {
   private final @NonNull de.caritas.cob.userservice.api.service.agencyinvitelink
           .DirectInvitationExpiryService
       invitationEnd;
+  private final @NonNull PendingSessionDeletionService pendingSessionDeletionService;
+  private final @NonNull MatrixSynapseService matrixSynapseService;
+  private final @NonNull de.caritas.cob.userservice.api.port.out.DraftMessageRepository
+      draftMessageRepository;
 
   @Transactional
   public void deleteSession(Long sessionId) {
@@ -66,23 +80,40 @@ public class SessionDeleteService {
           HttpStatusExceptionReason.MEMBERS_ONLY_CHAT_STOP_REQUIRED, HttpStatus.CONFLICT);
     }
     requireDeletableByCaller(session);
+
+    // ORISO-Frontend#2974, ADR-049: what an advice seeker deletes goes into the archive first,
+    // read-only, and is deleted from there once the read window has passed. The counsellor can
+    // still read and document it meanwhile; the advice seeker can still undo it. Nothing else
+    // happens yet: nobody leaves the room and no "ended" notice is posted, so an undo leaves the
+    // chat exactly as it was. (Live chat guests have no access to this endpoint; their chats keep
+    // the ADR-044 clean-up.)
+    if (!authenticatedUser.isConsultant()) {
+      var due = pendingSessionDeletionService.schedule(session);
+      log.info("Session with id {} archived for deletion at {}", sessionId, due);
+      return;
+    }
+
     // ORISO-Frontend#2252: the room outlives the deletion; whoever came in by invitation leaves it.
     invitationEnd.requireInvitedOutBeforeDeletion(session);
 
     var user = session.getUser();
     boolean lastSession = user.getSessions().size() == 1;
-
-    // ORISO-Frontend#1159: the assigned counsellor keeps a placeholder whoever deletes the chat —
-    // the advice seeker, a colleague or the counsellor themselves (product decision 29 Oct).
-    // Captured now, recorded only once the deletion below has committed.
-    var placeholder = DeletedAskerSessionService.Placeholder.of(session);
-
-    var deleteSession = new SessionDeletionWorkflowDTO(session, new ArrayList<>());
-    actionsRegistry
-        .buildContainerForType(SessionDeletionWorkflowDTO.class)
-        .addActionToExecute(DeleteSingleRoomAndSessionAction.class)
-        .executeActions(deleteSession);
-    if (deleteSession.isSessionKept()) {
+    var errors = new ArrayList<DeletionWorkflowError>();
+    var deleted =
+        executeDeletion(
+            session,
+            false,
+            errors,
+            () -> {
+              // Only once the session is really going: a retry must not tell the room twice.
+              postCounsellorEndedChat(session);
+              // The guest's identity goes with their last chat, and only after the commit, so a
+              // rolled-back deletion never leaves a deactivated account behind.
+              if (lastSession) {
+                afterCommit(() -> deactivateIdentity(user));
+              }
+            });
+    if (!deleted) {
       // #1117: e.g. a supervision side room Synapse has not finished purging. The session stays
       // (this transaction rolls back) and the user can try again. A side room already purged is
       // found gone on the retry. The identity, the placeholder and the room's "left" message
@@ -90,33 +121,129 @@ public class SessionDeleteService {
       throw new ServiceUnavailableException(
           "Session " + sessionId + " could not be deleted completely yet, please try again.");
     }
+    if (!errors.isEmpty()) {
+      log.warn("Deleting session {} had {} failed cleanup step(s)", sessionId, errors.size());
+    }
+  }
 
-    // Only once the session is really going: a retry must not tell the room twice.
+  private void postCounsellorEndedChat(Session session) {
     try {
-      var endedBy =
-          authenticatedUser.isConsultant()
-              ? MatrixSessionSystemMessageService.EndedBy.CONSULTANT
-              : MatrixSessionSystemMessageService.EndedBy.ADVICE_SEEKER;
-      matrixSessionSystemMessageService.postUserLeftChatMessage(session, endedBy);
+      matrixSessionSystemMessageService.postUserLeftChatMessage(
+          session, MatrixSessionSystemMessageService.EndedBy.CONSULTANT);
     } catch (Exception e) {
-      log.warn("Could not post Matrix user-left message while deleting session {}", sessionId, e);
+      log.warn(
+          "Could not post Matrix user-left message while deleting session {}", session.getId(), e);
+    }
+  }
+
+  /**
+   * The purge of a chat whose read window has passed (ADR-049). The Matrix room goes first, as in
+   * the purge of a deleted Beratungsstelle's sessions: deleted means nobody, the advice seeker
+   * included, can read it any more, and invited people go with the room. A room that cannot be
+   * purged keeps the session for the next run. The advice seeker's account stays: deleting a chat
+   * is not deleting the account.
+   *
+   * @return the failed steps; empty only when the chat is gone
+   */
+  @Transactional
+  public List<DeletionWorkflowError> purgeArchivedChat(Session session) {
+    var roomId = session.getMatrixRoomId();
+    if (isNotBlank(roomId) && !matrixSynapseService.purgeRoom(roomId)) {
+      return List.of(
+          purgeError(
+              session,
+              DeletionTargetType.MATRIX,
+              "Unable to purge Matrix room of an archived chat"));
+    }
+    var errors = new ArrayList<DeletionWorkflowError>();
+    if (!executeDeletion(session, true, errors, () -> {}) && errors.isEmpty()) {
+      // The caller reads "no error" as "deleted".
+      errors.add(purgeError(session, DeletionTargetType.DATABASE, "Archived chat was kept"));
+    }
+    return errors;
+  }
+
+  private static DeletionWorkflowError purgeError(
+      Session session, DeletionTargetType target, String reason) {
+    return DeletionWorkflowError.builder()
+        .deletionSourceType(DeletionSourceType.ASKER)
+        .deletionTargetType(target)
+        .identifier(String.valueOf(session.getId()))
+        .reason(reason)
+        .timestamp(nowInUtc())
+        .build();
+  }
+
+  /**
+   * Deletes the session and its data now. Runs for the counsellor's "delete anonymous account"
+   * action and, once the read window has passed, for a chat the advice seeker deleted ({@code
+   * PendingSessionDeletionPurgeService}). Needs the caller's transaction.
+   *
+   * @param keepSessionOnChildFailure true for the purge: a failed cleanup step keeps the row, so
+   *     the next run tries again
+   * @param errors receives the failed cleanup steps
+   * @param onDeleted runs once the session row is gone, while the session is still loaded
+   * @return whether the session row is gone
+   */
+  private boolean executeDeletion(
+      Session session,
+      boolean keepSessionOnChildFailure,
+      List<DeletionWorkflowError> errors,
+      Runnable onDeleted) {
+    // ORISO-Frontend#1159: the assigned counsellor keeps a placeholder whoever deletes the chat —
+    // the advice seeker, a colleague or the counsellor themselves (product decision 29 Oct).
+    // Captured now, recorded only once the deletion below has committed.
+    var placeholder = DeletedAskerSessionService.Placeholder.of(session);
+
+    var deleteSession = new SessionDeletionWorkflowDTO(session, errors, keepSessionOnChildFailure);
+    actionsRegistry
+        .buildContainerForType(SessionDeletionWorkflowDTO.class)
+        .addActionToExecute(DeleteSingleRoomAndSessionAction.class)
+        .executeActions(deleteSession);
+    // A kept row is still there: no "deleted" placeholder, its drafts stay with it, and a guest
+    // whose chat survived keeps their account.
+    if (!deleteSession.isSessionDeleted()) {
+      return false;
+    }
+    onDeleted.run();
+
+    try {
+      placeholder.ifPresent(deletedAskerSessionService::recordDeletionAfterCommit);
+    } catch (RuntimeException e) {
+      log.warn("Could not record deleted-asker placeholder for session {}", session.getId(), e);
     }
 
-    // After the deletion: Keycloak is not rolled back with this transaction.
-    if (lastSession && claims.claimIdentityDeactivation(user.getUserId())) {
+    // ADR-049: what counsellors had typed for the chat goes with it. Last, because the bulk delete
+    // detaches the loaded entities.
+    var roomId = session.getMatrixRoomId();
+    draftMessageRepository.deleteLegacyDraftsOfSession(
+        session.getId(), isNotBlank(roomId) ? roomId : null);
+
+    log.info("Session with id {} deleted", session.getId());
+    return true;
+  }
+
+  private void deactivateIdentity(User user) {
+    if (claims.claimIdentityDeactivation(user.getUserId())) {
       actionsRegistry
           .buildContainerForType(User.class)
           .addActionToExecute(DeactivateKeycloakUserActionCommand.class)
           .executeActions(user);
     }
+  }
 
-    try {
-      placeholder.ifPresent(deletedAskerSessionService::recordDeletionAfterCommit);
-    } catch (RuntimeException e) {
-      log.warn("Could not record deleted-asker placeholder for session {}", sessionId, e);
+  private static void afterCommit(Runnable action) {
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      action.run();
+      return;
     }
-
-    log.info("Session with id {} deleted", sessionId);
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            action.run();
+          }
+        });
   }
 
   /**

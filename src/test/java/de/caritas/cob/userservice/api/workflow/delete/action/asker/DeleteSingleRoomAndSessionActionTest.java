@@ -122,6 +122,20 @@ class DeleteSingleRoomAndSessionActionTest {
     assertThat(logCaptor.count(Level.ERROR)).isEqualTo(3);
   }
 
+  /** SessionDeleteService deactivates a guest's identity only once the row is really gone. */
+  @Test
+  void execute_Should_reportTheRowAsDeleted_OnlyWhenItWas() {
+    Session session = new EasyRandom().nextObject(Session.class);
+    var deleted = new SessionDeletionWorkflowDTO(session, new ArrayList<>());
+    this.deleteSingleRoomAndSessionAction.execute(deleted);
+    org.assertj.core.api.Assertions.assertThat(deleted.isSessionDeleted()).isTrue();
+
+    doThrow(new RuntimeException()).when(this.sessionRepository).delete(any());
+    var kept = new SessionDeletionWorkflowDTO(session, new ArrayList<>());
+    this.deleteSingleRoomAndSessionAction.execute(kept);
+    org.assertj.core.api.Assertions.assertThat(kept.isSessionDeleted()).isFalse();
+  }
+
   @Test
   void execute_Should_returnExpectedWorkflowError_When_sessionDataDeletionFails() {
     Session session = new EasyRandom().nextObject(Session.class);
@@ -197,7 +211,7 @@ class DeleteSingleRoomAndSessionActionTest {
 
     verify(this.sessionRepository, never()).delete(any());
     verify(this.lifecycleEventPublisher, never()).sessionDeleted(any());
-    assertThat(workflowDTO.isSessionKept()).isTrue();
+    assertThat(workflowDTO.isSessionDeleted()).isFalse();
     // Nothing else of the session is touched until its supervision is gone.
     verify(this.sessionDataRepository, never()).deleteAll(any());
     verify(this.teamDiscussionRepository, never()).findBySessionId(any());

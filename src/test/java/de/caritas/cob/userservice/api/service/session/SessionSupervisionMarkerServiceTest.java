@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -37,6 +38,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
  */
 @ExtendWith(MockitoExtension.class)
 class SessionSupervisionMarkerServiceTest {
+
+  @org.mockito.Spy
+  private de.caritas.cob.userservice.api.service.chat.CrossTraegerNames crossTraegerNames =
+      de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted();
 
   @InjectMocks private SessionSupervisionMarkerService service;
   @Mock private SessionSupervisorRepository sessionSupervisorRepository;
@@ -330,6 +335,33 @@ class SessionSupervisionMarkerServiceTest {
     assertThat(marker.getSupervisorDisplayNames()).containsExactly("Me");
     assertThat(marker.getCounsellorDisplayName().orElse(null)).isEqualTo("Anna (int)");
     verify(consultantRepository, never()).findAllByIdIn(any());
+  }
+
+  @Test
+  void buildFor_Should_NotNameACounsellorOfAnotherTraeger_LikeTheList() {
+    // The list reads the name tenant-scoped and finds nobody; the single read must agree.
+    var service =
+        new SessionSupervisionMarkerService(
+            sessionSupervisorRepository,
+            consultantDisplayNameResolver,
+            consultantRepository,
+            de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.tenantFiltered(
+                org.mockito.Mockito.mock(
+                    de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess.class)));
+    when(sessionSupervisorRepository.findActiveMarkerRowsBySessionIdIn(Set.of(7L)))
+        .thenReturn(List.of());
+    var other = consultant("other");
+    other.setTenantId(2L);
+    lenient().when(consultantDisplayNameResolver.resolveInternalDisplayName(other)).thenReturn("x");
+
+    de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(1L);
+    try {
+      var marker = service.buildFor(session(7L, other), consultant("me"));
+
+      assertThat(marker.getCounsellorDisplayName().orElse(null)).isNull();
+    } finally {
+      de.caritas.cob.userservice.api.tenant.TenantContext.clear();
+    }
   }
 
   @Test

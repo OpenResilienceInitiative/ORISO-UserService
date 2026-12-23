@@ -31,6 +31,7 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixIdentifierRedactor;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixMediaClient;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixRoomClient;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixUploadException;
 import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -722,10 +723,35 @@ class MatrixMessageControllerTest {
     assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
   }
 
+  private static Stream<Arguments> uploadRefusals() {
+    return Stream.of(
+        Arguments.of(MatrixUploadException.invalid(), 400, "MEDIA_INVALID"),
+        Arguments.of(MatrixUploadException.tooLarge(), 413, "MEDIA_TOO_LARGE"),
+        Arguments.of(MatrixUploadException.rejected(), 422, "MEDIA_REJECTED"),
+        Arguments.of(MatrixUploadException.unavailable(), 503, "MEDIA_SCAN_UNAVAILABLE"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("uploadRefusals")
+  void mapsUploadRefusalsToFixedPublicCodes(MatrixUploadException error, int status, String code) {
+    var file = authorizedUpload();
+    when(matrixSynapseService.uploadFile(file, MATRIX_ROOM_ID, "token")).thenThrow(error);
+    var response = controller.uploadFile(SESSION_ID, file);
+    assertEquals(status, response.getStatusCode().value());
+    assertEquals(Map.of("error", code), response.getBody());
+  }
+
   @Test
-  void uploadFile_ShouldReturnOk_WhenUploadSucceeds() {
-    // Business reason: successful media uploads must return Matrix response metadata for message
-    // rendering.
+  void failedUploadKeepsPrivateDiagnosticsOutOfTheResponse() {
+    var file = authorizedUpload();
+    when(matrixSynapseService.uploadFile(file, MATRIX_ROOM_ID, "token"))
+        .thenThrow(new IllegalStateException("private file name or upstream detail"));
+    var response = controller.uploadFile(SESSION_ID, file);
+    assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
+    assertEquals(Map.of("error", "MEDIA_UPLOAD_FAILED"), response.getBody());
+  }
+
+  private MockMultipartFile authorizedUpload() {
     when(sessionService.getSession(SESSION_ID)).thenReturn(Optional.of(sessionWithMatrixRoom()));
     when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithMatrixRoom());
@@ -733,7 +759,14 @@ class MatrixMessageControllerTest {
     when(authenticatedUser.isConsultant()).thenReturn(false);
     when(userService.getUser(USER_ID)).thenReturn(Optional.of(userWithMatrixId()));
     when(matrixSynapseService.loginAsUserAccessToken(MATRIX_USER_ID)).thenReturn("token");
-    var file = new MockMultipartFile("file", "a.txt", "text/plain", "a".getBytes());
+    return new MockMultipartFile("file", "a.txt", "text/plain", "a".getBytes());
+  }
+
+  @Test
+  void uploadFile_ShouldReturnOk_WhenUploadSucceeds() {
+    // Business reason: successful media uploads must return Matrix response metadata for message
+    // rendering.
+    var file = authorizedUpload();
     when(matrixSynapseService.uploadFile(file, MATRIX_ROOM_ID, "token"))
         .thenReturn(Map.of("content_uri", "mxc://server/id"));
 

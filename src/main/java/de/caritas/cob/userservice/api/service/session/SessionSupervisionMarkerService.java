@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorMarkerRow;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
+import de.caritas.cob.userservice.api.service.chat.CrossTraegerNames;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -50,6 +51,7 @@ public class SessionSupervisionMarkerService {
   private final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
   private final @NonNull ConsultantDisplayNameResolver consultantDisplayNameResolver;
   private final @NonNull ConsultantRepository consultantRepository;
+  private final @NonNull CrossTraegerNames crossTraegerNames;
 
   /**
    * Sets the supervision marker on every entry that carries a session id, as seen by the requester.
@@ -99,7 +101,8 @@ public class SessionSupervisionMarkerService {
 
   /**
    * The marker of a single session (single-session read), same query and same rule as the list. The
-   * counsellor name comes straight from {@code session.getConsultant()} — no extra query.
+   * counsellor name comes straight from {@code session.getConsultant()} — no extra query — and, as
+   * in the tenant-scoped list, not for a counsellor of another Träger.
    *
    * @param session the loaded session
    * @param requester the consultant reading it
@@ -119,7 +122,10 @@ public class SessionSupervisionMarkerService {
             rows,
             requester.getId(),
             this::displayNameOf,
-            consultantDisplayNameResolver.resolveInternalDisplayName(session.getConsultant()),
+            isNull(session.getConsultant())
+                    || crossTraegerNames.inCallerScope(session.getConsultant())
+                ? consultantDisplayNameResolver.resolveInternalDisplayName(session.getConsultant())
+                : null,
             nonNull(session.getConsultant()) ? session.getConsultant().getId() : null);
   }
 

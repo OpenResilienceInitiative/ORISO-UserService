@@ -20,6 +20,8 @@ public interface TeamSessionRoomAccess {
   /** The room's power-level state, or empty when it could not be read. */
   Optional<Map<String, Object>> getPowerLevels(String roomId, String accessToken);
 
+  boolean makeRoomAdmin(String roomId, String userId);
+
   /** Sets {@code userId}'s power level with {@code accessToken}; false when it was refused. */
   boolean setUserPowerLevel(String roomId, String userId, int powerLevel, String accessToken);
 

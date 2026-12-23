@@ -80,6 +80,10 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
   @Autowired private UserService userService;
 
   @Autowired
+  private de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimRepository
+      liveChatAccountClaims;
+
+  @Autowired
   private de.caritas.cob.userservice.api.config.apiclient.TenantServiceApiControllerFactory
       ownerFactory;
 
@@ -141,6 +145,7 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
   public void cleanDatabase() {
     dpaOwner.close();
     this.sessionRepository.deleteAll();
+    liveChatAccountClaims.deleteAll();
     deleteSchedulerClaim();
   }
 
@@ -216,6 +221,64 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
         LocalDateTime.now().minusMinutes(deletionPeriodInMinutes);
     session.setUpdateDate(oneMinuteBeforeDeletionPeriodIsOver);
     sessionRepository.save(session);
+  }
+
+  @Test
+  void performDeletionWorkflow_Should_deleteOnlyTheLiveChat_When_theGuestKeptTheAccount() {
+    // ORISO-Admin#1366 (Frank, 22 Dec 2026): the old live chat goes, the account and the written
+    // counselling the person started since stay.
+    var user = currentSession.getUser();
+    currentSession.setMatrixRoomId("!live-chat:matrix.test");
+    prepareCurrentSessionForDeletion();
+    var written = sessionRepository.save(writtenCounsellingOf(user));
+    keepAccountOf(user);
+    when(matrixSynapseService.purgeRoom("!live-chat:matrix.test")).thenReturn(true);
+
+    deleteUserAnonymousScheduler.performDeletionWorkflow();
+
+    assertFalse(sessionRepository.findById(currentSession.getId()).isPresent());
+    assertTrue(sessionRepository.findById(written.getId()).isPresent());
+    assertTrue(userService.getUser(user.getUserId()).isPresent());
+    verify(matrixSynapseService).purgeRoom("!live-chat:matrix.test");
+    verify(matrixSynapseService, org.mockito.Mockito.never()).deactivateUser(anyString());
+  }
+
+  @Test
+  void performDeletionWorkflow_Should_keepTheChatForARetry_When_itsRoomCannotBePurged() {
+    currentSession.setMatrixRoomId("!stuck:matrix.test");
+    prepareCurrentSessionForDeletion();
+    keepAccountOf(currentSession.getUser());
+    when(matrixSynapseService.purgeRoom("!stuck:matrix.test")).thenReturn(false);
+
+    deleteUserAnonymousScheduler.performDeletionWorkflow();
+
+    // Marked: the nightly deletion of marked sessions picks it up.
+    assertTrue(
+        sessionRepository.findAllByDeleteDateNotNull().stream()
+            .anyMatch(session -> session.getId().equals(currentSession.getId())));
+    verify(workflowErrorMailService).buildAndSendErrorMail(anyList());
+  }
+
+  private void keepAccountOf(User user) {
+    liveChatAccountClaims.save(
+        new de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaim(
+            user.getUserId(),
+            de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle.PROMOTED));
+  }
+
+  private static Session writtenCounsellingOf(User user) {
+    return Session.builder()
+        .user(user)
+        .consultingTypeId(1)
+        .registrationType(Session.RegistrationType.REGISTERED)
+        .postcode("12345")
+        .agencyId(1L)
+        .languageCode(com.neovisionaries.i18n.LanguageCode.de)
+        .isConsultantDirectlySet(false)
+        .status(SessionStatus.IN_ARCHIVE)
+        .updateDate(LocalDateTime.now().minusDays(30))
+        .createDate(LocalDateTime.now().minusDays(30))
+        .build();
   }
 
   private void assertSessionAndUserDoNotExistInDatabase(Long sessionId, String userId) {
