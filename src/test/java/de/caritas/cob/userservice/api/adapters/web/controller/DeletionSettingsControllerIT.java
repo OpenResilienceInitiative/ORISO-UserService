@@ -230,6 +230,28 @@ class DeletionSettingsControllerIT {
         .andExpect(jsonPath("$.total").value(0));
   }
 
+  /** UserService#1115 and the decision of 22 Dec 2026: seconds, immediately and off. */
+  @Test
+  void thePlatformAdminSetsTheHandoverRetentionToSecondsImmediatelyOrOff() throws Exception {
+    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
+    var handover = "$.settings[?(@.key=='deletion.caseHandover.retention')]";
+    mvc.perform(get(SETTINGS).with(platformAdmin()))
+        .andExpect(jsonPath(handover + ".value").value("P365D"))
+        .andExpect(jsonPath(handover + ".min").value("PT0S"))
+        .andExpect(jsonPath(handover + ".offAllowed").value(true))
+        .andExpect(jsonPath("$.settings[0].offAllowed").value(false));
+
+    for (var value : List.of("PT30S", "PT0S", "OFF")) {
+      mvc.perform(
+              putJson(change("deletion.caseHandover.retention", value, null)).with(platformAdmin()))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath(handover + ".value").value(value));
+    }
+    mvc.perform(putJson(change(MAIL_WINDOW, "OFF", null)).with(platformAdmin()))
+        .andExpect(status().isBadRequest());
+    mvc.perform(get(LOG).with(platformAdmin())).andExpect(jsonPath("$.total").value(3));
+  }
+
   @Test
   void aSaveBasedOnAnOlderValueIsRejectedWithConflict_andChangesNothing() throws Exception {
     when(authenticatedUser.isPlatformAdmin()).thenReturn(true);

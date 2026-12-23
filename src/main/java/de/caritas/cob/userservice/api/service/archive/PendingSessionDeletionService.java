@@ -31,9 +31,9 @@ import org.springframework.transaction.annotation.Transactional;
  * has passed.
  *
  * <p>The window is the stored setting {@code deletion.chatType.MAIL.readWindow} (Admin "Löschen"
- * card, default 14 days, 1 minute to 30 days, D1/D7). It is fixed on the session when the deletion
- * starts, so a later change of the setting never moves a date that was already shown to the advice
- * seeker (D2).
+ * card, default 14 days, from immediately to 30 days, D1/D7). It is fixed on the session when the
+ * deletion starts, so a later change of the setting never moves a date that was already shown to
+ * the advice seeker (D2).
  */
 @Service
 public class PendingSessionDeletionService {
