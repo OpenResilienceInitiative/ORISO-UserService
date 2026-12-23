@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import de.caritas.cob.userservice.api.service.journey.PublicJourneyService;
 import de.caritas.cob.userservice.api.service.journey.PublicJourneyService.PublicJourney;
+import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
@@ -56,6 +57,14 @@ class PublicJourneysControllerIT {
     when(service.forRegistration(1, 9L)).thenThrow(new NoSuchElementException("no agency"));
     mvc.perform(get(BASE + "/registration").param("topicId", "1").param("agencyId", "9"))
         .andExpect(status().isNotFound());
+  }
+
+  @Test
+  void aCentreWithoutLegalTextsIsForbiddenWithTheReason() throws Exception {
+    when(service.forRegistration(1, 9L)).thenThrow(CentreLegalTextsPolicy.refusal());
+    mvc.perform(get(BASE + "/registration").param("topicId", "1").param("agencyId", "9"))
+        .andExpect(status().isForbidden())
+        .andExpect(header().string("X-Reason", "CENTRE_LEGAL_TEXTS_MISSING"));
   }
 
   @Test

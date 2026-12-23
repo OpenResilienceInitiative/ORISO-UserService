@@ -5,9 +5,11 @@ import de.caritas.cob.userservice.api.adapters.web.dto.TenantDeletionFailureDTO.
 import de.caritas.cob.userservice.api.adapters.web.dto.TenantDeletionResultDTO;
 import de.caritas.cob.userservice.api.admin.facade.AskerUserAdminFacade;
 import de.caritas.cob.userservice.api.admin.facade.ConsultantAdminFacade;
+import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.admin.delete.DeleteAdminService;
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyAdminService;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.Admin.AdminType;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -58,13 +60,21 @@ public class TenantDeletionCascadeService {
   private final @NonNull AdminRepository adminRepository;
   private final @NonNull DeleteAdminService deleteAdminService;
   private final @NonNull AgencyAdminService agencyAdminService;
+  private final @NonNull AdminScope adminScope;
 
   /**
    * @param tenantId the Träger being deleted
    * @return what this call marked, and what it could not
+   * @throws ForbiddenException for every caller but a platform admin
    * @throws BadRequestException for the platform's own tenant or an invalid id
    */
   public TenantDeletionResultDTO cascade(Long tenantId) {
+    // The URL rule already limits this to the platform admin. It is repeated here because the
+    // admin deletions below carry no scope check of their own, so nothing else would stop a
+    // caller who reached this method another way.
+    if (!(adminScope.current() instanceof AdminScope.Platform)) {
+      throw new ForbiddenException("Only a platform admin can empty a Träger");
+    }
     if (tenantId == null || tenantId <= PLATFORM_TENANT) {
       throw new BadRequestException("Only a Träger can be emptied for deletion");
     }

@@ -71,6 +71,9 @@ class DeleteAskerRoomsAndSessionsActionTest {
 
   @Mock private TeamDiscussionPurgeService teamDiscussionPurgeService;
 
+  @Mock
+  private de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService matrixSynapseService;
+
   @Mock private LifecycleEventPublisher lifecycleEventPublisher;
 
   @Mock

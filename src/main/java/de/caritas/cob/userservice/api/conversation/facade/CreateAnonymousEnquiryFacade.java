@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.helper.PasswordPolicy;
 import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
+import de.caritas.cob.userservice.api.service.legal.LiveChatCentreGate;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +38,7 @@ public class CreateAnonymousEnquiryFacade {
   private final @NonNull ConsultingTypeManager consultingTypeManager;
   private final @NonNull de.caritas.cob.userservice.api.admin.service.tenant.TenantService
       tenantService;
+  private final @NonNull LiveChatCentreGate liveChatCentreGate;
 
   private static final String DEFAULT_ANONYMOUS_POSTCODE = "00000";
 
@@ -66,6 +68,7 @@ public class CreateAnonymousEnquiryFacade {
     }
 
     dpaPolicy.requireForTenant(TenantContext.getCurrentTenant());
+    liveChatCentreGate.requireServingCentre(createAnonymousEnquiryDTO.getMainTopicId());
     var userDto = buildUserDto(createAnonymousEnquiryDTO, chosenUsername, chosenPassword);
     var guest =
         createUserFacade.createUserAccountWithInitializedConsultingType(
