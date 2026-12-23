@@ -88,6 +88,27 @@ class DeleteUserAnonymousServiceTest {
     org.mockito.Mockito.verifyNoMoreInteractions(workflowErrorMailService);
   }
 
+  /** The in-memory limit counts per failure, so one of them never hides another. */
+  @Test
+  void deleteInactiveAnonymousUsers_Should_reportEachFailureOnce_When_noClaimCanBeStored() {
+    when(deletionBatch.deleteOverdueUsers())
+        .thenReturn(
+            List.of(error("guest-1", 0), error("guest-2", 0)),
+            List.of(error("guest-1", 1), error("guest-2", 1), error("guest-3", 1)));
+    org.mockito.Mockito.doThrow(
+            new org.springframework.dao.QueryTimeoutException("claims unavailable"))
+        .when(claims)
+        .tryClaim(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+    deletionService.deleteInactiveAnonymousUsers();
+    deletionService.deleteInactiveAnonymousUsers();
+
+    verify(workflowErrorMailService)
+        .buildAndSendErrorMail(List.of(error("guest-1", 0), error("guest-2", 0)));
+    verify(workflowErrorMailService).buildAndSendErrorMail(List.of(error("guest-3", 1)));
+    org.mockito.Mockito.verifyNoMoreInteractions(workflowErrorMailService);
+  }
+
   @Test
   void deleteInactiveAnonymousUsers_Should_reportEveryDifferentFailureOfOneGuest() {
     var first = error("guest-1", 0);
