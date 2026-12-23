@@ -83,6 +83,7 @@ class CircleTakeoverServiceTest {
     lenient().when(membership.isMemberInRoom(anyString(), any())).thenReturn(Optional.of(true));
     lenient().when(membership.ensureOwnerCanInvite(any(), any())).thenReturn(true);
     lenient().when(synapse.makeRoomAdmin(any(), any())).thenReturn(true);
+    lenient().when(synapse.memberPowerLevel(any(), any())).thenReturn(Optional.of(0));
   }
 
   @AfterEach
@@ -95,15 +96,15 @@ class CircleTakeoverServiceTest {
     when(rooms.preparedNextRoom(circle)).thenReturn(Optional.of(NEXT_ROOM));
     when(membership.isMemberInRoom(anyString(), any())).thenReturn(Optional.of(false));
     var owner = new GroupOwner(7L, "leaving", 3L);
-    when(cleanup.recordJoin(owner, "new", ROOM, NEW_MXID)).thenReturn(1L);
-    when(cleanup.recordJoin(owner, "new", NEXT_ROOM, NEW_MXID)).thenReturn(2L);
+    when(cleanup.recordOwnerJoin(owner, "new", ROOM, NEW_MXID, 0)).thenReturn(1L);
+    when(cleanup.recordOwnerJoin(owner, "new", NEXT_ROOM, NEW_MXID, 0)).thenReturn(2L);
 
     service.takeOver(7L, leaving, "new");
 
     assertThat(circle.getChatOwner()).isSameAs(newOwner);
     for (var room : List.of(ROOM, NEXT_ROOM)) {
       var order = inOrder(cleanup, synapse, membership, chats);
-      order.verify(cleanup).recordJoin(owner, "new", room, NEW_MXID);
+      order.verify(cleanup).recordOwnerJoin(owner, "new", room, NEW_MXID, 0);
       order.verify(synapse).makeRoomAdmin(room, NEW_MXID);
       order.verify(membership).ensureOwnerCanInvite(room, NEW_MXID);
       order.verify(chats).save(circle);
@@ -111,6 +112,32 @@ class CircleTakeoverServiceTest {
     verify(cleanup).clear(1L);
     verify(cleanup).clear(2L);
     verify(dpa).requireAuthorizedEnrolments(circle, List.of(NEW_MXID));
+  }
+
+  /** Matrix does not roll back: what the member held before is written down before it is raised. */
+  @Test
+  void theLevelAMemberHeldBefore_isJournaledBeforeItIsRaised() {
+    when(synapse.memberPowerLevel(ROOM, NEW_MXID)).thenReturn(Optional.of(50));
+    var owner = new GroupOwner(7L, "leaving", 3L);
+    when(cleanup.recordRaise(owner, "new", ROOM, NEW_MXID, 50)).thenReturn(4L);
+
+    service.takeOver(7L, leaving, "new");
+
+    var order = inOrder(cleanup, synapse, membership, chats);
+    order.verify(cleanup).recordRaise(owner, "new", ROOM, NEW_MXID, 50);
+    order.verify(synapse).makeRoomAdmin(ROOM, NEW_MXID);
+    order.verify(membership).ensureOwnerCanInvite(ROOM, NEW_MXID);
+    order.verify(chats).save(circle);
+    order.verify(cleanup).clear(4L);
+  }
+
+  @Test
+  void nobodyIsRaised_whenTheirLevelBeforeIsUnknown() {
+    when(synapse.memberPowerLevel(ROOM, NEW_MXID)).thenReturn(Optional.empty());
+
+    assertFails();
+    verify(synapse, never()).makeRoomAdmin(any(), any());
+    verify(membership, never()).ensureOwnerCanInvite(any(), any());
   }
 
   @Test

@@ -101,6 +101,38 @@ class MatrixSynapseServiceModeratorPowerTest {
     assertThat(homeserver.powerOf(room, CREATOR)).isEqualTo(100);
   }
 
+  /** ORISO-Frontend#2974: Matrix lets nobody else lower who holds as much as the owner. */
+  @Test
+  void aMemberRaisedToTheOwnerLevelIsLoweredWithTheirOwnToken() {
+    String room = homeserver.createRoom(CREATOR);
+    homeserver.member(room, NEW_OWNER, 100);
+    assertThat(gateway.memberPowerLevel(room, NEW_OWNER)).contains(100);
+
+    assertThat(gateway.lowerOwnPowerLevel(room, NEW_OWNER, 50)).isTrue();
+
+    assertThat(gateway.memberPowerLevel(room, NEW_OWNER)).contains(50);
+    assertThat(homeserver.powerOf(room, CREATOR)).isEqualTo(100);
+  }
+
+  @Test
+  void loweringNeverRaisesAnybody() {
+    String room = homeserver.createRoom(CREATOR);
+    homeserver.member(room, PARTICIPANT, 0);
+
+    assertThat(gateway.lowerOwnPowerLevel(room, PARTICIPANT, 50)).isTrue();
+
+    assertThat(homeserver.powerOf(room, PARTICIPANT)).isZero();
+  }
+
+  @Test
+  void aLevelIsReadableForSomebodyWhoIsNotInTheRoom_andUnknownWithoutARoom() {
+    String room = homeserver.createRoom(CREATOR);
+
+    assertThat(gateway.memberPowerLevel(room, PARTICIPANT)).contains(0);
+    assertThat(gateway.memberPowerLevel("!unknown:matrix", PARTICIPANT)).isEmpty();
+    assertThat(gateway.memberPowerLevel(" ", PARTICIPANT)).isEmpty();
+  }
+
   /** Nothing to change: no member is impersonated, so no Matrix device is created for nothing. */
   @Test
   void aRoomThatIsAlreadyRightIsNotWrittenAndNobodyIsImpersonated() {

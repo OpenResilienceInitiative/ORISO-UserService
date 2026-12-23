@@ -110,6 +110,138 @@ class GroupChatMatrixCleanupServiceTest {
     verify(membership, times(2)).addMemberToRoom(chat, id);
   }
 
+  // ORISO-Frontend#2974: a takeover that rolled back gives the raised level back
+
+  @Test
+  void aRolledBackTakeoverLowersTheMemberToTheLevelBefore_andLeavesThemInTheRoom() {
+    givenARaise(Action.RESTORE_LEVEL, 0, null);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenReturn(false, true);
+
+    service.retry(1L);
+    verify(tasks, never()).delete(task);
+    assertThat(task.getAttemptCount()).isEqualTo(1);
+
+    service.retry(1L);
+    verify(tasks).delete(task);
+    verify(membership, never()).removeMemberFromRoomAndConfirm(any(), any());
+  }
+
+  @Test
+  void whoBecameTheOwnerInASecondAttemptKeepsTheLevel() {
+    var chat = givenARaise(Action.RESTORE_LEVEL, 0, null);
+    chat.setChatOwner(colleague());
+
+    service.retry(1L);
+
+    verify(tasks).delete(task);
+    verify(matrix, never()).lowerOwnPowerLevel(any(), any(), anyInt());
+  }
+
+  /** The second attempt gave the circle to somebody else: the first person still goes back. */
+  @Test
+  void anotherNewOwnerDoesNotStopTheLoweringOfTheFirst() {
+    var chat = givenARaise(Action.RESTORE_LEVEL, 0, null);
+    var third = new Consultant();
+    third.setId("third");
+    third.setTenantId(41L);
+    chat.setChatOwner(third);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenReturn(true);
+
+    service.retry(1L);
+
+    verify(tasks).delete(task);
+  }
+
+  @Test
+  void aModeratorNamedMeanwhileKeepsTheModeratorLevel() {
+    givenARaise(Action.RESTORE_LEVEL, 0, GroupChatParticipant.ParticipantRole.CO_MODERATOR);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 50)).thenReturn(true);
+
+    service.retry(1L);
+
+    verify(tasks).delete(task);
+  }
+
+  @Test
+  void aNewcomerIsLoweredBeforeTheyAreRemoved() {
+    givenARaise(Action.REMOVE_MEMBER, 0, null);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenReturn(true);
+    when(membership.removeMemberFromRoomAndConfirm("!new:matrix", MEMBER)).thenReturn(true);
+
+    service.retry(1L);
+
+    var order = inOrder(matrix, membership, tasks);
+    order.verify(matrix).lowerOwnPowerLevel("!new:matrix", MEMBER, 0);
+    order.verify(membership).removeMemberFromRoomAndConfirm("!new:matrix", MEMBER);
+    order.verify(tasks).delete(task);
+  }
+
+  /** Raised and invited, but the join failed: only a joined member can lower themselves. */
+  @Test
+  void aNewcomerWhoNeverJoined_joinsToGiveTheLevelBack() {
+    givenARaise(Action.REMOVE_MEMBER, 0, null);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenReturn(false, true);
+    when(matrix.loginAsUserAccessToken(MEMBER)).thenReturn("token");
+    when(matrix.joinRoom("!new:matrix", "token")).thenReturn(true);
+    when(membership.removeMemberFromRoomAndConfirm("!new:matrix", MEMBER)).thenReturn(true);
+
+    service.retry(1L);
+
+    verify(tasks).delete(task);
+  }
+
+  @Test
+  void aNewcomerWhoCannotBeLoweredIsNotRemovedYet() {
+    givenARaise(Action.REMOVE_MEMBER, 0, null);
+
+    service.retry(1L);
+
+    verify(membership, never()).removeMemberFromRoomAndConfirm(any(), any());
+    verify(tasks, never()).delete(task);
+    assertThat(task.getAttemptCount()).isEqualTo(1);
+  }
+
+  /** Took part meanwhile: they stay in the room, but not with the level of an owner. */
+  @Test
+  void aNewcomerWhoTakesPartMeanwhileIsLoweredAndStays() {
+    givenARaise(Action.REMOVE_MEMBER, 0, GroupChatParticipant.ParticipantRole.PARTICIPANT);
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenReturn(true);
+
+    service.retry(1L);
+
+    verify(tasks).delete(task);
+    verify(membership, never()).removeMemberFromRoomAndConfirm(any(), any());
+  }
+
+  private static final String MEMBER = "@colleague:matrix";
+
+  private Chat givenARaise(
+      Action action, int levelBefore, GroupChatParticipant.ParticipantRole role) {
+    var chat = new Chat();
+    chat.setId(7L);
+    chat.setChatOwner(owner);
+    chat.setMatrixRoomId("!new:matrix");
+    when(chats.findByIdForUpdate(7L)).thenReturn(Optional.of(chat));
+    when(chats.findByMatrixRoomIdForUpdate("!new:matrix")).thenReturn(Optional.of(chat));
+    when(consultants.findById("colleague")).thenReturn(Optional.of(colleague()));
+    when(participants.findBySeriesIdAndConsultantIdForUpdate(7L, "colleague"))
+        .thenReturn(
+            Optional.ofNullable(role).map(r -> GroupChatParticipant.builder().role(r).build()));
+    task.setAction(action);
+    task.setConsultantId("colleague");
+    task.setMemberId(MEMBER);
+    task.setPowerLevel(levelBefore);
+    return chat;
+  }
+
+  private static Consultant colleague() {
+    var colleague = new Consultant();
+    colleague.setId("colleague");
+    colleague.setTenantId(41L);
+    colleague.setMatrixUserId(MEMBER);
+    return colleague;
+  }
+
   @Test
   void ownerLockUsesTechnicalTenantOnlyForLookupAndRestoresCaller() {
     TenantContext.setCurrentTenant(7L);

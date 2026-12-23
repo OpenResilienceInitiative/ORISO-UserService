@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import de.caritas.cob.userservice.api.AccountManager;
-import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.admin.facade.AdminUserFacade;
 import de.caritas.cob.userservice.api.admin.service.agency.ConsultantAgencyAdminService;
 import de.caritas.cob.userservice.api.admin.service.consultant.ConsultantAdminService;
@@ -19,6 +18,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.onboarding.CounsellorOnboardingService;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
+import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
@@ -109,7 +109,7 @@ class ConsultantPictureDatabaseIT {
   @MockitoBean ConsultantUpdateService update;
   @MockitoBean ConsultantPreDeletionService preDelete;
   @MockitoBean StaffCircleService staffCircles;
-  @MockitoBean MatrixSynapseService matrix;
+  @MockitoBean TeamDiscussionRoomCleanupService roomCleanup;
   @MockitoBean AccountManager accountManager;
   @MockitoBean TopicService topics;
   @MockitoBean de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyAccess;

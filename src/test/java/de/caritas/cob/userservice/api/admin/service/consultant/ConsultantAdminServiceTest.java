@@ -10,10 +10,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.AccountManager;
-import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantAdminResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CreateConsultantDTO;
@@ -78,7 +78,11 @@ public class ConsultantAdminServiceTest {
   @Mock private SessionSupervisorRepository sessionSupervisorRepository;
 
   @Mock private StaffCircleService staffCircleService;
-  @Mock private MatrixSynapseService matrixSynapseService;
+
+  @Mock
+  private de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService
+      roomCleanupService;
+
   @Mock private AuthenticatedUser authenticatedUser;
 
   @Mock private AccountManager accountManager;
@@ -627,32 +631,17 @@ public class ConsultantAdminServiceTest {
         .beginConsultantDeletion(any(), any());
   }
 
+  /** The purge cannot be undone: it is only written down here and runs once this has committed. */
   @Test
-  @SuppressWarnings("unchecked")
-  void markConsultantForDeletion_Should_purgeTheSupervisionRooms_BeforeTheLoginGoes() {
-    givenACaseWithSupervisionRooms("!side:matrix", "!client:matrix", null);
-    when(matrixSynapseService.purgeRoom("!side:matrix")).thenReturn(true);
+  void markConsultantForDeletion_Should_leaveThePurgeOfTheSupervisionRoomsUntilTheCommit() {
+    givenACaseWithSupervisionRooms("!side:matrix", "!side:matrix", "!client:matrix", null);
 
     consultantAdminService.markConsultantForDeletion("c-1", true);
 
-    var order = inOrder(consultantRepository, matrixSynapseService, consultantPreDeletionService);
-    order.verify(consultantRepository).save(any());
-    order.verify(matrixSynapseService).purgeRoom("!side:matrix");
+    var order = inOrder(roomCleanupService, consultantPreDeletionService);
+    order.verify(roomCleanupService).purgeAfterCommit(77L, "!side:matrix");
     order.verify(consultantPreDeletionService).deactivateIdentity(any());
-    verify(matrixSynapseService, org.mockito.Mockito.never()).purgeRoom("!client:matrix");
-  }
-
-  @Test
-  void markConsultantForDeletion_Should_fail_When_aSupervisionRoomCannotBePurged() {
-    givenACaseWithSupervisionRooms("!side:matrix");
-    when(matrixSynapseService.purgeRoom("!side:matrix")).thenReturn(false);
-
-    assertThrows(
-        de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException
-            .class,
-        () -> consultantAdminService.markConsultantForDeletion("c-1", true));
-
-    verify(consultantPreDeletionService, org.mockito.Mockito.never()).deactivateIdentity(any());
+    verifyNoMoreInteractions(roomCleanupService);
   }
 
   private void givenACaseWithSupervisionRooms(String... rooms) {

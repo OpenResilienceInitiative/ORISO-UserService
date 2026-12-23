@@ -37,7 +37,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *
  * <p>The callers hold the rows of both counsellors and of the circle and have checked that the new
  * owner is eligible. A Matrix room that cannot be taken over answers 502 and rolls everything back;
- * a membership that was added on the way is journaled and taken back by the cleanup job.
+ * a membership or a power level given on the way is journaled and taken back by the cleanup job.
  */
 @Slf4j
 @Service
@@ -69,16 +69,16 @@ public class CircleTakeoverService {
     }
 
     var rooms = roomsOf(circle);
-    var joins = new ArrayList<Long>();
+    var intents = new ArrayList<Long>();
     for (var room : rooms) {
-      ownRoom(room, matrixUserId, circle, leaving, newOwner).ifPresent(joins::add);
+      intents.add(ownRoom(room, matrixUserId, circle, leaving, newOwner));
     }
 
     moveRoster(circle, roster, leaving, newOwner);
     circle.setChatOwner(newOwner);
     circle.setUpdateDate(nowInUtc());
     chatRepository.save(circle);
-    joins.forEach(matrixCleanup::clear);
+    intents.forEach(matrixCleanup::clear);
     leaveAfterCommit(rooms, leaving.getMatrixUserId());
   }
 
@@ -95,19 +95,18 @@ public class CircleTakeoverService {
     return rooms;
   }
 
-  /** Returns the journal entry of a membership this takeover added. */
-  private Optional<Long> ownRoom(
+  /** Returns the journal entry that takes the membership or the level back after a rollback. */
+  private Long ownRoom(
       String room, String matrixUserId, Chat circle, Consultant leaving, Consultant newOwner) {
     var member = membershipService.isMemberInRoom(room, matrixUserId).orElseThrow(this::failed);
-    var journal =
+    var levelBefore =
+        matrixSynapseService.memberPowerLevel(room, matrixUserId).orElseThrow(this::failed);
+    var owner = new GroupOwner(circle.getId(), leaving.getId(), leaving.getTenantId());
+    var intent =
         member
-            ? Optional.<Long>empty()
-            : Optional.of(
-                matrixCleanup.recordJoin(
-                    new GroupOwner(circle.getId(), leaving.getId(), leaving.getTenantId()),
-                    newOwner.getId(),
-                    room,
-                    matrixUserId));
+            ? matrixCleanup.recordRaise(owner, newOwner.getId(), room, matrixUserId, levelBefore)
+            : matrixCleanup.recordOwnerJoin(
+                owner, newOwner.getId(), room, matrixUserId, levelBefore);
     // The former owner's level, not only a co-moderator's: that account is gone in a minute and
     // nobody else in the room could change levels any more.
     if (!matrixSynapseService.makeRoomAdmin(room, matrixUserId)) {
@@ -116,7 +115,7 @@ public class CircleTakeoverService {
     if (!membershipService.ensureOwnerCanInvite(room, matrixUserId)) {
       throw failed();
     }
-    return journal;
+    return intent;
   }
 
   /**

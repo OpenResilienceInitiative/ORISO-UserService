@@ -5,9 +5,11 @@ import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_PROG
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.neovisionaries.i18n.LanguageCode;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleAction;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
@@ -26,18 +28,23 @@ import de.caritas.cob.userservice.api.model.ConsultantStatus;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
+import de.caritas.cob.userservice.api.model.TeamDiscussionRoomCleanupTask;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.picture.ConsultantPictureStore;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverMatrixRepairTaskRepository;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatOccurrenceExceptionRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
+import de.caritas.cob.userservice.api.port.out.GroupChatMatrixCleanupTaskRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
+import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
+import de.caritas.cob.userservice.api.port.out.TeamDiscussionRoomCleanupTaskRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverLogsService;
 import de.caritas.cob.userservice.api.service.CaseHandoverRetentionService;
@@ -46,9 +53,12 @@ import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.service.archive.PendingCircleDeletionService;
 import de.caritas.cob.userservice.api.service.chat.CircleTakeoverService;
+import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKey;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
+import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
+import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
@@ -69,10 +79,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -80,8 +92,10 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -102,6 +116,7 @@ class StaffAccountDeletionMariaDbIT {
   private static final String A = "staff-2974-a";
   private static final String B = "staff-2974-b";
   private static final String C = "staff-2974-c";
+  private static final String SIDE_ROOM = "!side-2974:test";
 
   @Autowired private ConsultantRepository consultants;
   @Autowired private ConsultantAgencyRepository consultantAgencies;
@@ -114,6 +129,8 @@ class StaffAccountDeletionMariaDbIT {
   @Autowired private CaseHandoverRequestRepository handovers;
   @Autowired private CaseHandoverMatrixRepairTaskRepository repairTasks;
   @Autowired private UserRepository users;
+  @Autowired private TeamDiscussionRoomCleanupTaskRepository roomTasks;
+  @Autowired private GroupChatMatrixCleanupTaskRepository levelTasks;
   @Autowired private EntityManager entityManager;
   @Autowired private NamedParameterJdbcTemplate jdbc;
   @Autowired private PlatformTransactionManager transactionManager;
@@ -202,6 +219,7 @@ class StaffAccountDeletionMariaDbIT {
                     });
             consultantAgencies.deleteAll(consultantAgencies.findByConsultantId(id));
           }
+          roomTasks.deleteAll(sideRoomTasks());
           entityManager.flush();
           consultants.deleteAllById(List.of(A, B, C));
           users.findById(ASKER).ifPresent(users::delete);
@@ -312,6 +330,75 @@ class StaffAccountDeletionMariaDbIT {
         .doesNotContain(B, C);
   }
 
+  /** The rows come back with a rollback, the messages of a purged room would not. */
+  @Test
+  void aSupervisionRoomIsPurgedOnlyOnceTheDeletionHasCommitted_andAgainUntilItIsGone() {
+    var matrix = mock(MatrixSynapseService.class);
+    var rooms =
+        new TeamDiscussionRoomCleanupService(
+            roomTasks,
+            mock(TeamDiscussionRepository.class),
+            matrix,
+            transactionManager,
+            Clock.fixed(NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
+
+    transactions.executeWithoutResult(
+        status -> {
+          rooms.purgeAfterCommit(2974L, SIDE_ROOM);
+          status.setRollbackOnly();
+        });
+    verifyNoInteractions(matrix);
+    assertThat(sideRoomTasks()).isEmpty();
+
+    when(matrix.purgeRoomOrConfirmGone(SIDE_ROOM))
+        .thenReturn(MatrixSynapseService.RoomPurgeOutcome.FAILED)
+        .thenReturn(MatrixSynapseService.RoomPurgeOutcome.PURGED);
+    transactions.executeWithoutResult(ignored -> rooms.purgeAfterCommit(2974L, SIDE_ROOM));
+    assertThat(sideRoomTasks()).hasSize(1);
+
+    rooms.retryPendingCleanup();
+    assertThat(sideRoomTasks()).isEmpty();
+
+    transactions.executeWithoutResult(ignored -> rooms.purgeAfterCommit(2974L, SIDE_ROOM));
+    assertThat(sideRoomTasks()).isEmpty();
+  }
+
+  /** The level before is on record although everything else of the takeover rolled back. */
+  @Test
+  void theLevelBeforeATakeoverSurvivesItsRollback_andIsGivenBack() {
+    Long circleId = circle(A);
+    var matrix = mock(MatrixSynapseService.class);
+    var journal =
+        proxied(
+            new GroupChatMatrixCleanupService(
+                levelTasks,
+                consultants,
+                chats,
+                mock(ChatMatrixRoomRepository.class),
+                participants,
+                matrix,
+                mock(GroupChatMembershipService.class),
+                Clock.fixed(NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC),
+                entityManager));
+    var owner = new GroupChatMatrixCleanupService.GroupOwner(circleId, A, TENANT);
+    var intent = new AtomicReference<Long>();
+    transactions.executeWithoutResult(
+        status -> {
+          consultants.findPictureOwnerForUpdate(A).orElseThrow();
+          chats.findByIdForUpdate(circleId).orElseThrow();
+          intent.set(journal.recordRaise(owner, B, SIDE_ROOM, "@b:test", 0));
+          journal.clear(intent.get());
+          status.setRollbackOnly();
+        });
+    assertThat(levelTasks.findById(intent.get()).orElseThrow().getPowerLevel()).isZero();
+
+    when(matrix.lowerOwnPowerLevel(SIDE_ROOM, "@b:test", 0)).thenReturn(false, true);
+    journal.retry(intent.get());
+    assertThat(levelTasks.findById(intent.get()).orElseThrow().getAttemptCount()).isEqualTo(1);
+    journal.retry(intent.get());
+    assertThat(levelTasks.findById(intent.get())).isEmpty();
+  }
+
   @Test
   void onlySideRoomsNobodyElseKnowsGoWithTheAccount() {
     Long sessionId = session(B, "!client-2974:test");
@@ -371,6 +458,19 @@ class StaffAccountDeletionMariaDbIT {
     assertThat(handovers.findAllById(List.of(takenOver, access, pending, previous))).hasSize(4);
     retentionAt(NOW.plusDays(400)).purgeExpired();
     assertThat(handovers.findAllById(List.of(takenOver, access, pending, previous))).isEmpty();
+  }
+
+  private List<TeamDiscussionRoomCleanupTask> sideRoomTasks() {
+    return roomTasks.findAll().stream()
+        .filter(task -> SIDE_ROOM.equals(task.getMatrixRoomId()))
+        .toList();
+  }
+
+  private GroupChatMatrixCleanupService proxied(GroupChatMatrixCleanupService target) {
+    var proxy = new ProxyFactory(target);
+    proxy.addAdvice(
+        new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
+    return (GroupChatMatrixCleanupService) proxy.getProxy();
   }
 
   private CaseHandoverLogsService.CaseHandoverLogsResult log() {

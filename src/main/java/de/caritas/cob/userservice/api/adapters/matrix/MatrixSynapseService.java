@@ -2192,6 +2192,54 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   }
 
   /**
+   * The user's power level in the room, read as the technical admin and therefore also for somebody
+   * who is not a member. Empty when it cannot be read. Never throws.
+   */
+  public java.util.Optional<Integer> memberPowerLevel(String roomId, String userId) {
+    if (roomId == null || roomId.isBlank() || userId == null || userId.isBlank()) {
+      return java.util.Optional.empty();
+    }
+    try {
+      return readRoomState(roomId)
+          .map(MatrixSynapseService::powerLevelsOf)
+          .filter(power -> !power.isEmpty())
+          .map(
+              power -> {
+                var levels =
+                    power.get("users") instanceof java.util.Map<?, ?> users
+                        ? users
+                        : java.util.Map.of();
+                return Math.toIntExact(
+                    MatrixRoomClient.powerLevel(
+                        levels.get(userId),
+                        MatrixRoomClient.powerLevel(power.get("users_default"), 0)));
+              });
+    } catch (RuntimeException unreadable) {
+      log.warn("Could not read a power level ({})", unreadable.getClass().getSimpleName());
+      return java.util.Optional.empty();
+    }
+  }
+
+  /**
+   * Lowers a joined member to {@code level}, with their own token: Matrix lets nobody else lower a
+   * member who holds as much as the room's owner. Idempotent, and never raises anybody. Never
+   * throws.
+   *
+   * @return true when the member holds at most {@code level} or the room is gone
+   */
+  public boolean lowerOwnPowerLevel(String roomId, String userId, int level) {
+    var current = memberPowerLevel(roomId, userId);
+    if (current.isEmpty()) {
+      return isRoomConfirmedGone(roomId);
+    }
+    if (current.get() <= level) {
+      return true;
+    }
+    var token = loginAsUserAccessToken(userId);
+    return token != null && matrixRoomClient.setUserPowerLevelQuietly(roomId, userId, level, token);
+  }
+
+  /**
    * Leaves a Matrix room with the given user's own access token.
    *
    * @param roomId the room ID
