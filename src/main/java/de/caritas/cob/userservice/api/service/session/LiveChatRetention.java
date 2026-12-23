@@ -76,17 +76,34 @@ public final class LiveChatRetention {
    * (registration type ANONYMOUS) get a date: other rows are never removed by it.
    */
   public static Optional<LocalDateTime> deletionDateOf(Session session, int periodMinutes) {
+    if (session == null || !RETAINED_STATES.contains(session.getStatus())) {
+      return Optional.empty();
+    }
+    return deletionDateFrom(session, session.getUpdateDate(), periodMinutes);
+  }
+
+  /**
+   * The date for a chat that goes into the archive at {@code archivedAt}: an ended chat keeps the
+   * one it has, a running one starts its period then.
+   */
+  public static Optional<LocalDateTime> deletionDateOnceArchived(
+      Session session, LocalDateTime archivedAt, int periodMinutes) {
+    return deletionDateOf(session, periodMinutes)
+        .or(() -> deletionDateFrom(session, archivedAt, periodMinutes));
+  }
+
+  private static Optional<LocalDateTime> deletionDateFrom(
+      Session session, LocalDateTime since, int periodMinutes) {
     if (session == null
         || session.getRegistrationType() != RegistrationType.ANONYMOUS
-        || !RETAINED_STATES.contains(session.getStatus())
-        || session.getUpdateDate() == null
+        || since == null
         || periodMinutes <= 0
         || !isLiveChat(session)) {
       return Optional.empty();
     }
     // The hourly run deletes rows strictly older than its cut-off, so a row due exactly on the
     // hour goes one run later: the next full hour after the due time is the promise that holds.
-    var due = session.getUpdateDate().plusMinutes(periodMinutes);
+    var due = since.plusMinutes(periodMinutes);
     return Optional.of(due.truncatedTo(ChronoUnit.HOURS).plusHours(1));
   }
 }
