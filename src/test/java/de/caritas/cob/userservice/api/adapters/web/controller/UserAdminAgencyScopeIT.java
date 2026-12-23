@@ -287,6 +287,32 @@ class UserAdminAgencyScopeIT {
     assertThat(isTeamConsultant(ownConsultant)).isTrue();
   }
 
+  // --- POST /useradmin/agencies/{agencyId}/casesharingstamp (#1797) ---------------
+
+  @Test
+  @AsAgencyAdmin
+  void stampCaseSharing_Should_Refuse_When_AgencyAdminNamesAnotherAgencyOfOwnTenant()
+      throws Exception {
+    actAsAgencyAdmin();
+
+    var result = mockMvc.perform(stampCaseSharing(OTHER_AGENCY_OF_OWN_TENANT)).andReturn();
+
+    assertStatus(result, 403);
+  }
+
+  @Test
+  @AsAgencyAdmin
+  void stampCaseSharing_Should_Answer503_When_TheCurrentSettingIsNotEstablished() throws Exception {
+    actAsAgencyAdmin();
+    when(effectiveAgencySettings.findEffectiveSettings(
+            org.mockito.ArgumentMatchers.eq(OWN_AGENCY), any()))
+        .thenReturn(java.util.Optional.empty());
+
+    var result = mockMvc.perform(stampCaseSharing(OWN_AGENCY)).andReturn();
+
+    assertStatus(result, 503);
+  }
+
   // --- GET /useradmin/agencies/{agencyId}/consultants ----------------------------
 
   @Test
@@ -1266,6 +1292,10 @@ class UserAdminAgencyScopeIT {
 
   private static void assertStatus(MvcResult result, int expected) {
     assertThat(result.getResponse().getStatus()).as("HTTP status").isEqualTo(expected);
+  }
+
+  private static MockHttpServletRequestBuilder stampCaseSharing(long agencyId) {
+    return withCsrf(post("/useradmin/agencies/" + agencyId + "/casesharingstamp"));
   }
 
   private static MockHttpServletRequestBuilder changeTypeToTeam(long agencyId) {

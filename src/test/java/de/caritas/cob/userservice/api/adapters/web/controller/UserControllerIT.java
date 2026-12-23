@@ -468,6 +468,9 @@ class UserControllerIT {
 
   @MockitoBean private RequestedContactSheetService requestedContactSheetService;
 
+  @MockitoBean
+  private de.caritas.cob.userservice.api.service.botprotection.AltchaService altchaService;
+
   @BeforeEach
   void setUp() {
     when(usernameTranscoder.encodeUsername(anyString())).thenAnswer(inv -> inv.getArgument(0));

@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.tenant;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
@@ -99,6 +100,20 @@ class FinishAcceptedLiveChatOfAnotherTenantIT {
         .isInstanceOf(ForbiddenException.class);
 
     assertThat(statusOf(registered)).isEqualTo(SessionStatus.IN_PROGRESS.getValue());
+  }
+
+  @Test
+  void aGuestPostcodeDoesNotLetTheCounsellorEndARegisteredChatOfAnotherTenant() {
+    var registered = acceptedSessionOfGuestTenant(RegistrationType.REGISTERED, counsellor);
+    jdbcTemplate.update("UPDATE session SET postcode = '00000' WHERE id = ?", registered.getId());
+    actAs(counsellor);
+
+    assertThatThrownBy(() -> finishFacade.finishConversation(registered.getId()))
+        .isInstanceOf(ForbiddenException.class);
+
+    assertThat(statusOf(registered)).isEqualTo(SessionStatus.IN_PROGRESS.getValue());
+    verifyNoInteractions(keycloakService, matrixSessionSystemMessageService);
+    assertThat(Tenants.acting()).isEqualTo(COUNSELLOR_TENANT);
   }
 
   @Test

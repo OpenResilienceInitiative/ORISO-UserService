@@ -40,11 +40,28 @@ public final class PermittingDpaOwnerFixture {
 
   /** Real deployed-legacy group policy; the dormant history adapter performs no HTTP reads. */
   public static GroupCounsellingDpaPolicy groupPolicy() {
-    var ownerPolicy = policy();
+    return groupPolicy(
+        policy(), mock(de.caritas.cob.userservice.api.port.out.ChatAgencyRepository.class));
+  }
+
+  /** The same policy for a group of a centre without its own legal texts (ORISO-Frontend#3068). */
+  public static GroupCounsellingDpaPolicy groupPolicyOfBlockedCentre() {
+    var chatAgencies = mock(de.caritas.cob.userservice.api.port.out.ChatAgencyRepository.class);
+    var relation = new de.caritas.cob.userservice.api.model.ChatAgency();
+    relation.setAgencyId(1L);
+    lenient()
+        .when(chatAgencies.findByChat_Id(org.mockito.ArgumentMatchers.any()))
+        .thenReturn(java.util.List.of(relation));
+    return groupPolicy(policy(true), chatAgencies);
+  }
+
+  private static GroupCounsellingDpaPolicy groupPolicy(
+      NewCounsellingDpaPolicy ownerPolicy,
+      de.caritas.cob.userservice.api.port.out.ChatAgencyRepository chatAgencies) {
     var agencies = (AgencyService) ReflectionTestUtils.getField(ownerPolicy, "agencyService");
     return new GroupCounsellingDpaPolicy(
         ownerPolicy,
-        mock(de.caritas.cob.userservice.api.port.out.ChatAgencyRepository.class),
+        chatAgencies,
         agencies,
         new MatrixGroupParticipationHistory(
             new GroupMatrixPolicySettings(false, "", ""),
@@ -54,6 +71,11 @@ public final class PermittingDpaOwnerFixture {
   }
 
   public static NewCounsellingDpaPolicy policy() {
+    return policy(false);
+  }
+
+  /** The AVV permits; {@code legalTextsMissing} is what AgencyService reports for the centre. */
+  public static NewCounsellingDpaPolicy policy(boolean legalTextsMissing) {
     var transport = new RestTemplate();
     var server = MockRestServiceServer.bindTo(transport).build();
     server
@@ -72,7 +94,9 @@ public final class PermittingDpaOwnerFixture {
               }
               if (path.startsWith("/agencies/")) {
                 return withSuccess(
-                        "[{\"id\":1,\"tenantId\":41,\"consultingType\":1}]",
+                        "[{\"id\":1,\"tenantId\":41,\"consultingType\":1,\"legalTextsMissing\":"
+                            + legalTextsMissing
+                            + "}]",
                         MediaType.APPLICATION_JSON)
                     .createResponse(request);
               }
