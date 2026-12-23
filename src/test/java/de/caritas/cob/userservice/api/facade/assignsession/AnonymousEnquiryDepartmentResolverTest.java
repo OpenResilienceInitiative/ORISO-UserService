@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.Session;
@@ -111,6 +112,35 @@ class AnonymousEnquiryDepartmentResolverTest {
 
     assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
         .contains(11L);
+  }
+
+  @Test
+  void resolveAgencyId_Should_skipACentreWithoutItsOwnLegalTexts() {
+    // ORISO-Frontend#3068
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(
+            List.of(
+                agency(10L, SESSION_TENANT_ID, TOPIC_ID).legalTextsMissing(true),
+                agency(11L, SESSION_TENANT_ID, TOPIC_ID)));
+
+    assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .contains(11L);
+  }
+
+  @Test
+  void resolveAgencyId_Should_refuse_When_onlyBlockedCentresOfferTheTopic() {
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(
+            List.of(
+                agency(10L, SESSION_TENANT_ID, TOPIC_ID)
+                    .legallyBlockedTopicIds(List.of(TOPIC_ID))));
+
+    assertThatThrownBy(() -> resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L)))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            e ->
+                assertThat(e.getCustomHttpHeaders().getFirst("X-Reason"))
+                    .isEqualTo("CENTRE_LEGAL_TEXTS_MISSING"));
   }
 
   @Test

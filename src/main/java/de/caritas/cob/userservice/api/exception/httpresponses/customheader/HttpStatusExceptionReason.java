@@ -188,6 +188,11 @@ public enum HttpStatusExceptionReason {
    */
   EMAIL_SECOND_FACTOR_ACTIVE,
   /**
+   * ORISO-Frontend#3068: the counselling centre has not published its own privacy policy, imprint
+   * and consent text, so it takes no new counselling. Counselling that already began continues.
+   */
+  CENTRE_LEGAL_TEXTS_MISSING,
+  /**
    * ORISO-Helm#99: the ALTCHA solution for a live-chat entry or registration is missing, wrong,
    * expired or already used. Nothing was created; the client may retry with a fresh challenge.
    */
