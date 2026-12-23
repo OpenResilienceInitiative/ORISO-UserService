@@ -359,4 +359,5 @@
   <include file="db/changelog/changeset/20261222_case_handover_retention_setting_1115/changeSet.xml"/>
   <include file="db/changelog/changeset/20261222_live_chat_end_setting_1366/changeSet.xml"/>
   <include file="db/changelog/changeset/20261222_dpa_admin_notice_held_state_1624/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261223_live_chat_retention_carry_over_1366/changeSet.xml"/>
 </databaseChangeLog>

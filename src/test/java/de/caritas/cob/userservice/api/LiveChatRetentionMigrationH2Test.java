@@ -52,6 +52,65 @@ class LiveChatRetentionMigrationH2Test {
     }
   }
 
+  /** The period could already be chosen before it moved to the "Löschen" card. */
+  @Test
+  void carryOver_Should_KeepAChosenPeriod() throws Exception {
+    assertThat(
+            retentionAfterCarryOver(
+                "UPDATE temporary_account_settings SET"
+                    + " live_chat_retention_hours = 6 WHERE id = 1"))
+        .isEqualTo("PT6H");
+  }
+
+  @Test
+  void carryOver_Should_KeepTheDefault_When_NobodyChose() throws Exception {
+    assertThat(retentionAfterCarryOver("SELECT 1")).isEqualTo("PT48H");
+  }
+
+  @Test
+  void carryOver_Should_KeepAChoiceMadeInTheCard() throws Exception {
+    assertThat(
+            retentionAfterCarryOver(
+                "UPDATE temporary_account_settings SET live_chat_retention_hours = 6 WHERE id = 1",
+                "UPDATE deletion_setting SET setting_value = 'PT24H', valid_since ="
+                    + " CURRENT_TIMESTAMP WHERE setting_key ="
+                    + " 'deletion.chatType.LIVE_CHAT.retention'"))
+        .isEqualTo("PT24H");
+  }
+
+  private static String retentionAfterCarryOver(String... before) throws Exception {
+    try (Connection c =
+        DriverManager.getConnection(
+            "jdbc:h2:mem:live-chat-carry-over-"
+                + UUID.randomUUID()
+                + ";MODE=MariaDB;NON_KEYWORDS=USER",
+            "sa",
+            "")) {
+      try (var sql = c.createStatement()) {
+        sql.execute(
+            "CREATE TABLE user (user_id VARCHAR(36) NOT NULL, temporary_account BIT DEFAULT"
+                + " FALSE NOT NULL, PRIMARY KEY (user_id))");
+      }
+      update(c, "20261028_temporary_accounts_1476/changeSet.xml");
+      update(c, "20261222_live_chat_retention_1366/changeSet.xml");
+      update(c, "20261211_deletion_settings_config_log_adr049/changeSet.xml");
+      try (var sql = c.createStatement()) {
+        for (var statement : before) {
+          sql.execute(statement);
+        }
+      }
+      update(c, "20261223_live_chat_retention_carry_over_1366/changeSet.xml");
+      try (var sql = c.createStatement();
+          var result =
+              sql.executeQuery(
+                  "SELECT setting_value FROM deletion_setting WHERE setting_key ="
+                      + " 'deletion.chatType.LIVE_CHAT.retention'")) {
+        result.next();
+        return result.getString(1);
+      }
+    }
+  }
+
   private static Liquibase update(Connection c, String changelog) throws Exception {
     var database =
         DatabaseFactory.getInstance().findCorrectDatabaseImplementation(new JdbcConnection(c));

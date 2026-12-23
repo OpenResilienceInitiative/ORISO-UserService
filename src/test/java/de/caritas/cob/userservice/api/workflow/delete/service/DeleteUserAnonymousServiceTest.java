@@ -66,6 +66,44 @@ class DeleteUserAnonymousServiceTest {
   }
 
   @Test
+  void deleteInactiveAnonymousUsers_Should_reportEveryDifferentFailureOfOneGuest() {
+    var first = error("guest-1", 0);
+    var otherSource =
+        error(
+            de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType.CONSULTANT,
+            first.getDeletionTargetType(),
+            first.getReason());
+    var otherTarget =
+        error(
+            first.getDeletionSourceType(),
+            de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType.DATABASE,
+            first.getReason());
+    var otherReason =
+        error(first.getDeletionSourceType(), first.getDeletionTargetType(), "Another reason");
+    when(deletionBatch.deleteOverdueUsers())
+        .thenReturn(List.of(first), List.of(first, otherSource, otherTarget, otherReason));
+
+    deletionService.deleteInactiveAnonymousUsers();
+    deletionService.deleteInactiveAnonymousUsers();
+
+    verify(workflowErrorMailService)
+        .buildAndSendErrorMail(List.of(otherSource, otherTarget, otherReason));
+  }
+
+  private static DeletionWorkflowError error(
+      de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType source,
+      de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType target,
+      String reason) {
+    return DeletionWorkflowError.builder()
+        .deletionSourceType(source)
+        .deletionTargetType(target)
+        .identifier("guest-1")
+        .reason(reason)
+        .timestamp(java.time.LocalDateTime.of(2026, 12, 22, 12, 1))
+        .build();
+  }
+
+  @Test
   void deleteInactiveAnonymousUsers_Should_keepNoIdentifiersInTheClaims_andRemoveOldOnes() {
     when(deletionBatch.deleteOverdueUsers()).thenReturn(List.of(error("guest-1", 0)));
 
