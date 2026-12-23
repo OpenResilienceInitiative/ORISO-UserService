@@ -11,10 +11,19 @@ import de.caritas.cob.userservice.api.actions.registry.ActionsRegistry;
 import de.caritas.cob.userservice.api.actions.user.DeactivateKeycloakUserActionCommand;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
+import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
+import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
+import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
+import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
+import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
+import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
 import java.util.Optional;
 import java.util.Set;
 import org.jeasy.random.EasyRandom;
@@ -107,6 +116,31 @@ class SessionDeleteServiceTest {
     verify(actionContainer).executeActions(any(SessionDeletionWorkflowDTO.class));
     verify(actionsRegistry).buildContainerForType(SessionDeletionWorkflowDTO.class);
     verifyNoMoreInteractions(actionsRegistry);
+  }
+
+  /** The other tests mock the container, so they never noticed that the real action fails. */
+  @Test
+  void deleteSession_Should_DeleteTheRow_When_TheRealDeletionActionRuns() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    var sessionRepository = mock(SessionRepository.class);
+    var action =
+        new DeleteSingleRoomAndSessionAction(
+            sessionRepository,
+            mock(SessionDataRepository.class),
+            mock(CaseHandoverRequestRepository.class),
+            mock(SessionSupervisorRepository.class),
+            mock(SessionTopicRepository.class),
+            mock(TeamDiscussionRepository.class),
+            mock(TeamDiscussionPurgeService.class),
+            mock(CallIdentityErasure.class),
+            mock(LifecycleEventPublisher.class));
+    when(actionsRegistry.buildContainerForType(SessionDeletionWorkflowDTO.class))
+        .thenReturn(new ActionContainer<>(Set.of(action)));
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    verify(sessionRepository).delete(session);
   }
 
   @Test

@@ -15,8 +15,10 @@ import de.caritas.cob.userservice.api.service.matrix.MatrixSessionSystemMessageS
 import de.caritas.cob.userservice.api.service.session.DeletedAskerSessionService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
 import jakarta.validation.constraints.NotNull;
+import java.util.ArrayList;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -90,11 +92,16 @@ public class SessionDeleteService {
     // Captured now, recorded only once the deletion below has committed.
     var placeholder = DeletedAskerSessionService.Placeholder.of(session);
 
-    var deleteSession = new SessionDeletionWorkflowDTO(session, null);
+    // The action counts and collects failed cleanup steps here, so the list must exist.
+    var errors = new ArrayList<DeletionWorkflowError>();
+    var deleteSession = new SessionDeletionWorkflowDTO(session, errors);
     actionsRegistry
         .buildContainerForType(SessionDeletionWorkflowDTO.class)
         .addActionToExecute(DeleteSingleRoomAndSessionAction.class)
         .executeActions(deleteSession);
+    if (!errors.isEmpty()) {
+      log.warn("Deleting session {} had {} failed cleanup step(s)", sessionId, errors.size());
+    }
 
     try {
       placeholder.ifPresent(deletedAskerSessionService::recordDeletionAfterCommit);
