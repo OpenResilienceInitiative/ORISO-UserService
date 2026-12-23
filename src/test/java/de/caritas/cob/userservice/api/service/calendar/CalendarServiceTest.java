@@ -216,7 +216,19 @@ class CalendarServiceTest {
         .doesNotContain("asker-name", "private note", "group topic", "BUSY");
     for (Map<String, Object> entry : parsed(json)) {
       assertThat(entry.keySet())
-          .isSubsetOf("id", "type", "start", "end", "ownerId", "kind", "movable");
+          .isSubsetOf(
+              "id",
+              "type",
+              "start",
+              "end",
+              "ownerId",
+              "kind",
+              "movable",
+              "status",
+              "allowedActions");
+      // #1000: a colleague learns that the time is taken, and may do nothing with it.
+      assertThat(entry.get("status")).isIn("CONFIRMED", "BLOCKED");
+      assertThat((java.util.List<?>) entry.get("allowedActions")).isEmpty();
     }
   }
 
