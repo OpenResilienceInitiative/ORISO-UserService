@@ -146,7 +146,7 @@ class SessionAppointmentServiceCreateIdempotentTest {
     service.create(SESSION_ID, time(start, end).kind(AppointmentKind.VIDEO));
 
     var changed = service.create(SESSION_ID, time(start, end).kind(AppointmentKind.PHONE));
-    var kept = service.create(SESSION_ID, time(start, end));
+    var kept = service.create(SESSION_ID, withoutKind(start, end));
 
     assertThat(changed.getKind()).isEqualTo(AppointmentKind.PHONE);
     assertThat(kept.getKind()).isEqualTo(AppointmentKind.PHONE);
@@ -202,6 +202,10 @@ class SessionAppointmentServiceCreateIdempotentTest {
   }
 
   private static SessionAppointmentTimeDTO time(Instant start, Instant end) {
+    return withoutKind(start, end).kind(AppointmentKind.VIDEO);
+  }
+
+  private static SessionAppointmentTimeDTO withoutKind(Instant start, Instant end) {
     return new SessionAppointmentTimeDTO()
         .startTime(start.atOffset(ZoneOffset.UTC))
         .endTime(end.atOffset(ZoneOffset.UTC));
