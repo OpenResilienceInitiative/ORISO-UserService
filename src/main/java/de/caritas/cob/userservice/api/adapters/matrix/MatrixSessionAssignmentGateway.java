@@ -20,7 +20,8 @@ public class MatrixSessionAssignmentGateway implements SessionAssignmentChatGate
   private final MatrixSynapseService matrixSynapseService;
 
   @Override
-  public void prepareAssignment(Session session, Consultant consultant) {
+  public java.util.function.BooleanSupplier prepareAssignment(
+      Session session, Consultant consultant) {
     String roomId = session.getMatrixRoomId();
     String newConsultantId = consultant.getMatrixUserId();
     Consultant currentConsultant = session.getConsultant();
@@ -66,16 +67,28 @@ public class MatrixSessionAssignmentGateway implements SessionAssignmentChatGate
     String newConsultantToken = matrixSynapseService.loginAsUserAccessToken(newConsultantId);
     boolean joined =
         !isBlank(newConsultantToken) && matrixSynapseService.joinRoom(roomId, newConsultantToken);
-    boolean promoted =
-        joined
-            && matrixSynapseService.setUserPowerLevel(
-                roomId, newConsultantId, 100, currentConsultantToken);
-    if (!joined || !promoted) {
+    if (!joined) {
       throw new InternalServerErrorException(
           String.format(
               "Could not complete Matrix handover of session %s to consultant %s",
               session.getId(), consultant.getId()));
     }
+    return () -> {
+      // Marked cases can already be restored by the ownership after-commit hook.
+      if (session.getTeamReadOnlySince() != null
+          && matrixSynapseService
+              .getPowerLevels(roomId, newConsultantToken)
+              .map(
+                  levels ->
+                      levels.get("users") instanceof java.util.Map<?, ?> users
+                          && users.get(newConsultantId) instanceof Number power
+                          && power.intValue() == 100)
+              .orElse(false)) {
+        return true;
+      }
+      return matrixSynapseService.setUserPowerLevel(
+          roomId, newConsultantId, 100, currentConsultantToken);
+    };
   }
 
   @Override

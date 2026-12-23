@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.facade.assignsession;
 
+import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
 import de.caritas.cob.userservice.api.facade.EmailNotificationFacade;
 import de.caritas.cob.userservice.api.facade.SessionSupervisorFacade;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -8,6 +9,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionAssignmentChatGateway;
 import de.caritas.cob.userservice.api.service.CaseHandoverService;
+import de.caritas.cob.userservice.api.service.SessionOwnerLock;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.List;
@@ -50,6 +52,8 @@ public class AssignSessionFacade {
    */
   private final @NonNull CaseHandoverService caseHandoverService;
 
+  private final @NonNull SessionOwnerLock ownerWrites;
+
   /**
    * Assigns the given {@link Session} session to the given {@link Consultant}. Removes consultants
    * from the Matrix room when they no longer have the right to view this session.
@@ -60,10 +64,21 @@ public class AssignSessionFacade {
         ConsultantSessionDTO.builder().consultant(consultantToAssign).session(session).build();
     sessionToConsultantVerifier.verifyPreconditionsForAssignment(consultantSessionDTO);
 
-    sessionAssignmentChatGateway.prepareAssignment(session, consultantToAssign);
-    boolean acceptsEnquiry = session.getStatus() == SessionStatus.NEW;
+    var promote = sessionAssignmentChatGateway.prepareAssignment(session, consultantToAssign);
+    var initialStatus = session.getStatus();
+    boolean acceptsEnquiry = initialStatus == SessionStatus.NEW;
     Consultant previousOwner = session.getConsultant();
-    updateSessionInDatabase(session, consultantToAssign);
+    var assignment =
+        sessionService.updateConsultantAndStatusForSession(
+            session,
+            consultantToAssign,
+            acceptsEnquiry ? SessionStatus.IN_PROGRESS : initialStatus);
+    if (!ownerWrites.runIfCurrent(session, promote)) {
+      // Compensation itself checks the ownership revision. Never undo a subsequent handover.
+      sessionService.compensateConsultantAssignment(
+          session.getId(), assignment, previousOwner, initialStatus, false);
+      throw new InternalServerErrorException("Could not complete the room assignment");
+    }
     removeUnauthorizedMembersFromGroups(session, consultantToAssign, authConsultant);
     if (!authenticatedUser.isAdviceSeeker()) {
       sendEmailForConsultantChange(session, consultantToAssign);
@@ -92,14 +107,6 @@ public class AssignSessionFacade {
         && previousOwner != null
         && previousOwner.getId() != null
         && !Objects.equals(previousOwner.getId(), newOwner.getId());
-  }
-
-  private void updateSessionInDatabase(Session session, Consultant consultant) {
-    var initialStatus = session.getStatus();
-    sessionService.updateConsultantAndStatusForSession(
-        session,
-        consultant,
-        initialStatus == SessionStatus.NEW ? SessionStatus.IN_PROGRESS : initialStatus);
   }
 
   private void removeUnauthorizedMembersFromGroups(

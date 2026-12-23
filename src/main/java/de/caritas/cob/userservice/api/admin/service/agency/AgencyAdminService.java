@@ -9,8 +9,10 @@ import de.caritas.cob.userservice.api.config.apiclient.AgencyAdminServiceApiCont
 import de.caritas.cob.userservice.api.service.httpheader.SecurityHeaderSupplier;
 import de.caritas.cob.userservice.api.service.httpheader.TenantHeaderSupplier;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.IntStream;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
@@ -36,7 +38,7 @@ public class AgencyAdminService {
    * @return all existing agencies
    */
   public List<AgencyAdminResponseDTO> retrieveAllAgencies() {
-    return new ArrayList<>(readAgencies(null, null).values());
+    return readAgencies(null, null);
   }
 
   /**
@@ -67,47 +69,77 @@ public class AgencyAdminService {
    * @return ids of its agencies that are not soft-deleted
    */
   public List<Long> findActiveAgencyIdsOfTenant(Long tenantId) {
-    return new ArrayList<>(readAgencies(true, tenantId).keySet());
+    return readAgencies(true, tenantId).stream().map(AgencyAdminResponseDTO::getId).toList();
   }
 
-  // The admin search is one-based. A partial response must not be used for a report or cascade.
-  private LinkedHashMap<Long, AgencyAdminResponseDTO> readAgencies(
-      Boolean activeOnly, Long tenantId) {
+  // One-based offset pages give no snapshot. Re-read the previous last id to detect
+  // a shifted boundary even when the total remains unchanged.
+  private List<AgencyAdminResponseDTO> readAgencies(Boolean activeOnly, Long tenantId) {
     var api = agencyAdminServiceApiControllerFactory.createControllerApi();
     addDefaultHeaders(api.getApiClient());
-    var agencies = new LinkedHashMap<Long, AgencyAdminResponseDTO>();
-    // Do not rely on the provider default while the services are rolled out independently.
+    var agencies = new ArrayList<AgencyAdminResponseDTO>();
     var byId = new Sort().field(Sort.FieldEnum.ID).order(Sort.OrderEnum.ASC);
     Integer total = null;
-    for (int page = 1; ; page++) {
-      var result = api.searchAgencies(page, AGENCY_PAGE_SIZE, null, byId, activeOnly, tenantId);
+    while (true) {
+      int size = pageSize(agencies.size());
+      int page = agencies.size() / size + 1;
+      int overlap = agencies.size() % size;
+      var result = api.searchAgencies(page, size, null, byId, activeOnly, tenantId);
       if (result == null || result.getEmbedded() == null) {
         throw new IllegalStateException("AgencyService returned no agency page");
       }
-      if (total != null && !total.equals(result.getTotal())) {
+      if (!agencies.isEmpty() && !Objects.equals(total, result.getTotal())) {
         throw new IllegalStateException("The agency total changed during the search");
       }
       total = result.getTotal();
-      for (AgencyAdminFullResponseDTO row : result.getEmbedded()) {
-        var agency = row == null ? null : row.getEmbedded();
-        if (agency == null
-            || agency.getId() == null
-            || agencies.putIfAbsent(agency.getId(), agency) != null) {
-          throw new IllegalStateException(
-              "AgencyService returned an incomplete or repeated agency");
-        }
-      }
-      if (total != null && agencies.size() == total) {
-        return agencies;
-      }
-      if (result.getEmbedded().size() < AGENCY_PAGE_SIZE) {
-        if (total != null) {
+      var rows = result.getEmbedded();
+      appendPage(agencies, rows, overlap, size);
+      if (rows.size() < size || (total != null && agencies.size() >= total)) {
+        if (total != null && agencies.size() != total) {
           throw new IllegalStateException("Agency pages do not match the reported total");
         }
         return agencies;
       }
-      if (total != null && agencies.size() > total) {
-        throw new IllegalStateException("Agency pages exceed the reported total");
+    }
+  }
+
+  // With n rows already read, the page at floor(n / size) starts n % size rows before the
+  // boundary. Choose the bounded size with the most new rows and at least one shared id.
+  private static int pageSize(int count) {
+    if (count == 0) {
+      return AGENCY_PAGE_SIZE;
+    }
+    return IntStream.rangeClosed(2, AGENCY_PAGE_SIZE)
+        .filter(size -> count % size != 0)
+        .boxed()
+        .max(Comparator.comparingInt(size -> size - count % size))
+        .orElseThrow();
+  }
+
+  private static void appendPage(
+      List<AgencyAdminResponseDTO> agencies,
+      List<AgencyAdminFullResponseDTO> rows,
+      int overlap,
+      int size) {
+    if (rows.size() > size || rows.size() < overlap) {
+      throw new IllegalStateException("AgencyService returned an invalid page size");
+    }
+    int start = agencies.size() - overlap;
+    for (int i = 0; i < rows.size(); i++) {
+      var row = rows.get(i);
+      var agency = row == null ? null : row.getEmbedded();
+      if (agency == null || agency.getId() == null) {
+        throw new IllegalStateException("AgencyService returned an incomplete agency");
+      }
+      if (i < overlap) {
+        if (!agency.getId().equals(agencies.get(start + i).getId())) {
+          throw new IllegalStateException("Agency page boundary changed during the search");
+        }
+      } else {
+        if (!agencies.isEmpty() && agency.getId() <= agencies.getLast().getId()) {
+          throw new IllegalStateException("AgencyService returned unordered or repeated agencies");
+        }
+        agencies.add(agency);
       }
     }
   }

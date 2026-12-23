@@ -74,6 +74,7 @@ class DeleteSessionCallObservationsTransactionTest {
               mock(UserRepository.class),
               mock(ConsultantRepository.class),
               transactions),
+          mock(de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.class),
           lifecycleEventPublisher);
 
   private final Session session = new EasyRandom().nextObject(Session.class);

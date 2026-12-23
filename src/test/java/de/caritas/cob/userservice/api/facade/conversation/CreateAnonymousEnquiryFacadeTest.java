@@ -23,6 +23,8 @@ import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.port.out.IdentityLogin;
+import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
+import de.caritas.cob.userservice.api.service.legal.LiveChatCentreGate;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import java.util.concurrent.atomic.AtomicReference;
@@ -44,17 +46,18 @@ public class CreateAnonymousEnquiryFacadeTest {
   @Mock private AnonymousUsernameRegistry usernameRegistry;
   @Mock private UserHelper userHelper;
   @Mock private ConsultingTypeManager consultingTypeManager;
+  @Mock private LiveChatCentreGate liveChatCentreGate;
 
   @org.junit.jupiter.api.BeforeEach
-  void realDpaPolicyFixture() {
+  void createFacade() {
     createAnonymousEnquiryFacade =
         new CreateAnonymousEnquiryFacade(
             createUserFacade,
-            de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.policy(),
             usernameRegistry,
             userHelper,
             consultingTypeManager,
-            mock(de.caritas.cob.userservice.api.admin.service.tenant.TenantService.class));
+            mock(de.caritas.cob.userservice.api.admin.service.tenant.TenantService.class),
+            liveChatCentreGate);
   }
 
   EasyRandom easyRandom = new EasyRandom();
@@ -76,6 +79,23 @@ public class CreateAnonymousEnquiryFacadeTest {
         org.springframework.http.HttpStatus.FORBIDDEN, refused.getStatusCode());
     org.mockito.Mockito.verifyNoInteractions(
         createUserFacade, usernameRegistry, userHelper, consultingTypeManager);
+  }
+
+  @Test
+  void createAnonymousEnquiry_Should_CreateNothing_When_OnlyBlockedCentresServeTheTopic() {
+    org.mockito.Mockito.doThrow(CentreLegalTextsPolicy.refusal())
+        .when(liveChatCentreGate)
+        .requireServingCentre(20L);
+
+    assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException
+            .class,
+        () ->
+            createAnonymousEnquiryFacade.createAnonymousEnquiry(
+                new CreateAnonymousEnquiryDTO(CONSULTING_TYPE_ID_SUCHT).mainTopicId(20L),
+                true,
+                CHOSEN));
+    verifyNoInteractions(createUserFacade, usernameRegistry);
   }
 
   @Test

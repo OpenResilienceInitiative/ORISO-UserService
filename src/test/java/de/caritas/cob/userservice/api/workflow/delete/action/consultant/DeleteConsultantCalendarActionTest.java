@@ -52,6 +52,10 @@ class DeleteConsultantCalendarActionTest {
   private de.caritas.cob.userservice.api.port.out.CalendarAutoAcceptRepository
       calendarAutoAcceptRepository;
 
+  @Mock
+  private de.caritas.cob.userservice.api.port.out.CalendarConflictRepository
+      calendarConflictRepository;
+
   @Mock private PlatformTransactionManager transactionManager;
 
   private DeleteConsultantCalendarAction action;
@@ -71,6 +75,7 @@ class DeleteConsultantCalendarActionTest {
             calendarBookingSettingRepository,
             calendarColleagueAppointmentRepository,
             calendarAutoAcceptRepository,
+            calendarConflictRepository,
             transactionManager);
   }
 
@@ -82,6 +87,7 @@ class DeleteConsultantCalendarActionTest {
 
     verify(calendarSyncRepository).deleteByConsultantId(CONSULTANT_ID);
     verify(calendarBlockerRepository).deleteByConsultantId(CONSULTANT_ID);
+    verify(calendarConflictRepository).deleteByConsultantId(CONSULTANT_ID);
     verify(calendarWorkingHoursRepository).deleteByConsultantId(CONSULTANT_ID);
     verify(calendarWorkingDayExceptionRepository).deleteByConsultantId(CONSULTANT_ID);
     verify(calendarWorkingHoursSettingRepository).deleteByConsultantId(CONSULTANT_ID);

@@ -200,9 +200,11 @@ public class CreateUserFacade {
           && (callGuest
               || consultingTypeSettings.getGroupChat() == null
               || !isTrue(consultingTypeSettings.getGroupChat().getIsGroupChat()))) {
-        // A guest has no agency yet; its tenant's declaration is checked before the name is
-        // claimed, and the agency's when a counsellor accepts.
-        dpaPolicy.requireForAgency(userDTO.getAgencyId());
+        // A guest has no agency yet; LiveChatCentreGate checks the centres of the topic before the
+        // name is claimed, and the agency's declaration is checked when a counsellor accepts.
+        dpaPolicy.requireForNewCase(userDTO.getAgencyId(), userDTO.getMainTopicId());
+      } else if (!guest) {
+        dpaPolicy.requireCentreLegalTexts(userDTO.getAgencyId(), userDTO.getMainTopicId());
       }
       var invitation =
           guest
