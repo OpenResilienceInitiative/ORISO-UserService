@@ -1,5 +1,8 @@
 package de.caritas.cob.userservice.api.service.session;
 
+import static de.caritas.cob.userservice.api.service.matrix.RoomPowerLevels.eventsDefaultOf;
+import static de.caritas.cob.userservice.api.service.matrix.RoomPowerLevels.powerOfMember;
+import static de.caritas.cob.userservice.api.service.matrix.RoomPowerLevels.requiredToChangePower;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -9,6 +12,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.TeamSessionRoomAccess;
+import de.caritas.cob.userservice.api.service.SessionOwnerLock;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -39,10 +43,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * a reassignment and after every owner change of a marked case ({@code SessionOwnershipService}),
  * and the repair job heals failures.
  *
- * <p>Lowers colleagues; the only raise restores an owner that a run racing a reassignment left
- * below a colleague. Every change re-reads the committed owner first, so a repeated run is safe and
- * can also lower an equal-power former owner. Matrix is the only hard boundary for sending: there
- * is no REST send endpoint.
+ * <p>Restores a muted owner before lowering colleagues. A supervisor can authorize restoration but
+ * is never lowered. Restoration and peer self-demotion lock the current ownership revision. Matrix
+ * is the only hard boundary for sending: there is no REST send endpoint.
  */
 @Service
 @RequiredArgsConstructor
@@ -55,6 +58,7 @@ public class TeamSessionReadOnlyService {
   private final @NonNull ConsultantRepository consultants;
   private final @NonNull SessionSupervisorRepository supervisors;
   private final @NonNull SessionRepository sessions;
+  private final @NonNull SessionOwnerLock ownerWrites;
 
   /**
    * Enforces the reader level once the accepting transaction has committed. The case was marked
@@ -168,8 +172,17 @@ public class TeamSessionReadOnlyService {
     if (members.isEmpty()) {
       return false;
     }
-    Set<String> colleagueIds = colleagueMatrixIds(session, owner, members.get());
-    if (colleagueIds.isEmpty()) {
+    var supervisorIds = new HashSet<String>();
+    supervisors.findBySessionIdAndIsActiveTrue(session.getId()).stream()
+        .map(SessionSupervisor::getSupervisorConsultant)
+        .filter(Objects::nonNull)
+        .map(Consultant::getMatrixUserId)
+        .filter(id -> !isBlank(id) && members.get().contains(id))
+        .forEach(supervisorIds::add);
+    Set<String> colleagueIds = colleagueMatrixIds(session, owner, members.get(), supervisorIds);
+    if (colleagueIds.isEmpty()
+        && supervisorIds.isEmpty()
+        && session.getTeamReadOnlySince() == null) {
       return true;
     }
     String ownerToken = matrix.loginAsUserAccessToken(owner.getMatrixUserId());
@@ -180,41 +193,56 @@ public class TeamSessionReadOnlyService {
     if (powerLevels.isEmpty()) {
       return false;
     }
-    int ownerPower = power(powerLevels.get(), owner.getMatrixUserId());
+    int ownerPower = powerOfMember(powerLevels.get(), owner.getMatrixUserId());
     // A run that raced a reassignment may have lowered the incoming owner before its commit. The
     // owner must never sit below a colleague: restore it first, with that colleague's token.
-    String highest = highestColleague(powerLevels.get(), colleagueIds);
-    int highestPower = highest == null ? Integer.MIN_VALUE : power(powerLevels.get(), highest);
-    if (highestPower > ownerPower) {
+    var restoreCandidates = new LinkedHashSet<>(colleagueIds);
+    // Supervisors retain their own level. Only use their token to restore a reader.
+    if (ownerPower < eventsDefaultOf(powerLevels.get())) {
+      restoreCandidates.addAll(supervisorIds);
+    }
+    String highest = highestColleague(powerLevels.get(), restoreCandidates);
+    int highestPower =
+        highest == null ? Integer.MIN_VALUE : powerOfMember(powerLevels.get(), highest);
+    if (ownerPower < eventsDefaultOf(powerLevels.get())
+        && highestPower
+            < Math.max(
+                requiredToChangePower(powerLevels.get()), eventsDefaultOf(powerLevels.get()))) {
+      // Only a joined owner of a marked case may be recovered via the admin API.
+      if (session.getTeamReadOnlySince() == null
+          || !members.get().contains(owner.getMatrixUserId())
+          || !ownerWrites.runIfCurrent(
+              session, () -> matrix.makeRoomAdmin(roomId, owner.getMatrixUserId()))) {
+        return false;
+      }
+      var refreshed = matrix.getPowerLevels(roomId, ownerToken);
+      if (refreshed.isEmpty()) {
+        return false;
+      }
+      ownerPower = powerOfMember(refreshed.get(), owner.getMatrixUserId());
+      if (ownerPower < eventsDefaultOf(refreshed.get())) {
+        return false;
+      }
+      powerLevels = refreshed;
+    } else if (highestPower > ownerPower) {
       if (!ownerStillIs(session.getId(), owner.getMatrixUserId(), highest)) {
-        log.warn(
-            "Team read-only access for session {} stopped: the owner changed", session.getId());
         return false;
       }
       String colleagueToken = matrix.loginAsUserAccessToken(highest);
       if (isBlank(colleagueToken)
-          || !matrix.setUserPowerLevel(
-              roomId, owner.getMatrixUserId(), highestPower, colleagueToken)) {
+          || !ownerWrites.runIfCurrent(
+              session,
+              () ->
+                  matrix.setUserPowerLevel(
+                      roomId, owner.getMatrixUserId(), highestPower, colleagueToken))) {
         log.warn("Team read-only access for session {}: owner not restored", session.getId());
-        return false;
-      }
-      // A reassignment may have committed between the check and the raise. Checking again after
-      // the raise closes that gap: a commit after this check is followed by the reassignment's own
-      // after-commit run, which sees the raised former owner and lowers it.
-      if (!ownerStillIs(session.getId(), owner.getMatrixUserId(), highest)) {
-        boolean undone =
-            matrix.setUserPowerLevel(roomId, owner.getMatrixUserId(), ownerPower, ownerToken);
-        log.warn(
-            "Team read-only access for session {}: the owner changed during the restore, undo {}",
-            session.getId(),
-            undone ? "done" : "pending");
         return false;
       }
       ownerPower = highestPower;
     }
     boolean complete = true;
     for (String colleagueId : colleagueIds) {
-      int colleaguePower = power(powerLevels.get(), colleagueId);
+      int colleaguePower = powerOfMember(powerLevels.get(), colleagueId);
       if (colleaguePower <= READER_POWER_LEVEL) {
         continue;
       }
@@ -228,15 +256,20 @@ public class TeamSessionReadOnlyService {
       // peer lower itself; makeUserReadOnly uses the member token only for that case.
       String memberToken =
           colleaguePower >= ownerPower ? matrix.loginAsUserAccessToken(colleagueId) : null;
-      if (matrix
-          .makeUserReadOnly(
-              roomId,
-              colleagueId,
-              READER_POWER_LEVEL,
-              owner.getMatrixUserId(),
-              ownerToken,
-              memberToken)
-          .isEmpty()) {
+      java.util.function.BooleanSupplier lower =
+          () ->
+              matrix
+                  .makeUserReadOnly(
+                      roomId,
+                      colleagueId,
+                      READER_POWER_LEVEL,
+                      owner.getMatrixUserId(),
+                      ownerToken,
+                      memberToken)
+                  .isPresent();
+      boolean lowered =
+          memberToken == null ? lower.getAsBoolean() : ownerWrites.runIfCurrent(session, lower);
+      if (!lowered) {
         complete = false;
       }
     }
@@ -247,18 +280,16 @@ public class TeamSessionReadOnlyService {
   }
 
   private Set<String> colleagueMatrixIds(
-      Session session, Consultant owner, java.util.List<String> members) {
+      Session session,
+      Consultant owner,
+      java.util.List<String> members,
+      Set<String> supervisorIds) {
     Set<String> exempt = new HashSet<>();
     exempt.add(owner.getMatrixUserId());
     if (session.getUser() != null && !isBlank(session.getUser().getMatrixUserId())) {
       exempt.add(session.getUser().getMatrixUserId());
     }
-    supervisors.findBySessionIdAndIsActiveTrue(session.getId()).stream()
-        .map(SessionSupervisor::getSupervisorConsultant)
-        .filter(Objects::nonNull)
-        .map(Consultant::getMatrixUserId)
-        .filter(Objects::nonNull)
-        .forEach(exempt::add);
+    exempt.addAll(supervisorIds);
     var candidates = members.stream().filter(id -> !exempt.contains(id)).toList();
     if (candidates.isEmpty()) {
       return Set.of();
@@ -275,7 +306,7 @@ public class TeamSessionReadOnlyService {
   private static String highestColleague(Map<String, Object> powerLevels, Set<String> ids) {
     String highest = null;
     for (String id : ids) {
-      if (highest == null || power(powerLevels, id) > power(powerLevels, highest)) {
+      if (highest == null || powerOfMember(powerLevels, id) > powerOfMember(powerLevels, highest)) {
         highest = id;
       }
     }
@@ -290,17 +321,5 @@ public class TeamSessionReadOnlyService {
       return false;
     }
     return current.equals(ownerMatrixId) && !current.equals(colleagueId);
-  }
-
-  private static int power(Map<String, Object> powerLevels, String userId) {
-    int fallback = number(powerLevels.get("users_default"), 0);
-    if (powerLevels.get("users") instanceof Map<?, ?> users) {
-      return number(users.get(userId), fallback);
-    }
-    return fallback;
-  }
-
-  private static int number(Object value, int fallback) {
-    return value instanceof Number number ? number.intValue() : fallback;
   }
 }

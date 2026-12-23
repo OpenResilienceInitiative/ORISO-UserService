@@ -207,6 +207,8 @@ public class AgencyService {
         .description(agencyResponseDTO.getDescription())
         .teamAgency(agencyResponseDTO.getTeamAgency())
         .offline(agencyResponseDTO.getOffline())
+        .legalTextsMissing(agencyResponseDTO.getLegalTextsMissing())
+        .legallyBlockedTopicIds(agencyResponseDTO.getLegallyBlockedTopicIds())
         .consultingType(agencyResponseDTO.getConsultingType())
         .tenantId(agencyResponseDTO.getTenantId())
         .topicIds(agencyResponseDTO.getTopicIds())

@@ -1,11 +1,22 @@
 package de.caritas.cob.userservice.api.service;
 
+import static de.caritas.cob.userservice.api.service.CaseHandoverReasonRules.ADVICE_NEEDED;
+import static de.caritas.cob.userservice.api.service.CaseHandoverReasonRules.DEFAULT_ADVICE_ACCESS_DURATION_MINUTES;
+import static de.caritas.cob.userservice.api.service.CaseHandoverReasonRules.TENANT_POLICY_AUTHORITY;
+import static de.caritas.cob.userservice.api.service.CaseHandoverReasonRules.effectiveClientConsent;
+import static de.caritas.cob.userservice.api.service.CaseHandoverReasonRules.expiresAt;
+import static de.caritas.cob.userservice.api.service.CaseHandoverReasonRules.isAccessAllowed;
+import static de.caritas.cob.userservice.api.service.CaseHandoverReasonRules.maxAccessDurationMinutes;
+import static de.caritas.cob.userservice.api.service.CaseHandoverReasonRules.validateMaxAccessDuration;
 import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.OUTCOME_ACCESS_GRANTED;
 import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.OUTCOME_NOT_REQUESTED;
 import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.accessType;
 import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.effectiveAccessType;
 import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.hasGrantedAccess;
 import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.isExpiredCoAccess;
+import static de.caritas.cob.userservice.api.service.matrix.RoomPowerLevels.eventsDefaultOf;
+import static de.caritas.cob.userservice.api.service.matrix.RoomPowerLevels.powerOfMember;
+import static de.caritas.cob.userservice.api.service.matrix.RoomPowerLevels.requiredToChangePower;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
@@ -78,7 +89,6 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -95,10 +105,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Slf4j
 public class CaseHandoverService {
 
-  private static final String ADVICE_NEEDED = CaseHandoverReasonCodes.ADVICE_REQUESTED;
-  private static final int DEFAULT_ADVICE_ACCESS_DURATION_MINUTES = 180;
   private static final String POLICY_AUTHORITY = "platform-admin-default-case-handover-policy";
-  private static final String TENANT_POLICY_AUTHORITY = "tenant-service-resolved";
   private static final String OUTCOME_ACTIVE_OWNER = "ACTIVE_OWNER";
   private static final String OUTCOME_ACCESS_DENIED = "ACCESS_DENIED";
   private static final String OUTCOME_PENDING_RECIPIENT_ACCEPTANCE = "PENDING_RECIPIENT_ACCEPTANCE";
@@ -116,15 +123,6 @@ public class CaseHandoverService {
       Set.of("COUNSELLOR_LEFT", "ASSIGNMENT_ENDED");
 
   private static final String CO_ACCESS_EXPIRY_TASK = "case-handover-co-access-expiry";
-
-  /**
-   * Session rooms are created with the private_chat preset, so events_default is 0 and every member
-   * may post. A co-access requester sits below that for the lifetime of the grant: they read the
-   * case, Synapse refuses anything they send (#200, ADR-002 "read-only co-access").
-   */
-  private static final int CO_ACCESS_POWER_LEVEL = -1;
-
-  private static final int MEMBER_POWER_LEVEL = 0;
 
   /** The level an assigned counsellor gets on assignment (AssignEnquiryFacade). */
   private static final int OWNER_POWER_LEVEL = 100;
@@ -754,10 +752,8 @@ public class CaseHandoverService {
   }
 
   private boolean isExtendable(CaseHandoverRequest request) {
-    return hasGrantedAccess(request.getStatus())
-        && effectiveAccessType(request) == AccessType.CO_ACCESS
+    return CaseHandoverTransitions.isLiveCoAccess(request, LocalDateTime.now(clock))
         && request.getExpiresAt() != null
-        && request.getExpiresAt().isAfter(LocalDateTime.now(clock))
         && request.getExtendedAt() == null;
   }
 
@@ -956,7 +952,7 @@ public class CaseHandoverService {
         current.policies().getReasons().values().stream()
             .map(policy -> toReason(policy, subject.language()))
             .filter(reason -> reason.isEnabled() && isAccessAllowed(reason))
-            .map(this::effectiveClientConsent)
+            .map(CaseHandoverReasonRules::effectiveClientConsent)
             .toList();
     if (modes.isEmpty()) {
       return none;
@@ -1667,11 +1663,7 @@ public class CaseHandoverService {
           }
 
           if (optOutDecision && effectiveAccessType(request) == AccessType.CO_ACCESS) {
-            if (!removeCoAccessRequesterFromMatrixRoom(request)) {
-              throw new InternalServerErrorException(
-                  "Could not revoke declined Case Handover access");
-            }
-            registerMatrixRemovalRollbackCompensation(request);
+            roomAccess().revokeOnObjection(request);
             request.setStatus(Status.CLIENT_CONSENT_DECLINED);
             request.setAuditOutcome(OUTCOME_CLIENT_CONSENT_DECLINED);
           } else if (optOutDecision) {
@@ -1770,7 +1762,10 @@ public class CaseHandoverService {
       }
       if (isBlank(coverToken)
           || !matrixSynapseService.setUserPowerLevel(
-              roomId, cover.getMatrixUserId(), MEMBER_POWER_LEVEL, coverToken)) {
+              roomId,
+              cover.getMatrixUserId(),
+              CaseHandoverRoomAccess.MEMBER_POWER_LEVEL,
+              coverToken)) {
         log.warn(
             "Could not return the cover counsellor of session {} to member level in room {}",
             session.getId(),
@@ -2365,12 +2360,9 @@ public class CaseHandoverService {
   }
 
   private CaseHandoverReason toReason(CaseHandoverReasonPolicy policy) {
-    CaseHandoverConsentMode consent =
-        policy.getClientConsent() != null
-            ? policy.getClientConsent()
-            : (Boolean.TRUE.equals(policy.getClientConsentRequired())
-                ? CaseHandoverConsentMode.OPT_IN
-                : CaseHandoverConsentMode.NONE);
+    var consent =
+        CaseHandoverReasonRules.resolveConsent(
+            policy.getClientConsent(), Boolean.TRUE.equals(policy.getClientConsentRequired()));
     String code = CaseHandoverReasonCodes.canonical(policy.getCode());
     return CaseHandoverReason.builder()
         .code(code)
@@ -2384,10 +2376,7 @@ public class CaseHandoverService {
         .policyAuthority(policy.getPolicyAuthority())
         .clientNotificationTemplates(policy.getClientNotificationTemplates())
         .maxAccessDurationMinutes(
-            ADVICE_NEEDED.equals(code)
-                ? Optional.ofNullable(policy.getMaxAccessDurationMinutes())
-                    .orElse(DEFAULT_ADVICE_ACCESS_DURATION_MINUTES)
-                : null)
+            CaseHandoverReasonRules.durationFor(code, policy.getMaxAccessDurationMinutes()))
         .build();
   }
 
@@ -2450,10 +2439,9 @@ public class CaseHandoverService {
     if (policy.getClientConsent() != null && policy.getClientConsent().getValue() != null) {
       return CaseHandoverConsentMode.valueOf(policy.getClientConsent().getValue().getValue());
     }
-    return booleanValue(policy.getClientConsentRequired(), false)
-            || approvalRoles.contains("CLIENT")
-        ? CaseHandoverConsentMode.OPT_IN
-        : CaseHandoverConsentMode.NONE;
+    return CaseHandoverReasonRules.resolveConsent(
+        null,
+        booleanValue(policy.getClientConsentRequired(), false) || approvalRoles.contains("CLIENT"));
   }
 
   private void validateSupportedApprovalRoles(Set<String> approvalRoles) {
@@ -2553,57 +2541,6 @@ public class CaseHandoverService {
     }
   }
 
-  private boolean isAccessAllowed(CaseHandoverReason reason) {
-    return !Boolean.FALSE.equals(reason.getAccessAllowed());
-  }
-
-  private CaseHandoverConsentMode effectiveClientConsent(
-      Session session, CaseHandoverReason reason) {
-    return session.isAlwaysAskBeforeAdditionalAccess()
-            && AskerNotificationChannelPolicy.conversationType(session)
-                == ConversationType.AGENCY_COUNSELLING
-        ? CaseHandoverConsentMode.OPT_IN
-        : effectiveClientConsent(reason);
-  }
-
-  private CaseHandoverConsentMode effectiveClientConsent(CaseHandoverReason reason) {
-    if (reason.getClientConsent() != null) {
-      return reason.getClientConsent();
-    }
-    return reason.isClientConsentRequired()
-        ? CaseHandoverConsentMode.OPT_IN
-        : CaseHandoverConsentMode.NONE;
-  }
-
-  private Integer maxAccessDurationMinutes(CaseHandoverReason reason) {
-    if (!ADVICE_NEEDED.equals(reason.getCode())) {
-      return null;
-    }
-    return reason.getMaxAccessDurationMinutes() != null
-        ? reason.getMaxAccessDurationMinutes()
-        : DEFAULT_ADVICE_ACCESS_DURATION_MINUTES;
-  }
-
-  private LocalDateTime expiresAt(
-      CaseHandoverReason reason, Status status, LocalDateTime grantedAt) {
-    return hasGrantedAccess(status) && accessType(reason.getCode()) == AccessType.CO_ACCESS
-        ? grantedAt.plusMinutes(maxAccessDurationMinutes(reason))
-        : null;
-  }
-
-  private Integer validateMaxAccessDuration(String reasonCode, Integer durationMinutes) {
-    if (!ADVICE_NEEDED.equals(CaseHandoverReasonCodes.canonical(reasonCode))) {
-      return null;
-    }
-    int duration =
-        durationMinutes == null ? DEFAULT_ADVICE_ACCESS_DURATION_MINUTES : durationMinutes;
-    if (duration < 15 || duration % 15 != 0) {
-      throw new BadRequestException(
-          "Advice Needed access duration must be at least 15 minutes in 15-minute steps");
-    }
-    return duration;
-  }
-
   /** Whether this counsellor holds a live co-access grant on this session right now. */
   public boolean hasActiveCoAccess(Long sessionId, String consultantId) {
     return caseHandoverRequestRepository
@@ -2633,7 +2570,7 @@ public class CaseHandoverService {
   }
 
   private boolean isActiveCoAccess(CaseHandoverRequest request) {
-    return effectiveAccessType(request) == AccessType.CO_ACCESS && canViewContent(request);
+    return CaseHandoverTransitions.isLiveCoAccess(request, LocalDateTime.now(clock));
   }
 
   private boolean isExpired(CaseHandoverRequest request) {
@@ -2679,7 +2616,7 @@ public class CaseHandoverService {
             });
     int revoked = 0;
     for (CaseHandoverRequest request : expired) {
-      if (!removeCoAccessRequesterFromMatrixRoom(request)) {
+      if (!roomAccess().removeCoAccessRequesterFromMatrixRoom(request)) {
         log.warn(
             "Could not remove Case Handover requester for request {}; retrying on the next expiry sweep",
             request.getId());
@@ -3209,182 +3146,6 @@ public class CaseHandoverService {
     return " годин";
   }
 
-  private boolean removeCoAccessRequesterFromMatrixRoom(CaseHandoverRequest request) {
-    boolean membershipAdded = Boolean.TRUE.equals(request.getMatrixMembershipAdded());
-    try {
-      Session accessSession = request.getSession();
-      Consultant requester = request.getRequesterConsultant();
-      if (accessSession == null || isBlank(accessSession.getMatrixRoomId())) {
-        return true;
-      }
-      if (requester == null || isBlank(requester.getMatrixUserId())) {
-        return true;
-      }
-      String roomId = accessSession.getMatrixRoomId();
-      String requesterId = requester.getMatrixUserId();
-      boolean anotherGrantStillNeedsAccess =
-          membershipAdded
-              ? transferMembershipOwnershipToAnotherActiveGrant(request)
-              : findAnotherActiveGrant(request).isPresent();
-      if (anotherGrantStillNeedsAccess) {
-        return true;
-      }
-      Consultant operator = coAccessOperator(request, accessSession, requester);
-      if (operator == null || isBlank(operator.getMatrixUserId())) {
-        return false;
-      }
-      String operatorToken =
-          matrixSynapseService.loginAsUserAccessToken(operator.getMatrixUserId());
-      if (isBlank(operatorToken)) {
-        return false;
-      }
-      // Undo the read-only level first, also for a requester who is removed below: a stale -1
-      // would silence them again whenever they rejoin, even as the case owner. FE#2710: a standing
-      // silent member of a case that is read-only for colleagues stays a reader, though.
-      int restoredLevel =
-          !membershipAdded && teamSessionReadOnlyService.keepsReaderLevel(accessSession, requester)
-              ? CO_ACCESS_POWER_LEVEL
-              : MEMBER_POWER_LEVEL;
-      if (!matrixSynapseService.setUserPowerLevel(
-          roomId, requesterId, restoredLevel, operatorToken)) {
-        return false;
-      }
-      if (!membershipAdded) {
-        return true;
-      }
-      var membersBefore = matrixSynapseService.getRoomMembers(roomId);
-      if (membersBefore.isEmpty()) {
-        return false;
-      }
-      if (!membersBefore.get().contains(requesterId)) {
-        return true;
-      }
-      if (matrixSynapseService.removeUserFromRoom(roomId, requesterId, operatorToken)) {
-        return restoreIfAnotherGrantBecameActive(request, roomId, requesterId);
-      }
-      boolean absent =
-          matrixSynapseService
-              .getRoomMembers(roomId)
-              .map(members -> !members.contains(requesterId))
-              .orElse(false);
-      return absent && restoreIfAnotherGrantBecameActive(request, roomId, requesterId);
-    } catch (RuntimeException exception) {
-      log.warn(
-          "Could not reconcile Matrix access for Case Handover request {} ({})",
-          request.getId(),
-          exception.getClass().getSimpleName());
-      return false;
-    }
-  }
-
-  /**
-   * The account that undoes a co-access in Matrix: the case's current owner, who holds the room's
-   * owner level. FE#2710: after a later takeover the granting counsellor is a reader in a case that
-   * is read-only for colleagues, and their token can no longer change levels or remove anyone. The
-   * granting counsellor stays the operator only when the case has no other owner (or the requester
-   * owns it now), as before.
-   */
-  private static Consultant coAccessOperator(
-      CaseHandoverRequest request, Session accessSession, Consultant requester) {
-    Consultant owner = accessSession.getConsultant();
-    if (owner != null
-        && !isBlank(owner.getMatrixUserId())
-        && !owner.getMatrixUserId().equals(requester.getMatrixUserId())) {
-      return owner;
-    }
-    return request.getPreviousConsultant() != null ? request.getPreviousConsultant() : owner;
-  }
-
-  private Optional<CaseHandoverRequest> findAnotherActiveGrant(CaseHandoverRequest request) {
-    LocalDateTime now = LocalDateTime.now(clock);
-    return caseHandoverRequestRepository
-        .findActiveGrantExcluding(
-            request.getSession().getId(),
-            request.getRequesterConsultant().getId(),
-            request.getId(),
-            List.of(Status.GRANTED, Status.GRANTED_PENDING_CLIENT_OPTOUT),
-            now,
-            PageRequest.of(0, 1))
-        .stream()
-        .findFirst();
-  }
-
-  private boolean transferMembershipOwnershipToAnotherActiveGrant(CaseHandoverRequest request) {
-    return findAnotherActiveGrant(request)
-        .map(
-            activeGrant -> {
-              if (!Boolean.TRUE.equals(activeGrant.getMatrixMembershipAdded())) {
-                activeGrant.setMatrixMembershipAdded(true);
-                caseHandoverRequestRepository.save(activeGrant);
-              }
-              return true;
-            })
-        .orElse(false);
-  }
-
-  private boolean restoreIfAnotherGrantBecameActive(
-      CaseHandoverRequest request, String roomId, String requesterId) {
-    Optional<CaseHandoverRequest> activeGrant = findAnotherActiveGrant(request);
-    if (activeGrant.isEmpty()) {
-      return true;
-    }
-    String requesterToken = matrixSynapseService.loginAsUserAccessToken(requesterId);
-    if (!isBlank(requesterToken) && matrixSynapseService.joinRoom(roomId, requesterToken)) {
-      activeGrant.get().setMatrixMembershipAdded(true);
-      caseHandoverRequestRepository.save(activeGrant.get());
-      return true;
-    }
-    matrixRepairService.enqueueJoin(
-        roomId,
-        requesterId,
-        request.getSession().getId(),
-        request.getRequesterConsultant().getId());
-    return false;
-  }
-
-  /** Restores a handover-created membership if declining consent later rolls the database back. */
-  private void registerMatrixRemovalRollbackCompensation(CaseHandoverRequest request) {
-    if (!Boolean.TRUE.equals(request.getMatrixMembershipAdded())
-        || !TransactionSynchronizationManager.isSynchronizationActive()) {
-      return;
-    }
-    Session session = request.getSession();
-    Consultant requester = request.getRequesterConsultant();
-    if (session == null
-        || requester == null
-        || isBlank(session.getMatrixRoomId())
-        || isBlank(requester.getMatrixUserId())) {
-      return;
-    }
-    String roomId = session.getMatrixRoomId();
-    String requesterId = requester.getMatrixUserId();
-    TransactionSynchronizationManager.registerSynchronization(
-        new TransactionSynchronization() {
-          @Override
-          public void afterCompletion(int status) {
-            if (status != TransactionSynchronization.STATUS_ROLLED_BACK) {
-              return;
-            }
-            try {
-              String token = matrixSynapseService.loginAsUserAccessToken(requesterId);
-              if (isBlank(token) || !matrixSynapseService.joinRoom(roomId, token)) {
-                log.error(
-                    "Rolled-back Case Handover decline could not restore Matrix membership for session {}",
-                    session.getId());
-                matrixRepairService.enqueueJoin(
-                    roomId, requesterId, session.getId(), requester.getId());
-              }
-            } catch (RuntimeException exception) {
-              log.error(
-                  "Rolled-back Case Handover decline could not restore Matrix membership ({})",
-                  exception.getClass().getSimpleName());
-              matrixRepairService.enqueueJoin(
-                  roomId, requesterId, session.getId(), requester.getId());
-            }
-          }
-        });
-  }
-
   private String resolveSessionLanguage(Session session) {
     if (session == null || session.getLanguageCode() == null) {
       return "de";
@@ -3417,6 +3178,15 @@ public class CaseHandoverService {
                 optOut ? clientCopy.optOutDescription() : clientCopy.pendingDescription(),
                 requesterName,
                 session));
+  }
+
+  private CaseHandoverRoomAccess roomAccess() {
+    return new CaseHandoverRoomAccess(
+        matrixSynapseService,
+        matrixRepairService,
+        caseHandoverRequestRepository,
+        teamSessionReadOnlyService,
+        clock);
   }
 
   private boolean ensureRequesterJoinedMatrixRoom(
@@ -3485,7 +3255,17 @@ public class CaseHandoverService {
 
     boolean wasMemberBefore = membersBefore.get().contains(requester.getMatrixUserId());
 
-    boolean joined = matrixSynapseService.joinRoom(roomId, requesterToken);
+    boolean joined =
+        roomAccess()
+            .join(
+                session,
+                requester,
+                previousConsultant,
+                accessType,
+                operationId,
+                previousConsultantToken,
+                requesterToken,
+                wasMemberBefore);
     if (!joined) {
       // The owner may have left between the member snapshot and the invite: then the invite was
       // refused and the join fails, although the force-join path could complete the takeover.
@@ -3497,40 +3277,6 @@ public class CaseHandoverService {
       }
       throw new InternalServerErrorException(
           "Failed to join case handover requester to Matrix room");
-    }
-    registerMatrixJoinRollbackCompensation(
-        roomId,
-        requester.getMatrixUserId(),
-        session.getId(),
-        requester.getId(),
-        previousConsultant.getMatrixUserId(),
-        previousConsultantToken,
-        wasMemberBefore);
-
-    // Fail closed: a co-access that could write to the advice seeker must not be granted at all.
-    if (accessType == AccessType.CO_ACCESS) {
-      var originalPower =
-          matrixSynapseService.makeUserReadOnly(
-              roomId,
-              requester.getMatrixUserId(),
-              CO_ACCESS_POWER_LEVEL,
-              previousConsultant.getMatrixUserId(),
-              previousConsultantToken,
-              requesterToken);
-      if (originalPower.isEmpty()) {
-        throw new InternalServerErrorException(
-            "Case handover co-access could not be made read-only");
-      }
-      if (wasMemberBefore) {
-        matrixRepairService.registerPowerRollback(
-            roomId,
-            requester.getMatrixUserId(),
-            session.getId(),
-            requester.getId(),
-            originalPower.get(),
-            session.getOwnershipRevision(),
-            operationId);
-      }
     }
     // The new owner needs the owner's room rights: later co-access grants on this case lower and
     // restore levels and remove members with the owner's token. Never block an absence cover over
@@ -3596,14 +3342,15 @@ public class CaseHandoverService {
       // failure in between (or a lost answer) can leave the colleague invited or joined while the
       // takeover ends in an error. The previous owner is gone, so the colleague removes
       // themselves with their own token.
-      registerMatrixJoinRollbackCompensation(
-          roomId,
-          requesterMatrixId,
-          session.getId(),
-          requester.getId(),
-          requesterMatrixId,
-          requesterToken,
-          false);
+      roomAccess()
+          .registerMatrixJoinRollbackCompensation(
+              roomId,
+              requesterMatrixId,
+              session.getId(),
+              requester.getId(),
+              requesterMatrixId,
+              requesterToken,
+              false);
       if (!matrixSynapseService.forceJoinUserToRoom(
           roomId,
           requesterMatrixId,
@@ -3642,15 +3389,6 @@ public class CaseHandoverService {
         .orElse(false);
   }
 
-  private static int eventsDefaultOf(Map<String, Object> levels) {
-    return powerLevelOf(levels.get("events_default"), 0);
-  }
-
-  private static int powerOfMember(Map<String, Object> levels, String member) {
-    Map<?, ?> users = levels.get("users") instanceof Map<?, ?> map ? map : Map.of();
-    return powerLevelOf(users.get(member), powerLevelOf(levels.get("users_default"), 0));
-  }
-
   /**
    * A member who skips the join (or rejoins with a kept power entry) is not guaranteed to be able
    * to answer the advice seeker: an expired read-only co-access leaves them at power -1 when the
@@ -3667,23 +3405,14 @@ public class CaseHandoverService {
           "Case Handover Matrix power levels could not be verified");
     }
     Map<String, Object> levels = power.get();
-    int usersDefault = powerLevelOf(levels.get("users_default"), 0);
-    int eventsDefault = powerLevelOf(levels.get("events_default"), 0);
-    Map<?, ?> users = levels.get("users") instanceof Map<?, ?> map ? map : Map.of();
-    java.util.function.ToIntFunction<String> powerOf =
-        member -> powerLevelOf(users.get(member), usersDefault);
-    if (powerOf.applyAsInt(requesterMatrixId) >= eventsDefault) {
+    if (powerOfMember(levels, requesterMatrixId) >= eventsDefaultOf(levels)) {
       return false;
     }
-    int needed = powerLevelOf(levels.get("state_default"), 50);
-    if (levels.get("events") instanceof Map<?, ?> events) {
-      needed = powerLevelOf(events.get("m.room.power_levels"), needed);
-    }
-    final int powerLevelsEvent = needed;
+    int powerLevelsEvent = requiredToChangePower(levels);
     boolean someoneCanRaise =
         members.stream()
             .filter(member -> !member.equals(requesterMatrixId))
-            .anyMatch(member -> powerOf.applyAsInt(member) >= powerLevelsEvent);
+            .anyMatch(member -> powerOfMember(levels, member) >= powerLevelsEvent);
     if (!someoneCanRaise) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.CASE_HANDOVER_REQUESTER_CANNOT_WRITE,
@@ -3692,17 +3421,6 @@ public class CaseHandoverService {
               + " can restore their right to write");
     }
     return true;
-  }
-
-  private static int powerLevelOf(Object value, int fallback) {
-    if (value instanceof Number number) {
-      return number.intValue();
-    }
-    try {
-      return value == null ? fallback : Integer.parseInt(String.valueOf(value));
-    } catch (NumberFormatException malformed) {
-      return fallback;
-    }
   }
 
   /**
@@ -3807,50 +3525,6 @@ public class CaseHandoverService {
         .filter(centreStaff::contains)
         .filter(member -> !member.equals(requesterMatrixId) && !member.equals(askerMatrixId))
         .toList();
-  }
-
-  /**
-   * The Matrix join above runs inside the granting transaction. If that transaction rolls back
-   * after the join (session save, notification write or commit failure), the database grant
-   * disappears but the Matrix membership would survive. This compensation removes the requester
-   * again on rollback - only when the join actually added them, so a counsellor who was already a
-   * room member (ADR-002 department membership) is never kicked out of their own room.
-   */
-  private void registerMatrixJoinRollbackCompensation(
-      String roomId,
-      String requesterId,
-      Long sessionId,
-      String requesterConsultantId,
-      String operatorId,
-      String operatorToken,
-      boolean wasMemberBefore) {
-    if (wasMemberBefore || !TransactionSynchronizationManager.isSynchronizationActive()) {
-      return;
-    }
-    TransactionSynchronizationManager.registerSynchronization(
-        new TransactionSynchronization() {
-          @Override
-          public void afterCompletion(int status) {
-            if (status != TransactionSynchronization.STATUS_ROLLED_BACK) {
-              return;
-            }
-            try {
-              if (!matrixSynapseService.removeUserFromRoom(roomId, requesterId, operatorToken)) {
-                log.error(
-                    "Rolled-back Case Handover left Matrix membership for session {}; durable repair queued",
-                    sessionId);
-                matrixRepairService.enqueueRemoval(
-                    roomId, requesterId, operatorId, sessionId, requesterConsultantId);
-              }
-            } catch (RuntimeException exception) {
-              log.error(
-                  "Rolled-back Case Handover Matrix cleanup failed; durable repair queued ({})",
-                  exception.getClass().getSimpleName());
-              matrixRepairService.enqueueRemoval(
-                  roomId, requesterId, operatorId, sessionId, requesterConsultantId);
-            }
-          }
-        });
   }
 
   @Data
