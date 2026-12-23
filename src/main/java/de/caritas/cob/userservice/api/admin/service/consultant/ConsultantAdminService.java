@@ -221,16 +221,36 @@ public class ConsultantAdminService {
   }
 
   /**
-   * Marks the {@link Consultant} as deleted.
+   * Marks the {@link Consultant} as deleted, whatever circles they lead: for the deletion of a
+   * whole Träger or counselling centre, where the circles go too.
    *
    * @param consultantId the consultant id
    * @param forceDeleteSessions
    */
   @Transactional
   public void markConsultantForDeletion(String consultantId, Boolean forceDeleteSessions) {
+    markWithTimeToCancel(
+        consultantId, pictureStore.lockActiveConsultant(consultantId), forceDeleteSessions);
+  }
+
+  /**
+   * The same for an admin's request about one counsellor that says nothing about their circles;
+   * refused where the platform requires a takeover and circles are left.
+   */
+  @Transactional
+  public void markConsultantForDeletionWithoutDecision(
+      String consultantId, boolean forceDeleteSessions) {
+    markWithTimeToCancel(
+        consultantId,
+        staffCircleService.lockForDeletionWithoutDecision(consultantId),
+        forceDeleteSessions);
+  }
+
+  private void markWithTimeToCancel(
+      String consultantId, Consultant locked, Boolean forceDeleteSessions) {
     markForDeletion(
         consultantId,
-        pictureStore.lockActiveConsultant(consultantId),
+        locked,
         forceDeleteSessions,
         () -> {},
         consultant ->

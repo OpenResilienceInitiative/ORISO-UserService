@@ -376,7 +376,7 @@ class StaffCircleServiceTest {
     circle(7L);
     when(settings.circleRuleForStaffDeletion()).thenReturn(StaffCircleRule.TAKEOVER_REQUIRED);
 
-    assertThatThrownBy(() -> service.requireDeletableWithoutDecision(leaving.getId()))
+    assertThatThrownBy(() -> service.lockForDeletionWithoutDecision(leaving.getId()))
         .satisfies(
             refused -> assertReason(refused, HttpStatusExceptionReason.CIRCLE_TAKEOVER_REQUIRED));
   }
@@ -384,11 +384,11 @@ class StaffCircleServiceTest {
   @Test
   void theFormerRequestStaysPossible_withoutCirclesOrWhenATakeoverIsOnlyProposed() {
     circle(7L);
-    service.requireDeletableWithoutDecision(leaving.getId());
+    service.lockForDeletionWithoutDecision(leaving.getId());
 
     owned.clear();
     when(settings.circleRuleForStaffDeletion()).thenReturn(StaffCircleRule.TAKEOVER_REQUIRED);
-    service.requireDeletableWithoutDecision(leaving.getId());
+    service.lockForDeletionWithoutDecision(leaving.getId());
   }
 
   private void assertRefused(List<CircleDecision> answer, HttpStatusExceptionReason reason) {

@@ -50,9 +50,10 @@ public class ConsultantDeletionFacade {
         .forEach(circle -> deleteCircleFacade.publishCancelled(circle, consultantId));
   }
 
-  /** For the former request, which says nothing about the circles and leaves 48 hours to cancel. */
-  public void requireDeletableWithoutDecision(String consultantId) {
+  /** The former request, which says nothing about the circles and leaves 48 hours to cancel. */
+  public void deleteWithTimeToCancel(String consultantId, boolean forceDeleteSessions) {
     adminScope.assertMay(Target.counsellor(consultantId));
-    staffCircleService.requireDeletableWithoutDecision(consultantId);
+    consultantAdminService.markConsultantForDeletionWithoutDecision(
+        consultantId, forceDeleteSessions);
   }
 }

@@ -255,6 +255,23 @@ class StaffAccountDeletionMariaDbIT {
   /** The waiting deletion must see the circle that came in between, not its own old snapshot. */
   @Test
   void aCircleCreatedWhileTheDeletionWaited_isNotDeletedWithoutADecision() throws Exception {
+    assertThat(
+            answerWhileACircleIsCreated(
+                () -> circles.prepare(A, StaffCircleRule.TAKEOVER_PROPOSED, List.of())))
+        .isEqualTo("CIRCLE_DECISION_REQUIRED");
+  }
+
+  /** The former request has no list to compare, but must not get around a required takeover. */
+  @Test
+  void aCircleCreatedWhileTheFormerRequestWaited_stillRequiresATakeover() throws Exception {
+    when(deletionSettings.circleRuleForStaffDeletion())
+        .thenReturn(StaffCircleRule.TAKEOVER_REQUIRED);
+
+    assertThat(answerWhileACircleIsCreated(() -> circles.lockForDeletionWithoutDecision(A)))
+        .isEqualTo("CIRCLE_TAKEOVER_REQUIRED");
+  }
+
+  private String answerWhileACircleIsCreated(Runnable deletionStep) throws Exception {
     var ownerIsLocked = new CountDownLatch(1);
     var mayCommit = new CountDownLatch(1);
     var executor = Executors.newFixedThreadPool(2);
@@ -282,8 +299,7 @@ class StaffAccountDeletionMariaDbIT {
                               transactions.executeWithoutResult(
                                   ignored -> {
                                     assertThat(chats.findByChatOwnerId(A)).isEmpty();
-                                    circles.prepare(
-                                        A, StaffCircleRule.TAKEOVER_PROPOSED, List.of());
+                                    deletionStep.run();
                                   }))));
       org.assertj.core.api.Assertions.assertThatThrownBy(
               () -> deletion.get(500, TimeUnit.MILLISECONDS))
@@ -291,7 +307,7 @@ class StaffAccountDeletionMariaDbIT {
       mayCommit.countDown();
       creation.get(30, TimeUnit.SECONDS);
 
-      assertThat(deletion.get(30, TimeUnit.SECONDS)).isEqualTo("CIRCLE_DECISION_REQUIRED");
+      return deletion.get(30, TimeUnit.SECONDS);
     } finally {
       mayCommit.countDown();
       executor.shutdownNow();

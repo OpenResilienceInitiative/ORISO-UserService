@@ -134,15 +134,19 @@ public class StaffCircleService {
   /**
    * The former way to delete a counsellor, with 48 hours to cancel and without a word about the
    * circles, stays for clients that do not know the dialog yet. It must not get around a platform
-   * that requires a takeover.
+   * that requires a takeover. Checked with the counsellor's row locked, as every new circle takes
+   * that lock too: one created a moment ago is seen, and none is added before the deletion commits.
+   *
+   * @return the locked counsellor
    */
-  @Transactional(readOnly = true)
-  public void requireDeletableWithoutDecision(String consultantId) {
+  @Transactional(propagation = Propagation.MANDATORY)
+  public Consultant lockForDeletionWithoutDecision(String consultantId) {
+    var leaving = consultantRows.lockActiveConsultant(consultantId);
     if (deletionSettingsService.circleRuleForStaffDeletion() == StaffCircleRule.TAKEOVER_REQUIRED
-        && chatRepository.findByChatOwnerId(consultantId).stream()
-            .anyMatch(StaffCircleService::isLiveCircle)) {
+        && lockCirclesOf(consultantId).stream().anyMatch(StaffCircleService::isLiveCircle)) {
       throw conflict(HttpStatusExceptionReason.CIRCLE_TAKEOVER_REQUIRED);
     }
+    return leaving;
   }
 
   /**
@@ -158,9 +162,7 @@ public class StaffCircleService {
     // each other; counsellor rows before circles, as every other group writer.
     var accounts = lockAccounts(consultantId, decisions);
     var leaving = accounts.get(consultantId);
-    // Forget what was read before the lock: a managed circle would keep its former state.
-    chatRepository.findByChatOwnerId(consultantId).forEach(entityManager::detach);
-    var owned = chatRepository.findByChatOwnerIdForUpdate(consultantId);
+    var owned = lockCirclesOf(consultantId);
     var live = owned.stream().filter(StaffCircleService::isLiveCircle).toList();
     var archived = owned.stream().filter(StaffCircleService::isArchivedCircle).toList();
 
@@ -205,6 +207,13 @@ public class StaffCircleService {
         .map(circle -> pendingCircleDeletionService.deleteWithOwnerAccount(circle, plan.leaving()))
         .flatMap(Optional::stream)
         .toList();
+  }
+
+  /** The caller holds the counsellor's row. */
+  private List<Chat> lockCirclesOf(String consultantId) {
+    // Forget what was read before the lock: a managed circle would keep its former state.
+    chatRepository.findByChatOwnerId(consultantId).forEach(entityManager::detach);
+    return chatRepository.findByChatOwnerIdForUpdate(consultantId);
   }
 
   private static Map<Long, CircleDecision> validated(

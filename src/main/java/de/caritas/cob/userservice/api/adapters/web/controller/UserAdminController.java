@@ -346,8 +346,7 @@ public class UserAdminController implements UseradminApi {
   public ResponseEntity<Void> markConsultantForDeletion(
       @PathVariable String consultantId,
       @RequestParam(required = false, defaultValue = "false") Boolean forceDeleteSessions) {
-    consultantDeletionFacade.requireDeletableWithoutDecision(consultantId);
-    this.consultantAdminFacade.markConsultantForDeletion(consultantId, forceDeleteSessions);
+    consultantDeletionFacade.deleteWithTimeToCancel(consultantId, forceDeleteSessions);
     return new ResponseEntity<>(HttpStatus.OK);
   }
 

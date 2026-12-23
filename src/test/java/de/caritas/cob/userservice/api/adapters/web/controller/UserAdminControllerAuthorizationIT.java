@@ -992,7 +992,7 @@ class UserAdminControllerAuthorizationIT {
                 .contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk());
 
-    verify(this.consultantAdminFacade, times(1)).markConsultantForDeletion(any(), any());
+    verify(consultantDeletionFacade, times(1)).deleteWithTimeToCancel(any(), anyBoolean());
   }
 
   @Test
@@ -1007,7 +1007,7 @@ class UserAdminControllerAuthorizationIT {
                 .contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isForbidden());
 
-    verifyNoInteractions(consultantAdminFacade);
+    verifyNoInteractions(consultantDeletionFacade);
   }
 
   @Test
@@ -1016,7 +1016,7 @@ class UserAdminControllerAuthorizationIT {
       deleteConsultant_Should_ReturnOkAndCallConsultantAdmin_When_restrictedAgencyAdminAuthorityOnUuidPath()
           throws Exception {
     // DEL-GUARD-01: real consultant ids are UUIDs; restricted agency admins must be able to
-    // reach the endpoint (agency scoping is enforced in ConsultantAdminFacade).
+    // reach the endpoint (agency scoping is enforced in ConsultantDeletionFacade).
     mvc.perform(
             delete(CONSULTANT_PATH + "/" + UUID.randomUUID())
                 .cookie(CSRF_COOKIE)
@@ -1024,7 +1024,7 @@ class UserAdminControllerAuthorizationIT {
                 .contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk());
 
-    verify(this.consultantAdminFacade, times(1)).markConsultantForDeletion(any(), any());
+    verify(consultantDeletionFacade, times(1)).deleteWithTimeToCancel(any(), anyBoolean());
   }
 
   @Test
@@ -1039,7 +1039,7 @@ class UserAdminControllerAuthorizationIT {
                 .contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk());
 
-    verify(this.consultantAdminFacade, times(1)).markConsultantForDeletion(any(), any());
+    verify(consultantDeletionFacade, times(1)).deleteWithTimeToCancel(any(), anyBoolean());
   }
 
   /** ORISO-Frontend#2974: the delete dialog is open to the same admins as the former request. */

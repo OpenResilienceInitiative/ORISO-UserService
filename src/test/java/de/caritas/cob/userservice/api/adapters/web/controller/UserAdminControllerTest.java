@@ -385,7 +385,7 @@ class UserAdminControllerTest {
     var response = controller.markConsultantForDeletion("c-1", true);
 
     assertEquals(HttpStatus.OK, response.getStatusCode());
-    verify(consultantAdminFacade).markConsultantForDeletion("c-1", true);
+    verify(consultantDeletionFacade).deleteWithTimeToCancel("c-1", true);
   }
 
   @Test

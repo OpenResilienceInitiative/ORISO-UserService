@@ -633,6 +633,31 @@ public class ConsultantAdminServiceTest {
         .beginConsultantDeletion(any(), any());
   }
 
+  @Test
+  void markConsultantForDeletionWithoutDecision_Should_changeNothing_When_ATakeoverIsRequired() {
+    when(staffCircleService.lockForDeletionWithoutDecision("c-1"))
+        .thenThrow(new IllegalStateException("takeover required"));
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> consultantAdminService.markConsultantForDeletionWithoutDecision("c-1", true));
+
+    org.mockito.Mockito.verifyNoInteractions(
+        consultantPreDeletionService, deletionLifecycleService, consultantRepository);
+  }
+
+  @Test
+  void markConsultantForDeletionWithoutDecision_Should_LeaveTheTimeToCancel() {
+    var consultant = new Consultant();
+    consultant.setId("c-1");
+    when(staffCircleService.lockForDeletionWithoutDecision("c-1")).thenReturn(consultant);
+    when(authenticatedUser.getUserId()).thenReturn("admin-1");
+
+    consultantAdminService.markConsultantForDeletionWithoutDecision("c-1", false);
+
+    verify(deletionLifecycleService).beginConsultantDeletion(consultant, "admin-1");
+  }
+
   /** The purge cannot be undone: it is only written down here and runs once this has committed. */
   @Test
   void markConsultantForDeletion_Should_leaveThePurgeOfTheSupervisionRoomsUntilTheCommit() {
