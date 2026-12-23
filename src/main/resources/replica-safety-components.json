@@ -1992,6 +1992,21 @@
         "userservice.replica.local_state"
       ],
       "status": "safe"
+    },
+    {
+      "id": "anonymous-deletion-error-mail-fallback",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/service/DeleteUserAnonymousService.java",
+      "kind": "local-state",
+      "owner": "identity-profile",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "reportedWithoutClaim"
+      ],
+      "decision": "Retain locally: the once-an-hour limit of a deletion error mail is a shared ScheduledTaskClaimService claim. Only when that claim cannot be stored does the replica remember the hashed failure itself, for one hour. A restart or another replica can then at most repeat an error mail; nothing is deleted or skipped because of it.",
+      "signals": [
+        "userservice.replica.local_state"
+      ],
+      "status": "bounded"
     }
   ]
 }
