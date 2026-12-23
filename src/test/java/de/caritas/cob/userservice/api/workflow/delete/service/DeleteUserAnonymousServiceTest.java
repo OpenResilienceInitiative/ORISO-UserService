@@ -25,25 +25,68 @@ class DeleteUserAnonymousServiceTest {
   @Mock private WorkflowErrorMailService workflowErrorMailService;
   @Mock private de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService claims;
 
+  private final java.util.Set<String> claimed = new java.util.HashSet<>();
+
+  /** Like the real claim within one hour: each name can be taken once. */
   @org.junit.jupiter.api.BeforeEach
-  void noMailWasSentInThisHour() {
+  void eachClaimCanBeTakenOnceAnHour() {
     org.mockito.Mockito.lenient()
-        .when(claims.tryClaim("anonymous-user-deletion-error-mail", java.time.Duration.ofHours(1)))
-        .thenReturn(true);
+        .when(
+            claims.tryClaim(
+                org.mockito.ArgumentMatchers.startsWith(
+                    DeleteUserAnonymousService.ERROR_MAIL_TASK_PREFIX),
+                org.mockito.ArgumentMatchers.eq(java.time.Duration.ofHours(1))))
+        .thenAnswer(call -> claimed.add(call.getArgument(0)));
   }
 
   @Test
-  void deleteInactiveAnonymousUsers_Should_sendOneMailAnHour_When_theMinuteRunsKeepFailing() {
-    var error = org.mockito.Mockito.mock(DeletionWorkflowError.class);
-    when(deletionBatch.deleteOverdueUsers()).thenReturn(List.of(error));
-    when(claims.tryClaim("anonymous-user-deletion-error-mail", java.time.Duration.ofHours(1)))
-        .thenReturn(true, false);
+  void deleteInactiveAnonymousUsers_Should_reportAFailureOnceAnHour_When_theMinuteRunsRepeatIt() {
+    when(deletionBatch.deleteOverdueUsers())
+        .thenReturn(List.of(error("guest-1", 0)), List.of(error("guest-1", 1)));
 
     deletionService.deleteInactiveAnonymousUsers();
     deletionService.deleteInactiveAnonymousUsers();
 
     verify(deletionBatch, org.mockito.Mockito.times(2)).deleteOverdueUsers();
-    verify(workflowErrorMailService).buildAndSendErrorMail(List.of(error));
+    verify(workflowErrorMailService).buildAndSendErrorMail(List.of(error("guest-1", 0)));
+    org.mockito.Mockito.verifyNoMoreInteractions(workflowErrorMailService);
+  }
+
+  /** The guest may be gone already, so nothing would report this failure a second time. */
+  @Test
+  void deleteInactiveAnonymousUsers_Should_reportANewFailureAtOnce_When_anotherWasJustReported() {
+    when(deletionBatch.deleteOverdueUsers())
+        .thenReturn(
+            List.of(error("guest-1", 0)), List.of(error("guest-1", 1), error("guest-2", 1)));
+
+    deletionService.deleteInactiveAnonymousUsers();
+    deletionService.deleteInactiveAnonymousUsers();
+
+    verify(workflowErrorMailService).buildAndSendErrorMail(List.of(error("guest-2", 1)));
+  }
+
+  @Test
+  void deleteInactiveAnonymousUsers_Should_keepNoIdentifiersInTheClaims_andRemoveOldOnes() {
+    when(deletionBatch.deleteOverdueUsers()).thenReturn(List.of(error("guest-1", 0)));
+
+    deletionService.deleteInactiveAnonymousUsers();
+
+    assertThat(claimed)
+        .singleElement()
+        .satisfies(name -> assertThat(name).doesNotContain("guest-1").hasSizeLessThan(128));
+    verify(claims).forgetExpired(DeleteUserAnonymousService.ERROR_MAIL_TASK_PREFIX);
+  }
+
+  private static DeletionWorkflowError error(String identifier, int minute) {
+    return DeletionWorkflowError.builder()
+        .deletionSourceType(
+            de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType.ASKER)
+        .deletionTargetType(
+            de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType.MATRIX)
+        .identifier(identifier)
+        .reason("Unable to delete Matrix user account")
+        .timestamp(java.time.LocalDateTime.of(2026, 12, 22, 12, minute))
+        .build();
   }
 
   @Test
@@ -65,7 +108,7 @@ class DeleteUserAnonymousServiceTest {
 
   @Test
   void deleteInactiveAnonymousUsers_Should_notifyAfterTransactionalBatchReturns() {
-    var error = org.mockito.Mockito.mock(DeletionWorkflowError.class);
+    var error = error("guest-1", 0);
     when(deletionBatch.deleteOverdueUsers()).thenReturn(List.of(error));
 
     deletionService.deleteInactiveAnonymousUsers();
@@ -77,7 +120,7 @@ class DeleteUserAnonymousServiceTest {
 
   @Test
   void deleteInactiveAnonymousUsers_Should_notReplayBatchOrFail_When_notificationFails() {
-    var error = org.mockito.Mockito.mock(DeletionWorkflowError.class);
+    var error = error("guest-1", 0);
     when(deletionBatch.deleteOverdueUsers()).thenReturn(List.of(error));
     org.mockito.Mockito.doThrow(new IllegalStateException("tenant unavailable"))
         .when(workflowErrorMailService)

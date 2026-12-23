@@ -527,9 +527,9 @@ class DeletionSettingsServiceTest {
     var timeline = service.timelineOf(key);
 
     assertThat(timeline.at(first.minusSeconds(1))).contains(Duration.ofHours(48));
-    assertThat(timeline.at(first)).contains(Duration.ofHours(24));
+    assertThat(timeline.at(first.plusSeconds(1))).contains(Duration.ofHours(24));
     assertThat(timeline.at(second.minusSeconds(1))).contains(Duration.ofHours(24));
-    assertThat(timeline.at(second)).contains(Duration.ofHours(12));
+    assertThat(timeline.at(second.plusSeconds(1))).contains(Duration.ofHours(12));
   }
 
   @Test

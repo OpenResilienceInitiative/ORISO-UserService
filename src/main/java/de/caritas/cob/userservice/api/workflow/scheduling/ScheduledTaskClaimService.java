@@ -69,6 +69,11 @@ public class ScheduledTaskClaimService {
     return claimWriter.release(lease.taskName(), lease.claimedUntil());
   }
 
+  /** Removes the claims of this family that have run out. */
+  public void forgetExpired(String taskNamePrefix) {
+    claimWriter.forgetExpired(taskNamePrefix);
+  }
+
   private void validate(String taskName, Duration claimDuration) {
     if (taskName == null || taskName.isBlank()) {
       throw new IllegalArgumentException("taskName must not be blank");

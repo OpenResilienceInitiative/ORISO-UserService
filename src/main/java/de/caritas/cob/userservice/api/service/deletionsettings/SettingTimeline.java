@@ -2,6 +2,8 @@ package de.caritas.cob.userservice.api.service.deletionsettings;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -31,13 +33,29 @@ public final class SettingTimeline {
     return new SettingTimeline(List.of(), value);
   }
 
-  /** The value for something that started at {@code start}; empty when it was off then. */
+  /**
+   * The value for something that started at {@code start}; empty when it was off then. Starts and
+   * changes are stored in whole seconds. Within one second their order is unknown, and the longer
+   * value applies: a deletion cannot be undone.
+   */
   public Optional<Duration> at(LocalDateTime start) {
+    var second = start.truncatedTo(ChronoUnit.SECONDS);
+    var candidates = new ArrayList<Duration>();
     for (var until : past) {
-      if (until.changedAt().isAfter(start)) {
-        return Optional.ofNullable(until.value());
+      var changed = until.changedAt().truncatedTo(ChronoUnit.SECONDS);
+      if (!changed.isBefore(second)) {
+        candidates.add(until.value());
+      }
+      if (changed.isAfter(second)) {
+        return longest(candidates);
       }
     }
-    return Optional.ofNullable(current);
+    candidates.add(current);
+    return longest(candidates);
+  }
+
+  /** "Off" is the longest of all. */
+  private static Optional<Duration> longest(List<Duration> values) {
+    return values.contains(null) ? Optional.empty() : values.stream().max(Duration::compareTo);
   }
 }

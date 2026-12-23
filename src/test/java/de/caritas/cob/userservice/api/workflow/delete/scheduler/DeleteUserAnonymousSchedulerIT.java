@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 
 import static de.caritas.cob.userservice.api.testHelper.TestConstants.CONSULTING_TYPE_ID_AIDS;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -77,6 +78,10 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
   @Autowired private ScheduledTaskClaimRepository claimRepository;
 
   @Autowired private UserService userService;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService
+      taskClaimService;
 
   @Autowired
   private de.caritas.cob.userservice.api.port.out.DeletionSettingRepository deletionSettings;
@@ -255,6 +260,33 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
       deletionSettings.deleteById(key);
       before.ifPresent(deletionSettings::save);
     }
+  }
+
+  @Test
+  void forgetExpired_Should_removeOnlyTheClaimsOfTheFamilyThatHaveRunOut() {
+    var now = de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc();
+    var expired = claim("family:expired", now.minusMinutes(1));
+    var running = claim("family:running", now.plusMinutes(30));
+    var other = claim("other:expired", now.minusMinutes(1));
+    try {
+      taskClaimService.forgetExpired("family:");
+
+      assertThat(claimRepository.existsById(expired)).isFalse();
+      assertThat(claimRepository.existsById(running)).isTrue();
+      assertThat(claimRepository.existsById(other)).isTrue();
+    } finally {
+      claimRepository.deleteAllById(java.util.List.of(running, other));
+    }
+  }
+
+  private String claim(String name, LocalDateTime until) {
+    claimRepository.saveAndFlush(
+        de.caritas.cob.userservice.api.model.ScheduledTaskClaim.builder()
+            .taskName(name)
+            .claimedAt(until.minusHours(1))
+            .claimedUntil(until)
+            .build());
+    return name;
   }
 
   private void endedAt(Session session, LocalDateTime end) {
