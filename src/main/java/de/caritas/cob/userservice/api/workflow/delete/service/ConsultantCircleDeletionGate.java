@@ -17,7 +17,8 @@ import org.springframework.stereotype.Component;
  *
  * <p>A circle nobody decided about never goes before the ordinary 48 hours, whichever way it came
  * to the account. A circle that was deleted together with the account is left to its own minute
- * run, which sends the cancellation mails first; after an hour the account stops waiting for it.
+ * run, which sends the cancellation mails first. After an hour the account's own run deletes it
+ * too; while a chat room cannot be purged, both keep the circle and the account row and try again.
  */
 @Component
 @RequiredArgsConstructor

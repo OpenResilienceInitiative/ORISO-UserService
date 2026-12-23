@@ -58,9 +58,9 @@ public class DeleteDatabaseConsultantAction
    * <p>{@code session_supervisor} references the consultant through both {@code
    * supervisor_consultant_id} and {@code added_by_consultant_id}, and both columns are {@code NOT
    * NULL}. A supervision row therefore cannot outlive either consultant it points at, so the row is
-   * deleted rather than detached. Where the deleted consultant was only the one who <em>added</em>
-   * a supervision performed by somebody else, that supervision is lost as collateral — making
-   * {@code added_by_consultant_id} nullable in a migration would allow it to survive.
+   * deleted rather than detached. Where the deleted consultant only <em>added</em> a supervision
+   * performed by somebody else, and the case has another owner by now, that owner takes the place
+   * in {@code added_by_consultant_id} and the supervision goes on (ADR-049 D10).
    *
    * <p>The row is also kept when clearing the consultant's unencrypted content (drafts,
    * notification feed) failed earlier in the workflow. That content is keyed by the consultant, so
@@ -91,6 +91,8 @@ public class DeleteDatabaseConsultantAction
                 // Marking already refused running or archived sessions unless the admin chose to
                 // delete them anyway, so every session left keeps its history without an owner.
                 sessionOwnershipService.clearOwnerFromSessions(consultant, ALL_SESSION_STATUSES);
+                step[0] = "keep the supervisions of cases somebody else owns";
+                sessionSupervisorRepository.handAddedSupervisionsToCaseOwner(consultant.getId());
                 step[0] = "delete the counsellor's supervisions";
                 sessionSupervisorRepository.deleteAllByConsultantId(consultant.getId());
                 step[0] = "delete the counsellor's mobile tokens";

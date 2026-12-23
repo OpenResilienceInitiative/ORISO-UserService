@@ -261,6 +261,9 @@ public class DeleteDatabaseConsultantActionTest {
             this.sessionSupervisorRepository,
             this.consultantMobileTokenRepository,
             this.consultantRepository);
+    inOrder
+        .verify(this.sessionSupervisorRepository)
+        .handAddedSupervisionsToCaseOwner("consultant id");
     inOrder.verify(this.sessionSupervisorRepository).deleteAllByConsultantId("consultant id");
     inOrder.verify(this.consultantMobileTokenRepository).deleteAll(List.of(mobileToken));
     inOrder.verify(this.consultantRepository).delete(consultant);

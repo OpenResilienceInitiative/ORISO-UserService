@@ -3,7 +3,9 @@ package de.caritas.cob.userservice.api.admin.service.consultant.delete;
 import static de.caritas.cob.userservice.api.model.Session.RegistrationType.REGISTERED;
 import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_PROGRESS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -38,6 +40,7 @@ import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatOccurrenceExceptionRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantMobileTokenRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatMatrixCleanupTaskRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
@@ -48,6 +51,7 @@ import de.caritas.cob.userservice.api.port.out.TeamDiscussionRoomCleanupTaskRepo
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.CaseHandoverLogsService;
 import de.caritas.cob.userservice.api.service.CaseHandoverRetentionService;
+import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogFilter;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogPlaceNames;
 import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
@@ -58,13 +62,20 @@ import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKe
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
+import de.caritas.cob.userservice.api.service.matrixgroup.GroupMatrixLifecycleCleanup;
+import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteChatAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.service.ConsultantCircleDeletionGate;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
+import de.caritas.cob.userservice.api.workflow.delete.service.IdentityTombstoneService;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Duration;
@@ -122,6 +133,7 @@ class StaffAccountDeletionMariaDbIT {
   @Autowired private ConsultantAgencyRepository consultantAgencies;
   @Autowired private ChatRepository chats;
   @Autowired private ChatAgencyRepository chatAgencies;
+  @Autowired private ChatMatrixRoomRepository chatRooms;
   @Autowired private ChatOccurrenceExceptionRepository occurrenceExceptions;
   @Autowired private GroupChatParticipantRepository participants;
   @Autowired private SessionRepository sessions;
@@ -430,6 +442,110 @@ class StaffAccountDeletionMariaDbIT {
     assertThat(supervisors.findSideRoomsOnlyKnownThrough(A)).containsExactly("!own-2974:test");
   }
 
+  /** A added C and handed the case to B: C and B still talk in that room (ADR-049 D10). */
+  @Test
+  void aSupervisionTheLeavingPersonOnlyAdded_staysWithTheCaseAndItsNewOwner() {
+    Long handedOver = session(B, "!client-2974:test");
+    transactions.executeWithoutResult(
+        ignored -> {
+          supervision(handedOver, C, A, "!in-use-2974:test");
+          supervision(handedOver, A, B, "!in-use-2974:test");
+          supervision(handedOver, A, B, "!own-2974:test");
+          var ended = supervision(handedOver, C, A, "!ended-2974:test");
+          ended.setIsActive(false);
+          ended.setRemovedDate(NOW);
+        });
+
+    assertThat(supervisors.findSideRoomsOnlyKnownThrough(A)).containsExactly("!own-2974:test");
+
+    assertThat(deleteAccountRow(A)).isEmpty();
+    assertThat(consultants.findById(A)).isEmpty();
+    assertThat(supervisors.findBySessionId(handedOver))
+        .extracting(
+            SessionSupervisor::getMatrixRoomId,
+            SessionSupervisor::getIsActive,
+            row -> row.getSupervisorConsultant().getId(),
+            row -> row.getAddedByConsultant().getId())
+        .containsExactlyInAnyOrder(
+            tuple("!in-use-2974:test", true, C, B), tuple("!ended-2974:test", false, C, B));
+  }
+
+  /** Nobody is left to name as the one who added it, so the row and its room go. */
+  @Test
+  void aSupervisionInACaseTheLeavingPersonStillOwns_goesWithTheAccount() {
+    Long own = session(A, "!client-2974:test");
+    transactions.executeWithoutResult(ignored -> supervision(own, C, A, "!own-2974:test"));
+
+    assertThat(supervisors.findSideRoomsOnlyKnownThrough(A)).containsExactly("!own-2974:test");
+  }
+
+  /**
+   * The circle's row is the only record of its room, and it keeps the account row for the retry.
+   */
+  @Test
+  void aCircleWhoseRoomCannotBePurged_staysWithTheAccountUntilItCan() {
+    Long circleId = circle(A);
+    transactions.executeWithoutResult(
+        ignored -> {
+          var circle = chats.findById(circleId).orElseThrow();
+          circle.setMatrixRoomId(SIDE_ROOM);
+          chats.save(circle);
+        });
+    var matrix = mock(MatrixSynapseService.class);
+    var records = mock(ChatService.class);
+    doAnswer(
+            call -> {
+              transactions.executeWithoutResult(
+                  ignored -> {
+                    chatAgencies.deleteAll(chatAgencies.findByChat_Id(circleId));
+                    chats.deleteById(circleId);
+                  });
+              return null;
+            })
+        .when(records)
+        .deleteChatRecords(any());
+    var deleteChats =
+        new DeleteChatAction(
+            chats, chatRooms, matrix, records, mock(GroupMatrixLifecycleCleanup.class));
+    when(matrix.purgeRoom(SIDE_ROOM)).thenReturn(false, true);
+
+    var firstRun = workflowOf(A);
+    deleteChats.execute(firstRun);
+    assertThat(firstRun.getDeletionWorkflowErrors()).hasSize(1);
+    assertThat(deleteAccountRow(A)).isNotEmpty();
+    assertThat(consultants.findById(A)).isPresent();
+    assertThat(chats.findById(circleId)).isPresent();
+
+    var nextRun = workflowOf(A);
+    deleteChats.execute(nextRun);
+    assertThat(nextRun.getDeletionWorkflowErrors()).isEmpty();
+    assertThat(deleteAccountRow(A)).isEmpty();
+    assertThat(consultants.findById(A)).isEmpty();
+    assertThat(chats.findById(circleId)).isEmpty();
+  }
+
+  private ConsultantDeletionWorkflowDTO workflowOf(String id) {
+    return new ConsultantDeletionWorkflowDTO(
+        consultants.findById(id).orElseThrow(), new ArrayList<>());
+  }
+
+  /** The last step of the account deletion; its agencies went in an earlier one. */
+  private List<DeletionWorkflowError> deleteAccountRow(String id) {
+    transactions.executeWithoutResult(
+        ignored -> consultantAgencies.deleteAll(consultantAgencies.findByConsultantId(id)));
+    var workflow = workflowOf(id);
+    new DeleteDatabaseConsultantAction(
+            transactionManager,
+            consultants,
+            mock(SessionOwnershipService.class),
+            supervisors,
+            mock(ConsultantMobileTokenRepository.class),
+            mock(IdentityTombstoneService.class),
+            mock(DeletionAuditService.class))
+        .execute(workflow);
+    return workflow.getDeletionWorkflowErrors();
+  }
+
   /** The account row can go, the log stays readable, and only its own period deletes it. */
   @Test
   void theHandoverLogOutlivesTheAccount_untilItsOwnPeriodIsOver() {
@@ -657,8 +773,9 @@ class StaffAccountDeletionMariaDbIT {
     return id;
   }
 
-  private void supervision(Long sessionId, String supervisor, String addedBy, String roomId) {
-    supervisors.save(
+  private SessionSupervisor supervision(
+      Long sessionId, String supervisor, String addedBy, String roomId) {
+    return supervisors.save(
         SessionSupervisor.builder()
             .session(sessions.findById(sessionId).orElseThrow())
             .supervisorConsultant(consultants.findById(supervisor).orElseThrow())

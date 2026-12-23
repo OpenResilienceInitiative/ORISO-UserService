@@ -17,7 +17,8 @@ import org.springframework.stereotype.Component;
 /**
  * Purges the side rooms of the supervisions that are deleted with a counsellor's account
  * (ORISO-Frontend#2974). Only those supervisions know the rooms, so a room that cannot be purged
- * keeps the account row, and the nightly run tries again.
+ * keeps the account row, and the nightly run tries again. The room of a supervision that stays with
+ * a case somebody else owns by now is left alone.
  */
 @Slf4j
 @Component
