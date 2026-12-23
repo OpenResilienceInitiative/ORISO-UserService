@@ -505,19 +505,21 @@ class DirectLinkTemporaryAccountCleanupTest {
 
   private de.caritas.cob.userservice.api.service.archive.PendingSessionDeletionService
       pendingDeletion() {
-    var service =
-        new de.caritas.cob.userservice.api.service.archive.PendingSessionDeletionService(
-            sessionRepository,
-            userRepository,
-            org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService.class),
-            org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod
-                    .class),
-            org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart.class),
-            java.time.Clock.fixed(NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
-    service.setReadWindow(java.time.Duration.ofDays(14));
-    return service;
+    var settings =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.class);
+    when(settings.readWindowForAdviceSeekerDeletion(any()))
+        .thenReturn(java.time.Duration.ofDays(14));
+    return new de.caritas.cob.userservice.api.service.archive.PendingSessionDeletionService(
+        sessionRepository,
+        userRepository,
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService.class),
+        settings,
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod.class),
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart.class),
+        java.time.Clock.fixed(NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
   }
 }

@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
 import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
@@ -42,6 +43,7 @@ class PendingSessionDeletionServiceTest {
   @Mock SessionRepository sessionRepository;
   @Mock UserRepository userRepository;
   @Mock DeletionAuditService deletionAuditService;
+  @Mock DeletionSettingsService deletionSettingsService;
   @Mock LiveChatRetentionPeriod liveChatRetentionPeriod;
   @Mock ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
@@ -57,10 +59,15 @@ class PendingSessionDeletionServiceTest {
             sessionRepository,
             userRepository,
             deletionAuditService,
+            deletionSettingsService,
             liveChatRetentionPeriod,
             archivedBeforeCleanupStart,
             Clock.fixed(NOW, ZoneOffset.UTC));
-    service.setReadWindow(Duration.ofDays(14));
+    org.mockito.Mockito.lenient()
+        .when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
+        .thenReturn(Duration.ofDays(14));
     // The advice seeker's locked row; a test that cares stubs its own.
     org.mockito.Mockito.lenient()
         .when(userRepository.lockFresh("asker-1"))
@@ -142,7 +149,10 @@ class PendingSessionDeletionServiceTest {
 
   @Test
   void schedule_ofALiveChat_keepsAReadWindowThatEndsEarlier() {
-    service.setReadWindow(Duration.ofMinutes(30));
+    org.mockito.Mockito.when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
+        .thenReturn(Duration.ofMinutes(30));
 
     assertThat(service.schedule(liveChat(SessionStatus.IN_PROGRESS)))
         .isEqualTo(NOW_UTC.plusMinutes(30));
@@ -178,10 +188,25 @@ class PendingSessionDeletionServiceTest {
 
   @Test
   void schedule_takesTheConfiguredWindow_evenOneMinute() {
-    service.setReadWindow(Duration.ofMinutes(1));
+    org.mockito.Mockito.when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
+        .thenReturn(Duration.ofMinutes(1));
     var session = session(SessionStatus.IN_PROGRESS);
 
     assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusMinutes(1));
+  }
+
+  @Test
+  void schedule_asksForTheWindowOfTheChatsOwnConversationType() {
+    var session = session(SessionStatus.IN_PROGRESS);
+    session.setConversationType(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+    org.mockito.Mockito.when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP))
+        .thenReturn(Duration.ofHours(2));
+
+    assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusHours(2));
   }
 
   @Test
@@ -202,7 +227,12 @@ class PendingSessionDeletionServiceTest {
   void schedule_twice_keepsTheFirstDeletionDate() {
     var session = session(SessionStatus.IN_PROGRESS);
     service.schedule(session);
-    service.setReadWindow(Duration.ofDays(30));
+    // A later change of the setting never moves a date the advice seeker was already shown (D2).
+    org.mockito.Mockito.lenient()
+        .when(
+            deletionSettingsService.readWindowForAdviceSeekerDeletion(
+                org.mockito.ArgumentMatchers.any()))
+        .thenReturn(Duration.ofDays(30));
 
     assertThat(service.schedule(session)).isEqualTo(NOW_UTC.plusDays(14));
     assertThat(session.getStatusBeforeDeletion()).isEqualTo(SessionStatus.IN_PROGRESS);
@@ -244,10 +274,10 @@ class PendingSessionDeletionServiceTest {
             sessionRepository,
             userRepository,
             deletionAuditService,
+            deletionSettingsService,
             liveChatRetentionPeriod,
             archivedBeforeCleanupStart,
             Clock.fixed(tenDaysLater, ZoneOffset.UTC));
-    later.setReadWindow(Duration.ofDays(14));
     var due = later.schedule(session);
 
     assertThat(due).isEqualTo(LocalDateTime.ofInstant(tenDaysLater, ZoneOffset.UTC).plusDays(14));
@@ -451,17 +481,5 @@ class PendingSessionDeletionServiceTest {
             eq("7"),
             eq(3L),
             eq(DeletionAuditOutcome.CANCELLED));
-  }
-
-  @Test
-  void theWindow_mustBeBetweenOneMinuteAnd30Days() {
-    service.setReadWindow(Duration.ofSeconds(30));
-    assertThatThrownBy(service::requireWindowInRange).isInstanceOf(IllegalStateException.class);
-    service.setReadWindow(Duration.ofDays(31));
-    assertThatThrownBy(service::requireWindowInRange).isInstanceOf(IllegalStateException.class);
-    service.setReadWindow(Duration.ofMinutes(1));
-    service.requireWindowInRange();
-    service.setReadWindow(Duration.ofDays(30));
-    service.requireWindowInRange();
   }
 }
