@@ -51,8 +51,11 @@ class AssignChatFacadeTest {
 
   @org.junit.jupiter.api.BeforeEach
   void wireRealGroupPolicy() {
-    var groupPolicy =
-        de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.groupPolicy();
+    wire(de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.groupPolicy());
+  }
+
+  private void wire(
+      de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy groupPolicy) {
     assignChatFacade =
         new AssignChatFacade(
             chatService,
@@ -162,6 +165,27 @@ class AssignChatFacadeTest {
         .startDate(ACTIVE_CHAT.getStartDate())
         .chatOwner(owner)
         .inviteToken("link-token");
+  }
+
+  // ORISO-Frontend#3068: the link must not bring anybody new into a blocked centre's group.
+  @Test
+  void assignChatBySeriesId_Should_RefuseNewMemberOfABlockedCentresGroup() {
+    wire(
+        de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture
+            .groupPolicyOfBlockedCentre());
+    var group = legacyGroup().conversationType(ConversationType.SELF_HELP).build();
+    when(chatService.getChat(group.getId())).thenReturn(Optional.of(group));
+    when(userService.getUserViaAuthenticatedUser(authenticatedUser)).thenReturn(Optional.of(USER));
+
+    var refusal =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> assignChatFacade.assignChat(group.getId(), "link-token", authenticatedUser));
+
+    assertThat(refusal.getHttpStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+    assertThat(refusal.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo("CENTRE_LEGAL_TEXTS_MISSING");
+    verify(chatService, never()).saveUserChatRelation(any());
   }
 
   @Test
