@@ -27,9 +27,14 @@ import de.caritas.cob.userservice.api.config.observability.DpaSignedNoticeMetric
 import de.caritas.cob.userservice.api.exception.SmtpSendException;
 import de.caritas.cob.userservice.api.exception.SmtpSendException.Category;
 import de.caritas.cob.userservice.api.exception.SmtpSendException.DeliveryDisposition;
+import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
+import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.DpaSignedNotice;
+import de.caritas.cob.userservice.api.model.DpaSignedNotice.AdminHeldReason;
 import de.caritas.cob.userservice.api.model.DpaSignedNotice.NoticeRole;
 import de.caritas.cob.userservice.api.port.out.AccountInviteRepository;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
@@ -43,6 +48,7 @@ import de.caritas.cob.userservice.api.service.accountinvite.mail.InviteMailDispa
 import de.caritas.cob.userservice.api.service.httpheader.SecurityHeaderSupplier;
 import de.caritas.cob.userservice.api.service.notification.DpaAdminNoticeOutboxConsumer.Event;
 import de.caritas.cob.userservice.api.service.notification.DpaAdminNoticeOutboxConsumer.VerifiedSignature;
+import de.caritas.cob.userservice.api.service.notification.DpaConfirmationDesk.State;
 import de.caritas.cob.userservice.tenantadminservice.generated.web.model.DpaSignatureDTO;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO;
 import java.io.IOException;
@@ -60,6 +66,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -495,6 +502,143 @@ class DpaSignedNoticeRecoveryPersistenceIT {
 
   private Optional<VerifiedSignature> readExact(Event ignored) {
     return Optional.of(new VerifiedSignature(EVENT, signature()));
+  }
+
+  // --- held confirmations (ORISO-Admin#1624) ---
+
+  private DpaConfirmationDesk desk(InviteMailDispatchService mail, Clock clock) {
+    var users = mock(UserHelper.class);
+    when(users.isValidEmail(any())).thenAnswer(call -> call.<String>getArgument(0).contains("@"));
+    return new DpaConfirmationDesk(
+        notices, service(mail, clock, RECIPIENT, () -> {}), users, clock);
+  }
+
+  private State stateOf(DpaConfirmationDesk desk) {
+    return desk.latestOf(List.of(TENANT_ID)).getFirst().state();
+  }
+
+  @Test
+  void aParkedAddressChangeIsShownAsSuchAndCanBeSentToTheCorrectedAddressOnce() {
+    var notice =
+        saveClaim(VERSION, NoticeRole.ADMIN, SIGNED_AT, utc(Instant.now().minusSeconds(1)));
+    notice.setCreateDate(LocalDateTime.now().minusDays(3));
+    notices.saveAndFlush(notice);
+    service(mock(InviteMailDispatchService.class), Clock.systemUTC(), "new@example.test", () -> {})
+        .retryPendingAdminNotices();
+    var mail = mock(InviteMailDispatchService.class);
+    var desk = desk(mail, Clock.systemUTC());
+    assertThat(stateOf(desk)).isEqualTo(State.HELD_ADDRESS_CHANGED);
+
+    var sent = desk.send(notice.getId(), " new@example.test ");
+
+    assertThat(sent.state()).isEqualTo(State.SENT);
+    assertThat(sent.recipientEmail()).isEqualTo("new@example.test");
+    assertThat(sent.sentAt()).isNotNull();
+    assertThatThrownBy(() -> desk.send(notice.getId(), null)).isInstanceOf(ConflictException.class);
+    verify(mail, times(1))
+        .send(eq("new@example.test"), any(), any(), isNull(), eq(TENANT_ID), eq("de"), any());
+  }
+
+  @Test
+  void anUnclearDeliveryIsHeldAndResentToTheRecordedAddress() {
+    var notice = saveClaim(VERSION, NoticeRole.ADMIN, SIGNED_AT, null);
+    var mail = mock(InviteMailDispatchService.class);
+    var desk = desk(mail, Clock.systemUTC());
+    assertThat(stateOf(desk)).isEqualTo(State.HELD_DELIVERY_UNCLEAR);
+
+    assertThat(desk.send(notice.getId(), null).state()).isEqualTo(State.SENT);
+
+    verify(mail).send(eq(RECIPIENT), any(), any(), isNull(), eq(TENANT_ID), eq("de"), any());
+  }
+
+  @ParameterizedTest
+  @EnumSource(DeliveryDisposition.class)
+  void aFailedResendStaysHeld(DeliveryDisposition disposition) {
+    var notice = saveClaim(VERSION, NoticeRole.ADMIN, SIGNED_AT, null);
+    notice.setAdminHeldReason(AdminHeldReason.RECIPIENT_CHANGED);
+    notices.saveAndFlush(notice);
+    var mail = mock(InviteMailDispatchService.class);
+    doThrow(new SmtpSendException(Category.SMTP_TRANSPORT_FAILED, disposition, "synthetic"))
+        .when(mail)
+        .send(any(), any(), any(), isNull(), any(), any(), any());
+    var desk = desk(mail, Clock.systemUTC());
+
+    assertThatThrownBy(() -> desk.send(notice.getId(), "new@example.test"))
+        .isInstanceOf(SmtpSendException.class);
+
+    var held = desk.latestOf(List.of(TENANT_ID)).getFirst();
+    boolean certainlyNotSent = disposition == DeliveryDisposition.CONFIRMED_NOT_SENT;
+    assertThat(held.state())
+        .isEqualTo(certainlyNotSent ? State.HELD_ADDRESS_CHANGED : State.HELD_DELIVERY_UNCLEAR);
+    assertThat(held.recipientEmail()).isEqualTo(certainlyNotSent ? RECIPIENT : "new@example.test");
+  }
+
+  @Test
+  void aSecondAdministratorCannotSendWhileTheFirstMailIsOnItsWay() {
+    var notice = saveClaim(VERSION, NoticeRole.ADMIN, SIGNED_AT, null);
+    var mail = mock(InviteMailDispatchService.class);
+    var secondMail = mock(InviteMailDispatchService.class);
+    var second = desk(secondMail, Clock.systemUTC());
+    // The second click read the row as held before the first one started its handoff.
+    var stale = notices.findById(notice.getId()).orElseThrow();
+    var secondService = service(secondMail, Clock.systemUTC(), RECIPIENT, () -> {});
+    doAnswer(
+            invocation -> {
+              assertThat(stateOf(second)).isEqualTo(State.PENDING);
+              assertThatThrownBy(() -> secondService.sendHeldAdminNotice(stale, RECIPIENT))
+                  .isInstanceOf(ConflictException.class);
+              return null;
+            })
+        .when(mail)
+        .send(any(), any(), any(), isNull(), any(), any(), any());
+
+    assertThat(desk(mail, Clock.systemUTC()).send(notice.getId(), null).state())
+        .isEqualTo(State.SENT);
+
+    verifyNoInteractions(secondMail);
+  }
+
+  @Test
+  void anInterruptedHandoffIsHeldOnlyAfterItsWindow() {
+    var start = Instant.parse("2026-12-22T10:00:00Z");
+    var clock = mock(Clock.class);
+    var notice = saveClaim(VERSION, NoticeRole.ADMIN, SIGNED_AT, null);
+    notice.setAdminHandoffAt(utc(start));
+    notices.saveAndFlush(notice);
+    var desk = desk(mock(InviteMailDispatchService.class), clock);
+
+    when(clock.instant()).thenReturn(start.plusSeconds(60));
+    assertThat(stateOf(desk)).isEqualTo(State.PENDING);
+    when(clock.instant()).thenReturn(start.plusSeconds(301));
+    assertThat(stateOf(desk)).isEqualTo(State.HELD_DELIVERY_UNCLEAR);
+  }
+
+  @Test
+  void nothingIsSentWithoutAVerifiedSignatureOrWithAnInvalidAddress() {
+    var notice = saveClaim("another-version", NoticeRole.ADMIN, SIGNED_AT, null);
+    var mail = mock(InviteMailDispatchService.class);
+    var desk = desk(mail, Clock.systemUTC());
+
+    assertThatThrownBy(() -> desk.send(notice.getId(), null)).isInstanceOf(ConflictException.class);
+    assertThatThrownBy(() -> desk.send(notice.getId(), "no address"))
+        .isInstanceOf(BadRequestException.class);
+
+    verifyNoInteractions(mail);
+    assertThat(stateOf(desk)).isEqualTo(State.HELD_DELIVERY_UNCLEAR);
+  }
+
+  @Test
+  void onlyTheNewestAdministratorMailCountsAndASignerReceiptIsNotListed() {
+    var signer = saveClaim("signer", NoticeRole.SIGNER, null, null);
+    var desk = desk(mock(InviteMailDispatchService.class), Clock.systemUTC());
+    assertThat(desk.latestOf(List.of(TENANT_ID))).isEmpty();
+    assertThatThrownBy(() -> desk.send(signer.getId(), null)).isInstanceOf(NotFoundException.class);
+
+    saveClaim("older", NoticeRole.ADMIN, null, null);
+    var newest = saveClaim(VERSION, NoticeRole.ADMIN, SIGNED_AT, null);
+    assertThat(desk.latestOf(List.of(TENANT_ID)))
+        .extracting(DpaConfirmationDesk.Confirmation::id)
+        .containsExactly(newest.getId());
   }
 
   private DpaSignedNotice saveClaim(

@@ -72,7 +72,8 @@ class AgencyInviteLinkContextHttpTest {
             callShareLinks,
             null,
             null,
-            guestAccountModes);
+            guestAccountModes,
+            mock(de.caritas.cob.userservice.api.service.botprotection.AltchaService.class));
     when(temporaryAccountSettings.current())
         .thenReturn(
             new de.caritas.cob.userservice.api.service.temporaryaccount
@@ -83,6 +84,7 @@ class AgencyInviteLinkContextHttpTest {
                 true,
                 de.caritas.cob.userservice.api.service.temporaryaccount.MessageRetentionMode
                     .ALWAYS_PERSISTENT,
+                null,
                 3L));
     mvc =
         MockMvcBuilders.standaloneSetup(new AgencyInviteLinkController(service, topicService))

@@ -186,5 +186,10 @@ public enum HttpStatusExceptionReason {
    * ORISO-Admin#940: the e-mail second factor is active and sends its codes to the account's e-mail
    * address. Changing or removing the address needs DELETE /users/2fa first.
    */
-  EMAIL_SECOND_FACTOR_ACTIVE
+  EMAIL_SECOND_FACTOR_ACTIVE,
+  /**
+   * ORISO-Helm#99: the ALTCHA solution for a live-chat entry or registration is missing, wrong,
+   * expired or already used. Nothing was created; the client may retry with a fresh challenge.
+   */
+  BOT_CHECK_FAILED
 }

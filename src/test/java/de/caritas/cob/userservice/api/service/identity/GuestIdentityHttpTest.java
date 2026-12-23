@@ -61,6 +61,7 @@ class GuestIdentityHttpTest {
     GuestIdentityCatalog.class,
     GuestUsernameAvailability.class,
     AgencyInviteLinkController.class,
+    de.caritas.cob.userservice.api.adapters.web.controller.AltchaController.class,
     AgencyInviteLinkService.class,
     de.caritas.cob.userservice.api.service.agencyinvitelink.PlatformGuestAccountModePolicy.class,
     de.caritas.cob.userservice.api.service.agencyinvitelink.ConfiguredTemporaryAccountPolicy.class,
@@ -130,6 +131,8 @@ class GuestIdentityHttpTest {
   @MockitoBean
   de.caritas.cob.userservice.api.service.temporaryaccount.TemporaryAccountSettingsService
       temporaryAccountSettings;
+
+  @MockitoBean de.caritas.cob.userservice.api.service.botprotection.AltchaService altcha;
 
   @MockitoBean AgencyService agencies;
   @MockitoBean CreateAnonymousEnquiryFacade provisioning;
@@ -219,6 +222,59 @@ class GuestIdentityHttpTest {
                 .content("{\"locale\":\"de\",\"count\":1,\"exclude\":[]}"))
         .andExpect(status().isServiceUnavailable());
     verify(matrix, atLeastOnce()).userExistsStrict(anyString());
+    verifyNoInteractions(provisioning);
+  }
+
+  /** ORISO-Helm#99: the visitor solves the challenge before they have an account. */
+  @Test
+  void anonymousBrowserCanFetchAnAltchaChallenge() throws Exception {
+    when(altcha.createChallenge())
+        .thenReturn(
+            Optional.of(
+                new de.caritas.cob.userservice.api.service.botprotection.AltchaService.Challenge(
+                    "SHA-256", "hash", 500, "salt?expires=1&", "signature")));
+    mvc.perform(get("/users/altcha/challenge"))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"))
+        .andExpect(jsonPath("$.algorithm").value("SHA-256"))
+        .andExpect(jsonPath("$.challenge").value("hash"))
+        .andExpect(jsonPath("$.maxnumber").value(500))
+        .andExpect(jsonPath("$.salt").value("salt?expires=1&"))
+        .andExpect(jsonPath("$.signature").value("signature"));
+    verifyNoInteractions(links, provisioning);
+  }
+
+  @Test
+  void noChallengeIsOfferedWhileTheBotCheckIsOff() throws Exception {
+    when(altcha.createChallenge()).thenReturn(Optional.empty());
+    mvc.perform(get("/users/altcha/challenge")).andExpect(status().isNoContent());
+  }
+
+  @Test
+  void aRefusedBotCheckNamesItsReasonAndCreatesNothing() throws Exception {
+    var link =
+        AgencyInviteLink.builder()
+            .token("synthetic")
+            .status("ACTIVE")
+            .chatType("LIVE_CHAT")
+            .tenantId(1L)
+            .consultingTypeId(3)
+            .topicId(11L)
+            .build();
+    when(links.findByTokenAndStatus("synthetic", "ACTIVE")).thenReturn(Optional.of(link));
+    doThrow(
+            new de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException(
+                de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                    .HttpStatusExceptionReason.BOT_CHECK_FAILED))
+        .when(altcha)
+        .requireSolved("forged");
+    mvc.perform(
+            post("/users/invitelinks/synthetic/redeem")
+                .contentType("application/json")
+                .content("{\"username\":\"eule_robin_1111\",\"altcha\":\"forged\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(header().string("X-Reason", "BOT_CHECK_FAILED"));
     verifyNoInteractions(provisioning);
   }
 }
