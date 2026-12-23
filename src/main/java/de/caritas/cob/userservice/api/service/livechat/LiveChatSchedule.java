@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.livechat;
 import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 
 /**
@@ -25,8 +26,15 @@ public final class LiveChatSchedule {
     this.now = now;
   }
 
-  /** Whether the period that began at {@code start} (the last status change) is over. */
+  /**
+   * Whether the period that began at {@code start} (the last status change) is over. A period that
+   * began in the second of the reading or later is left to the next run: the values may have
+   * changed since, and the database stores the start in whole seconds.
+   */
   public boolean isDue(LocalDateTime start) {
+    if (start != null && !start.isBefore(now.truncatedTo(ChronoUnit.SECONDS))) {
+      return false;
+    }
     return endOf(start).filter(end -> !end.minus(JOB_INTERVAL).isAfter(now)).isPresent();
   }
 

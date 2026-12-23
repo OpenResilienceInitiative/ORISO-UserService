@@ -101,11 +101,18 @@ class KeptAccountLiveChatDeletionTest {
         .thenReturn(java.util.Arrays.stream(ids).map(id -> ended(id, NOW.minusHours(49))).toList());
   }
 
-  private static Session ended(Long id, LocalDateTime at) {
-    var chat = new Session();
-    chat.setId(id);
-    chat.setUpdateDate(at);
-    return chat;
+  private static SessionRepository.EndedLiveChat ended(Long id, LocalDateTime at) {
+    return new SessionRepository.EndedLiveChat() {
+      @Override
+      public Long getId() {
+        return id;
+      }
+
+      @Override
+      public LocalDateTime getUpdateDate() {
+        return at;
+      }
+    };
   }
 
   private Session chat(Long id) {

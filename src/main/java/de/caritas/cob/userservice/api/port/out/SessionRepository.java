@@ -882,13 +882,22 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    */
   @Query(
       """
-      SELECT s FROM Session s
+      SELECT s.id AS id, s.updateDate AS updateDate FROM Session s
       WHERE s.status IN :statuses
         AND s.registrationType = de.caritas.cob.userservice.api.model.Session.RegistrationType.ANONYMOUS
         AND EXISTS (SELECT 1 FROM LiveChatAccountClaim claim WHERE claim.userId = s.user.userId
           AND claim.lifecycle = de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle.PROMOTED)
       """)
-  List<Session> findEndedLiveChatsOfKeptAccounts(@Param("statuses") Set<SessionStatus> statuses);
+  List<EndedLiveChat> findEndedLiveChatsOfKeptAccounts(
+      @Param("statuses") Set<SessionStatus> statuses);
+
+  /** What the minute job needs to tell whether an ended live chat is due. */
+  interface EndedLiveChat {
+
+    Long getId();
+
+    LocalDateTime getUpdateDate();
+  }
 
   /** Find all sessions by a given {@link SessionStatus}. */
   List<Session> findByStatus(SessionStatus status);

@@ -45,6 +45,7 @@ class DeactivateAnonymousUserSchedulerTest {
 
     verify(tenantContextProvider).setTechnicalContextIfMultiTenancyIsEnabled();
     verify(this.deactivateAnonymousUserService).deactivateStaleAnonymousUsers();
+    verify(taskClaimService).release(LEASE);
   }
 
   @Test

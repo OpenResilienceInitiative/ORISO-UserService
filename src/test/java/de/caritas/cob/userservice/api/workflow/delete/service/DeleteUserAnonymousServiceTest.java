@@ -42,6 +42,7 @@ class DeleteUserAnonymousServiceTest {
     deletionService.deleteInactiveAnonymousUsers();
     deletionService.deleteInactiveAnonymousUsers();
 
+    verify(deletionBatch, org.mockito.Mockito.times(2)).deleteOverdueUsers();
     verify(workflowErrorMailService).buildAndSendErrorMail(List.of(error));
   }
 

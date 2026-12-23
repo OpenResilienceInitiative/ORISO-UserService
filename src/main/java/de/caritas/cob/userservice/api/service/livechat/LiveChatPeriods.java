@@ -30,6 +30,8 @@ public class LiveChatPeriods {
   }
 
   private LiveChatSchedule schedule(DeletionSettingKey key) {
-    return new LiveChatSchedule(settings.timelineOf(key), LocalDateTime.now(clock));
+    // The moment before the values: a chat that ends while they are read is left to the next run.
+    var now = LocalDateTime.now(clock);
+    return new LiveChatSchedule(settings.timelineOf(key), now);
   }
 }

@@ -2,7 +2,6 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 
-import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
@@ -43,7 +42,7 @@ public class KeptAccountLiveChatDeletion {
             .findEndedLiveChatsOfKeptAccounts(LiveChatRetention.RETAINED_STATES)
             .stream()
             .filter(chat -> schedule.isDue(chat.getUpdateDate()))
-            .map(Session::getId)
+            .map(SessionRepository.EndedLiveChat::getId)
             .toList();
     for (Long sessionId : due) {
       try {
