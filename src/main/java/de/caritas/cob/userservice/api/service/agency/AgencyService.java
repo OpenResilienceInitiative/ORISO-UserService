@@ -211,7 +211,19 @@ public class AgencyService {
         .legallyBlockedTopicIds(agencyResponseDTO.getLegallyBlockedTopicIds())
         .consultingType(agencyResponseDTO.getConsultingType())
         .tenantId(agencyResponseDTO.getTenantId())
-        .topicIds(agencyResponseDTO.getTopicIds());
+        .topicIds(agencyResponseDTO.getTopicIds())
+        .caseSharingModel(caseSharingModelOf(agencyResponseDTO));
+  }
+
+  /** The centre's case sharing model of the same response as {@code teamAgency} (#1797). */
+  private static AgencyDTO.CaseSharingModelEnum caseSharingModelOf(AgencyResponseDTO agency) {
+    var settings = agency.getSettings();
+    if (settings == null
+        || settings.getCaseSharing() == null
+        || settings.getCaseSharing().getValue() == null) {
+      return null;
+    }
+    return AgencyDTO.CaseSharingModelEnum.valueOf(settings.getCaseSharing().getValue().name());
   }
 
   /**

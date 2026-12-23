@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpS
 import de.caritas.cob.userservice.api.facade.rollback.RollbackFacade;
 import de.caritas.cob.userservice.api.facade.rollback.RollbackUserAccountInformation;
 import de.caritas.cob.userservice.api.helper.AgencyVerifier;
+import de.caritas.cob.userservice.api.model.CaseSharingModel;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.NewSessionValidationConstraint;
 import de.caritas.cob.userservice.api.model.Session;
@@ -29,6 +30,7 @@ import de.caritas.cob.userservice.api.service.session.AgencyPreAssignmentRoomSer
 import de.caritas.cob.userservice.api.service.session.DirectSessionMatrixRoomService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -174,7 +176,7 @@ public class CreateSessionFacade {
             userDTO,
             agencyDTO.getTeamAgency(),
             caseSharingGate.modelForNewCase(
-                agencyDTO.getId(), agencyDTO.getTenantId(), isTrue(agencyDTO.getTeamAgency())));
+                agencyDTO, agencyDTO.getTenantId(), isTrue(agencyDTO.getTeamAgency())));
     sessionDataService.saveInitialSessionData(session, user, fromUserDTO(userDTO));
     session.setConsultant(consultant);
     session.setStatus(SessionStatus.IN_PROGRESS);
@@ -204,11 +206,12 @@ public class CreateSessionFacade {
     Long sessionId = null;
 
     try {
-      var session = sessionService.initializeSession(user, userDTO, isTeaming);
+      var session =
+          sessionService.initializeSession(
+              user, userDTO, isTeaming, caseSharingModel(agencyDTO, isTeaming));
       initialized = nonNull(session) && nonNull(session.getId());
       sessionId = initialized ? session.getId() : null;
       sessionDataService.saveInitialSessionData(session, user, sessionData);
-      stampCaseSharingModel(session);
 
       return session;
     } catch (Exception ex) {
@@ -235,21 +238,21 @@ public class CreateSessionFacade {
   }
 
   /**
-   * FE#2494 *4: the case keeps the model it was created under. A centre that is temporarily
-   * unreachable, or a failed write, leaves the stamp to the snapshot job (see {@link
-   * CaseSharingGate#modelForNewCase}); it never fails the registration.
+   * FE#2494 *4: the case keeps the model it was created under, taken from the same centre read as
+   * its team flag. It goes into the first insert (#1797): a case stored without it could be stamped
+   * with a later setting of the centre. Null (centre unreachable) leaves the stamp to the snapshot
+   * job; the model never fails the registration.
    */
-  private void stampCaseSharingModel(Session session) {
+  private CaseSharingModel caseSharingModel(AgencyDTO agencyDTO, boolean teamSession) {
     try {
-      sessionService.stampCaseSharingModel(
-          session,
-          caseSharingGate.modelForNewCase(
-              session.getAgencyId(), session.getTenantId(), session.isTeamSession()));
+      return caseSharingGate.modelForNewCase(
+          agencyDTO, TenantContext.getCurrentTenant(), teamSession);
     } catch (RuntimeException failure) {
       log.warn(
-          "Case sharing model of session {} left to the snapshot job ({})",
-          session.getId(),
+          "Case sharing model of a new case in agency {} left to the snapshot job ({})",
+          agencyDTO.getId(),
           failure.getClass().getSimpleName());
+      return null;
     }
   }
 
