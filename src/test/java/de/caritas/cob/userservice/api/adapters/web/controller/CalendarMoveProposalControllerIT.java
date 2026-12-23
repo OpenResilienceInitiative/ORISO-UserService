@@ -85,7 +85,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 @AutoConfigureMockMvc
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@TestPropertySource(properties = {"multitenancy.enabled=true", "feature.appointment.enabled=false"})
+@TestPropertySource(properties = {"multitenancy.enabled=true"})
 @Import(TenantFixtures.class)
 @WithTenant(CalendarMoveProposalControllerIT.TENANT)
 @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT, AuthorityValue.USER_DEFAULT})
