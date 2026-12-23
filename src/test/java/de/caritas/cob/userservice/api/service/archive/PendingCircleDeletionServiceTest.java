@@ -28,6 +28,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.matrix.CircleEndService;
+import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
 import de.caritas.cob.userservice.api.service.notification.GroupAppointmentSeriesEventProducer;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
@@ -53,6 +54,7 @@ class PendingCircleDeletionServiceTest {
   private static final Instant NOW = Instant.parse("2026-12-25T10:00:00Z");
   private static final LocalDateTime NOW_UTC = LocalDateTime.ofInstant(NOW, ZoneOffset.UTC);
   private static final String ROOM = "!circle:matrix";
+  private static final String NEXT_ROOM = "!next:matrix";
 
   @Mock ChatRepository chatRepository;
   @Mock SessionRepository sessionRepository;
@@ -63,6 +65,7 @@ class PendingCircleDeletionServiceTest {
   @Mock DeletionAuditService deletionAuditService;
   @Mock EntityManager entityManager;
   @Mock DeletedChatRooms deletedChatRooms;
+  @Mock ChatMatrixRoomHistory roomHistory;
 
   private final Consultant owner = consultant("owner");
   private Chat circle;
@@ -86,12 +89,14 @@ class PendingCircleDeletionServiceTest {
     lenient()
         .when(deletionSettingsService.readWindowForAdviceSeekerDeletion(ConversationType.SELF_HELP))
         .thenReturn(Duration.ofDays(14));
+    lenient().when(roomHistory.preparedNextRoom(circle)).thenReturn(Optional.empty());
     service =
         new PendingCircleDeletionService(
             chatRepository,
             sessionRepository,
             matrixCleanup,
             deletedChatRooms,
+            roomHistory,
             appointmentEvents,
             circleCalls,
             deletionSettingsService,
@@ -200,6 +205,37 @@ class PendingCircleDeletionServiceTest {
                 HttpStatusExceptionReason.MATRIX_ROOM_NOT_CLOSED, HttpStatus.BAD_GATEWAY))
         .when(deletedChatRooms)
         .close(ROOM);
+
+    assertThatThrownBy(() -> service.schedule(42L, owner))
+        .isInstanceOf(CustomValidationHttpStatusException.class);
+
+    verifyNoInteractions(circleCalls, deletionAuditService);
+  }
+
+  /**
+   * A stop that failed half-way leaves the room of the next date behind, with everybody already in
+   * it. It is part of the circle, so it is read-only as well.
+   */
+  @Test
+  void schedule_alsoClosesTheRoomPreparedForTheNextDate() {
+    when(roomHistory.preparedNextRoom(circle)).thenReturn(Optional.of(NEXT_ROOM));
+
+    service.schedule(42L, owner);
+
+    verify(deletedChatRooms).close(ROOM);
+    verify(deletedChatRooms).close(NEXT_ROOM);
+    verify(circleCalls).endCallsOf(NEXT_ROOM);
+  }
+
+  @Test
+  void schedule_failsWhenTheRoomPreparedForTheNextDateStaysOpen() {
+    when(roomHistory.preparedNextRoom(circle)).thenReturn(Optional.of(NEXT_ROOM));
+    lenient()
+        .doThrow(
+            new CustomValidationHttpStatusException(
+                HttpStatusExceptionReason.MATRIX_ROOM_NOT_CLOSED, HttpStatus.BAD_GATEWAY))
+        .when(deletedChatRooms)
+        .close(NEXT_ROOM);
 
     assertThatThrownBy(() -> service.schedule(42L, owner))
         .isInstanceOf(CustomValidationHttpStatusException.class);

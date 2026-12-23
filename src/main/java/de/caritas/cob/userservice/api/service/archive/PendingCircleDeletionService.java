@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.matrix.CircleEndService;
+import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
 import de.caritas.cob.userservice.api.service.notification.GroupAppointmentSeriesEventProducer;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
@@ -24,8 +25,10 @@ import jakarta.persistence.LockModeType;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
@@ -49,6 +52,7 @@ public class PendingCircleDeletionService {
   private final SessionRepository sessionRepository;
   private final GroupChatMatrixCleanupService matrixCleanup;
   private final DeletedChatRooms deletedChatRooms;
+  private final ChatMatrixRoomHistory roomHistory;
   private final GroupAppointmentSeriesEventProducer appointmentEvents;
   private final CircleEndService circleCalls;
   private final DeletionSettingsService deletionSettingsService;
@@ -91,8 +95,9 @@ public class PendingCircleDeletionService {
     entityManager.refresh(circle);
     if (StringUtils.isNotBlank(circle.getMatrixRoomId())) {
       archiveTechnicalSession(circle.getMatrixRoomId());
-      deletedChatRooms.close(circle.getMatrixRoomId());
-      circleCalls.endCallsOf(circle.getMatrixRoomId());
+      var rooms = roomsOf(circle);
+      rooms.forEach(deletedChatRooms::close);
+      rooms.forEach(circleCalls::endCallsOf);
     }
     deletionAuditService.recordAsCurrentActor(
         DeletionAuditTargetType.GROUP_CHAT,
@@ -100,6 +105,14 @@ public class PendingCircleDeletionService {
         circle.getChatOwner().getTenantId(),
         DeletionAuditOutcome.SCHEDULED);
     return Optional.of(circle);
+  }
+
+  /** The members are already in the room of the next date when a stop failed half-way. */
+  private List<String> roomsOf(Chat circle) {
+    return Stream.concat(
+            Stream.of(circle.getMatrixRoomId()), roomHistory.preparedNextRoom(circle).stream())
+        .distinct()
+        .toList();
   }
 
   /** Owner row before the circle's, as every other group writer; then the latest committed row. */
