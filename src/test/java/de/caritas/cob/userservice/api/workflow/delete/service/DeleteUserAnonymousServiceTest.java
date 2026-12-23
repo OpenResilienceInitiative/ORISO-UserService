@@ -65,6 +65,29 @@ class DeleteUserAnonymousServiceTest {
     verify(workflowErrorMailService).buildAndSendErrorMail(List.of(error("guest-2", 1)));
   }
 
+  /** A failure that cannot be claimed is still reported, with the others, but not every minute. */
+  @Test
+  void deleteInactiveAnonymousUsers_Should_reportOnce_When_aClaimCannotBeStored() {
+    when(deletionBatch.deleteOverdueUsers())
+        .thenReturn(
+            List.of(error("guest-1", 0), error("guest-2", 0)),
+            List.of(error("guest-1", 1), error("guest-2", 1)));
+    org.mockito.Mockito.doThrow(
+            new org.springframework.dao.QueryTimeoutException("claims unavailable"))
+        .doAnswer(call -> claimed.add(call.getArgument(0)))
+        .doThrow(new org.springframework.dao.QueryTimeoutException("claims unavailable"))
+        .doAnswer(call -> claimed.add(call.getArgument(0)))
+        .when(claims)
+        .tryClaim(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+    deletionService.deleteInactiveAnonymousUsers();
+    deletionService.deleteInactiveAnonymousUsers();
+
+    verify(workflowErrorMailService)
+        .buildAndSendErrorMail(List.of(error("guest-1", 0), error("guest-2", 0)));
+    org.mockito.Mockito.verifyNoMoreInteractions(workflowErrorMailService);
+  }
+
   @Test
   void deleteInactiveAnonymousUsers_Should_reportEveryDifferentFailureOfOneGuest() {
     var first = error("guest-1", 0);

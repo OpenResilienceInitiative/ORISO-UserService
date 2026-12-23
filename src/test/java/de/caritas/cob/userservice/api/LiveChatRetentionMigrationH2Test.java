@@ -12,6 +12,8 @@ import liquibase.database.DatabaseFactory;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** ORISO-Admin#1366: the stored settings keep today's period until the platform admin chooses. */
 class LiveChatRetentionMigrationH2Test {
@@ -53,13 +55,16 @@ class LiveChatRetentionMigrationH2Test {
   }
 
   /** The period could already be chosen before it moved to the "Löschen" card. */
-  @Test
-  void carryOver_Should_KeepAChosenPeriod() throws Exception {
+  @ParameterizedTest
+  @CsvSource({"6, PT6H", "2, PT2H", "48, PT48H", "1, PT48H", "49, PT48H"})
+  void carryOver_Should_KeepAChosenPeriod_When_ItIsInRange(int hours, String expected)
+      throws Exception {
     assertThat(
             retentionAfterCarryOver(
-                "UPDATE temporary_account_settings SET"
-                    + " live_chat_retention_hours = 6 WHERE id = 1"))
-        .isEqualTo("PT6H");
+                "UPDATE temporary_account_settings SET live_chat_retention_hours = "
+                    + hours
+                    + " WHERE id = 1"))
+        .isEqualTo(expected);
   }
 
   @Test

@@ -5,7 +5,10 @@ import static org.apache.commons.collections4.CollectionUtils.isNotEmpty;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,6 +27,9 @@ public class DeleteUserAnonymousService {
   private final @NonNull AnonymousUserDeletionBatch deletionBatch;
   private final @NonNull WorkflowErrorMailService workflowErrorMailService;
   private final @NonNull ScheduledTaskClaimService taskClaimService;
+
+  /** Failures whose claim could not be stored, by the time this instance reported them. */
+  private final Map<String, Instant> reportedWithoutClaim = new ConcurrentHashMap<>();
 
   /** Deletes all anonymous users with special constraints. */
   public void deleteInactiveAnonymousUsers() {
@@ -56,7 +62,22 @@ public class DeleteUserAnonymousService {
             String.valueOf(error.getDeletionTargetType()),
             error.getIdentifier(),
             error.getReason());
-    return taskClaimService.tryClaim(
-        ERROR_MAIL_TASK_PREFIX + DigestUtils.sha256Hex(failure), ERROR_MAIL_INTERVAL);
+    var claimName = ERROR_MAIL_TASK_PREFIX + DigestUtils.sha256Hex(failure);
+    try {
+      return taskClaimService.tryClaim(claimName, ERROR_MAIL_INTERVAL);
+    } catch (RuntimeException exception) {
+      log.warn(
+          "Could not claim a deletion error mail; it is limited in memory. Failure type: {}",
+          exception.getClass().getSimpleName());
+      return isNotReportedByThisInstance(claimName);
+    }
+  }
+
+  private boolean isNotReportedByThisInstance(String claimName) {
+    var now = Instant.now();
+    reportedWithoutClaim
+        .values()
+        .removeIf(reportedAt -> !reportedAt.plus(ERROR_MAIL_INTERVAL).isAfter(now));
+    return reportedWithoutClaim.putIfAbsent(claimName, now) == null;
   }
 }
