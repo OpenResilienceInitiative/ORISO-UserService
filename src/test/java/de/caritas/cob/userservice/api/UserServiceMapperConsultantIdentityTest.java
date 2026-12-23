@@ -67,6 +67,23 @@ class UserServiceMapperConsultantIdentityTest {
   }
 
   @Test
+  void mapOfConsultantShouldSayThatADeletionAtOnceIsFinal() {
+    var deletedAtOnce = new de.caritas.cob.userservice.api.model.Consultant();
+    deletedAtOnce.setDeletionImmediate(true);
+
+    var map =
+        userServiceMapper.mapOf(
+            consultantBase("consultant-1"),
+            deletedAtOnce,
+            Collections.emptyList(),
+            Collections.emptyMap(),
+            false,
+            Collections.emptyList());
+
+    assertThat(map).containsEntry("deletionImmediate", true);
+  }
+
+  @Test
   void mapOfConsultantShouldSetHasOtherIdentityFalseWhenNoOtherIdentity() {
     var map =
         userServiceMapper.mapOf(

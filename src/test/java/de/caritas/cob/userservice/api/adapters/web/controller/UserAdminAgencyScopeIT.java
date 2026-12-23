@@ -937,6 +937,59 @@ class UserAdminAgencyScopeIT {
         .isAfter(LocalDateTime.now(java.time.ZoneOffset.UTC).plusHours(47));
   }
 
+  /** Also while an already archived circle keeps the account: at once means no way back. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 5})
+  @AsAgencyAdmin
+  void cancelConsultantDeletion_Should_Refuse_When_TheAccountWasDeletedAtOnce(int daysKept)
+      throws Exception {
+    actAsAgencyAdmin();
+    assertStatus(mockMvc.perform(deleteNow(ownConsultant.getId(), "")).andReturn(), 204);
+    var keptUntil = LocalDateTime.now(java.time.ZoneOffset.UTC).plusDays(daysKept);
+    Tenants.in(
+        OWN_TENANT,
+        () -> {
+          var deleted = consultantRepository.findById(ownConsultant.getId()).orElseThrow();
+          deleted.setDeletionReadOnlyUntil(keptUntil);
+          return consultantRepository.save(deleted);
+        });
+
+    var result =
+        mockMvc
+            .perform(
+                withCsrf(
+                    post("/useradmin/consultants/" + ownConsultant.getId() + "/deletion/cancel")))
+            .andReturn();
+
+    assertStatus(result, 409);
+    assertThat(deleteDateOf(ownConsultant)).isNotNull();
+    assertThat(reload(ownConsultant).getStatus())
+        .isEqualTo(de.caritas.cob.userservice.api.model.ConsultantStatus.IN_DELETION);
+    verify((IdentityDeactivator) identityClient, never()).activateUser(ownConsultant.getId());
+  }
+
+  @Test
+  @AsAgencyAdmin
+  void cancelConsultantDeletion_Should_Succeed_When_TheFormerDeleteGaveFortyEightHours()
+      throws Exception {
+    actAsAgencyAdmin();
+    assertStatus(
+        mockMvc
+            .perform(withCsrf(delete("/useradmin/consultants/" + ownConsultant.getId())))
+            .andReturn(),
+        200);
+
+    var result =
+        mockMvc
+            .perform(
+                withCsrf(
+                    post("/useradmin/consultants/" + ownConsultant.getId() + "/deletion/cancel")))
+            .andReturn();
+
+    assertStatus(result, 200);
+    assertThat(deleteDateOf(ownConsultant)).isNull();
+  }
+
   private Chat circleOf(Consultant owner, Long... agencyIds) {
     return Tenants.in(
         OWN_TENANT,

@@ -297,6 +297,11 @@ public class Consultant implements TenantAware, NotificationsAware {
   @Column(name = "deletion_pause_created_at", columnDefinition = "datetime")
   private LocalDateTime deletionPauseCreatedAt;
 
+  /** An admin deleted the account at once: it cannot be brought back (ORISO-Frontend#2974). */
+  @org.hibernate.annotations.ColumnDefault("false")
+  @Column(name = "deletion_immediate", nullable = false)
+  private boolean deletionImmediate;
+
   @Column(name = "encourage_2fa", nullable = false, columnDefinition = "bit default true")
   private Boolean encourage2fa;
 

@@ -27,6 +27,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
@@ -182,6 +184,18 @@ class ConsultantDtoMapperTest {
     consultantMap.put("tenantName", "Tenant");
     consultantMap.put("agencies", new ArrayList<Map<String, Object>>());
     return consultantMap;
+  }
+
+  /** ORISO-Frontend#2974: the Admin offers to cancel only where the server would accept it. */
+  @ParameterizedTest
+  @CsvSource(
+      value = {"true,true", "false,false", "NULL,false"},
+      nullValues = "NULL")
+  void consultantDtoOf_Should_SayThatADeletionAtOnceIsFinal(Boolean stored, boolean expected) {
+    var map = consultantMap();
+    map.put("deletionImmediate", stored);
+
+    assertThat(givenAMapper().consultantDtoOf(map).getDeletionImmediate()).isEqualTo(expected);
   }
 
   // Extended coverage — 2026-07-06

@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class DeletionLifecycleServiceTest {
@@ -260,6 +262,36 @@ class DeletionLifecycleServiceTest {
     assertThat(consultant.getDeletionPauseReason()).isNull();
     assertThat(consultant.getDeletionPausedBy()).isNull();
     assertThat(consultant.getDeletionPauseCreatedAt()).isNull();
+  }
+
+  /** ORISO-Frontend#2974: an archived circle can keep the account for days; that is no window. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 5})
+  void cancelConsultantDeletion_Should_refuseAndKeepState_When_theAccountWasDeletedAtOnce(
+      int daysUntilTheArchivedCircleIsDue) {
+    Consultant consultant = newConsultant();
+    LocalDateTime promised =
+        LocalDateTime.now(ZoneOffset.UTC).plusDays(daysUntilTheArchivedCircleIsDue);
+    service.beginImmediateConsultantDeletion(consultant, "admin", promised);
+    LocalDateTime deleteDate = consultant.getDeleteDate();
+
+    assertThatThrownBy(() -> service.cancelConsultantDeletion(consultant))
+        .isInstanceOf(ConflictException.class);
+
+    assertThat(consultant.getDeleteDate()).isEqualTo(deleteDate);
+    assertThat(consultant.getDeletionReadOnlyUntil()).isNotNull();
+    assertThat(consultant.getDeletionLifecycleState())
+        .isEqualTo(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
+  }
+
+  @Test
+  void cancelConsultantDeletion_Should_beAllowed_When_theAccountHasTheOrdinaryWindow() {
+    Consultant consultant = newConsultant();
+    service.beginConsultantDeletion(consultant, "admin");
+
+    service.cancelConsultantDeletion(consultant);
+
+    assertThat(consultant.getDeleteDate()).isNull();
   }
 
   @Test

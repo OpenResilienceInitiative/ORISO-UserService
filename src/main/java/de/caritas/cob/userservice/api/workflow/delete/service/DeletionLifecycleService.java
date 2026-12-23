@@ -71,6 +71,7 @@ public class DeletionLifecycleService {
       return;
     }
     var now = LocalDateTime.now(ZoneOffset.UTC);
+    consultant.setDeletionImmediate(true);
     consultant.setDeletionReadOnlyUntil(
         notBefore != null && notBefore.isAfter(now) ? notBefore : now);
     beginConsultantDeletion(consultant, actorId);
@@ -100,7 +101,8 @@ public class DeletionLifecycleService {
   /**
    * Cancels a consultant deletion by clearing the complete lifecycle state. Only possible while the
    * deletion is still in its soft stage (pending or read-only safeguard, paused or not): once a
-   * reactivation or hard delete has started, the row is no longer ours to put back.
+   * reactivation or hard delete has started, the row is no longer ours to put back. A deletion at
+   * once has no soft stage, even while a circle in the archive still keeps the row.
    */
   public void cancelConsultantDeletion(Consultant consultant) {
     if (consultant == null) {
@@ -108,6 +110,9 @@ public class DeletionLifecycleService {
     }
     if (consultant.getDeleteDate() == null) {
       throw new ConflictException("Consultant is not marked for deletion");
+    }
+    if (consultant.isDeletionImmediate()) {
+      throw new ConflictException("Consultant was deleted at once and cannot be brought back");
     }
     DeletionLifecycleState state = consultant.getDeletionLifecycleState();
     // A delete date with no state (or ACTIVE) is a record from before the lifecycle existed; the
