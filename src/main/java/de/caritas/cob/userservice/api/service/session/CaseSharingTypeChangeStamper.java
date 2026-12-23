@@ -29,10 +29,7 @@ public class CaseSharingTypeChangeStamper {
    * @param toTeam whether the centre becomes a Teamberatung centre
    */
   public void stampBeforeTypeChange(Long agencyId, Long tenantId, boolean toTeam) {
-    // A team flag records the model the case was created under, in either direction.
-    int team =
-        sessions.stampUnstampedCasesOfAgency(
-            agencyId, true, CaseSharingModel.TEAM_COUNSELLING, RegistrationType.ANONYMOUS);
+    int team = stampTeamCases(agencyId);
     // Other cases: a Teamberatung centre switching back created them as "none"; a default centre
     // switching to Teamberatung created them under its current case sharing setting.
     // A refused or unreadable settings read throws here and refuses the type change.
@@ -40,9 +37,32 @@ public class CaseSharingTypeChangeStamper {
         toTeam ? caseSharing.requirePreSwitchModel(agencyId, tenantId) : CaseSharingModel.NONE;
     int other =
         sessions.stampUnstampedCasesOfAgency(agencyId, false, model, RegistrationType.ANONYMOUS);
+    logStamped(agencyId, team, other, model);
+  }
+
+  /**
+   * #1797: the centre's case sharing setting changes without a type change. AgencyService calls
+   * this before it commits the new setting, so the centre still answers with the old one. A refused
+   * or unreadable settings read throws and refuses the setting change.
+   */
+  public void stampBeforeSettingChange(Long agencyId, Long tenantId) {
+    int team = stampTeamCases(agencyId);
+    var model = caseSharing.requirePreSwitchModel(agencyId, tenantId);
+    int other =
+        sessions.stampUnstampedCasesOfAgency(agencyId, false, model, RegistrationType.ANONYMOUS);
+    logStamped(agencyId, team, other, model);
+  }
+
+  /** A team flag records the model the case was created under, whatever changes at the centre. */
+  private int stampTeamCases(Long agencyId) {
+    return sessions.stampUnstampedCasesOfAgency(
+        agencyId, true, CaseSharingModel.TEAM_COUNSELLING, RegistrationType.ANONYMOUS);
+  }
+
+  private static void logStamped(Long agencyId, int team, int other, CaseSharingModel model) {
     if (team + other > 0) {
       log.info(
-          "Agency {} type change: stamped {} team and {} other unstamped cases ({}) first",
+          "Agency {} change: stamped {} team and {} other unstamped cases ({}) first",
           agencyId,
           team,
           other,
