@@ -27,10 +27,10 @@ import org.springframework.test.context.TestPropertySource;
     })
 public abstract class AgencyRelationFixture {
 
+  @Autowired private EntityManagerFactory entities;
+
   @BeforeEach
-  void resetAgencyRelations(
-      @Autowired DataSource dataSource, @Autowired EntityManagerFactory entities)
-      throws SQLException {
+  protected void prepareAgencyDatabase(@Autowired DataSource dataSource) throws SQLException {
     try (var connection = dataSource.getConnection()) {
       if (!connection.getMetaData().getURL().startsWith("jdbc:h2:mem:agency-relations-")) {
         throw new IllegalStateException("Expected a private agency relation test database");
