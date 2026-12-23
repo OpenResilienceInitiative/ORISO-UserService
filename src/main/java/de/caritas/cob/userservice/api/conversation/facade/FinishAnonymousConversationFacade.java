@@ -63,6 +63,11 @@ public class FinishAnonymousConversationFacade {
                   .filter(this::isAssignedToCaller)
                   .orElseThrow(
                       () -> new NotFoundException("Session with id %s does not exist", sessionId));
+          // ADR-045: the same-tenant guest postcode rule never extends to another tenant.
+          if (session.getRegistrationType() != ANONYMOUS) {
+            throw new ForbiddenException(
+                "Only an anonymous conversation can be finished across tenants.");
+          }
           finish(session);
           return null;
         });
