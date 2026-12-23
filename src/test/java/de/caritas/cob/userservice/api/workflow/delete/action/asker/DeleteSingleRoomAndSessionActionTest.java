@@ -17,7 +17,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import ch.qos.logback.classic.Level;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.model.TeamDiscussion;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
@@ -27,6 +29,7 @@ import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
@@ -67,6 +70,8 @@ class DeleteSingleRoomAndSessionActionTest {
   @Mock private TeamDiscussionPurgeService teamDiscussionPurgeService;
 
   @Mock private LifecycleEventPublisher lifecycleEventPublisher;
+
+  @Mock private MatrixSynapseService matrixSynapseService;
 
   private LogbackCaptor logCaptor;
 
@@ -339,5 +344,63 @@ class DeleteSingleRoomAndSessionActionTest {
         new SessionDeletionWorkflowDTO(session, new ArrayList<>()));
 
     verify(this.sessionRepository).delete(session);
+  }
+
+  /** ADR-049: the supervision room quotes the chat, so it must not outlive the deletion. */
+  @Test
+  void execute_Should_purgeEverySupervisionRoomBeforeItsRowsGo() {
+    var session = supervisedSession("!first:oriso.test", "!first:oriso.test", "!second:oriso.test");
+    when(this.matrixSynapseService.purgeRoom(any())).thenReturn(true);
+    var workflowDTO = new SessionDeletionWorkflowDTO(session, new ArrayList<>(), true);
+
+    this.deleteSingleRoomAndSessionAction.execute(workflowDTO);
+
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+    InOrder order = inOrder(this.matrixSynapseService, this.sessionSupervisorRepository);
+    order.verify(this.matrixSynapseService).purgeRoom("!first:oriso.test");
+    order.verify(this.matrixSynapseService).purgeRoom("!second:oriso.test");
+    order.verify(this.sessionSupervisorRepository).deleteAllBySessionId(session.getId());
+    verify(this.matrixSynapseService, times(2)).purgeRoom(any());
+    verify(this.sessionRepository).delete(session);
+  }
+
+  /** Without its row nobody finds the room again, so row and session wait for the next run. */
+  @Test
+  void execute_Should_keepRowsAndSession_When_aSupervisionRoomCannotBePurged() {
+    var session = supervisedSession("!side:oriso.test");
+    when(this.matrixSynapseService.purgeRoom("!side:oriso.test")).thenReturn(false);
+    var workflowDTO = new SessionDeletionWorkflowDTO(session, new ArrayList<>());
+
+    this.deleteSingleRoomAndSessionAction.execute(workflowDTO);
+
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+    assertThat(
+        workflowDTO.getDeletionWorkflowErrors().get(0).getDeletionTargetType(),
+        is(DeletionTargetType.USER_CONTENT));
+    verify(this.sessionSupervisorRepository, never()).deleteAllBySessionId(any());
+    verify(this.sessionRepository, never()).delete(any());
+  }
+
+  /** Rows older than ADR-008 name the client room; its purge is decided by the caller. */
+  @Test
+  void execute_Should_notPurgeTheClientRoomNamedByALegacySupervisionRow() {
+    var session = supervisedSession("!client:oriso.test", null);
+    session.setMatrixRoomId("!client:oriso.test");
+
+    this.deleteSingleRoomAndSessionAction.execute(
+        new SessionDeletionWorkflowDTO(session, new ArrayList<>()));
+
+    verify(this.matrixSynapseService, never()).purgeRoom(any());
+    verify(this.sessionSupervisorRepository).deleteAllBySessionId(session.getId());
+  }
+
+  private Session supervisedSession(String... roomIds) {
+    Session session = new EasyRandom().nextObject(Session.class);
+    when(this.sessionSupervisorRepository.findBySessionId(session.getId()))
+        .thenReturn(
+            java.util.Arrays.stream(roomIds)
+                .map(roomId -> SessionSupervisor.builder().matrixRoomId(roomId).build())
+                .toList());
+    return session;
   }
 }
