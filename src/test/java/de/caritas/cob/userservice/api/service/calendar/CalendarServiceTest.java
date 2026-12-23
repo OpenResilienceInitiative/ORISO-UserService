@@ -62,6 +62,7 @@ class CalendarServiceTest {
   @Mock de.caritas.cob.userservice.api.port.out.CalendarRosterRepository rosters;
   @Mock de.caritas.cob.userservice.api.port.out.ConsultantRepository people;
   @Mock CalendarChatReach chatReach;
+  @Mock CalendarConflictService conflicts;
   @Mock de.caritas.cob.userservice.api.port.out.CalendarRoomMembership membership;
   @Mock de.caritas.cob.userservice.api.port.out.UserRepository users;
 
@@ -87,7 +88,8 @@ class CalendarServiceTest {
                 membership,
                 users,
                 new de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver()),
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            conflicts);
   }
 
   @Test

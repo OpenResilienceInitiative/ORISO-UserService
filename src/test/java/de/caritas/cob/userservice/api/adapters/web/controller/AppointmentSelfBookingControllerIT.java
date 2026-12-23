@@ -617,6 +617,45 @@ class AppointmentSelfBookingControllerIT {
         .andExpect(status().isConflict());
   }
 
+  /**
+   * ORISO-UserService#1000: the time to resolve a blocker conflict is one week unless set, at least
+   * 15 minutes, and a save that leaves it out keeps what is stored.
+   */
+  @Test
+  void conflictMinutes_Should_DefaultToAWeek_BeValidated_AndSurviveASaveWithoutIt()
+      throws Exception {
+    actAsCounsellor(counsellor);
+    mockMvc
+        .perform(get("/users/calendar/consultation-hours"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.conflictMinutes").value(10080));
+
+    mockMvc
+        .perform(
+            csrf(MockMvcRequestBuilders.put("/users/calendar/consultation-hours"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"windows\":[],\"conflictMinutes\":14}"))
+        .andExpect(status().isBadRequest());
+    mockMvc
+        .perform(
+            csrf(MockMvcRequestBuilders.put("/users/calendar/consultation-hours"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"windows\":[],\"conflictMinutes\":15}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.conflictMinutes").value(15));
+    // An app that does not know the field yet saves without it.
+    mockMvc
+        .perform(
+            csrf(MockMvcRequestBuilders.put("/users/calendar/consultation-hours"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"windows\":[],\"slotMinutes\":30}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.conflictMinutes").value(15));
+    mockMvc
+        .perform(get("/users/calendar/consultation-hours"))
+        .andExpect(jsonPath("$.conflictMinutes").value(15));
+  }
+
   @Test
   void consultationHours_Should_BeTheCounsellorsOwn() throws Exception {
     actAsCounsellor(counsellor);

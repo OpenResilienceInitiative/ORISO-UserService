@@ -49,11 +49,10 @@ public class CreateAnonymousEnquiryFacadeTest {
   @Mock private LiveChatCentreGate liveChatCentreGate;
 
   @org.junit.jupiter.api.BeforeEach
-  void realDpaPolicyFixture() {
+  void createFacade() {
     createAnonymousEnquiryFacade =
         new CreateAnonymousEnquiryFacade(
             createUserFacade,
-            de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.policy(),
             usernameRegistry,
             userHelper,
             consultingTypeManager,
