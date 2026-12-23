@@ -48,6 +48,9 @@ public class TestAgencyControllerApi extends AgencyControllerApi {
               var agencyResponseDto = easyRandom.nextObject(AgencyResponseDTO.class);
               agencyResponseDto.setId(id);
               agencyResponseDto.setConsultingType(1);
+              // Released: the random flags would block new counselling (ORISO-Frontend#3068).
+              agencyResponseDto.setLegalTextsMissing(false);
+              agencyResponseDto.setLegallyBlockedTopicIds(List.of());
               return agencyResponseDto;
             })
         .collect(Collectors.toList());

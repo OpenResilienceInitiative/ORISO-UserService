@@ -25,6 +25,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.service.SessionDataService;
 import de.caritas.cob.userservice.api.service.agency.CaseSharingGate;
+import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import de.caritas.cob.userservice.api.service.session.AgencyPreAssignmentRoomService;
 import de.caritas.cob.userservice.api.service.session.DirectSessionMatrixRoomService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
@@ -82,6 +83,8 @@ public class CreateSessionFacade {
     }
 
     var agencyDTO = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO);
+    // Before the topic check, so a partly blocked centre names its own reason.
+    CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     verifyAgencyServesMainTopic(userDTO, agencyDTO);
     var groupChat = extendedConsultingTypeResponseDTO.getGroupChat();
     if (groupChat == null || !isTrue(groupChat.getIsGroupChat())) {
@@ -163,6 +166,7 @@ public class CreateSessionFacade {
       Consultant consultant) {
     var agencyDTO = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO);
     // Direct creation commences counselling immediately; check before persisting it.
+    CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     dpaPolicy.requireForAgency(agencyDTO);
     // FE#2494 *4: the model is part of the first insert, so no separate stamp write joins a
     // surrounding transaction (direct appointment) and can mark it rollback-only.
@@ -266,6 +270,9 @@ public class CreateSessionFacade {
               + "Using registration agency id as fallback.",
           userDTO.getAgencyId(),
           ex.getMessage());
+      // The stand-in below says nothing about legal texts, so ask before using it
+      // (ORISO-Frontend#3068). Refuses when the centre cannot be read at all.
+      dpaPolicy.requireFoundAndReleasedCentre(userDTO.getAgencyId(), userDTO.getMainTopicId());
       agencyDTO = new AgencyDTO().id(userDTO.getAgencyId()).teamAgency(false);
     }
 

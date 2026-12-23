@@ -281,7 +281,7 @@ class CreateSessionFacadeTest {
   /** FE#2494 *4 (Codex): a direct team case starts counselling without an acceptance. */
   @Test
   void createDirectUserSession_Should_MarkANewTeamCaseReadOnlyAndEnforceIt() {
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     var session = new Session();
     session.setId(77L);
@@ -321,7 +321,7 @@ class CreateSessionFacadeTest {
    */
   @Test
   void createDirectUserSession_Should_MarkANonTeamCaseReadOnlyToo() {
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     var session = new Session();
     session.setId(78L);
@@ -346,7 +346,7 @@ class CreateSessionFacadeTest {
   void createDirectUserSession_Should_InsertTheCaseWithItsModel() {
     // FE#2494 *4: part of the first insert, so no separate stamp write can mark a surrounding
     // (direct appointment) transaction rollback-only.
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     agencyDTO.setTeamAgency(true);
     var session = new EasyRandom().nextObject(Session.class);
@@ -410,7 +410,7 @@ class CreateSessionFacadeTest {
   @Test
   public void
       createDirectUserSession_Should_returnCreatedWithNewSession_When_userConsultantRelationIsNew() {
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     var session = new EasyRandom().nextObject(Session.class);
     when(agencyVerifier.getVerifiedAgency(anyLong(), anyInt())).thenReturn(agencyDTO);
@@ -430,7 +430,7 @@ class CreateSessionFacadeTest {
 
   @Test
   public void createDirectUserSession_Should_returnTheProvisionedRoom_When_theSessionIsNew() {
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     var session = new EasyRandom().nextObject(Session.class);
     session.setMatrixRoomId(null);
@@ -482,7 +482,7 @@ class CreateSessionFacadeTest {
   @Test
   public void
       createDirectUserSession_Should_returnCreatedWithNewSession_When_userConsultantRelationIsWithOtherConsultingType() {
-    var agencyDTO = new EasyRandom().nextObject(AgencyDTO.class);
+    var agencyDTO = randomReleasedAgency();
     agencyDTO.setTenantId(41L);
     var session = new EasyRandom().nextObject(Session.class);
     when(agencyVerifier.getVerifiedAgency(anyLong(), anyInt())).thenReturn(agencyDTO);
@@ -538,6 +538,24 @@ class CreateSessionFacadeTest {
             userDto, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints);
 
     assertEquals(SESSION_WITHOUT_CONSULTANT.getId(), result);
+  }
+
+  /** ORISO-Frontend#3068: no new case at a centre without its own published legal texts. */
+  @Test
+  void createUserSession_Should_CreateNothing_When_TheTopicIsLegallyBlocked() {
+    var userDto = userDtoWithMainTopic(TOPIC_ID_SERVED_BY_AGENCY);
+    var agency = agencyServingTopics(TOPIC_ID_SERVED_BY_AGENCY);
+    agency.setLegallyBlockedTopicIds(List.of(TOPIC_ID_SERVED_BY_AGENCY));
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(agency);
+
+    assertThrows(
+        CustomValidationHttpStatusException.class,
+        () ->
+            createSessionFacade.createUserSession(
+                userDto, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints));
+
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
+    verify(sessionService, never()).saveSession(any());
   }
 
   @Test
@@ -601,6 +619,206 @@ class CreateSessionFacadeTest {
     assertEquals(SESSION_WITHOUT_CONSULTANT.getId(), result);
   }
 
+  // ORISO-Frontend#3068: a refused verification must not let a blocked centre through.
+  @Test
+  void createUserSession_Should_RefuseBlockedCentre_When_AgencyVerificationIsRefused() {
+    var facade =
+        new CreateSessionFacade(
+            sessionService,
+            de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.policy(true),
+            agencyVerifier,
+            sessionDataService,
+            rollbackFacade,
+            userAccountProvider,
+            consultantAgencyRepository,
+            agencyPreAssignmentRoomService,
+            directSessionMatrixRoomService,
+            caseSharingGate,
+            teamSessionReadOnly);
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
+        .thenThrow(
+            org.springframework.web.client.HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.FORBIDDEN, "Forbidden", null, null, null));
+
+    var refusal =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () ->
+                facade.createUserSession(
+                    userDtoWithMainTopic(TOPIC_ID_SERVED_BY_AGENCY),
+                    USER,
+                    CONSULTING_TYPE_SETTINGS_SUCHT,
+                    Lists.newArrayList()));
+
+    assertEquals("CENTRE_LEGAL_TEXTS_MISSING", refusal.getCustomHttpHeaders().getFirst("X-Reason"));
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  // ORISO-Frontend#3068: at a partly blocked centre the topic decides, so it must be named.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.NullSource
+  @org.junit.jupiter.params.provider.ValueSource(longs = {1L, 4L})
+  void createUserSession_Should_RefusePartlyBlockedCentre_Without_AReleasedServedTopic(
+      Long mainTopicId) {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+
+    assertBlocked(
+        () ->
+            createSessionFacade.createUserSession(
+                userDtoWithMainTopic(mainTopicId),
+                USER,
+                CONSULTING_TYPE_SETTINGS_SUCHT,
+                Lists.newArrayList()));
+
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.NullSource
+  @org.junit.jupiter.params.provider.ValueSource(longs = {1L, 4L})
+  void createNewDirectUserSession_Should_RefusePartlyBlockedCentre_Without_AReleasedServedTopic(
+      Long mainTopicId) {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+
+    assertBlocked(
+        () ->
+            createSessionFacade.createNewDirectUserSession(
+                null, userDtoWithMainTopic(mainTopicId), USER, CONSULTING_TYPE_SETTINGS_SUCHT));
+
+    verify(sessionService, never())
+        .initializeDirectSession(any(), any(), any(), anyBoolean(), any());
+  }
+
+  @Test
+  void createUserSession_Should_AcceptNoTopic_When_TheCentreIsFullyReleased() {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
+        .thenReturn(
+            agencyServingTopics(TOPIC_ID_SERVED_BY_AGENCY)
+                .tenantId(41L)
+                .legallyBlockedTopicIds(List.of()));
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    var result =
+        createSessionFacade.createUserSession(
+            userDtoWithMainTopic(null), USER, CONSULTING_TYPE_SETTINGS_SUCHT, Lists.newArrayList());
+
+    assertEquals(SESSION_WITHOUT_CONSULTANT.getId(), result);
+  }
+
+  // The 401/403 fallback reads the centre itself and applies the same rules to what it finds.
+  @Test
+  void createUserSession_Should_RefuseFallback_When_TheCentreIsPartlyBlockedAndNoTopicIsNamed() {
+    var agencies = mock(de.caritas.cob.userservice.api.service.agency.AgencyService.class);
+    when(agencies.getAgencyWithoutCaching(AGENCY_ID)).thenReturn(partlyBlockedAgency());
+
+    assertBlocked(() -> createSessionWithRefusedVerification(agencies, null));
+
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  @Test
+  void createUserSession_Should_AcceptTheReleasedTopicOfAPartlyBlockedCentre() {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    var result =
+        createSessionFacade.createUserSession(
+            userDtoWithMainTopic(TOPIC_ID_SERVED_BY_AGENCY),
+            USER,
+            CONSULTING_TYPE_SETTINGS_SUCHT,
+            Lists.newArrayList());
+
+    assertEquals(SESSION_WITHOUT_CONSULTANT.getId(), result);
+  }
+
+  @Test
+  void createNewDirectUserSession_Should_AcceptTheReleasedTopicOfAPartlyBlockedCentre() {
+    var session = new EasyRandom().nextObject(Session.class);
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+    when(sessionService.initializeDirectSession(any(), any(), any(), anyBoolean(), any()))
+        .thenReturn(session);
+    when(sessionService.saveSession(session)).thenReturn(session);
+
+    var result =
+        createSessionFacade.createNewDirectUserSession(
+            null,
+            userDtoWithMainTopic(TOPIC_ID_SERVED_BY_AGENCY),
+            USER,
+            CONSULTING_TYPE_SETTINGS_SUCHT);
+
+    assertThat(result.getStatus(), is(HttpStatus.CREATED));
+    assertThat(result.getSessionId(), is(session.getId()));
+  }
+
+  @Test
+  void createUserSession_Should_AcceptFallback_When_TheNamedTopicIsReleased() {
+    var agencies = mock(de.caritas.cob.userservice.api.service.agency.AgencyService.class);
+    when(agencies.getAgencyWithoutCaching(AGENCY_ID)).thenReturn(partlyBlockedAgency());
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    createSessionWithRefusedVerification(agencies, TOPIC_ID_SERVED_BY_AGENCY);
+
+    verify(sessionService).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  @Test
+  void createUserSession_Should_RefuseFallback_When_TheCentreCannotBeFound() {
+    var agencies = mock(de.caritas.cob.userservice.api.service.agency.AgencyService.class);
+
+    var refusal =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> createSessionWithRefusedVerification(agencies, null));
+
+    assertEquals("DPA_POLICY_UNAVAILABLE", refusal.getCustomHttpHeaders().getFirst("X-Reason"));
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  /** A group chat consulting type, so no AVV decision can refuse in the fallback's place. */
+  private void createSessionWithRefusedVerification(
+      de.caritas.cob.userservice.api.service.agency.AgencyService agencies, Long mainTopicId) {
+    var facade =
+        new CreateSessionFacade(
+            sessionService,
+            new de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy(
+                null, agencies, null),
+            agencyVerifier,
+            sessionDataService,
+            rollbackFacade,
+            userAccountProvider,
+            consultantAgencyRepository,
+            agencyPreAssignmentRoomService,
+            directSessionMatrixRoomService,
+            caseSharingGate,
+            teamSessionReadOnly);
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
+        .thenThrow(
+            org.springframework.web.client.HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.FORBIDDEN, "Forbidden", null, null, null));
+    var settings =
+        mock(ExtendedConsultingTypeResponseDTO.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
+    when(settings.getId()).thenReturn(0);
+    when(settings.getGroupChat().getIsGroupChat()).thenReturn(true);
+
+    facade.createUserSession(
+        userDtoWithMainTopic(mainTopicId), USER, settings, Lists.newArrayList());
+  }
+
+  /** Serves topics 3 and 4; topic 4 has no published legal texts. */
+  private static AgencyDTO partlyBlockedAgency() {
+    return agencyServingTopics(TOPIC_ID_SERVED_BY_AGENCY, 4L)
+        .tenantId(41L)
+        .legallyBlockedTopicIds(List.of(4L));
+  }
+
+  private static void assertBlocked(org.junit.jupiter.api.function.Executable call) {
+    var refusal = assertThrows(CustomValidationHttpStatusException.class, call);
+    assertEquals("CENTRE_LEGAL_TEXTS_MISSING", refusal.getCustomHttpHeaders().getFirst("X-Reason"));
+  }
+
   private static UserDTO userDtoWithMainTopic(Long mainTopicId) {
     var userDto = new UserDTO();
     userDto.setUsername(USER_DTO_SUCHT.getUsername());
@@ -623,5 +841,13 @@ class CreateSessionFacadeTest {
         .offline(false)
         .consultingType(0)
         .topicIds(Lists.newArrayList(topicIds));
+  }
+
+  /** A random centre that may start new counselling (ORISO-Frontend#3068). */
+  private static AgencyDTO randomReleasedAgency() {
+    return new EasyRandom()
+        .nextObject(AgencyDTO.class)
+        .legalTextsMissing(false)
+        .legallyBlockedTopicIds(List.of());
   }
 }
