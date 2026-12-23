@@ -74,6 +74,7 @@ class ReplicaSafetyInventoryContractTest {
           "service-notice-mail-scheduler",
           "inactive-account-notification-scheduler",
           "account-deletion-scheduler",
+          "due-advice-seeker-deletion-scheduler",
           "account-inactivity-expiry",
           "account-inactivity-bootstrap",
           "anonymous-deletion-scheduler",
