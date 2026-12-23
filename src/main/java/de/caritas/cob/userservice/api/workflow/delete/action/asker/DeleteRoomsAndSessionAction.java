@@ -2,8 +2,11 @@ package de.caritas.cob.userservice.api.workflow.delete.action.asker;
 
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType.ASKER;
+import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
@@ -32,6 +35,7 @@ abstract class DeleteRoomsAndSessionAction {
   protected final @NonNull TeamDiscussionRepository teamDiscussionRepository;
   protected final @NonNull TeamDiscussionPurgeService teamDiscussionPurgeService;
   protected final @NonNull CallIdentityErasure callIdentityErasure;
+  protected final @NonNull MatrixSynapseService matrixSynapseService;
 
   void deleteSessionData(Session session, List<DeletionWorkflowError> workflowErrors) {
     try {
@@ -66,7 +70,25 @@ abstract class DeleteRoomsAndSessionAction {
     }
   }
 
-  void deleteSessionSupervisors(Session session, List<DeletionWorkflowError> workflowErrors) {
+  /**
+   * ADR-049: a supervision room quotes the chat, so it goes with the session. Rows of removed
+   * supervisors count too. The rows are the only record of the rooms: they, and the session, stay
+   * until every room is gone.
+   *
+   * @return whether the rooms are gone; otherwise the session must stay for the next run
+   */
+  boolean deleteSessionSupervisors(Session session, List<DeletionWorkflowError> workflowErrors) {
+    if (!purgeSupervisionRooms(session)) {
+      workflowErrors.add(
+          DeletionWorkflowError.builder()
+              .deletionSourceType(ASKER)
+              .deletionTargetType(DeletionTargetType.USER_CONTENT)
+              .identifier(String.valueOf(session.getId()))
+              .reason("Unable to purge supervision Matrix room for session")
+              .timestamp(nowInUtc())
+              .build());
+      return false;
+    }
     try {
       this.sessionSupervisorRepository.deleteAllBySessionId(session.getId());
     } catch (Exception e) {
@@ -79,6 +101,21 @@ abstract class DeleteRoomsAndSessionAction {
               .reason("Unable to delete supervisors for session")
               .timestamp(nowInUtc())
               .build());
+    }
+    return true;
+  }
+
+  private boolean purgeSupervisionRooms(Session session) {
+    try {
+      return this.sessionSupervisorRepository.findBySessionId(session.getId()).stream()
+          .map(SessionSupervisor::getMatrixRoomId)
+          // Rows older than ADR-008 name the client room, which the caller decides about.
+          .filter(roomId -> isNotBlank(roomId) && !roomId.equals(session.getMatrixRoomId()))
+          .distinct()
+          .allMatch(this.matrixSynapseService::purgeRoom);
+    } catch (RuntimeException e) {
+      log.error("UserService delete workflow error: ", e);
+      return false;
     }
   }
 
@@ -192,11 +229,12 @@ abstract class DeleteRoomsAndSessionAction {
 
     int errorsBefore = workflowErrors.size();
     deleteSessionData(session, workflowErrors);
-    deleteSessionSupervisors(session, workflowErrors);
+    boolean supervisionGone = deleteSessionSupervisors(session, workflowErrors);
     deleteSessionTopics(session, workflowErrors);
     deleteCaseHandoverRequests(session, workflowErrors);
     deleteTeamDiscussion(session, workflowErrors);
-    if (!deleteCallObservations(session, workflowErrors)
+    if (!supervisionGone
+        || !deleteCallObservations(session, workflowErrors)
         || (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore)) {
       return false;
     }
