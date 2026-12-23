@@ -44,6 +44,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @RequiredArgsConstructor
 public class CircleTakeoverService {
 
+  private static final int ROOM_OWNER_LEVEL = 100;
+
   private final ChatRepository chatRepository;
   private final ConsultantRepository consultantRepository;
   private final GroupChatParticipantRepository participantRepository;
@@ -109,10 +111,14 @@ public class CircleTakeoverService {
                 owner, newOwner.getId(), room, matrixUserId, levelBefore);
     // The former owner's level, not only a co-moderator's: that account is gone in a minute and
     // nobody else in the room could change levels any more.
-    if (!matrixSynapseService.makeRoomAdmin(room, matrixUserId)) {
-      log.warn("The new owner of circle {} did not get the full room level", circle.getId());
-    }
+    matrixSynapseService.makeRoomAdmin(room, matrixUserId);
     if (!membershipService.ensureOwnerCanInvite(room, matrixUserId)) {
+      throw failed();
+    }
+    // Being able to invite is not enough, and an accepted request is no proof: read it back.
+    var level = matrixSynapseService.memberPowerLevel(room, matrixUserId);
+    if (level.filter(held -> held >= ROOM_OWNER_LEVEL).isEmpty()) {
+      log.warn("The new owner of circle {} did not get the owner's room level", circle.getId());
       throw failed();
     }
     return intent;

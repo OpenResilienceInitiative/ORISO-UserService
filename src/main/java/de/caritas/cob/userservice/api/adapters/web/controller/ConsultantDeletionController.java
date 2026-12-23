@@ -26,7 +26,8 @@ import org.springframework.web.bind.annotation.RestController;
 public class ConsultantDeletionController {
 
   /**
-   * @param circles one entry for each circle of the preview; an outdated list is refused with 409
+   * @param circles one entry for each circle of the preview, so an empty list for a counsellor
+   *     without circles; an outdated list is refused with 409, a missing one with 400
    */
   public record DeleteConsultantDTO(boolean forceDeleteSessions, List<CircleDecision> circles) {}
 

@@ -86,6 +86,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Answers;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -883,6 +884,55 @@ class UserAdminAgencyScopeIT {
 
     assertStatus(result, 200);
     assertThat(ownerOf(circle)).isEqualTo(ownConsultant.getId());
+    assertThat(reload(ownConsultant).getDeletionReadOnlyUntil())
+        .isAfter(LocalDateTime.now(java.time.ZoneOffset.UTC).plusHours(47));
+  }
+
+  /** Without circles an omitted list would "match" too; only a list that was sent may delete. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"{}", "{\"forceDeleteSessions\":false}", "{\"circles\":null}", "null", ""})
+  @AsAgencyAdmin
+  void deleteNow_Should_ChangeNothing_When_TheListOfCirclesIsNotSent(String body) throws Exception {
+    actAsAgencyAdmin();
+
+    var result =
+        mockMvc
+            .perform(
+                withCsrf(post("/useradmin/consultants/" + ownConsultant.getId() + "/deletion"))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body))
+            .andReturn();
+
+    assertStatus(result, 400);
+    assertThat(deleteDateOf(ownConsultant)).isNull();
+    assertThat(reload(ownConsultant).getDeletionReadOnlyUntil()).isNull();
+  }
+
+  @Test
+  @AsAgencyAdmin
+  void deleteNow_Should_LeaveNoWindow_When_AnEmptyListIsSentForACounsellorWithoutCircles()
+      throws Exception {
+    actAsAgencyAdmin();
+
+    var result = mockMvc.perform(deleteNow(ownConsultant.getId(), "")).andReturn();
+
+    assertStatus(result, 204);
+    assertThat(reload(ownConsultant).getDeletionReadOnlyUntil())
+        .isBeforeOrEqualTo(LocalDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(1));
+  }
+
+  @Test
+  @AsAgencyAdmin
+  void formerDelete_Should_KeepFortyEightHours_When_TheCounsellorHasNoCircles() throws Exception {
+    actAsAgencyAdmin();
+
+    var result =
+        mockMvc
+            .perform(withCsrf(delete("/useradmin/consultants/" + ownConsultant.getId())))
+            .andReturn();
+
+    assertStatus(result, 200);
     assertThat(reload(ownConsultant).getDeletionReadOnlyUntil())
         .isAfter(LocalDateTime.now(java.time.ZoneOffset.UTC).plusHours(47));
   }

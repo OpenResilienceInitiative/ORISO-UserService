@@ -214,7 +214,7 @@ class StaffCircleServiceTest {
   static Stream<List<CircleDecision>> answersThatDoNotFit() {
     var delete7 = new CircleDecision(7L, CircleAction.DELETE, null);
     var delete9 = new CircleDecision(9L, CircleAction.DELETE, null);
-    return Stream.of(null, List.of(), List.of(delete9), List.of(delete7, delete9));
+    return Stream.of(List.of(), List.of(delete9), List.of(delete7, delete9));
   }
 
   @ParameterizedTest
@@ -271,6 +271,8 @@ class StaffCircleServiceTest {
 
   static Stream<List<CircleDecision>> malformedAnswers() {
     return Stream.of(
+        // Not sent at all: unlike an empty list this is no answer about the circles.
+        null,
         Arrays.asList((CircleDecision) null),
         List.of(new CircleDecision(null, CircleAction.DELETE, null)),
         List.of(new CircleDecision(7L, null, null)),

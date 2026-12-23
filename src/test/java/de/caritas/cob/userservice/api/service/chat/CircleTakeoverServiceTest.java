@@ -3,7 +3,9 @@ package de.caritas.cob.userservice.api.service.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -61,6 +63,7 @@ class CircleTakeoverServiceTest {
 
   private final Consultant leaving = consultant("leaving", "@old:matrix");
   private final Consultant newOwner = consultant("new", NEW_MXID);
+  private final java.util.Map<String, Integer> levels = new java.util.HashMap<>();
   private Chat circle;
 
   @BeforeEach
@@ -82,8 +85,16 @@ class CircleTakeoverServiceTest {
     lenient().when(rooms.preparedNextRoom(circle)).thenReturn(Optional.empty());
     lenient().when(membership.isMemberInRoom(anyString(), any())).thenReturn(Optional.of(true));
     lenient().when(membership.ensureOwnerCanInvite(any(), any())).thenReturn(true);
-    lenient().when(synapse.makeRoomAdmin(any(), any())).thenReturn(true);
-    lenient().when(synapse.memberPowerLevel(any(), any())).thenReturn(Optional.of(0));
+    lenient()
+        .when(synapse.makeRoomAdmin(any(), any()))
+        .thenAnswer(
+            call -> {
+              levels.put(call.getArgument(0), 100);
+              return true;
+            });
+    lenient()
+        .when(synapse.memberPowerLevel(any(), any()))
+        .thenAnswer(call -> Optional.of(levels.getOrDefault(call.<String>getArgument(0), 0)));
   }
 
   @AfterEach
@@ -117,7 +128,7 @@ class CircleTakeoverServiceTest {
   /** Matrix does not roll back: what the member held before is written down before it is raised. */
   @Test
   void theLevelAMemberHeldBefore_isJournaledBeforeItIsRaised() {
-    when(synapse.memberPowerLevel(ROOM, NEW_MXID)).thenReturn(Optional.of(50));
+    levels.put(ROOM, 50);
     var owner = new GroupOwner(7L, "leaving", 3L);
     when(cleanup.recordRaise(owner, "new", ROOM, NEW_MXID, 50)).thenReturn(4L);
 
@@ -200,6 +211,53 @@ class CircleTakeoverServiceTest {
 
     assertFails();
     verify(cleanup, never()).clear(any());
+  }
+
+  /** Who may already invite is not yet the owner: nobody else could change levels afterwards. */
+  @Test
+  void nothingIsHandedOver_whenAMemberWhoCanInviteWasNotRaisedToTheOwnersLevel() {
+    levels.put(ROOM, 50);
+    doReturn(false).when(synapse).makeRoomAdmin(ROOM, NEW_MXID);
+
+    assertFails();
+    assertTheRaiseIsTakenBackAndTheFormerOwnerStays();
+  }
+
+  /** The chat server may accept the request and still give less. */
+  @Test
+  void nothingIsHandedOver_whenTheRaiseWasAcceptedButTheLevelIsTooLow() {
+    levels.put(ROOM, 50);
+    doReturn(true).when(synapse).makeRoomAdmin(ROOM, NEW_MXID);
+
+    assertFails();
+    assertTheRaiseIsTakenBackAndTheFormerOwnerStays();
+  }
+
+  @Test
+  void nothingIsHandedOver_whenTheLevelAfterwardsCannotBeRead() {
+    when(synapse.memberPowerLevel(ROOM, NEW_MXID))
+        .thenReturn(Optional.of(50))
+        .thenReturn(Optional.empty());
+
+    assertFails();
+    assertTheRaiseIsTakenBackAndTheFormerOwnerStays();
+  }
+
+  /** What counts is the level held, so a second try after a lost answer succeeds. */
+  @Test
+  void aMemberWhoAlreadyHoldsTheOwnersLevelTakesOver_evenWhenTheRaiseIsRefused() {
+    levels.put(ROOM, 100);
+    doReturn(false).when(synapse).makeRoomAdmin(ROOM, NEW_MXID);
+
+    service.takeOver(7L, leaving, "new");
+
+    assertThat(circle.getChatOwner()).isSameAs(newOwner);
+  }
+
+  private void assertTheRaiseIsTakenBackAndTheFormerOwnerStays() {
+    verify(cleanup).recordRaise(any(), any(), any(), any(), anyInt());
+    verify(cleanup, never()).clear(any());
+    assertThat(TransactionSynchronizationManager.getSynchronizations()).isEmpty();
   }
 
   @Test

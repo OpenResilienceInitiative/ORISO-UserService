@@ -207,8 +207,12 @@ public class StaffCircleService {
   }
 
   private static Map<Long, CircleDecision> validated(List<CircleDecision> answer) {
+    // An empty list says "no circles"; a missing one says nothing and must not delete at once.
+    if (answer == null) {
+      throw new BadRequestException("The decision about the circles is required");
+    }
     var decisions = new LinkedHashMap<Long, CircleDecision>();
-    for (var decision : answer == null ? List.<CircleDecision>of() : answer) {
+    for (var decision : answer) {
       if (decision == null || decision.circleId() == null || decision.action() == null) {
         throw new BadRequestException("Every circle needs an id and an action");
       }
