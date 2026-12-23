@@ -262,6 +262,69 @@ class LiveChatAccountClaimServiceTest {
   }
 
   /**
+   * Review on #1936: an account deletion committed after the caller's first read is seen on the
+   * locked guest row and refuses the restore; the chat stays in the archive.
+   */
+  @Test
+  void restoringAnArchivedLiveChat_isRefused_whenTheLockedGuestRowShowsAnAccountDeletion() {
+    var user = guest();
+    user.setDeleteDate(java.time.LocalDateTime.now());
+    // CodeRabbit on #1936: the session carries the stale user of the first read, with no deletion;
+    // only the freshly locked guest row shows it, and that row has to decide.
+    var staleUser = new User();
+    staleUser.setUserId("guest");
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(staleUser);
+    lenient().when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+
+    var thrown =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> claims.restoreArchivedLiveChat(7L, "guest", ignored -> {}));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.ACCOUNT_DELETED
+                .name());
+    assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessions, never()).save(any());
+    verify(archivedBeforeStart, never()).forget(any());
+  }
+
+  /**
+   * CodeRabbit on #1936: a chat deletion committed after the caller's first read is seen on the
+   * locked session row and refuses the restore with the reason the first check gives; the chat
+   * stays in the archive, pending its deletion.
+   */
+  @Test
+  void restoringAnArchivedLiveChat_isRefused_whenTheLockedSessionIsPendingDeletion() {
+    var user = guest();
+    var archived = retained(Session.SessionStatus.IN_ARCHIVE, java.time.LocalDateTime.now());
+    archived.setId(7L);
+    archived.setUser(user);
+    archived.setDeletionDueAt(java.time.LocalDateTime.now().plusDays(14));
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(archived));
+
+    var thrown =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> claims.restoreArchivedLiveChat(7L, "guest", ignored -> {}));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(
+            de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                .HttpStatusExceptionReason.SESSION_DELETION_PENDING
+                .name());
+    assertThat(archived.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessions, never()).save(any());
+    verify(archivedBeforeStart, never()).forget(any());
+  }
+
+  /**
    * CodeRabbit on #1879: the clean-up claim must be read with a current, locking read. A plain read
    * sees the snapshot of the first read and misses a claim committed just before the guest lock.
    */
@@ -358,7 +421,7 @@ class LiveChatAccountClaimServiceTest {
   }
 
   @Test
-  void theCleanupKeepsGuestsWhoKeptOrAreKeepingTheirAccount() {
+  void theCleanupLeavesGuestsAloneOnlyWhileTheyAreKeepingTheirAccount() {
     when(records.findAllById(List.of("promoted", "pending", "finished")))
         .thenReturn(
             List.of(
@@ -367,7 +430,7 @@ class LiveChatAccountClaimServiceTest {
                 new LiveChatAccountClaim("finished", LiveChatAccountLifecycle.ANONYMOUS_FINISHED)));
 
     assertThat(claims.accountsTheCleanUpKeeps(List.of("promoted", "pending", "finished")))
-        .containsExactlyInAnyOrder("promoted", "pending");
+        .containsExactly("pending");
   }
 
   private static Session retained(Session.SessionStatus status, java.time.LocalDateTime updated) {
@@ -376,6 +439,93 @@ class LiveChatAccountClaimServiceTest {
     session.setStatus(status);
     session.setUpdateDate(updated);
     return session;
+  }
+
+  private static final java.time.LocalDateTime CUTOFF =
+      java.time.LocalDateTime.of(2026, 12, 20, 12, 0);
+
+  @Test
+  void marksTheOverdueChatOfAKeptAccountAndKeepsTheAccount() {
+    var chat = overdueChatOf(LiveChatAccountLifecycle.PROMOTED);
+
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isTrue();
+
+    assertThat(chat.getDeleteDate()).isNotNull();
+    verify(sessions).save(chat);
+    // The account's own claim stays: it is still a kept account.
+    verify(records, never()).save(any());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(
+      value = LiveChatAccountLifecycle.class,
+      names = "PROMOTED",
+      mode = org.junit.jupiter.params.provider.EnumSource.Mode.EXCLUDE)
+  void marksNoChatUnlessTheAccountWasKept(LiveChatAccountLifecycle lifecycle) {
+    var chat = overdueChatOf(lifecycle);
+
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+    assertThat(chat.getDeleteDate()).isNull();
+  }
+
+  @Test
+  void marksNoChatThatCannotBeDueUnderTheLocks() {
+    var chat = overdueChatOf(LiveChatAccountLifecycle.PROMOTED);
+
+    // Restored or ended in the meantime: its period started again.
+    chat.setUpdateDate(CUTOFF.plusMinutes(1));
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+
+    // Running.
+    chat.setUpdateDate(CUTOFF.minusDays(1));
+    chat.setStatus(Session.SessionStatus.IN_PROGRESS);
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+
+    // Written counselling of the same person, even when it was archived long ago.
+    chat.setStatus(Session.SessionStatus.IN_ARCHIVE);
+    chat.setRegistrationType(Session.RegistrationType.REGISTERED);
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+    chat.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    chat.setConversationType(
+        de.caritas.cob.userservice.api.model.ConversationType.AGENCY_COUNSELLING);
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+
+    verify(sessions, never()).save(any());
+  }
+
+  @Test
+  void marksNoChatOfAGuestWithAChatArchivedBeforeTheCleanupStarted() {
+    overdueChatOf(LiveChatAccountLifecycle.PROMOTED);
+    when(archivedBeforeStart.guestsKept(java.util.Set.of("guest")))
+        .thenReturn(java.util.Set.of("guest"));
+
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, CUTOFF)).isFalse();
+    verify(sessions, never()).save(any());
+  }
+
+  @Test
+  void refusesToRestoreAChatMarkedForDeletion() {
+    var chat = overdueChatOf(LiveChatAccountLifecycle.PROMOTED);
+    chat.setDeleteDate(CUTOFF);
+
+    assertThatThrownBy(() -> claims.restoreArchivedLiveChat(7L, "guest", ignored -> {}))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.ConflictException.class);
+    assertThat(chat.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+  }
+
+  private Session overdueChatOf(LiveChatAccountLifecycle lifecycle) {
+    var user = guest();
+    var chat = retained(Session.SessionStatus.IN_ARCHIVE, CUTOFF.minusDays(1));
+    chat.setId(7L);
+    chat.setUser(user);
+    chat.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    chat.setConversationType(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    when(sessions.findUserIdBySessionId(7L)).thenReturn(Optional.of("guest"));
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(chat));
+    when(records.findForUpdate("guest"))
+        .thenReturn(Optional.of(new LiveChatAccountClaim("guest", lifecycle)));
+    return chat;
   }
 
   private User guest() {

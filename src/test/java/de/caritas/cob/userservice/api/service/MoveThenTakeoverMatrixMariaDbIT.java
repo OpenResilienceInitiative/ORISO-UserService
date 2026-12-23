@@ -379,6 +379,7 @@ class MoveThenTakeoverMatrixMariaDbIT {
         mock(AgencyService.class),
         mock(AdminScope.class),
         mock(MembersOnlyChatAccess.class),
+        de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
         org.mockito.Mockito.mock(
             de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class),
         org.mockito.Mockito.mock(

@@ -123,10 +123,26 @@ public class GrantConsultantIdentityService {
         consultantTopicAgencyCompatibilityValidator.validateGrantTopicsAgainstSelectedAgencies(
             dto.getTopicIds(), dto.getAgencyIds(), admin.getTenantId());
 
+    // The chat account behind this username was erased and is never reactivated (Frank's decision
+    // of 21 Dec 2026). An admin cannot take another username, so the grant is refused like a taken
+    // name instead of reporting a counsellor that can never chat.
+    if (matrixUserClient.isHeldByErasedAccount(admin.getUsername())) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
+    }
+
     var snapshot = chatRecoveryEnrollmentPolicyService.forNewConsultant(admin.getTenantId());
     assignKeycloakRoles(adminId, dto);
 
-    String matrixUserId = createMatrixAccount(admin);
+    String matrixUserId;
+    try {
+      matrixUserId = createMatrixAccount(admin);
+    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException erased) {
+      // The pre-check could not tell; the account turned out erased.
+      removeGrantedRoles(adminId, dto);
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
+    }
 
     var consultant = buildConsultant(admin, encodedUsername, dto, matrixUserId);
     consultant.assignInitialTopics(dto.getTopicIds(), topicIdsByAgencyId);
@@ -156,7 +172,8 @@ public class GrantConsultantIdentityService {
    * Mirrors {@code CreateConsultantSaga}: Matrix account creation is non-fatal — on any failure the
    * matrixUserId is left {@code null} and the grant continues.
    */
-  private String createMatrixAccount(de.caritas.cob.userservice.api.model.Admin admin) {
+  private String createMatrixAccount(de.caritas.cob.userservice.api.model.Admin admin)
+      throws de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException {
     try {
       var matrixPassword = userHelper.getRandomPassword();
       // ADR-002 §2 / #1200: the Synapse displayname is readable by every member of a shared room
@@ -177,6 +194,8 @@ public class GrantConsultantIdentityService {
               + " repaired via POST /useradmin/consultants/{}/chat-identity (#1194)",
           admin.getId(),
           admin.getId());
+    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException e) {
+      throw e;
     } catch (Exception e) {
       log.error(
           "Chat account provisioning failed while granting consultant identity to admin {};"

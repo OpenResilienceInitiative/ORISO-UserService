@@ -271,6 +271,32 @@ class DeactivateAnonymousUserServiceTest {
     verifyNoSessionDeactivationActionsExecuted();
   }
 
+  @Test
+  void endsTheStaleLiveChatOfAKeptAccountWithoutDeactivatingTheAccount() {
+    var user = createUserWithSingleSession(LocalDateTime.now().minusDays(2));
+    var chat = user.getSessions().iterator().next();
+    var written =
+        createSessionForUser(user, LocalDateTime.now().minusDays(2), SessionStatus.IN_PROGRESS);
+    written.setId(99L);
+    written.setRegistrationType(RegistrationType.REGISTERED);
+    when(sessionRepository.findLiveChatSessionsByStatusIn(any(), any()))
+        .thenReturn(List.of(chat, written));
+    when(claims.claimCleanup("user id")).thenReturn(false);
+    when(claims.accountWasKept("user id")).thenReturn(true);
+    var action = mock(DeactivateKeycloakUserActionCommand.class);
+    when(actionsRegistry.buildContainerForType(User.class))
+        .thenReturn(new ActionContainer<>(Set.of(action)));
+    when(actionsRegistry.buildContainerForType(Session.class))
+        .thenReturn(commandMockProvider.getActionContainer(Session.class));
+
+    deactivateAnonymousUserService.deactivateStaleAnonymousUsers();
+
+    verify(action, never()).execute(any());
+    var end = commandMockProvider.getActionMock(DeactivateSessionActionCommand.class);
+    verify(end).execute(chat);
+    verify(end, never()).execute(written);
+  }
+
   private enum OverdueDeactivationScenario {
     JUST_PAST_BOUNDARY,
     LONG_IN_THE_PAST

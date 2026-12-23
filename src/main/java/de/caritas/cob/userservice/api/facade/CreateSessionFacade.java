@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpS
 import de.caritas.cob.userservice.api.facade.rollback.RollbackFacade;
 import de.caritas.cob.userservice.api.facade.rollback.RollbackUserAccountInformation;
 import de.caritas.cob.userservice.api.helper.AgencyVerifier;
+import de.caritas.cob.userservice.api.model.CaseSharingModel;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.NewSessionValidationConstraint;
 import de.caritas.cob.userservice.api.model.Session;
@@ -24,10 +25,12 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.service.SessionDataService;
 import de.caritas.cob.userservice.api.service.agency.CaseSharingGate;
+import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import de.caritas.cob.userservice.api.service.session.AgencyPreAssignmentRoomService;
 import de.caritas.cob.userservice.api.service.session.DirectSessionMatrixRoomService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -80,6 +83,8 @@ public class CreateSessionFacade {
     }
 
     var agencyDTO = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO);
+    // Before the topic check, so a partly blocked centre names its own reason.
+    CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     verifyAgencyServesMainTopic(userDTO, agencyDTO);
     var groupChat = extendedConsultingTypeResponseDTO.getGroupChat();
     if (groupChat == null || !isTrue(groupChat.getIsGroupChat())) {
@@ -161,6 +166,7 @@ public class CreateSessionFacade {
       Consultant consultant) {
     var agencyDTO = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO);
     // Direct creation commences counselling immediately; check before persisting it.
+    CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     dpaPolicy.requireForAgency(agencyDTO);
     // FE#2494 *4: the model is part of the first insert, so no separate stamp write joins a
     // surrounding transaction (direct appointment) and can mark it rollback-only.
@@ -171,7 +177,7 @@ public class CreateSessionFacade {
             userDTO,
             agencyDTO.getTeamAgency(),
             caseSharingGate.modelForNewCase(
-                agencyDTO.getId(), agencyDTO.getTenantId(), isTrue(agencyDTO.getTeamAgency())));
+                agencyDTO, agencyDTO.getTenantId(), isTrue(agencyDTO.getTeamAgency())));
     sessionDataService.saveInitialSessionData(session, user, fromUserDTO(userDTO));
     session.setConsultant(consultant);
     session.setStatus(SessionStatus.IN_PROGRESS);
@@ -201,11 +207,12 @@ public class CreateSessionFacade {
     Long sessionId = null;
 
     try {
-      var session = sessionService.initializeSession(user, userDTO, isTeaming);
+      var session =
+          sessionService.initializeSession(
+              user, userDTO, isTeaming, caseSharingModel(agencyDTO, isTeaming));
       initialized = nonNull(session) && nonNull(session.getId());
       sessionId = initialized ? session.getId() : null;
       sessionDataService.saveInitialSessionData(session, user, sessionData);
-      stampCaseSharingModel(session);
 
       return session;
     } catch (Exception ex) {
@@ -232,21 +239,21 @@ public class CreateSessionFacade {
   }
 
   /**
-   * FE#2494 *4: the case keeps the model it was created under. A centre that is temporarily
-   * unreachable, or a failed write, leaves the stamp to the snapshot job (see {@link
-   * CaseSharingGate#modelForNewCase}); it never fails the registration.
+   * FE#2494 *4: the case keeps the model it was created under, taken from the same centre read as
+   * its team flag. It goes into the first insert (#1797): a case stored without it could be stamped
+   * with a later setting of the centre. Null (centre unreachable) leaves the stamp to the snapshot
+   * job; the model never fails the registration.
    */
-  private void stampCaseSharingModel(Session session) {
+  private CaseSharingModel caseSharingModel(AgencyDTO agencyDTO, boolean teamSession) {
     try {
-      sessionService.stampCaseSharingModel(
-          session,
-          caseSharingGate.modelForNewCase(
-              session.getAgencyId(), session.getTenantId(), session.isTeamSession()));
+      return caseSharingGate.modelForNewCase(
+          agencyDTO, TenantContext.getCurrentTenant(), teamSession);
     } catch (RuntimeException failure) {
       log.warn(
-          "Case sharing model of session {} left to the snapshot job ({})",
-          session.getId(),
+          "Case sharing model of a new case in agency {} left to the snapshot job ({})",
+          agencyDTO.getId(),
           failure.getClass().getSimpleName());
+      return null;
     }
   }
 
@@ -263,6 +270,9 @@ public class CreateSessionFacade {
               + "Using registration agency id as fallback.",
           userDTO.getAgencyId(),
           ex.getMessage());
+      // The stand-in below says nothing about legal texts, so ask before using it
+      // (ORISO-Frontend#3068). Refuses when the centre cannot be read at all.
+      dpaPolicy.requireFoundAndReleasedCentre(userDTO.getAgencyId(), userDTO.getMainTopicId());
       agencyDTO = new AgencyDTO().id(userDTO.getAgencyId()).teamAgency(false);
     }
 

@@ -449,4 +449,77 @@ class DirectLinkTemporaryAccountCleanupTest {
     assertThat(cleanup.delete(USER_ID, NOW)).isEmpty();
     verify(identityAccountRemover, never()).deleteUser(any());
   }
+
+  /**
+   * ADR-049: a chat the guest deleted is in the archive only until its deletion date. The account
+   * has to stay until then, whatever the lifetime setting says, or the undo is gone with it.
+   */
+  @Test
+  void aPendingChatDeletionKeepsTheAccount_UntilItIsCarriedOutOrUndone() {
+    session.setStatus(SessionStatus.IN_PROGRESS);
+    session.setUpdateDate(NOW.minusDays(2));
+    user.getTemporaryAccountSnapshot().setChatInactivityDays(1);
+    session.setStatus(SessionStatus.IN_ARCHIVE);
+    session.setStatusBeforeDeletion(SessionStatus.IN_PROGRESS);
+    session.setDeletionDueAt(NOW.plusDays(14));
+
+    assertThat(cleanup.dueAccountIds(NOW)).isEmpty();
+    assertThat(cleanup.delete(USER_ID, NOW)).isEmpty();
+
+    verify(identityAccountRemover, never()).deleteUser(anyString());
+    verify(matrix, never()).submitRedaction(anyString(), anyList());
+  }
+
+  @Test
+  void theGuestCanStillUndoAfterTheCleanUpRan() {
+    session.setStatus(SessionStatus.IN_PROGRESS);
+    user.setCreateDate(NOW.minusHours(1));
+    session.setCreateDate(NOW.minusHours(1));
+    var deletion = pendingDeletion();
+    when(sessionRepository.lockFresh(7L)).thenReturn(Optional.of(session));
+    when(sessionRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(session));
+    when(userRepository.lockFresh(USER_ID)).thenReturn(Optional.of(user));
+    deletion.schedule(session);
+
+    assertThat(cleanup.dueAccountIds(NOW)).isEmpty();
+    assertThat(cleanup.delete(USER_ID, NOW)).isEmpty();
+    deletion.undoByAdviceSeeker(session, USER_ID);
+
+    assertThat(session.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+    assertThat(session.isDeletionPending()).isFalse();
+  }
+
+  /** A call account keeps its hard lifetime; the waiting chat is left to its own deletion. */
+  @Test
+  void redactionLeavesTheRoomOfAChatThatWaitsForItsDeletion() {
+    user.setTemporaryAccountSnapshot(snapshot("VIDEO", MessageRetentionMode.ALWAYS_TEMPORARY));
+    user.getTemporaryAccountSnapshot().setInviteLinkId(null);
+    session.setStatus(SessionStatus.IN_ARCHIVE);
+    session.setDeletionDueAt(NOW.plusDays(14));
+
+    assertThat(cleanup.delete(USER_ID, NOW)).isEmpty();
+
+    verify(matrix, never()).submitRedaction(anyString(), anyList());
+    assertThat(user.getTemporaryAccountSnapshot().getDeletedAt()).isEqualTo(NOW);
+  }
+
+  private de.caritas.cob.userservice.api.service.archive.PendingSessionDeletionService
+      pendingDeletion() {
+    var settings =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.class);
+    when(settings.readWindowForAdviceSeekerDeletion(any()))
+        .thenReturn(java.time.Duration.ofDays(14));
+    return new de.caritas.cob.userservice.api.service.archive.PendingSessionDeletionService(
+        sessionRepository,
+        userRepository,
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService.class),
+        settings,
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod.class),
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart.class),
+        java.time.Clock.fixed(NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
+  }
 }

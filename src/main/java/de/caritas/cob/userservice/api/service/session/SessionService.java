@@ -40,6 +40,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.LogService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.chat.CrossTraegerNames;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -58,7 +59,6 @@ import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.HttpClientErrorException;
@@ -84,14 +84,16 @@ public class SessionService {
   private final @NonNull SessionSupervisionMarkerService supervisionMarkerService;
   private final @NonNull SessionOwnershipService sessionOwnershipService;
   private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
+  private final @NonNull CrossTraegerNames crossTraegerNames;
   private final @NonNull DirectInvitationMemberRepository directInvitationMembers;
   private final @NonNull de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService
       liveChatAccountClaims;
   private final @NonNull de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
       archivedBeforeCleanupStart;
 
-  @Value("${user.anonymous.deleteworkflow.periodMinutes:2820}")
-  private int liveChatDeletionPeriodMinutes;
+  private final @NonNull de.caritas.cob.userservice.api.service.temporaryaccount
+          .LiveChatRetentionPeriod
+      liveChatRetentionPeriod;
 
   /**
    * Returns the sessions for a user
@@ -299,11 +301,19 @@ public class SessionService {
    *
    * @param user the user
    * @param userDto the dto of the user
+   * @param caseSharingModel the model the case is created under, part of the first insert (#1797);
+   *     null leaves it to the snapshot job
    * @return the initialized session
    */
-  public Session initializeSession(User user, UserDTO userDto, boolean isTeamSession) {
+  public Session initializeSession(
+      User user, UserDTO userDto, boolean isTeamSession, CaseSharingModel caseSharingModel) {
     return initializeSession(
-        user, userDto, isTeamSession, RegistrationType.REGISTERED, SessionStatus.NEW);
+        user,
+        userDto,
+        isTeamSession,
+        RegistrationType.REGISTERED,
+        SessionStatus.NEW,
+        caseSharingModel);
   }
 
   /**
@@ -420,25 +430,6 @@ public class SessionService {
   }
 
   /**
-   * FE#2494 *4: stamps the case sharing model once. The column is write-once, so this repository
-   * update is the only way the stamp is set and a later whole-entity save cannot overwrite it.
-   */
-  public void stampCaseSharingModel(Session session, CaseSharingModel model) {
-    if (session == null || session.getId() == null || model == null) {
-      return;
-    }
-    if (sessionRepository.stampCaseSharingModel(session.getId(), model) > 0) {
-      session.setCaseSharingModel(model);
-      return;
-    }
-    // Already stamped (by the snapshot job, for one): the stored write-once stamp wins.
-    sessionRepository
-        .findById(session.getId())
-        .map(Session::getCaseSharingModel)
-        .ifPresent(session::setCaseSharingModel);
-  }
-
-  /**
    * Save a {@link Session} to the database.
    *
    * @param session the session
@@ -528,10 +519,11 @@ public class SessionService {
                 : null);
   }
 
+  /** The username follows the display name: none for a counsellor of another Träger. */
   private SessionConsultantForUserDTO convertToSessionConsultantForUserDTO(Consultant consultant) {
     return new SessionConsultantForUserDTO(
         consultant.getId(),
-        consultant.getUsername(),
+        crossTraegerNames.inCallerScope(consultant) ? consultant.getUsername() : null,
         consultant.isAbsent(),
         consultant.getAbsenceMessage(),
         null,
@@ -959,22 +951,27 @@ public class SessionService {
         new java.util.HashSet<>(liveChatAccountClaims.accountsTheCleanUpKeeps(guests));
     // #2856: a guest with a chat archived before the clean-up of archived chats is kept whole.
     keptAccounts.addAll(archivedBeforeCleanupStart.guestsKept(guests));
+    var mapper = new SessionMapper(crossTraegerNames.shownFor(sessions));
+    var periodMinutes = liveChatRetentionPeriod.minutes();
     return sessions.stream()
-        .map(session -> toArchivedSessionDto(session, keptAccounts))
+        .map(session -> toArchivedSessionDto(mapper, session, keptAccounts, periodMinutes))
         .collect(Collectors.toList());
   }
 
   /**
-   * A Live Chat in the archive tells by when its clean-up removes it. A guest who kept their
-   * account (conversion), or who has a chat archived before the clean-up of archived chats was
-   * deployed (#2856), is not removed, so their chats get no date.
+   * A Live Chat in the archive tells by when its clean-up removes it. A guest who is just keeping
+   * their account (conversion), or who has a chat archived before the clean-up of archived chats
+   * was deployed (#2856), is not removed, so their chats get no date.
    */
   private ConsultantSessionResponseDTO toArchivedSessionDto(
-      Session session, java.util.Set<String> keptAccounts) {
-    var dto = new SessionMapper().toConsultantSessionDto(session);
+      SessionMapper mapper,
+      Session session,
+      java.util.Set<String> keptAccounts,
+      int periodMinutes) {
+    var dto = mapper.toConsultantSessionDto(session);
     var kept = session.getUser() != null && keptAccounts.contains(session.getUser().getUserId());
     if (dto.getSession() != null && !kept) {
-      LiveChatRetention.deletionDateOf(session, liveChatDeletionPeriodMinutes)
+      LiveChatRetention.deletionDateOf(session, periodMinutes)
           .ifPresent(due -> dto.getSession().setLiveChatDeletionDate(toIsoTime(due)));
     }
     return dto;
@@ -1047,7 +1044,7 @@ public class SessionService {
   private List<ConsultantSessionResponseDTO> mapSessionsToConsultantSessionDto(
       List<Session> sessions) {
     if (nonNull(sessions)) {
-      var mapper = new SessionMapper();
+      var mapper = new SessionMapper(crossTraegerNames.shownFor(sessions));
       return sessions.stream().map(mapper::toConsultantSessionDto).collect(Collectors.toList());
     }
     return emptyList();
