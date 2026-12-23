@@ -50,6 +50,14 @@ public class TemporaryAccountSettings {
   @Column(name = "message_retention", nullable = false, length = 32)
   private MessageRetentionMode messageRetention;
 
+  /**
+   * How long an ended live chat stays, at the latest, before it is deleted. Unlike the values above
+   * it applies to every live chat, also to those that ended already. Null until the platform admin
+   * chooses one: then the deployment's period applies.
+   */
+  @Column(name = "live_chat_retention_hours")
+  private Integer liveChatRetentionHours;
+
   @Column(name = "revision", nullable = false)
   private long revision;
 

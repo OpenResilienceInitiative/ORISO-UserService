@@ -12,7 +12,8 @@ import java.util.List;
  */
 public interface SessionAssignmentChatGateway {
 
-  void prepareAssignment(Session session, Consultant consultant);
+  /** Join first. Run the returned promotion only after ownership commits. */
+  java.util.function.BooleanSupplier prepareAssignment(Session session, Consultant consultant);
 
   List<String> findMemberIds(String roomId);
 

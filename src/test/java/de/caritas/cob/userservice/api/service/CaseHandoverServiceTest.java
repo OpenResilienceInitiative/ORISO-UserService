@@ -50,6 +50,7 @@ import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.CaseHandoverConsentMode;
 import de.caritas.cob.userservice.api.model.CaseHandoverReasonPolicy;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
+import de.caritas.cob.userservice.api.model.CaseSharingModel;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConsultantTopic;
@@ -126,6 +127,10 @@ class CaseHandoverServiceTest {
   @Mock
   private de.caritas.cob.userservice.api.port.out.MatrixRoomMembershipLookup
       matrixRoomMembershipLookup;
+
+  @org.mockito.Spy
+  private de.caritas.cob.userservice.api.service.chat.CrossTraegerNames crossTraegerNames =
+      de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted();
 
   @InjectMocks private CaseHandoverService caseHandoverService;
 
@@ -357,6 +362,120 @@ class CaseHandoverServiceTest {
 
     assertThrows(ServiceUnavailableException.class, () -> caseHandoverService.listReasons());
     verifyNoInteractions(client);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "OPT_IN,OPT_OUT,false,ASK_BEFORE_ACCESS,true",
+    "OPT_IN,OPT_IN,false,ASK_BEFORE_ACCESS,false",
+    "OPT_OUT,NONE,false,INFORM,true",
+    "NONE,NONE,false,INFORM,true",
+    "OPT_IN,NONE,true,ALWAYS_ASK,false",
+    "NONE,NONE,true,ALWAYS_ASK,false"
+  })
+  void consentRule_strictestAllowedReasonOrPersonalChoiceWins(
+      String first, String second, boolean alwaysAsk, String rule, boolean withoutAsking) {
+    installConsentRulePolicies(
+        ruleReason("COUNSELLOR_ASKED_FOR_ADVICE", first, true, true),
+        ruleReason("COUNSELLOR_ON_HOLIDAY", second, true, true));
+    session.setAlwaysAskBeforeAdditionalAccess(alwaysAsk);
+
+    var effective = consentRuleForOwner();
+
+    assertThat(effective.rule().name()).isEqualTo(rule);
+    assertThat(effective.someAccessWithoutAsking()).isEqualTo(withoutAsking);
+  }
+
+  @Test
+  void consentRule_ignoresDisabledAndDeniedReasons() {
+    installConsentRulePolicies(
+        ruleReason("COUNSELLOR_ASKED_FOR_ADVICE", "NONE", true, true),
+        ruleReason("COUNSELLOR_ON_HOLIDAY", "OPT_IN", false, true),
+        ruleReason("OTHER_EMERGENCY", "OPT_IN", true, false));
+
+    assertThat(consentRuleForOwner().rule().name()).isEqualTo("INFORM");
+  }
+
+  @Test
+  void consentRule_teamCounsellingIsReportedWhateverTheReasonsSay() {
+    session.setCaseSharingModel(CaseSharingModel.TEAM_COUNSELLING);
+    session.setAlwaysAskBeforeAdditionalAccess(true);
+
+    assertThat(consentRuleForOwner().rule().name()).isEqualTo("TEAM_COUNSELLING");
+    verifyNoInteractions(caseHandoverPolicyCacheService);
+  }
+
+  @Test
+  void consentRule_switchedOffHandoverPromisesNoAdditionalAccess() {
+    installAuthoritativePolicies(false);
+
+    assertThat(consentRuleForOwner().rule().name()).isEqualTo("NO_ADDITIONAL_ACCESS");
+  }
+
+  @Test
+  void consentRule_centreWithoutCaseHandoverPromisesNoAdditionalAccess() {
+    installConsentRulePolicies(ruleReason("COUNSELLOR_ASKED_FOR_ADVICE", "OPT_IN", true, true));
+    org.mockito.Mockito.doThrow(
+            new de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException(
+                de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                    .HttpStatusExceptionReason.FEATURE_DISABLED,
+                HttpStatus.FORBIDDEN))
+        .when(caseSharingGate)
+        .requireCaseHandover(any(), any(), any(), any());
+
+    assertThat(consentRuleForOwner().rule().name()).isEqualTo("NO_ADDITIONAL_ACCESS");
+  }
+
+  @Test
+  void consentRule_refusesAnybodyButTheOwningAdviceSeeker() {
+    User other = new User();
+    other.setUserId("somebody-else");
+    when(userAccountService.retrieveValidatedUser()).thenReturn(other);
+    when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
+
+    assertThrows(ForbiddenException.class, () -> caseHandoverService.getEffectiveConsentRule(123L));
+    verifyNoInteractions(caseHandoverPolicyCacheService);
+  }
+
+  private CaseHandoverService.EffectiveConsentRule consentRuleForOwner() {
+    asker.setTenantId(7L);
+    when(userAccountService.retrieveValidatedUser()).thenReturn(asker);
+    when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
+    TenantContext.setCurrentTenant(7L);
+    try {
+      return caseHandoverService.getEffectiveConsentRule(123L);
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  private de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverReasonPolicy
+      ruleReason(String code, String consent, boolean enabled, boolean accessAllowed) {
+    return tenantPolicy(
+        code,
+        code,
+        de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverConsentValue
+            .fromValue(consent),
+        accessAllowed,
+        enabled,
+        null);
+  }
+
+  private void installConsentRulePolicies(
+      de.caritas.cob.userservice.tenantadminservice.generated.web.model.CaseHandoverReasonPolicy...
+          reasons) {
+    var response = authoritativePolicies(7L, true);
+    var byCode =
+        new java.util.LinkedHashMap<
+            String,
+            de.caritas.cob.userservice.tenantadminservice.generated.web.model
+                .CaseHandoverReasonPolicy>();
+    for (var reason : reasons) byCode.put(String.valueOf(reason.getCode()), reason);
+    response.getCaseHandoverPolicies().setReasons(byCode);
+    var current =
+        new CaseHandoverPolicyCacheService.CurrentPolicy(true, response.getCaseHandoverPolicies());
+    org.mockito.Mockito.doReturn(current).when(caseHandoverPolicyCacheService).getCurrent(7L);
   }
 
   private TenantCaseHandoverPolicyReadClient installAuthoritativePolicies(boolean enabled) {
@@ -5412,6 +5531,31 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void searchCandidates_neitherShowsNorFindsTheRealNameOfACounsellorOfAnotherTraeger() {
+    // Frank's decision of 21 Dec 2026: across Träger, real name and username stay empty.
+    previous.setUsername("anna.berger");
+    previous.setDisplayName("Anna B.");
+    previous.setInternalDisplayName("Standort Nord");
+    previous.setFirstName("Anna");
+    previous.setLastName("Berger");
+    org.mockito.Mockito.doReturn(false)
+        .when(crossTraegerNames)
+        .inCallerScope(org.mockito.ArgumentMatchers.<Long>any());
+    givenCandidates(session);
+
+    assertEquals(0, caseHandoverService.searchCandidates("berger", 0, 15, false).getTotal());
+    assertEquals(0, caseHandoverService.searchCandidates("anna.berger", 0, 15, false).getTotal());
+    var response = caseHandoverService.searchCandidates("standort nord", 0, 15, false);
+    assertEquals(1, response.getTotal());
+    var row = response.getSessions().getFirst().getConsultant();
+    assertNull(row.getFirstName());
+    assertNull(row.getLastName());
+    assertNull(row.getUsername());
+    assertEquals("Anna B.", row.getDisplayName());
+    assertEquals("Standort Nord", row.getInternalName());
+  }
+
+  @Test
   void searchCandidates_matchesDecodedUsernames() {
     UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
     asker.setUsername(usernameTranscoder.encodeUsername("codexasker1782348153159"));
@@ -6027,7 +6171,8 @@ class CaseHandoverServiceTest {
                       consultant == null ? null : consultant.getDisplayName(),
                       consultant == null ? null : consultant.getInternalDisplayName(),
                       consultant == null ? null : consultant.getFirstName(),
-                      consultant == null ? null : consultant.getLastName());
+                      consultant == null ? null : consultant.getLastName(),
+                      consultant == null ? null : consultant.getTenantId());
                 })
             .toList();
     when(sessionRepository.findHandoverCandidates(any(), eq(requester), eq(statuses), anyBoolean()))

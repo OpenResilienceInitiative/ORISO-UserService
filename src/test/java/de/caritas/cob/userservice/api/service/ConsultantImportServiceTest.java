@@ -50,6 +50,8 @@ class ConsultantImportServiceTest {
   @Mock private CreateConsultantSaga createConsultantSaga;
   @Mock private ConsultantAgencyRelationCreatorService consultantAgencyRelationCreatorService;
 
+  @Mock private de.caritas.cob.userservice.api.port.out.MatrixUserClient matrixUserClient;
+
   @TempDir Path tempDir;
 
   private Path importFile;
@@ -162,6 +164,112 @@ class ConsultantImportServiceTest {
     consultantImportService.startImport();
 
     verify(createConsultantSaga, never()).createNewConsultant(any(), any());
+  }
+
+  @Test
+  void startImport_Should_SkipRecordAndGoOn_When_AnErasedChatAccountHoldsTheUsername()
+      throws IOException {
+    // Frank's decision (21 Dec 2026): such a name is taken, like one Keycloak holds. The row is
+    // logged and skipped; the rows after it are still imported.
+    writeCsv(
+        ",1,releaseduser,First,Last,old@example.com,nein,,10;roleA\r\n"
+            + ",1,brandnewuser,First,Last,new@example.com,nein,,10;roleA\r\n");
+    when(userHelper.isUsernameValid(anyString())).thenReturn(true);
+    when(userHelper.isValidEmail(anyString())).thenReturn(true);
+    when(agencyService.getAgencyWithoutCaching(10L)).thenReturn(agencyWithConsultingType(1));
+    when(consultingTypeManager.getConsultingTypeSettings(1))
+        .thenReturn(typeWithRoles(Map.of("roleA", List.of("ROLE_CONSULTANT"))));
+    when(consultantService.findConsultantByUsernameOrEmail(anyString(), anyString()))
+        .thenReturn(Optional.empty());
+    when(identityUsernameAvailability.isUsernameAvailable(anyString())).thenReturn(true);
+    when(matrixUserClient.isHeldByErasedAccount("releaseduser")).thenReturn(true);
+    Consultant newConsultant = new Consultant();
+    newConsultant.setId("new-id-456");
+    var imported =
+        org.mockito.ArgumentCaptor.forClass(
+            de.caritas.cob.userservice.api.service.ConsultantImportService.ImportRecord.class);
+    when(createConsultantSaga.createNewConsultant(imported.capture(), any()))
+        .thenReturn(newConsultant);
+
+    consultantImportService.startImport();
+
+    verify(createConsultantSaga).createNewConsultant(any(), any());
+    org.assertj.core.api.Assertions.assertThat(imported.getValue().getUsername())
+        .isEqualTo("brandnewuser");
+  }
+
+  @Test
+  void startImport_Should_SkipRecordAndGoOn_When_TheSagaFindsTheUsernameHeldByAnErasedAccount()
+      throws IOException {
+    // The import pre-check could not reach Synapse, the saga's own check then found the erased
+    // account. That row is skipped, not the rest of the file.
+    writeCsv(
+        ",1,releaseduser,First,Last,old@example.com,nein,,10;roleA\r\n"
+            + ",1,brandnewuser,First,Last,new@example.com,nein,,10;roleA\r\n");
+    when(userHelper.isUsernameValid(anyString())).thenReturn(true);
+    when(userHelper.isValidEmail(anyString())).thenReturn(true);
+    when(agencyService.getAgencyWithoutCaching(10L)).thenReturn(agencyWithConsultingType(1));
+    when(consultingTypeManager.getConsultingTypeSettings(1))
+        .thenReturn(typeWithRoles(Map.of("roleA", List.of("ROLE_CONSULTANT"))));
+    when(consultantService.findConsultantByUsernameOrEmail(anyString(), anyString()))
+        .thenReturn(Optional.empty());
+    when(identityUsernameAvailability.isUsernameAvailable(anyString())).thenReturn(true);
+    when(matrixUserClient.isHeldByErasedAccount(anyString())).thenReturn(false);
+    Consultant newConsultant = new Consultant();
+    newConsultant.setId("new-id-456");
+    var imported =
+        org.mockito.ArgumentCaptor.forClass(
+            de.caritas.cob.userservice.api.service.ConsultantImportService.ImportRecord.class);
+    when(createConsultantSaga.createNewConsultant(imported.capture(), any()))
+        .thenAnswer(
+            call -> {
+              var row =
+                  (de.caritas.cob.userservice.api.service.ConsultantImportService.ImportRecord)
+                      call.getArgument(0);
+              if (row.getUsername().equals("releaseduser")) {
+                throw new de.caritas.cob.userservice.api.exception.httpresponses
+                    .ErasedChatAccountUsernameException();
+              }
+              return newConsultant;
+            });
+
+    consultantImportService.startImport();
+
+    verify(createConsultantSaga, org.mockito.Mockito.times(2)).createNewConsultant(any(), any());
+    org.assertj.core.api.Assertions.assertThat(imported.getAllValues())
+        .extracting(
+            de.caritas.cob.userservice.api.service.ConsultantImportService.ImportRecord
+                ::getUsername)
+        .containsExactly("releaseduser", "brandnewuser");
+    verify(consultantAgencyRelationCreatorService)
+        .createConsultantAgencyRelations(eq("new-id-456"), any(), any(), any());
+  }
+
+  @Test
+  void startImport_Should_StillStop_When_TheSagaRefusesForAnotherReason() throws IOException {
+    // Only the erased-name refusal is row-level; every other failure keeps the old break.
+    writeCsv(
+        ",1,firstuser,First,Last,one@example.com,nein,,10;roleA\r\n"
+            + ",1,seconduser,First,Last,two@example.com,nein,,10;roleA\r\n");
+    when(userHelper.isUsernameValid(anyString())).thenReturn(true);
+    when(userHelper.isValidEmail(anyString())).thenReturn(true);
+    when(agencyService.getAgencyWithoutCaching(10L)).thenReturn(agencyWithConsultingType(1));
+    when(consultingTypeManager.getConsultingTypeSettings(1))
+        .thenReturn(typeWithRoles(Map.of("roleA", List.of("ROLE_CONSULTANT"))));
+    when(consultantService.findConsultantByUsernameOrEmail(anyString(), anyString()))
+        .thenReturn(Optional.empty());
+    when(identityUsernameAvailability.isUsernameAvailable(anyString())).thenReturn(true);
+    when(createConsultantSaga.createNewConsultant(any(), any()))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException(
+                de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                    .HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE,
+                org.springframework.http.HttpStatus.CONFLICT));
+
+    consultantImportService.startImport();
+
+    verify(createConsultantSaga, org.mockito.Mockito.times(1)).createNewConsultant(any(), any());
   }
 
   // startImport — consultant existence check (consultantId present branch)

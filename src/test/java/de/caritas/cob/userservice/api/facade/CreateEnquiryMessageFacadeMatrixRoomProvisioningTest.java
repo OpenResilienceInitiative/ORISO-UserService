@@ -37,6 +37,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -218,6 +219,11 @@ class CreateEnquiryMessageFacadeMatrixRoomProvisioningTest {
         new ServletRequestAttributes(Mockito.mock(HttpServletRequest.class)));
   }
 
+  @AfterEach
+  void clearRequestContext() {
+    RequestContextHolder.resetRequestAttributes();
+  }
+
   private Session unboundSession() {
     var unbound = new Session();
     unbound.setId(SESSION_ID);
@@ -291,8 +297,6 @@ class CreateEnquiryMessageFacadeMatrixRoomProvisioningTest {
     assertEquals(NEW_ROOM_ID, response.getMatrixRoomId());
     assertEquals(SESSION_ID, response.getSessionId());
     assertEquals(MATRIX_EVENT_ID, response.getT());
-
-    RequestContextHolder.resetRequestAttributes();
   }
 
   @Test
@@ -388,7 +392,5 @@ class CreateEnquiryMessageFacadeMatrixRoomProvisioningTest {
     var inOrder = Mockito.inOrder(matrixSynapseService);
     inOrder.verify(matrixSynapseService).joinRoomOnce(NEW_ROOM_ID, consultantToken);
     inOrder.verify(matrixSynapseService).getRoomEvent(NEW_ROOM_ID, MATRIX_EVENT_ID, USER_TOKEN);
-
-    RequestContextHolder.resetRequestAttributes();
   }
 }
