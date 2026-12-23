@@ -3,7 +3,6 @@ package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
@@ -20,6 +19,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,8 +32,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class DueAdviceSeekerDeletionSchedulerTest {
 
-  private static final ClaimLease LEASE =
-      new ClaimLease(DueAdviceSeekerDeletionScheduler.TASK_NAME, LocalDateTime.MAX);
+  private static final Duration CLAIM_DURATION = Duration.ofHours(1);
+  private static final ClaimLease LEASE = leaseUntil(0);
 
   @Mock DeleteUserAccountService deleteUserAccountService;
   @Mock TenantContextProvider tenantContextProvider;
@@ -42,7 +42,7 @@ class DueAdviceSeekerDeletionSchedulerTest {
 
   @BeforeEach
   void setUp() {
-    setField(scheduler, "claimDuration", Duration.ofHours(1));
+    setField(scheduler, "claimDuration", CLAIM_DURATION);
   }
 
   @AfterEach
@@ -53,13 +53,7 @@ class DueAdviceSeekerDeletionSchedulerTest {
   @Test
   void deleteDue_runsInTheTechnicalContextAndGivesTheLeaseBack() {
     givenTheLease();
-    doAnswer(
-            call -> {
-              TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
-              return null;
-            })
-        .when(tenantContextProvider)
-        .setTechnicalContextIfMultiTenancyIsEnabled();
+    givenTheTechnicalContext();
     doAnswer(
             call -> {
               assertThat(TenantContext.getCurrentTenant())
@@ -76,26 +70,44 @@ class DueAdviceSeekerDeletionSchedulerTest {
     assertThat(TenantContext.getCurrentTenant()).isNull();
   }
 
+  /**
+   * The nightly run recovers interrupted claims as soon as this lease is free. With one lease for
+   * the whole run, an account started just before its end would still be in deletion then.
+   */
+  @Test
+  void deleteDue_startsEveryAccountWithAFullLease() {
+    var second = leaseUntil(1);
+    var third = leaseUntil(2);
+    givenTheLease();
+    when(claims.renew(LEASE, CLAIM_DURATION)).thenReturn(Optional.of(second));
+    when(claims.renew(second, CLAIM_DURATION)).thenReturn(Optional.of(third));
+    duringTheRun(
+        stillOwned -> {
+          assertThat(stillOwned.getAsBoolean()).isTrue();
+          assertThat(stillOwned.getAsBoolean()).isTrue();
+        });
+
+    scheduler.deleteDue();
+
+    verify(claims).release(third);
+  }
+
   @Test
   void deleteDue_tellsTheRunWhenTheLeaseIsLost() {
     givenTheLease();
-    when(claims.runIfHeld(eq(LEASE), any())).thenReturn(true, false);
-    doAnswer(
-            call -> {
-              BooleanSupplier held = call.getArgument(0);
-              assertThat(held.getAsBoolean()).isTrue();
-              assertThat(held.getAsBoolean()).isFalse();
-              return null;
-            })
-        .when(deleteUserAccountService)
-        .deleteDueAdviceSeekers(any());
+    when(claims.renew(LEASE, CLAIM_DURATION)).thenReturn(Optional.empty());
+    duringTheRun(stillOwned -> assertThat(stillOwned.getAsBoolean()).isFalse());
 
     scheduler.deleteDue();
+
+    // Releases only its own version, never the lease of the run that took over.
+    verify(claims).release(LEASE);
   }
 
   @Test
   void deleteDue_givesTheLeaseBack_whenTheRunFails() {
     givenTheLease();
+    givenTheTechnicalContext();
     doThrow(new IllegalStateException("mail server down"))
         .when(deleteUserAccountService)
         .deleteDueAdviceSeekers(any());
@@ -116,7 +128,32 @@ class DueAdviceSeekerDeletionSchedulerTest {
   }
 
   private void givenTheLease() {
-    when(claims.tryClaimLease(DueAdviceSeekerDeletionScheduler.TASK_NAME, Duration.ofHours(1)))
+    when(claims.tryClaimLease(DueAdviceSeekerDeletionScheduler.TASK_NAME, CLAIM_DURATION))
         .thenReturn(Optional.of(LEASE));
+  }
+
+  private void givenTheTechnicalContext() {
+    doAnswer(
+            call -> {
+              TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
+              return null;
+            })
+        .when(tenantContextProvider)
+        .setTechnicalContextIfMultiTenancyIsEnabled();
+  }
+
+  private void duringTheRun(Consumer<BooleanSupplier> run) {
+    doAnswer(
+            call -> {
+              run.accept(call.getArgument(0));
+              return null;
+            })
+        .when(deleteUserAccountService)
+        .deleteDueAdviceSeekers(any());
+  }
+
+  private static ClaimLease leaseUntil(int hour) {
+    return new ClaimLease(
+        DueAdviceSeekerDeletionScheduler.TASK_NAME, LocalDateTime.of(2026, 12, 23, hour, 0));
   }
 }

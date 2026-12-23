@@ -732,7 +732,7 @@
       "components": [
         "deleteDue"
       ],
-      "decision": "A shared lease serializes the minute runs and is checked again before each account. Each account is claimed on its locked row, so this run and the nightly account deletion never delete the same account twice. A failed deletion leaves the account in the retry state, which this run does not select: the nightly run retries it. The nightly run recovers interrupted claims only while it holds this run's lease.",
+      "decision": "A shared lease serializes the minute runs and is renewed before each account, so every account starts with the full lease; a run that lost its lease stops. Each account is claimed on its locked row, so this run and the nightly account deletion never delete the same account twice. A failed deletion leaves the account in the retry state, which this run does not select: the nightly run retries it. The nightly run recovers interrupted claims only while it holds this run's lease.",
       "signals": [
         "userservice.scheduler.executions",
         "userservice.scheduler.duration"
@@ -742,7 +742,7 @@
         "mechanism": "scheduled-task-claim",
         "evidence": [
           {
-            "contains": ["claims.tryClaimLease(TASK_NAME, claimDuration)", "claims.runIfHeld(lease.get(), () -> {})", "claims.release(lease.get());"]
+            "contains": ["claims.tryClaimLease(TASK_NAME, claimDuration)", "claims.renew(lease.get(), claimDuration)", "claims.release(lease.get());"]
           },
           {
             "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/service/UserHardDeleteClaimService.java",

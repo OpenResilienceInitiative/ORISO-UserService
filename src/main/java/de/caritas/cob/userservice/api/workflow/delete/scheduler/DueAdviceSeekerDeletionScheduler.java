@@ -5,6 +5,7 @@ import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeleteUserAccountService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -35,16 +36,22 @@ public class DueAdviceSeekerDeletionScheduler {
 
   @Scheduled(cron = "${user.account.due.deleteworkflow.cron:30 * * * * *}")
   public void deleteDue() {
-    var lease = claims.tryClaimLease(TASK_NAME, claimDuration);
-    if (lease.isEmpty()) {
+    var acquired = claims.tryClaimLease(TASK_NAME, claimDuration);
+    if (acquired.isEmpty()) {
       return;
     }
+    var lease = new AtomicReference<>(acquired.get());
     try {
       tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
-      // Only asks whether the lease is still held. The deletion itself must not run inside the
-      // lease's transaction: it commits step by step, as in the nightly run.
+      // Each account starts with the full claim duration, however long the run already takes: the
+      // nightly run recovers interrupted claims as soon as this lease has expired. The deletion
+      // itself must not run inside the lease's transaction: it commits step by step.
       deleteUserAccountService.deleteDueAdviceSeekers(
-          () -> claims.runIfHeld(lease.get(), () -> {}));
+          () -> {
+            var renewed = claims.renew(lease.get(), claimDuration);
+            renewed.ifPresent(lease::set);
+            return renewed.isPresent();
+          });
     } finally {
       TenantContext.clear();
       try {

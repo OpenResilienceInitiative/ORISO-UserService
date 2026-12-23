@@ -148,11 +148,12 @@ class DeletionLifecycleServiceTest {
     givenTheAccountReadWindow(Duration.ofDays(30));
     User technical = newUser();
     technical.setUserId("group-chat-system-5");
+    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
 
     service.beginUserDeletion(technical, null);
 
     assertThat(technical.getDeletionReadOnlyUntil())
-        .isBeforeOrEqualTo(LocalDateTime.now(ZoneOffset.UTC).plusHours(48));
+        .isBetween(before.plusHours(48), LocalDateTime.now(ZoneOffset.UTC).plusHours(48));
   }
 
   @Test
@@ -163,7 +164,8 @@ class DeletionLifecycleServiceTest {
 
     service.beginConsultantDeletion(consultant, "actor-1");
 
-    assertThat(consultant.getDeletionReadOnlyUntil()).isAfterOrEqualTo(before.plusHours(48));
+    assertThat(consultant.getDeletionReadOnlyUntil())
+        .isBetween(before.plusHours(48), LocalDateTime.now(ZoneOffset.UTC).plusHours(48));
   }
 
   @Test
