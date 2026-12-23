@@ -58,6 +58,8 @@ public class SessionDeleteService {
       invitationEnd;
   private final @NonNull PendingSessionDeletionService pendingSessionDeletionService;
   private final @NonNull MatrixSynapseService matrixSynapseService;
+  private final @NonNull de.caritas.cob.userservice.api.port.out.DraftMessageRepository
+      draftMessageRepository;
 
   @Transactional
   public void deleteSession(Long sessionId) {
@@ -106,7 +108,7 @@ public class SessionDeleteService {
 
     var errors = executeDeletion(session, false, true);
     if (!errors.isEmpty()) {
-      log.warn("Session {} deleted with {} failed cleanup step(s)", sessionId, errors.size());
+      log.warn("Deleting session {} had {} failed cleanup step(s)", sessionId, errors.size());
     }
   }
 
@@ -197,11 +199,22 @@ public class SessionDeleteService {
       afterCommit(() -> deactivateIdentity(user));
     }
 
+    // A kept row is still there: no "deleted" placeholder, and its drafts stay with it.
+    if (!deleteSession.isSessionDeleted()) {
+      return errors;
+    }
+
     try {
       placeholder.ifPresent(deletedAskerSessionService::recordDeletionAfterCommit);
     } catch (RuntimeException e) {
       log.warn("Could not record deleted-asker placeholder for session {}", session.getId(), e);
     }
+
+    // ADR-049: what counsellors had typed for the chat goes with it. Last, because the bulk delete
+    // detaches the loaded entities.
+    var roomId = session.getMatrixRoomId();
+    draftMessageRepository.deleteLegacyDraftsOfSession(
+        session.getId(), isNotBlank(roomId) ? roomId : null);
 
     log.info("Session with id {} deleted", session.getId());
     return errors;
