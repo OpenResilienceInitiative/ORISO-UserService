@@ -19,10 +19,6 @@ import org.springframework.stereotype.Component;
  * Runs every minute by default, because the read window can be as short as one minute (ADR-049 D1).
  * One replica at a time: each chat is purged only while this run still holds its lease, so a long
  * run is never overlapped by the next one.
- *
- * <p>A chat that cannot be deleted stays due and is tried again in every run. So that such chats
- * never use up the lease before the others get their turn, they go last, the one that has waited
- * longest for its next try first.
  */
 @Slf4j
 @Component
@@ -68,6 +64,11 @@ public class PendingSessionDeletionScheduler {
     }
   }
 
+  /**
+   * A chat that cannot be deleted stays due and is tried again in every run. So that such chats
+   * never use up the lease before the others get their turn, they go last, the one that has waited
+   * longest for its next try first.
+   */
   private List<Long> failedLast(List<Long> due) {
     notDeleted.retainAll(Set.copyOf(due));
     return Stream.concat(
