@@ -89,6 +89,18 @@ class DeleteUserAnonymousServiceTest {
   }
 
   @Test
+  void deleteInactiveAnonymousUsers_Should_reportAgain_When_theSharedClaimHasExpired() {
+    when(deletionBatch.deleteOverdueUsers()).thenReturn(List.of(error("guest-1", 0)));
+
+    deletionService.deleteInactiveAnonymousUsers();
+    claimed.clear();
+    deletionService.deleteInactiveAnonymousUsers();
+
+    verify(workflowErrorMailService, org.mockito.Mockito.times(2))
+        .buildAndSendErrorMail(List.of(error("guest-1", 0)));
+  }
+
+  @Test
   void deleteInactiveAnonymousUsers_Should_notRepeatAClaimedFailure_When_theNextClaimFails() {
     when(deletionBatch.deleteOverdueUsers())
         .thenReturn(List.of(error("guest-1", 0)), List.of(error("guest-1", 1)));
