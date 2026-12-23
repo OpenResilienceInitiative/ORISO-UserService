@@ -74,6 +74,15 @@ class ArchivedCirclesTest {
   }
 
   @Test
+  void aCounsellingWithoutAMatrixRoomStaysInTheArchive() {
+    var withoutRoom = session(null);
+    when(chatListService.getDeletedCirclesForConsultant(consultant)).thenReturn(List.of());
+
+    assertThat(archivedCircles.addTo(List.of(withoutRoom), consultant))
+        .containsExactly(withoutRoom);
+  }
+
+  @Test
   void theTeamArchiveLeavesDeletedCirclesOut() {
     var counselling = session("!case");
 
