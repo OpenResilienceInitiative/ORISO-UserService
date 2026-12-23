@@ -235,6 +235,54 @@ public class EventNotificationService {
         session.getTenantId());
   }
 
+  /** ORISO-UserService#1000: an unresolved blocker conflict cancelled the appointment. */
+  public static final String APPOINTMENT_CANCELLED_CONFLICT_EVENT =
+      "appointment.cancelled.conflict";
+
+  /**
+   * ORISO-UserService#1000 (ADR-020): tells both sides in the app that an appointment does not take
+   * place because the counsellor blocked its time and did not resolve the conflict before its
+   * deadline. The advice seeker only learns that it was cancelled; the counsellor also why. As
+   * above, no time is written here (ORISO-UserService#1874).
+   */
+  @Transactional
+  public void createAppointmentCancelledForConflictNotifications(SessionAppointment appointment) {
+    Session session = appointment == null ? null : appointment.getSession();
+    if (session == null) {
+      return;
+    }
+    Map<String, Object> params = baseParams(session);
+    if (appointment.getId() != null) {
+      params.put("appointmentId", appointment.getId().toString());
+    }
+    params.put("reason", "BLOCKER_CONFLICT_UNRESOLVED");
+    if (session.getUser() != null) {
+      createEvent(
+          session.getUser().getUserId(),
+          APPOINTMENT_CANCELLED_CONFLICT_EVENT,
+          CATEGORY_SYSTEM,
+          "Appointment cancelled",
+          "Your appointment does not take place. Your counsellor is not available at that time.",
+          serializeParams(params),
+          buildSessionActionPath(session),
+          session.getId(),
+          session.getTenantId());
+    }
+    if (session.getConsultant() != null) {
+      createEvent(
+          session.getConsultant().getId(),
+          APPOINTMENT_CANCELLED_CONFLICT_EVENT,
+          CATEGORY_SYSTEM,
+          "Appointment cancelled",
+          "An appointment was cancelled because it overlapped a blocker and the conflict was not"
+              + " resolved in time.",
+          serializeParams(params),
+          buildSessionActionPath(session),
+          session.getId(),
+          session.getTenantId());
+    }
+  }
+
   /** ORISO-Frontend#2500: one entry for the counsellor per run that cancelled something. */
   @Transactional
   public void createAbsenceCancellationRecord(Consultant consultant, int cancelled) {
