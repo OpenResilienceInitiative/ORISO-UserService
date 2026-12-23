@@ -96,7 +96,17 @@ class CalendarControllerIT {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final ZoneId PLATFORM_ZONE = ZoneId.of("Europe/Berlin");
   private static final Set<String> COLLEAGUE_FIELDS =
-      Set.of("id", "type", "start", "end", "ownerId", "kind", "title", "movable");
+      Set.of(
+          "id",
+          "type",
+          "start",
+          "end",
+          "ownerId",
+          "kind",
+          "title",
+          "movable",
+          "status",
+          "allowedActions");
 
   @Autowired private TenantFixtures fixtures;
   @Autowired private MockMvc mockMvc;
@@ -171,7 +181,9 @@ class CalendarControllerIT {
 
     assertThat(JSON.readValue(moved, Map.class).get("kind")).isEqualTo("PHONE");
     assertThat(list(get("/users/appointments/upcoming")).get(0).get("kind")).isEqualTo("PHONE");
-    var legacy = appointment(null, in(30), in(31));
+    // A row from before the kind existed: the API stores none any more (#1000), so it is put
+    // into the table directly.
+    var legacy = appointmentOf(session, in(30), in(31), null).getId().toString();
     assertThat(list(get("/users/appointments/upcoming")))
         .filteredOn(row -> row.get("id").equals(legacy))
         .hasSize(1)
@@ -198,6 +210,14 @@ class CalendarControllerIT {
     assertThat(appointment.get("sessionId")).isEqualTo(session.getId().intValue());
     assertThat(appointment.get("title")).isEqualTo(asker.getUsername());
     assertThat(appointment.get("movable")).isEqualTo(true);
+    // #1000: explicit status and allowed actions on every kind of entry.
+    assertThat(entries)
+        .extracting(row -> row.get("status"))
+        .containsExactly("CONFIRMED", "CONFIRMED", "BLOCKED", "BLOCKED");
+    assertThat(entries)
+        .extracting(row -> row.get("allowedActions"))
+        .containsExactly(
+            List.of("MOVE", "CANCEL"), List.of(), List.of("MOVE", "DELETE"), List.of());
     assertThat(appointment).doesNotContainKeys("participants", "participantCount");
     assertThat(entries.get(1).get("id")).isEqualTo("chat-" + chat.getId() + "-0");
     assertThat(entries.get(1).get("title")).isEqualTo("Synthetic group topic");
@@ -411,6 +431,9 @@ class CalendarControllerIT {
     for (var entry : entries) {
       assertThat(entry.keySet()).isSubsetOf(COLLEAGUE_FIELDS);
       assertThat(entry).doesNotContainKeys("sessionId", "seriesId", "title");
+      // #1000: a colleague learns that the time is taken, and may do nothing with it.
+      assertThat(entry.get("status")).isIn("CONFIRMED", "BLOCKED");
+      assertThat((List<?>) entry.get("allowedActions")).isEmpty();
     }
     assertThat(response)
         .doesNotContain("sessionId", "seriesId", "title", "BUSY")
