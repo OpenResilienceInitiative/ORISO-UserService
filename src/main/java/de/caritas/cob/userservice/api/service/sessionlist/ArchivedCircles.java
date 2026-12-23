@@ -39,7 +39,7 @@ public class ArchivedCircles {
     var sessions = new ArrayList<ConsultantSessionResponseDTO>();
     for (var session : archivedSessions) {
       var room = roomOf(session);
-      if (!deletedRooms.contains(room)) {
+      if (room == null || !deletedRooms.contains(room)) {
         sessions.add(session);
         continue;
       }
