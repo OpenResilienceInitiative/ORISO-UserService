@@ -30,6 +30,7 @@ class KeycloakOnlyAskerDeletionTest {
   @Autowired UserRepository users;
   @Autowired DraftMessageRepository drafts;
   @Autowired EventNotificationRepository notifications;
+  @Autowired de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository consents;
   @Autowired jakarta.persistence.EntityManager entityManager;
 
   @Test
@@ -53,6 +54,11 @@ class KeycloakOnlyAskerDeletionTest {
             .title("private")
             .createDate(now)
             .build());
+    var consent = new de.caritas.cob.userservice.api.model.MediaAiConsent();
+    consent.setUserId(id);
+    consent.setRoomId("!room:matrix.test");
+    consent.setConsentedAt(java.time.Instant.parse("2026-12-22T10:00:00Z"));
+    consents.save(consent);
     entityManager.flush();
     var failIdentity = new AtomicBoolean(true);
     var identityPresent = new AtomicBoolean(true);
@@ -94,6 +100,12 @@ class KeycloakOnlyAskerDeletionTest {
               "notifications", new DeleteAskerEventNotificationsAction(notifications));
       context
           .getBeanFactory()
+          .registerSingleton(
+              "mediaAiConsents",
+              new de.caritas.cob.userservice.api.workflow.delete.action.asker
+                  .DeleteAskerMediaAiConsentsAction(consents));
+      context
+          .getBeanFactory()
           .registerSingleton("identity", new DeleteKeycloakAskerAction(remover));
       var service = new InactiveAskerDeletionService(users, new ActionsRegistry(context));
       assertThat(service.delete(id))
@@ -109,6 +121,7 @@ class KeycloakOnlyAskerDeletionTest {
       assertThat(drafts.findAll().stream().anyMatch(d -> id.equals(d.getUserId()))).isFalse();
       assertThat(notifications.findAll().stream().anyMatch(n -> id.equals(n.getRecipientUserId())))
           .isFalse();
+      assertThat(consents.findByUserIdAndRoomId(id, "!room:matrix.test")).isEmpty();
       assertThat(service.delete(id)).isEmpty();
       assertThat(identityCalls).hasValue(3);
       assertThat(users.findById(id)).isEmpty();

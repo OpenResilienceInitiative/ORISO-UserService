@@ -7,10 +7,15 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface MediaAiConsentRepository extends CrudRepository<MediaAiConsent, Long> {
 
   Optional<MediaAiConsent> findByUserIdAndRoomId(String userId, String roomId);
+
+  /** Removes every consent row of a person during account deletion (ORISO-Frontend #2976). */
+  @Transactional
+  void deleteByUserId(String userId);
 
   /** Number of rooms a person holds a consent row for — used to cap per-person row growth. */
   long countByUserId(String userId);

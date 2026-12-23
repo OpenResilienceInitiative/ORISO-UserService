@@ -22,6 +22,8 @@ roomId missing, longer than 255 or not !opaque:server: 400. No token: 401.
 Authorities: ANONYMOUS_DEFAULT, USER_DEFAULT, CONSULTANT_DEFAULT. Always the caller's own row
 (user id from the token); room membership is not checked.
 Table media_ai_consent (user_id, room_id, consented_at, revoked_at), unique (user_id, room_id).
+Account deletion: DeleteAskerMediaAiConsentsAction / DeleteConsultantMediaAiConsentsAction remove
+every row of the person (asker, consultant and inactive-asker deletion chains).
 ```
 
 Room membership is deliberately not checked: rooms belong to sessions, live chats, group chats,

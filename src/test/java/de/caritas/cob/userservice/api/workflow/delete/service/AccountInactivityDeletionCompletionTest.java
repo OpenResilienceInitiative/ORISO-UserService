@@ -31,6 +31,7 @@ class AccountInactivityDeletionCompletionTest {
   @Autowired UserRepository users;
   @Autowired DraftMessageRepository drafts;
   @Autowired EventNotificationRepository notifications;
+  @Autowired de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository consents;
   @Autowired jakarta.persistence.EntityManager entityManager;
 
   @Autowired javax.sql.DataSource dataSource;
@@ -148,6 +149,12 @@ class AccountInactivityDeletionCompletionTest {
           .getBeanFactory()
           .registerSingleton(
               "notifications", new DeleteAskerEventNotificationsAction(notifications));
+      context
+          .getBeanFactory()
+          .registerSingleton(
+              "mediaAiConsents",
+              new de.caritas.cob.userservice.api.workflow.delete.action.asker
+                  .DeleteAskerMediaAiConsentsAction(consents));
       context
           .getBeanFactory()
           .registerSingleton("identity", new DeleteKeycloakAskerAction(remover));
