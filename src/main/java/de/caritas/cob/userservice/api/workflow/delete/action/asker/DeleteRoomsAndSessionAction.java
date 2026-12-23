@@ -112,7 +112,20 @@ abstract class DeleteRoomsAndSessionAction {
           // Rows older than ADR-008 name the client room, which the caller decides about.
           .filter(roomId -> isNotBlank(roomId) && !roomId.equals(session.getMatrixRoomId()))
           .distinct()
-          .allMatch(this.matrixSynapseService::purgeRoom);
+          // Every room is tried: one that cannot be purged must not keep the others readable.
+          .map(this::purgeSupervisionRoom)
+          .toList()
+          .stream()
+          .allMatch(Boolean::booleanValue);
+    } catch (RuntimeException e) {
+      log.error("UserService delete workflow error: ", e);
+      return false;
+    }
+  }
+
+  private boolean purgeSupervisionRoom(String roomId) {
+    try {
+      return this.matrixSynapseService.purgeRoom(roomId);
     } catch (RuntimeException e) {
       log.error("UserService delete workflow error: ", e);
       return false;
