@@ -21,15 +21,18 @@ const allowlistPath = join(root, 'scripts', 'contracts', 'guest-prefix-allowlist
 const EXTENSIONS = /\.(java|kt|sql|xml|ya?ml|properties)$/;
 const PREFIX = String.raw`(?:anon_|Anonymous-)`;
 
+// A call's arguments: on one line, or over several lines without entering another block.
+const ARGS = String.raw`(?:[^;{}]*|[^;\n]*)`;
+
 // Each rule names one way of telling a guest by its name.
 const RULES = [
-  { name: 'startsWith on a guest prefix', re: new RegExp(String.raw`startsWith\s*\([^;]*["']\^?${PREFIX}`, 'i') },
+  { name: 'startsWith on a guest prefix', re: new RegExp(String.raw`startsWith\s*\(${ARGS}["']\^?${PREFIX}`, 'i') },
   { name: 'SQL LIKE on a guest prefix', re: new RegExp(String.raw`\bLIKE\s+["']?\s*'?${PREFIX}`, 'i') },
   { name: 'regex on a guest prefix', re: new RegExp(String.raw`["']\^${PREFIX}|${PREFIX}(?:\\\\d|\\d|\[0-9\]|\.\*|\.\+)`, 'i') },
   { name: 'guest prefix constant', re: new RegExp(String.raw`["']${PREFIX}["']`, 'i') },
   { name: 'guest name built from the old prefix', re: new RegExp(String.raw`["']${PREFIX}%`, 'i') },
-  { name: 'retired anonymous role', re: /\bANONYMOUS_DEFAULT\b|\bUserRole\.ANONYMOUS\b|\bANONYMOUS\("anonymous"\)|updateRole\s*\([^;]*"anonymous"/ },
-  { name: 'number parsed after a guest prefix', re: new RegExp(String.raw`(?:parseInt|parseLong|valueOf)\s*\([^;]*${PREFIX}`, 'i') },
+  { name: 'retired anonymous role', re: /\bANONYMOUS_DEFAULT\b|\bUserRole\.ANONYMOUS\b|\bANONYMOUS\("anonymous"\)|updateRole\s*\((?:[^;{}]*|[^;\n]*)"anonymous"/ },
+  { name: 'number parsed after a guest prefix', re: new RegExp(String.raw`(?:parseInt|parseLong|valueOf)\s*\(${ARGS}${PREFIX}`, 'i') },
 ];
 
 function readAllowlist() {
@@ -100,12 +103,16 @@ const findings = [];
 for (const file of files(scanRoot)) {
   const path = relative(root, file).split(sep).join('/');
   if (allowlist.has(path)) continue;
-  const lines = withoutComments(readFileSync(file, 'utf8'), file).split('\n');
-  lines.forEach((line, index) => {
-    for (const rule of RULES) {
-      if (rule.re.test(line)) findings.push(`${path}:${index + 1}: ${rule.name}: ${line.trim()}`);
+  const code = withoutComments(readFileSync(file, 'utf8'), file);
+  const lines = code.split('\n');
+  // Over the whole file: the formatter breaks long calls into several lines.
+  for (const rule of RULES) {
+    const hits = new Set();
+    for (const match of code.matchAll(new RegExp(rule.re.source, `${rule.re.flags}g`))) {
+      hits.add(code.slice(0, match.index).split('\n').length);
     }
-  });
+    for (const line of hits) findings.push(`${path}:${line}: ${rule.name}: ${lines[line - 1].trim()}`);
+  }
 }
 
 for (const path of allowlist.keys()) {
