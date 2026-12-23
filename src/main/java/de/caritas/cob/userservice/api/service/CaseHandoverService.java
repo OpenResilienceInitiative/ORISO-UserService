@@ -6,6 +6,9 @@ import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.acc
 import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.effectiveAccessType;
 import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.hasGrantedAccess;
 import static de.caritas.cob.userservice.api.service.CaseHandoverTransitions.isExpiredCoAccess;
+import static de.caritas.cob.userservice.api.service.matrix.RoomPowerLevels.eventsDefaultOf;
+import static de.caritas.cob.userservice.api.service.matrix.RoomPowerLevels.powerOfMember;
+import static de.caritas.cob.userservice.api.service.matrix.RoomPowerLevels.requiredToChangePower;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
@@ -3642,15 +3645,6 @@ public class CaseHandoverService {
         .orElse(false);
   }
 
-  private static int eventsDefaultOf(Map<String, Object> levels) {
-    return powerLevelOf(levels.get("events_default"), 0);
-  }
-
-  private static int powerOfMember(Map<String, Object> levels, String member) {
-    Map<?, ?> users = levels.get("users") instanceof Map<?, ?> map ? map : Map.of();
-    return powerLevelOf(users.get(member), powerLevelOf(levels.get("users_default"), 0));
-  }
-
   /**
    * A member who skips the join (or rejoins with a kept power entry) is not guaranteed to be able
    * to answer the advice seeker: an expired read-only co-access leaves them at power -1 when the
@@ -3667,23 +3661,14 @@ public class CaseHandoverService {
           "Case Handover Matrix power levels could not be verified");
     }
     Map<String, Object> levels = power.get();
-    int usersDefault = powerLevelOf(levels.get("users_default"), 0);
-    int eventsDefault = powerLevelOf(levels.get("events_default"), 0);
-    Map<?, ?> users = levels.get("users") instanceof Map<?, ?> map ? map : Map.of();
-    java.util.function.ToIntFunction<String> powerOf =
-        member -> powerLevelOf(users.get(member), usersDefault);
-    if (powerOf.applyAsInt(requesterMatrixId) >= eventsDefault) {
+    if (powerOfMember(levels, requesterMatrixId) >= eventsDefaultOf(levels)) {
       return false;
     }
-    int needed = powerLevelOf(levels.get("state_default"), 50);
-    if (levels.get("events") instanceof Map<?, ?> events) {
-      needed = powerLevelOf(events.get("m.room.power_levels"), needed);
-    }
-    final int powerLevelsEvent = needed;
+    int powerLevelsEvent = requiredToChangePower(levels);
     boolean someoneCanRaise =
         members.stream()
             .filter(member -> !member.equals(requesterMatrixId))
-            .anyMatch(member -> powerOf.applyAsInt(member) >= powerLevelsEvent);
+            .anyMatch(member -> powerOfMember(levels, member) >= powerLevelsEvent);
     if (!someoneCanRaise) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.CASE_HANDOVER_REQUESTER_CANNOT_WRITE,
@@ -3692,17 +3677,6 @@ public class CaseHandoverService {
               + " can restore their right to write");
     }
     return true;
-  }
-
-  private static int powerLevelOf(Object value, int fallback) {
-    if (value instanceof Number number) {
-      return number.intValue();
-    }
-    try {
-      return value == null ? fallback : Integer.parseInt(String.valueOf(value));
-    } catch (NumberFormatException malformed) {
-      return fallback;
-    }
   }
 
   /**
