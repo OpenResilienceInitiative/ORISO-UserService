@@ -4,7 +4,9 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AppointmentKind;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarColleagueDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarColleaguesDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.CalendarEntryAction;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarEntryDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.CalendarEntryStatus;
 import de.caritas.cob.userservice.api.adapters.web.dto.CalendarEntryType;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
@@ -71,7 +73,12 @@ public class CalendarService {
       var entries = new ArrayList<CalendarEntry>();
       entries.addAll(reader.appointmentsOfAsker(me, window.from(), window.to()));
       entries.addAll(reader.groupOccurrencesOfAsker(me, window.from(), window.to()));
-      var result = entries.stream().sorted(BY_START).map(entry -> own(entry, me, false)).toList();
+      var asOf = Instant.now(clock);
+      var result =
+          entries.stream()
+              .sorted(BY_START)
+              .map(entry -> own(entry, me, false, true, asOf))
+              .toList();
       previews.enrich(result, me, false);
       return result;
     }
@@ -84,7 +91,8 @@ public class CalendarService {
         .filter(request -> request.start().isAfter(now))
         .forEach(entries::add);
     entries.sort(BY_START);
-    var result = entries.stream().map(entry -> own(entry, me, isMovable(entry, now))).toList();
+    var result =
+        entries.stream().map(entry -> own(entry, me, isMovable(entry, now), false, now)).toList();
     previews.enrich(result, me, true);
     return result;
   }
@@ -188,8 +196,21 @@ public class CalendarService {
     };
   }
 
+  /** A counsellor's own entry as of now: the answer to a write the counsellor just made. */
   static CalendarEntryDTO own(CalendarEntry entry, String ownerId, boolean movable) {
-    var dto = ownWithoutMeeting(entry, ownerId, movable);
+    return own(entry, ownerId, movable, false, Instant.now());
+  }
+
+  /**
+   * @param asker the entry is read by the advice seeker it belongs to, not by a counsellor
+   * @param now the moment the allowed actions are decided for
+   */
+  static CalendarEntryDTO own(
+      CalendarEntry entry, String ownerId, boolean movable, boolean asker, Instant now) {
+    var dto =
+        ownWithoutMeeting(entry, ownerId, movable)
+            .status(statusOf(entry))
+            .allowedActions(actionsOf(entry, movable, asker, now));
     var meeting = entry.meeting();
     if (meeting != null) {
       if (meeting.group())
@@ -250,7 +271,89 @@ public class CalendarService {
         .title(appointment && showAskerUsernames && entry.meeting() == null ? entry.title() : null)
         // A colleague's absence (ORISO-Frontend#2303) reads as whole days, without its message.
         .allDay(entry.type() == CalendarEntryType.ABSENCE ? Boolean.TRUE : null)
+        // A colleague sees that the time is taken, never whether it still waits for an answer.
+        .status(
+            entry.type() == CalendarEntryType.APPOINTMENT || entry.type() == CalendarEntryType.GROUP
+                ? CalendarEntryStatus.CONFIRMED
+                : CalendarEntryStatus.BLOCKED)
+        .allowedActions(List.of())
         .movable(false);
+  }
+
+  /** Where an entry stands, in one word for every kind of entry (ORISO-UserService#1000). */
+  static CalendarEntryStatus statusOf(CalendarEntry entry) {
+    return switch (entry.type()) {
+      case BLOCKER, BUSY, ABSENCE -> CalendarEntryStatus.BLOCKED;
+      case GROUP -> CalendarEntryStatus.CONFIRMED;
+      case APPOINTMENT -> {
+        if (entry.requested()) {
+          yield CalendarEntryStatus.REQUESTED;
+        }
+        yield entry.meeting() != null && !entry.meeting().confirmed()
+            ? CalendarEntryStatus.PENDING
+            : CalendarEntryStatus.CONFIRMED;
+      }
+    };
+  }
+
+  /**
+   * What the reader may do with an entry right now (ORISO-UserService#1000). It names only what the
+   * write endpoints accept from this reader at this moment, and they decide again when the action
+   * arrives: a list that is too short hides a button, one that is too long would offer a button
+   * that fails.
+   */
+  static List<CalendarEntryAction> actionsOf(
+      CalendarEntry entry, boolean movable, boolean asker, Instant now) {
+    var upcoming = entry.end().isAfter(now);
+    return switch (entry.type()) {
+      case BLOCKER ->
+          asker ? List.of() : List.of(CalendarEntryAction.MOVE, CalendarEntryAction.DELETE);
+      case GROUP, BUSY, ABSENCE -> List.of();
+      case APPOINTMENT -> {
+        if (!upcoming) {
+          yield List.of();
+        }
+        var meeting = entry.meeting();
+        if (asker) {
+          // An advice seeker answers a pending invitation to a private group until it ends
+          // (CalendarGroupService.answer), and calls off their own 1:1, never a group's.
+          if (meeting != null) {
+            yield meeting.group() && meeting.invited() && !meeting.confirmed()
+                ? List.of(CalendarEntryAction.ACCEPT, CalendarEntryAction.DECLINE)
+                : List.of();
+          }
+          yield entry.sessionId() != null ? List.of(CalendarEntryAction.CANCEL) : List.of();
+        }
+        if (entry.requested()) {
+          yield List.of(CalendarEntryAction.CONFIRM, CalendarEntryAction.DECLINE);
+        }
+        if (meeting != null) {
+          if (meeting.invited() && !meeting.confirmed()) {
+            yield List.of(CalendarEntryAction.ACCEPT, CalendarEntryAction.DECLINE);
+          }
+          // A private group is called off before it starts only (CalendarGroupService.cancel
+          // answers 409 afterwards).
+          if (meeting.group() && !entry.start().isAfter(now)) {
+            yield List.of();
+          }
+          // Only the organizer calls off for a team; a pair cancels from either side.
+          yield !meeting.invited() || !isTeam(meeting)
+              ? List.of(CalendarEntryAction.CANCEL)
+              : List.of();
+        }
+        // An unopened direct invitation has no conversation yet and moves with its invitation.
+        if (entry.sessionId() == null) {
+          yield List.of();
+        }
+        yield movable
+            ? List.of(CalendarEntryAction.MOVE, CalendarEntryAction.CANCEL)
+            : List.of(CalendarEntryAction.CANCEL);
+      }
+    };
+  }
+
+  private static boolean isTeam(CalendarEntry.Meeting meeting) {
+    return meeting.group() || (meeting.invitees() != null && meeting.invitees().size() > 1);
   }
 
   private static Boolean allDayOf(CalendarEntry entry) {
