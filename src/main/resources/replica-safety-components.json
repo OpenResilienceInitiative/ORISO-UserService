@@ -68,7 +68,7 @@
     },
     {
       "id": "matrix-presence-cache",
-      "source": "src/main/java/de/caritas/cob/userservice/api/adapters/matrix/MatrixSynapseService.java",
+      "source": "src/main/java/de/caritas/cob/userservice/api/adapters/matrix/MatrixPresenceClient.java",
       "kind": "local-state",
       "owner": "sessions-matrix",
       "risk": "performance",

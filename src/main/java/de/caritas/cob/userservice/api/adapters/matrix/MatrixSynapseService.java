@@ -94,7 +94,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   private static final String ENDPOINT_ROOM_ALIAS = "/_matrix/client/v3/directory/room/{roomAlias}";
   private static final String ENDPOINT_ROOM_STATE = "/_synapse/admin/v1/rooms/{roomId}/state";
   private static final String ENDPOINT_JOINED_ROOMS = "/_matrix/client/r0/joined_rooms";
-  private static final String ENDPOINT_PRESENCE = "/_matrix/client/r0/presence/{userId}/status";
   private static final String ENDPOINT_SEND_MESSAGE =
       "/_matrix/client/r0/rooms/{roomId}/send/m.room.message/{txnId}";
   private static final String ENDPOINT_ROOM_EVENT =
@@ -102,7 +101,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   private static final String ENDPOINT_ROOM_MESSAGES = "/_matrix/client/r0/rooms/{roomId}/messages";
   private static final String ENDPOINT_SEND_TO_DEVICE =
       "/_matrix/client/v3/sendToDevice/{eventType}/{txnId}";
-  private static final long PRESENCE_CACHE_TTL_MS = 10_000L;
   private static final int ROOM_OWNER_POWER_LEVEL = 100;
 
   // The closed-vocabulary error code in a Synapse error body; never the body's free text.
@@ -114,6 +112,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   private final RestTemplate matrixLongPollRestTemplate;
   private final MatrixRoomClient matrixRoomClient;
   private final MatrixMediaClient matrixMediaClient;
+  private final MatrixPresenceClient matrixPresenceClient;
 
   // Every identifier that reaches a log line or an exception message goes through this first.
   private final MatrixIdentifierRedactor redactor;
@@ -153,25 +152,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   // position.
   private final java.util.Map<String, String> syncTokenCache =
       new java.util.concurrent.ConcurrentHashMap<>();
-
-  // Short-lived cache of user presence (matrixUserId -> state + expiry) so the
-  // polled
-  // availability endpoint does not hit Synapse once per consultant on every
-  // request.
-  private final java.util.Map<String, CachedPresence> presenceCache =
-      new java.util.concurrent.ConcurrentHashMap<>();
-
-  private static final class CachedPresence {
-    private final String state;
-    private final boolean available;
-    private final long expiresAt;
-
-    private CachedPresence(String state, boolean available, long expiresAt) {
-      this.state = state;
-      this.available = available;
-      this.expiresAt = expiresAt;
-    }
-  }
 
   // Cached admin access token for admin operations
   private String cachedAdminToken = null;
@@ -244,6 +224,8 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     this.matrixMediaClient = matrixMediaClient;
     this.redactor = redactor;
     this.nowSupplier = nowSupplier;
+    this.matrixPresenceClient =
+        new MatrixPresenceClient(matrixConfig, restTemplate, redactor, nowSupplier);
   }
 
   /**
@@ -3497,77 +3479,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     if (adminToken == null) {
       return java.util.Optional.empty();
     }
-    return readPresence(matrixUserId, adminToken).map(presence -> presence.state);
-  }
-
-  /**
-   * Reads a user's presence and computes whether they are currently available, based on activity
-   * recency rather than the (sticky) presence string alone.
-   */
-  private java.util.Optional<CachedPresence> readPresence(String matrixUserId, String adminToken) {
-    if (matrixUserId == null || matrixUserId.isBlank()) {
-      return java.util.Optional.empty();
-    }
-
-    long now = nowSupplier.getAsLong();
-    CachedPresence cached = presenceCache.get(matrixUserId);
-    if (cached != null && !isExpired(cached.expiresAt, now)) {
-      return java.util.Optional.of(cached);
-    }
-
-    try {
-      var url =
-          MatrixUrlBuilder.buildUrl(
-              matrixConfig, ENDPOINT_PRESENCE, java.util.Map.of("userId", matrixUserId));
-      HttpEntity<Void> request = new HttpEntity<>(getClientHttpHeaders(adminToken));
-
-      var response =
-          restTemplate.exchange(
-              url, org.springframework.http.HttpMethod.GET, request, java.util.Map.class);
-
-      var body = response.getBody();
-      if (body != null && body.get("presence") != null) {
-        String state = String.valueOf(body.get("presence"));
-        Long lastActiveAgo = asLong(body.get("last_active_ago"));
-        boolean currentlyActive = Boolean.TRUE.equals(body.get("currently_active"));
-        boolean available = computeAvailable(state, currentlyActive, lastActiveAgo);
-        var presence = new CachedPresence(state, available, now + PRESENCE_CACHE_TTL_MS);
-        // Cache only successful lookups; failures stay uncached so they retry next poll
-        // (preserving the "every lookup failed -> fall back" semantics in callers).
-        presenceCache.put(matrixUserId, presence);
-        return java.util.Optional.of(presence);
-      }
-      return java.util.Optional.empty();
-    } catch (Exception ex) {
-      log.warn(
-          "Matrix presence lookup failed for {}: {}",
-          redactor.pseudonym(matrixUserId),
-          redactor.scrub(ex.getMessage()));
-      return java.util.Optional.empty();
-    }
-  }
-
-  /**
-   * A consultant is treated as available when actively connected, or when their last Matrix
-   * activity is recent enough. {@code offline} is never available, and a lingering {@code
-   * online}/{@code unavailable} with stale {@code last_active_ago} is correctly excluded.
-   */
-  private boolean computeAvailable(String state, boolean currentlyActive, Long lastActiveAgo) {
-    if ("offline".equals(state)) {
-      return false;
-    }
-    if (currentlyActive) {
-      return true;
-    }
-    if (lastActiveAgo != null) {
-      return lastActiveAgo <= matrixConfig.getPresenceActiveThresholdMs();
-    }
-    // No activity timestamp from Synapse — only trust an explicit "online".
-    return "online".equals(state);
-  }
-
-  private Long asLong(Object value) {
-    return value instanceof Number ? ((Number) value).longValue() : null;
+    return matrixPresenceClient.findState(matrixUserId, adminToken);
   }
 
   /**
@@ -3594,34 +3506,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       log.warn("Matrix admin token unavailable; cannot determine consultant presence");
       return java.util.Optional.empty();
     }
-    if (matrixUserIds == null || matrixUserIds.isEmpty()) {
-      return java.util.Optional.of(java.util.Set.of());
-    }
-
-    int candidateCount = matrixUserIds.size();
-    java.util.Set<String> online = new java.util.HashSet<>();
-    int resolved = 0;
-    for (String matrixUserId : matrixUserIds) {
-      if (matrixUserId == null || matrixUserId.isBlank()) {
-        continue;
-      }
-      var presence = readPresence(matrixUserId, adminToken);
-      if (presence.isEmpty()) {
-        continue;
-      }
-      resolved++;
-      if (presence.get().available) {
-        online.add(matrixUserId);
-      }
-    }
-
-    log.info(
-        "Matrix presence: candidates={}, resolved={}, available={}",
-        candidateCount,
-        resolved,
-        online.size());
-
-    // No lookup succeeded -> presence genuinely unavailable; let callers fall back.
-    return resolved > 0 ? java.util.Optional.of(online) : java.util.Optional.empty();
+    return matrixPresenceClient.findAvailable(matrixUserIds, adminToken);
   }
 }
