@@ -884,6 +884,21 @@
       }
     },
     {
+      "id": "live-chat-availability-cache",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/legal/LiveChatCentreGate.java",
+      "kind": "local-state",
+      "owner": "counselling",
+      "risk": "performance",
+      "components": [
+        "answers"
+      ],
+      "decision": "Retain locally. It keeps the public availability answer for 15 seconds, at most 500 entries, so waiting guests do not each re-read centres and AVV. Replicas may disagree for at most that window; acceptance never uses the cache.",
+      "signals": [
+        "userservice.replica.local_state"
+      ],
+      "status": "bounded"
+    },
+    {
       "id": "email-template-cache",
       "source": "src/main/java/de/caritas/cob/userservice/api/service/email/OrisoEmailRenderer.java",
       "kind": "local-state",
