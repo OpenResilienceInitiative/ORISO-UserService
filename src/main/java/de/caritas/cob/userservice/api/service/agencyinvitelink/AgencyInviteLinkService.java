@@ -425,6 +425,7 @@ public class AgencyInviteLinkService {
     rejectPausedLink(link);
     if (InviteLinkChatType.isDirectMedium(link.getChatType())) {
       CounsellorDirectLinkService.requireNotExpired(link);
+      requireAppointmentNotCancelled(link);
     }
     if (!InviteLinkStatus.ACTIVE.name().equals(link.getStatus())) {
       throw new BadRequestException("Invite link is not active");
@@ -598,6 +599,13 @@ public class AgencyInviteLinkService {
         : invitations.scheduleOf(link).orElse(null);
   }
 
+  private void requireAppointmentNotCancelled(AgencyInviteLink link) {
+    var invitations = directInvitations == null ? null : directInvitations.getIfAvailable();
+    if (invitations != null) {
+      invitations.requireAppointmentNotCancelled(link);
+    }
+  }
+
   /** Calls knock, unless an invitation with an appointment switched "Anklopfen" off (#2252). */
   private static String admissionOf(AgencyInviteLink link) {
     var admission = InviteLinkChatType.valueOf(link.getChatType()).admission();
@@ -673,6 +681,7 @@ public class AgencyInviteLinkService {
     // An invitation with an appointment: UTC, 410, and its status stays for the sweep (#2252).
     if (link.getAppointmentId() != null) {
       CounsellorDirectLinkService.requireNotExpired(link);
+      requireAppointmentNotCancelled(link);
     } else if (link.getExpiresAt() != null && link.getExpiresAt().isBefore(LocalDateTime.now())) {
       link.setStatus(InviteLinkStatus.EXPIRED.name());
       repository.save(link);

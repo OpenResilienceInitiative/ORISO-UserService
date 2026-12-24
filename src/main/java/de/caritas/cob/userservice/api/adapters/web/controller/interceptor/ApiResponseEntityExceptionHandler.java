@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.service.LogService;
 import de.caritas.cob.userservice.api.service.accountinvite.AccountInviteLinkException;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.CallShareLinkEndedException;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectInvitationRefusedException;
+import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectLinkAppointmentCancelledException;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectLinkExpiredException;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectLinkInactiveException;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkPausedException;
@@ -365,7 +366,10 @@ public class ApiResponseEntityExceptionHandler extends ResponseEntityExceptionHa
       final DirectLinkInactiveException ex, final WebRequest request) {
     return handleExceptionInternal(
         ex,
-        reasonBody(DirectLinkInactiveException.REASON),
+        reasonBody(
+            ex instanceof DirectLinkAppointmentCancelledException
+                ? DirectLinkAppointmentCancelledException.REASON
+                : DirectLinkInactiveException.REASON),
         new HttpHeaders(),
         HttpStatus.GONE,
         request);
