@@ -70,6 +70,13 @@ public class TenantContext {
     runWith(new TenantData(tenantId, null), task);
   }
 
+  /** As {@link #runIn}, with the subdomain and a result. */
+  static <T> T supplyWith(TenantData tenantData, java.util.function.Supplier<T> work) {
+    var result = new java.util.concurrent.atomic.AtomicReference<T>();
+    runWith(tenantData, () -> result.set(work.get()));
+    return result.get();
+  }
+
   /** Runs {@code task} with {@code tenantData} (none if null) and restores the previous context. */
   static void runWith(TenantData tenantData, Runnable task) {
     var previous = CURRENT_TENANT_DATA.get();

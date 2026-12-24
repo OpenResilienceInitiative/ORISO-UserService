@@ -25,6 +25,18 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
 
   Optional<User> findByMatrixUserIdAndDeleteDateIsNull(String matrixUserId);
 
+  /**
+   * The advice seeker of a conversation the caller has already resolved and may read, also when
+   * they registered with another Träger than the conversation's (ORISO-Frontend#3066). Native on
+   * purpose: the tenant filter would hide that account. Never call it with an id from a request.
+   */
+  @Query(
+      value =
+          "SELECT u.* FROM user u JOIN session s ON s.user_id = u.user_id"
+              + " WHERE s.id = :sessionId AND u.delete_date IS NULL",
+      nativeQuery = true)
+  Optional<User> findSeekerOfSession(@Param("sessionId") Long sessionId);
+
   /** Whether another user who is not deleted holds this Matrix account (#1973). */
   boolean existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(String matrixUserId, String userId);
 
@@ -235,7 +247,9 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
   /**
    * Advice seekers whose only Beratungsstelle is the given one, by session or membership
    * (ORISO-Admin#1524): deleting the Beratungsstelle deletes them. The technical group-chat users
-   * go with their Träger only. Counted for the deletion preview.
+   * go with their Träger only. An account registered with another Träger than the Beratungsstelle's
+   * ({@code centreTenant}, null without several Träger) stays (ORISO-Frontend#3066). Counted for
+   * the deletion preview.
    */
   @Query(
       "SELECT COUNT(u) "
@@ -246,8 +260,10 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
           + " AND NOT EXISTS (SELECT 1 FROM Session s2 WHERE s2.user = u"
           + " AND s2.agencyId <> :agencyId AND s2.deleteDate IS NULL)"
           + " AND NOT EXISTS (SELECT 1 FROM UserAgency ua2 WHERE ua2.user = u"
-          + " AND ua2.agencyId <> :agencyId)")
-  long countActiveAdviceSeekersOnlyInAgency(@Param("agencyId") Long agencyId);
+          + " AND ua2.agencyId <> :agencyId)"
+          + " AND (:centreTenant IS NULL OR COALESCE(u.tenantId, 1) = :centreTenant)")
+  long countActiveAdviceSeekersOnlyInAgency(
+      @Param("agencyId") Long agencyId, @Param("centreTenant") Long centreTenant);
 
   /**
    * The advice seekers {@link #countActiveAdviceSeekersOfTenant(Long)} counts (ORISO-Admin#1525).

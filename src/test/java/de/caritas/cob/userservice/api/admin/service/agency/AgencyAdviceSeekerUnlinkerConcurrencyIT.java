@@ -133,13 +133,13 @@ class AgencyAdviceSeekerUnlinkerConcurrencyIT {
     membership(userId, AGENCY);
     membership(userId, OTHER_AGENCY);
     var unlinker = unlinker(new CountDownLatch(0));
-    assertThat(unlinker.unlink(userId, OTHER_AGENCY, NOW)).isInstanceOf(Kept.class);
+    assertThat(unlinker.unlink(userId, OTHER_AGENCY, TENANT, NOW)).isInstanceOf(Kept.class);
 
-    assertThat(unlinker.unlink(userId, AGENCY, NOW)).isInstanceOf(OnlyHere.class);
+    assertThat(unlinker.unlink(userId, AGENCY, TENANT, NOW)).isInstanceOf(OnlyHere.class);
     // Marking the account failed here, so nothing about the advice seeker changed. The next
     // call lists them again from the committed data and comes to the same decision.
     assertThat(userRepository.findActiveAdviceSeekerIdsLinkedToAgency(AGENCY)).contains(userId);
-    assertThat(unlinker.unlink(userId, AGENCY, NOW)).isInstanceOf(OnlyHere.class);
+    assertThat(unlinker.unlink(userId, AGENCY, TENANT, NOW)).isInstanceOf(OnlyHere.class);
     assertThat(userAgencyRepository.findByUserUserIdIn(List.of(userId)))
         .extracting(UserAgency::getAgencyId)
         .containsExactly(AGENCY);
@@ -157,8 +157,8 @@ class AgencyAdviceSeekerUnlinkerConcurrencyIT {
     Outcome atHere;
     Outcome atThere;
     try (var workers = Executors.newFixedThreadPool(2)) {
-      var a = workers.submit(() -> here.unlink(userId, AGENCY, NOW));
-      var b = workers.submit(() -> there.unlink(userId, OTHER_AGENCY, NOW));
+      var a = workers.submit(() -> here.unlink(userId, AGENCY, TENANT, NOW));
+      var b = workers.submit(() -> there.unlink(userId, OTHER_AGENCY, TENANT, NOW));
       atHere = a.get(20, TimeUnit.SECONDS);
       atThere = b.get(20, TimeUnit.SECONDS);
     }

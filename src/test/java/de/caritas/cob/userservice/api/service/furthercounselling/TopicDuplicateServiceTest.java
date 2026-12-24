@@ -83,6 +83,21 @@ class TopicDuplicateServiceTest {
     verify(emailNotifications).notifyTopicDuplicateStarted(eq(old.getConsultant()), eq(1L), any());
   }
 
+  /** ORISO-Frontend#3066: counsellors of one Träger do not learn about counselling at another. */
+  @Test
+  void aConversationAtAnotherTenantIsNoDuplicate() {
+    old.setTenantId(41L);
+    accepted.setTenantId(42L);
+
+    service.notifyDuplicateStarted(2L);
+
+    verifyNoInteractions(systemMessages, eventNotificationService, emailNotifications);
+    assertThat(service.olderActiveSameTopicSessions(accepted)).isEmpty();
+    old.setTenantId(1L);
+    accepted.setTenantId(null);
+    assertThat(service.olderActiveSameTopicSessions(accepted)).containsExactly(old);
+  }
+
   @Test
   void theAcceptedSessionItselfIsNeverNotified() {
     service.notifyDuplicateStarted(2L);

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,6 +29,7 @@ import de.caritas.cob.userservice.api.service.session.AgencyPreAssignmentRoomSer
 import de.caritas.cob.userservice.api.service.session.DirectSessionMatrixRoomService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
+import de.caritas.cob.userservice.api.tenant.ServingTenant;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.SessionDataInitializingDTO;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO;
@@ -131,7 +133,8 @@ class RegistrationAliasPersistenceTest {
             mock(AgencyPreAssignmentRoomService.class),
             mock(DirectSessionMatrixRoomService.class),
             mock(de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class),
-            mock(de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService.class));
+            mock(de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService.class),
+            new ServingTenant(mock(TenantService.class)));
 
     assertThat(facade.createUserSession(signup, user, settings, List.of())).isEqualTo(11L);
 

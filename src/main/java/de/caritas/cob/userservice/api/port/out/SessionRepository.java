@@ -492,6 +492,13 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
 
   List<Session> findByUser(User user);
 
+  /** The Träger of this person's own conversation; empty for anybody else's. */
+  @Query(
+      "select s.tenantId from Session s where s.id = :sessionId and s.user.userId = :userId"
+          + " and s.tenantId is not null")
+  Optional<Long> findTenantIdOfOwnSession(
+      @Param("sessionId") Long sessionId, @Param("userId") String userId);
+
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT session FROM Session session WHERE session.user = :user ORDER BY session.id")
   List<Session> findByUserForUpdate(@Param("user") User user);
@@ -640,7 +647,8 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   /**
    * The sessions {@link #markSessionsOfUserInAgencyForDeletion} will mark, counted before the
    * cascade runs: advice seekers who belong to no other Beratungsstelle are left out, because the
-   * cascade marks their account first and their sessions go with it.
+   * cascade marks their account first and their sessions go with it. An account registered with
+   * another Träger than the Beratungsstelle's ({@code centreTenant}) stays as well.
    */
   @Query(
       "select count(s) from Session s where s.agencyId = :agencyId and s.deleteDate is null"
@@ -649,8 +657,10 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
           + " and (exists (select 1 from Session s2 where s2.user = s.user"
           + " and s2.agencyId <> :agencyId and s2.deleteDate is null)"
           + " or exists (select 1 from UserAgency ua2 where ua2.user = s.user"
-          + " and ua2.agencyId <> :agencyId))")
-  long countSessionsOfKeptAdviceSeekers(@Param("agencyId") Long agencyId);
+          + " and ua2.agencyId <> :agencyId)"
+          + " or (:centreTenant is not null and coalesce(s.user.tenantId, 1) <> :centreTenant))")
+  long countSessionsOfKeptAdviceSeekers(
+      @Param("agencyId") Long agencyId, @Param("centreTenant") Long centreTenant);
 
   /** Sessions waiting for the nightly purge (ORISO-Admin#1524). */
   List<Session> findAllByDeleteDateNotNull();

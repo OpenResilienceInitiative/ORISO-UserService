@@ -23,7 +23,8 @@ final class CallInvitees {
       ConsultantRepository consultants,
       Collection<String> members,
       String caller,
-      Long tenantId) {
+      Long tenantId,
+      Long sessionId) {
     var others = new LinkedHashSet<String>();
     for (String member : members) if (member != null && !member.equals(caller)) others.add(member);
     if (others.isEmpty() || tenantId == null) return Set.of();
@@ -34,6 +35,10 @@ final class CallInvitees {
           || !others.contains(user.getMatrixUserId())) continue;
       askerRows.merge(user.getMatrixUserId(), 1, Integer::sum);
     }
+    SessionSeekers.of(users, sessionId)
+        .map(seeker -> seeker.getMatrixUserId())
+        .filter(others::contains)
+        .ifPresent(matrixId -> askerRows.putIfAbsent(matrixId, 1));
     var result = new HashSet<String>();
     askerRows.forEach(
         (matrixId, rows) -> {

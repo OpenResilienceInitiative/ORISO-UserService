@@ -79,10 +79,10 @@ public class AdviceSeekerReplyEmailService {
     if (user.getDeleteDate() != null || !hasUsableAddress(user) || !wantsReplyEmail(user)) {
       return;
     }
-    Long tenantId = user.getTenantId();
-    if (tenantId == null
-        || tenantId <= 0
-        || (session.getTenantId() != null && !Objects.equals(tenantId, session.getTenantId()))) {
+    // The mail speaks for the conversation's Träger, which need not be the one the advice seeker
+    // registered with (ORISO-Frontend#3066).
+    Long tenantId = replyTenant(session);
+    if (tenantId == null || tenantId <= 0) {
       throw new IllegalStateException("Reply email recipient tenant is missing or inconsistent");
     }
     if (!replyActors.isCurrentWriter(session, senderMatrixUserId, false)) {
@@ -103,6 +103,10 @@ public class AdviceSeekerReplyEmailService {
     }
   }
 
+  private static Long replyTenant(Session session) {
+    return session.getTenantId() != null ? session.getTenantId() : session.getUser().getTenantId();
+  }
+
   /** Claim only a seeker's message to the currently assigned counsellor of a 1:1 consultation. */
   public void onAdviceSeekerMessage(String roomId, String eventId, String senderMatrixUserId) {
     if (isBlank(roomId) || isBlank(eventId) || isBlank(senderMatrixUserId)) {
@@ -113,7 +117,6 @@ public class AdviceSeekerReplyEmailService {
         || AskerNotificationChannelPolicy.isLiveChat(session)
         || session.getUser() == null
         || session.getUser().getDeleteDate() != null
-        || !Objects.equals(session.getUser().getTenantId(), session.getTenantId())
         || !senderMatrixUserId.equals(session.getUser().getMatrixUserId())) {
       return;
     }
@@ -166,7 +169,6 @@ public class AdviceSeekerReplyEmailService {
       if (!isConsultationMessage(session, session.getMatrixRoomId())
           || session.getUser() == null
           || session.getUser().getDeleteDate() != null
-          || !Objects.equals(session.getUser().getTenantId(), claim.getTenantId())
           || !Objects.equals(session.getUser().getMatrixUserId(), claim.getSourceMatrixUserId())
           || consultant == null
           || !Objects.equals(consultant.getId(), claim.getRecipientUserId())
@@ -214,7 +216,6 @@ public class AdviceSeekerReplyEmailService {
       if (user == null
           || !isReplySession(session, claim.getSourceRoomId())
           || !Objects.equals(user.getUserId(), claim.getRecipientUserId())
-          || !Objects.equals(user.getTenantId(), claim.getTenantId())
           || !Objects.equals(session.getTenantId(), claim.getTenantId())
           || user.getDeleteDate() != null
           || !hasUsableAddress(user)

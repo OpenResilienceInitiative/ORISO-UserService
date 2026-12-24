@@ -10,11 +10,14 @@ import de.caritas.cob.userservice.api.admin.service.admin.AdminAgencyRelationSer
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope.Target;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.port.out.AdminAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.DeletedUnitInviteRevocation;
+import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -67,15 +70,25 @@ public class AgencyDeletionCascadeService {
   private final @NonNull AdminAgencyRepository adminAgencyRepository;
   private final @NonNull AdminAgencyRelationService adminAgencyRelationService;
   private final @NonNull AgencyGroupChatDeleter groupChatDeleter;
+  private final @NonNull AgencyService agencyService;
   private final @NonNull Clock clock;
 
   /** What deleting the Beratungsstelle would do; shown before the admin confirms. */
   public AgencyDeletionPreviewDTO preview(Long agencyId) {
     assertMay(agencyId);
     var counsellors = splitCounsellors(agencyId);
+    // Across all Träger: an advice seeker of this Beratungsstelle may be registered with, or
+    // counsel at, another one (ORISO-Frontend#3066). Only counts leave this method.
+    var centreTenant = centreTenant(agencyId);
+    long adviceSeekers =
+        TenantContext.supplyAcrossTenants(
+            () -> userRepository.countActiveAdviceSeekersOnlyInAgency(agencyId, centreTenant));
+    long keptSessions =
+        TenantContext.supplyAcrossTenants(
+            () -> sessionRepository.countSessionsOfKeptAdviceSeekers(agencyId, centreTenant));
     return new AgencyDeletionPreviewDTO()
-        .adviceSeekers(userRepository.countActiveAdviceSeekersOnlyInAgency(agencyId))
-        .keptAdviceSeekerSessions(sessionRepository.countSessionsOfKeptAdviceSeekers(agencyId))
+        .adviceSeekers(adviceSeekers)
+        .keptAdviceSeekerSessions(keptSessions)
         .openEnquiries(sessionRepository.countUnassignedEnquiriesOfAgency(agencyId))
         .consultantsDeleted((long) counsellors.onlyHere().size())
         .consultantsUnassigned((long) counsellors.alsoElsewhere().size())
@@ -148,6 +161,23 @@ public class AgencyDeletionCascadeService {
     return result.failures(failures).complete(failures.isEmpty());
   }
 
+  /**
+   * The Träger the Beratungsstelle belongs to: the acting admin's, or as AgencyService has it when
+   * a platform admin acts. Null without several Träger.
+   */
+  private Long centreTenant(Long agencyId) {
+    var acting = TenantContext.getCurrentTenant();
+    if (!TenantContext.TECHNICAL_TENANT_ID.equals(acting)) {
+      return acting;
+    }
+    var agency = agencyService.getAgencyWithoutCaching(agencyId);
+    if (agency == null || agency.getTenantId() == null) {
+      // Not knowing whose centre it is must not decide whose account is deleted.
+      throw new NotFoundException("Tenant of agency %s unknown", agencyId);
+    }
+    return agency.getTenantId();
+  }
+
   private void assertMay(Long agencyId) {
     // The Beratungsstelle is already marked in AgencyService when the cascade runs.
     adminScope.assertMay(Target.removedAgencies(List.of(agencyId)));
@@ -207,8 +237,12 @@ public class AgencyDeletionCascadeService {
       AgencyDeletionResultDTO result,
       List<AgencyDeletionFailureDTO> failures) {
     List<String> linked;
+    Long centreTenant;
     try {
-      linked = userRepository.findActiveAdviceSeekerIdsLinkedToAgency(agencyId);
+      centreTenant = centreTenant(agencyId);
+      linked =
+          TenantContext.supplyAcrossTenants(
+              () -> userRepository.findActiveAdviceSeekerIdsLinkedToAgency(agencyId));
     } catch (RuntimeException e) {
       failures.add(failure(KindEnum.ADVICE_SEEKER, null, e));
       result.adviceSeekers(0L).keptAdviceSeekerSessions(0L);
@@ -218,7 +252,7 @@ public class AgencyDeletionCascadeService {
     long keptSessions = 0;
     for (String userId : linked) {
       try {
-        var outcome = adviceSeekerUnlinker.unlink(userId, agencyId, now);
+        var outcome = adviceSeekerUnlinker.unlink(userId, agencyId, centreTenant, now);
         if (outcome instanceof AgencyAdviceSeekerUnlinker.OnlyHere) {
           askerUserAdminFacade.markAskerForDeletion(userId);
           marked++;

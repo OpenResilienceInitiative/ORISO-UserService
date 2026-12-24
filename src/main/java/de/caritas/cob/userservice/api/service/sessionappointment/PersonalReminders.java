@@ -25,7 +25,9 @@ public class PersonalReminders {
     var s = db.find(Session.class, sessionId);
     if (s == null) throw new NotFoundException("Appointment not found");
     var tenant = s.getTenantId() == null ? 1L : s.getTenantId();
-    if (caller.getTenantId() != null && !caller.getTenantId().equals(tenant))
+    // An advice seeker's own conversation may belong to another Träger (ORISO-Frontend#3066).
+    boolean own = !caller.isConsultant() && participant(s, caller.getUserId(), false);
+    if (caller.getTenantId() != null && !caller.getTenantId().equals(tenant) && !own)
       throw new NotFoundException("Appointment not found");
     if (!participant(s, caller.getUserId(), caller.isConsultant()))
       throw new ForbiddenException("Only appointment participants can manage reminders");

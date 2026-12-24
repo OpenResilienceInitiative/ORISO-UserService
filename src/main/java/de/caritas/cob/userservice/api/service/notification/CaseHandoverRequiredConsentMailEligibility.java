@@ -30,10 +30,11 @@ public class CaseHandoverRequiredConsentMailEligibility {
         || !Objects.equals(session.getId(), mail.sessionId())
         || !Objects.equals(session.getTenantId(), mail.tenantId())
         || !Objects.equals(session.getMatrixRoomId(), mail.matrixRoomId())) return false;
+    // Asked for the conversation; the account may be registered with another Träger
+    // (ORISO-Frontend#3066).
     var recipient = session.getUser();
     if (recipient == null
         || recipient.getDeleteDate() != null
-        || !Objects.equals(recipient.getTenantId(), mail.tenantId())
         || mail.recipientUserId() == null
         || mail.recipientUserId().isBlank()
         || !Objects.equals(recipient.getUserId(), mail.recipientUserId())
