@@ -68,16 +68,10 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private final Map<String, String> displayNames = new HashMap<>();
   private final Set<String> deactivatedAccounts = new LinkedHashSet<>();
   private final Set<String> erasedAccounts = new LinkedHashSet<>();
+  private final Set<String> lockedAccounts = new LinkedHashSet<>();
+  private boolean erasedStatusUnreported;
+  private int adminUserUpdates;
   private boolean userLookupsFail;
-  private boolean displayNameUpdatesFail;
-  private boolean deactivationRequestsFail;
-  private boolean deactivateRouteMissing;
-  private boolean reactivationAnswersAreLost;
-  private int deactivationFailuresLeft;
-  private boolean reactivationsLandLate;
-  private String lateReactivation;
-  private int deactivationRequests;
-  private boolean nextErasureIsLost;
   private final Map<String, Room> rooms = new LinkedHashMap<>();
   private final MatrixConfig config = new MatrixConfig();
   private int roomCounter;
@@ -108,7 +102,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     accounts.add(adminMxid());
   }
 
-  // ── wiring ────────────────────────────────────────────────────────────────
+  // wiring
 
   /** The production gateway, talking to this homeserver. */
   public MatrixSynapseService gateway() {
@@ -119,6 +113,11 @@ public final class FakeSynapseHomeserver extends RestTemplate {
         config, this, this, roomClient, mock(MatrixMediaClient.class), redactor);
   }
 
+  /** The Matrix configuration the gateway is built with. */
+  public MatrixConfig config() {
+    return config;
+  }
+
   public static String adminMxid() {
     return "@" + ADMIN_LOCALPART + ":" + SERVER_NAME;
   }
@@ -127,7 +126,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return "@" + localpart + ":" + SERVER_NAME;
   }
 
-  // ── seeding the world ─────────────────────────────────────────────────────
+  // seeding the world
 
   public FakeSynapseHomeserver account(String mxid) {
     accounts.add(mxid);
@@ -182,7 +181,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
-  // ── what a test asserts on ────────────────────────────────────────────────
+  // what a test asserts on
 
   public boolean isMember(String roomId, String mxid) {
     return room(roomId).joined.contains(mxid);
@@ -220,7 +219,10 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
-  /** Deactivates an account the way {@code /_synapse/admin/v1/deactivate} with erase does. */
+  /**
+   * Deactivates an account the way {@code /_synapse/admin/v1/deactivate} with erase does: the
+   * profile is cleared and the account is marked erased.
+   */
   public FakeSynapseHomeserver deactivated(String mxid) {
     accounts.add(mxid);
     deactivatedAccounts.add(mxid);
@@ -229,77 +231,20 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
+  /**
+   * The admin user lookup leaves out the {@code erased} field, as a Synapse that does not report it
+   * would.
+   */
+  public FakeSynapseHomeserver erasedStatusUnreported() {
+    erasedStatusUnreported = true;
+    return this;
+  }
+
   /** Deactivates an account without erasing it: its profile stays as it was. */
   public FakeSynapseHomeserver deactivatedKeepingProfile(String mxid) {
     accounts.add(mxid);
     deactivatedAccounts.add(mxid);
     return this;
-  }
-
-  /** A display-name-only admin PUT (no reactivation in it) answers 500. */
-  public FakeSynapseHomeserver displayNameUpdatesFail() {
-    displayNameUpdatesFail = true;
-    return this;
-  }
-
-  /**
-   * Whether Synapse holds the account as erased (GDPR erasure, {@code erased} in the admin API).
-   */
-  public boolean isErased(String mxid) {
-    return erasedAccounts.contains(mxid);
-  }
-
-  /**
-   * {@code POST /_synapse/admin/v1/deactivate/...} answers a bare 404, as a proxy without that
-   * route would: not Synapse's own M_NOT_FOUND, and the account is untouched.
-   */
-  public FakeSynapseHomeserver deactivateRouteMissing() {
-    deactivateRouteMissing = true;
-    return this;
-  }
-
-  /** Every admin request that deactivates an account answers 500 and changes nothing. */
-  public FakeSynapseHomeserver deactivationRequestsFail() {
-    deactivationRequestsFail = true;
-    return this;
-  }
-
-  /**
-   * A reactivating admin PUT is applied, but its answer never arrives: the client sees a read
-   * timeout although the account is active again.
-   */
-  public FakeSynapseHomeserver reactivationAnswersAreLost() {
-    reactivationAnswersAreLost = true;
-    return this;
-  }
-
-  /** The next deactivating admin request answers 500 and changes nothing; later ones work. */
-  public FakeSynapseHomeserver deactivationRequestFailsOnce() {
-    deactivationFailuresLeft = 1;
-    return this;
-  }
-
-  /**
-   * A reactivating admin PUT gets no answer and is still running in Synapse: it lands right after
-   * the next deactivation, so that deactivation answers 200 and the account is active again.
-   */
-  public FakeSynapseHomeserver reactivationsLandLate() {
-    reactivationsLandLate = true;
-    return this;
-  }
-
-  /**
-   * The next erasing deactivation answers 200 and deactivates, but the account ends up not erased,
-   * as when a late {@code activate_account} clears the flag between the two steps of the erasure.
-   */
-  public FakeSynapseHomeserver nextErasureIsLost() {
-    nextErasureIsLost = true;
-    return this;
-  }
-
-  /** How many deactivating admin requests reached the homeserver, failed ones included. */
-  public int deactivationRequests() {
-    return deactivationRequests;
   }
 
   /** The admin user lookup ({@code GET /_synapse/admin/v2/users/...}) answers 500. */
@@ -315,6 +260,15 @@ public final class FakeSynapseHomeserver extends RestTemplate {
 
   public boolean isDeactivated(String mxid) {
     return deactivatedAccounts.contains(mxid);
+  }
+
+  public boolean isErased(String mxid) {
+    return erasedAccounts.contains(mxid);
+  }
+
+  /** How often the admin user resource was written ({@code PUT /_synapse/admin/v2/users/...}). */
+  public int adminUserUpdates() {
+    return adminUserUpdates;
   }
 
   /** Every membership leave (own or kick) is answered with 500. */
@@ -351,7 +305,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return Set.copyOf(room(roomId).joined);
   }
 
-  // ── RestTemplate surface used by the gateway ──────────────────────────────
+  // RestTemplate surface used by the gateway
 
   @Override
   @SuppressWarnings("unchecked")
@@ -389,7 +343,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     handle(HttpMethod.PUT, url, request, Map.class);
   }
 
-  // ── the homeserver ────────────────────────────────────────────────────────
+  // the homeserver
 
   private ResponseEntity<?> handle(
       HttpMethod method, URI url, Object request, Class<?> responseType) {
@@ -441,29 +395,18 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     if (path.size() == 5 && path.get(2).equals("v2") && path.get(3).equals("users")) {
       return adminUser(method, path.get(4), json(body));
     }
-    // /_synapse/admin/v1/deactivate/{userId}
+    // /_synapse/admin/v1/deactivate/{userId}: erase clears the profile and marks the account erased
     if (method == HttpMethod.POST && path.size() == 5 && path.get(3).equals("deactivate")) {
-      if (deactivateRouteMissing) {
-        throw HttpClientErrorException.create(
-            HttpStatus.NOT_FOUND, "Not Found", null, new byte[0], StandardCharsets.UTF_8);
+      String mxid = path.get(4);
+      if (!accounts.contains(mxid)) {
+        throw error(HttpStatus.NOT_FOUND, "M_NOT_FOUND", "User not found");
       }
-      deactivationRequests++;
-      if (deactivationRequestsFail || deactivationFailuresLeft-- > 0) {
-        throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
+      deactivatedAccounts.add(mxid);
+      if (Boolean.TRUE.equals(json(body).get("erase"))) {
+        erasedAccounts.add(mxid);
+        displayNames.remove(mxid);
       }
-      String target = path.get(4);
-      deactivatedAccounts.add(target);
-      if (Boolean.TRUE.equals(asMap(body).get("erase"))) {
-        if (nextErasureIsLost) {
-          nextErasureIsLost = false;
-          erasedAccounts.remove(target);
-        } else {
-          erasedAccounts.add(target);
-        }
-        displayNames.remove(target);
-      }
-      landLateReactivation(target);
-      return ResponseEntity.ok(Map.of("id_server_unbind_result", "success"));
+      return ResponseEntity.ok("{\"id_server_unbind_result\":\"success\"}");
     }
     // /_synapse/admin/v1/rooms/{room}/members
     if (method == HttpMethod.GET && path.get(3).equals("rooms") && path.get(5).equals("members")) {
@@ -532,10 +475,22 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       user.put("name", mxid);
       user.put("displayname", displayNames.get(mxid));
       user.put("deactivated", deactivatedAccounts.contains(mxid));
-      user.put("erased", erasedAccounts.contains(mxid));
+      // Neither deactivating nor reactivating touches the lock, as in Synapse.
+      user.put("locked", lockedAccounts.contains(mxid));
+      if (!erasedStatusUnreported) {
+        user.put("erased", erasedAccounts.contains(mxid));
+      }
       return ResponseEntity.ok(user);
     }
     if (method == HttpMethod.PUT) {
+      adminUserUpdates++;
+      if (body.containsKey("locked")) {
+        if (Boolean.TRUE.equals(body.get("locked"))) {
+          lockedAccounts.add(mxid);
+        } else {
+          lockedAccounts.remove(mxid);
+        }
+      }
       accounts.add(mxid);
       if (Boolean.FALSE.equals(body.get("deactivated"))
           && deactivatedAccounts.contains(mxid)
@@ -545,34 +500,6 @@ public final class FakeSynapseHomeserver extends RestTemplate {
             "M_UNKNOWN",
             "Must provide a password to re-activate an account.");
       }
-      // Like Synapse v1.158.0: an erased account has no profile row, and the admin PUT applies the
-      // display name before the reactivation, so a name in the reactivation request fails.
-      if (Boolean.FALSE.equals(body.get("deactivated"))
-          && erasedAccounts.contains(mxid)
-          && body.containsKey("displayname")) {
-        throw error(
-            HttpStatus.INTERNAL_SERVER_ERROR,
-            "M_UNKNOWN",
-            "Internal server error (profile row missing for an erased account)");
-      }
-      if (displayNameUpdatesFail
-          && body.containsKey("displayname")
-          && !body.containsKey("deactivated")) {
-        throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
-      }
-      if (Boolean.TRUE.equals(body.get("deactivated"))) {
-        deactivationRequests++;
-        if (deactivationRequestsFail || deactivationFailuresLeft-- > 0) {
-          throw error(HttpStatus.INTERNAL_SERVER_ERROR, "M_UNKNOWN", "Internal server error");
-        }
-      }
-      if (reactivationsLandLate
-          && Boolean.FALSE.equals(body.get("deactivated"))
-          && lateReactivation == null) {
-        lateReactivation = mxid;
-        throw new org.springframework.web.client.ResourceAccessException(
-            "I/O error on PUT request: Read timed out");
-      }
       // Synapse applies the profile before the deactivation status.
       if (body.containsKey("displayname")) {
         displayNames.put(mxid, (String) body.get("displayname"));
@@ -580,28 +507,16 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       if (body.containsKey("deactivated")) {
         if (Boolean.TRUE.equals(body.get("deactivated"))) {
           deactivatedAccounts.add(mxid);
-          landLateReactivation(mxid);
         } else {
+          // Synapse clears the erased flag when it reactivates an account, so the erased person's
+          // messages would show under their name again.
           deactivatedAccounts.remove(mxid);
-          // Synapse v1.158.0 recreates the profile row of an erased account on reactivation.
           erasedAccounts.remove(mxid);
-          if (reactivationAnswersAreLost) {
-            throw new org.springframework.web.client.ResourceAccessException(
-                "I/O error on PUT request: Read timed out");
-          }
         }
       }
       return ResponseEntity.ok(Map.of());
     }
     throw new IllegalStateException("FakeSynapseHomeserver has no user route for " + method);
-  }
-
-  private void landLateReactivation(String mxid) {
-    if (mxid.equals(lateReactivation)) {
-      deactivatedAccounts.remove(mxid);
-      erasedAccounts.remove(mxid);
-      lateReactivation = "landed";
-    }
   }
 
   /** The request body as the homeserver receives it: its JSON keys, not the Java field names. */
@@ -770,7 +685,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return content;
   }
 
-  // ── helpers ───────────────────────────────────────────────────────────────
+  // helpers
 
   private void requireMayInvite(Room room, String inviter) {
     requireJoined(room, inviter);

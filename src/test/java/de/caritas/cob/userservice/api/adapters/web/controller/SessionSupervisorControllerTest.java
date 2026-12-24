@@ -282,10 +282,8 @@ class SessionSupervisorControllerTest {
             any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1201: both supervisor entries are addressed to the advice seeker
   // (session.getUser()), so neither may name the colleague who joined or left their case.
-  // ---------------------------------------------------------------------------
 
   @Test
   void addSupervisor_Should_NotFallBackToTheRealName_When_TheSupervisorHasNoPseudonym() {

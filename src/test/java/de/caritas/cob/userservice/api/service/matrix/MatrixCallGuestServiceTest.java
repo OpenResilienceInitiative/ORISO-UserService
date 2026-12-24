@@ -167,6 +167,25 @@ class MatrixCallGuestServiceTest {
   }
 
   @Test
+  void aSeatedCircleGuestCanStillReadTheCountdownWhileOnlyGuestsRemain() {
+    var now = System.currentTimeMillis();
+    var circle =
+        MatrixCallBinding.builder()
+            .id(11L)
+            .chatId(45L)
+            .video(true)
+            .startedAt(now - 90_000)
+            .mediaObservedAt(now - 20_000)
+            .moderatorDeadline(now + 40_000)
+            .build();
+    when(guests.existsByBindingIdAndMatrixUserIdAndRevokedAtIsNull(11L, GUEST)).thenReturn(true);
+    assertThat(service.isActiveGuest(circle, GUEST)).isTrue();
+    assertThat(service.isActiveGuest(circle, "@stranger:example")).isFalse();
+    circle.finishExplicitly(now);
+    assertThat(service.isActiveGuest(circle, GUEST)).isFalse();
+  }
+
+  @Test
   void aSessionCallSeatGrantsNothingOnceNoCounsellorIsInTheCall() {
     // FE#2209 round 4: a guest who keeps refreshing their own membership must not keep reading the
     // call state after every counsellor left. A seat counts only while a counsellor is in the

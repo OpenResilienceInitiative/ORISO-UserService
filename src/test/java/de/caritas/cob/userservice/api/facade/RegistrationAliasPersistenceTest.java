@@ -79,7 +79,7 @@ class RegistrationAliasPersistenceTest {
             .registrationType(Session.RegistrationType.REGISTERED)
             .build();
     var sessions = mock(SessionService.class);
-    when(sessions.initializeSession(eq(user), eq(signup), eq(false))).thenReturn(session);
+    when(sessions.initializeSession(eq(user), eq(signup), eq(false), any())).thenReturn(session);
     var consulting = mock(ConsultingTypeManager.class);
     var settings =
         new ExtendedConsultingTypeResponseDTO()

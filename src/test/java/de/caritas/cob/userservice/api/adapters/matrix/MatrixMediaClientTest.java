@@ -5,10 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
+import de.caritas.cob.userservice.api.picture.ClamAvPictureScanner;
+import de.caritas.cob.userservice.api.picture.PictureException;
 import java.net.URI;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,6 +47,7 @@ class MatrixMediaClientTest {
       "/_matrix/client/r0/rooms/%21room%3Amatrix.local/send/m.room.message/";
 
   @Mock private RestTemplate restTemplate;
+  @Mock private ClamAvPictureScanner scanner;
 
   private MatrixMediaClient matrixMediaClient;
 
@@ -58,7 +63,8 @@ class MatrixMediaClientTest {
   void setUp() {
     var matrixConfig = new MatrixConfig();
     matrixConfig.setApiUrl(BASE_URL);
-    matrixMediaClient = new MatrixMediaClient(matrixConfig, restTemplate);
+    matrixMediaClient =
+        new MatrixMediaClient(matrixConfig, restTemplate, new MatrixUploadIntake(scanner));
   }
 
   @Test
@@ -79,6 +85,16 @@ class MatrixMediaClientTest {
 
     var result = matrixMediaClient.uploadFile(file, ROOM_ID, ACCESS_TOKEN);
 
+    var bytes = ArgumentCaptor.forClass(byte[].class);
+    var order = org.mockito.Mockito.inOrder(scanner, restTemplate);
+    order.verify(scanner).scan(bytes.capture());
+    order
+        .verify(restTemplate)
+        .postForEntity(
+            eq(BASE_URL + "/_matrix/media/v3/upload"),
+            argThat((HttpEntity<?> request) -> request.getBody() == bytes.getValue()),
+            eq(Map.class));
+    assertThat(bytes.getValue()).containsExactly("content".getBytes());
     assertThat(result)
         .containsEntry("success", true)
         .containsEntry("content_uri", "mxc://matrix.local/media-id")
@@ -137,6 +153,24 @@ class MatrixMediaClientTest {
 
     assertThat(entityCaptor.getValue().getHeaders().getFirst("Authorization"))
         .isEqualTo("Bearer " + ACCESS_TOKEN);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"application/pdf", "image/jpeg", "audio/webm", "video/webm"})
+  void refusesBeforeMatrixReceivesAnyBytesOrMessages(String type) {
+    var file = new MockMultipartFile("file", "test", type, new byte[] {1, 2, 3});
+    doThrow(PictureException.rejected())
+        .doThrow(PictureException.unavailable())
+        .when(scanner)
+        .scan(any());
+
+    assertThatThrownBy(() -> matrixMediaClient.uploadFile(file, ROOM_ID, ACCESS_TOKEN))
+        .isInstanceOf(MatrixUploadException.class)
+        .hasMessage("MEDIA_REJECTED");
+    assertThatThrownBy(() -> matrixMediaClient.uploadFile(file, ROOM_ID, ACCESS_TOKEN))
+        .isInstanceOf(MatrixUploadException.class)
+        .hasMessage("MEDIA_SCAN_UNAVAILABLE");
+    verifyNoInteractions(restTemplate);
   }
 
   // uploadFile – error paths

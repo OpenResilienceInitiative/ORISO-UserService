@@ -20,6 +20,7 @@ import de.caritas.cob.userservice.api.port.out.AgencyInviteLinkRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.ConsultingTypeService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.botprotection.AltchaService;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantData;
@@ -91,6 +92,8 @@ public class AgencyInviteLinkService {
    * wiring; without it the link's own mode applies.
    */
   private final GuestAccountModePolicy guestAccountModes;
+
+  private final @NonNull AltchaService altchaService;
 
   /** Create a new invite link. All classification fields are optional — defaults are applied. */
   public AgencyInviteLink create(CreateInviteLinkCommand cmd) {
@@ -615,26 +618,36 @@ public class AgencyInviteLinkService {
    * @param chosenPassword the password the Live Chat guest rolled with the handle (FE#2988), so
    *     they can sign in again after the automatic sign-out. Optional: without it the guest gets a
    *     random password, as before. Ignored for links that register on the client.
+   * @param altchaSolution the solved ALTCHA challenge a Live Chat link asks for while the bot check
+   *     is switched on (ORISO-Helm#99). Ignored for links that register on the client.
    */
   @Transactional
   public RedeemContext redeemWithContext(
-      String token, String chosenUsername, String chosenPassword) {
-    return redeem(token, chosenUsername, chosenPassword);
+      String token, String chosenUsername, String chosenPassword, String altchaSolution) {
+    return redeem(token, chosenUsername, chosenPassword, altchaSolution);
   }
 
   @Transactional
   RedeemContext redeem(String token) {
-    return redeem(token, null, null);
+    return redeem(token, null, null, null);
   }
 
-  private RedeemContext redeem(String token, String chosenUsername, String chosenPassword) {
+  private RedeemContext redeem(
+      String token, String chosenUsername, String chosenPassword, String altchaSolution) {
     // The remote policy reads must not run while the row lock below is held. Read the token
     // unlocked first; status, expiry and the other checks still decide on the locked row.
-    repository
-        .findByToken(token)
-        .filter(unlocked -> InviteLinkStatus.ACTIVE.name().equals(unlocked.getStatus()))
-        .filter(unlocked -> !InviteLinkKind.CALL.name().equals(unlocked.getLinkKind()))
-        .ifPresent(this::requireDirectInviteAllowed);
+    var unlockedLink =
+        repository
+            .findByToken(token)
+            .filter(unlocked -> InviteLinkStatus.ACTIVE.name().equals(unlocked.getStatus()))
+            .filter(unlocked -> !InviteLinkKind.CALL.name().equals(unlocked.getLinkKind()));
+    unlockedLink.ifPresent(this::requireDirectInviteAllowed);
+    // The bot check may wait for Redis, so it must not hold up other visitors of this link either.
+    boolean botCheckPassed =
+        unlockedLink.filter(AgencyInviteLinkService::opensLiveChat).isPresent();
+    if (botCheckPassed) {
+      altchaService.requireSolved(altchaSolution);
+    }
     AgencyInviteLink link =
         repository
             .findByTokenAndStatus(token, InviteLinkStatus.ACTIVE.name())
@@ -680,6 +693,11 @@ public class AgencyInviteLinkService {
       // enters the cross-agency/cross-tenant topic queue; binding to a concrete agency/tenant and
       // that agency's data-protection declaration happen only when a live consultant accepts.
       if (InviteLinkChatType.LIVE_CHAT.name().equals(link.getChatType())) {
+        // No account, session or room without the bot check, also when the link became usable only
+        // between the unlocked read and the lock.
+        if (!botCheckPassed) {
+          altchaService.requireSolved(altchaSolution);
+        }
         var dto = new CreateAnonymousEnquiryDTO(consultingTypeId).mainTopicId(link.getTopicId());
         var session =
             createAnonymousEnquiryFacade.createAnonymousEnquiry(
@@ -706,6 +724,12 @@ public class AgencyInviteLinkService {
     }
   }
 
+  /** An expired link is refused as such later, not with a request to solve a challenge. */
+  private static boolean opensLiveChat(AgencyInviteLink link) {
+    return InviteLinkChatType.LIVE_CHAT.name().equals(link.getChatType())
+        && (link.getExpiresAt() == null || !link.getExpiresAt().isBefore(LocalDateTime.now()));
+  }
+
   private Long resolveAgencyIdForRegistration(AgencyInviteLink link, Integer consultingTypeId) {
     if (link.getAgencyId() != null) {
       return link.getAgencyId();
@@ -729,8 +753,6 @@ public class AgencyInviteLinkService {
                 new BadRequestException(
                     "No agency in the invite link tenant serves the configured consulting type and topic"));
   }
-
-  // ---------------------------------------------------------------------------------------------
 
   private void applyDefaults(CreateInviteLinkCommand cmd) {
     if (isBlank(cmd.getLinkKind())) cmd.setLinkKind(InviteLinkKind.EXTERNAL_INBOUND.name());

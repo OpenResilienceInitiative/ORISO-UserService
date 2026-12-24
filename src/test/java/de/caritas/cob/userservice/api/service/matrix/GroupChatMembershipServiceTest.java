@@ -412,7 +412,7 @@ class GroupChatMembershipServiceTest {
     verify(matrixSynapseService, never()).leaveRoom(anyString(), any());
   }
 
-  // ── removeParticipantFromRoom: a members-only room must not keep a former participant ─────
+  // removeParticipantFromRoom: a members-only room must not keep a former participant
 
   private Chat membersOnlyChatWithMatrixRoom() {
     return chatBuilder().matrixRoomId(MATRIX_ROOM_ID).membersOnly(true).build();
@@ -482,7 +482,7 @@ class GroupChatMembershipServiceTest {
     verifyNoInteractions(matrixSynapseService);
   }
 
-  // ── removeMemberFromRoomOrFail: a side room is left strictly too ─────────────────────
+  // removeMemberFromRoomOrFail: a side room is left strictly too
 
   @Test
   void removeMemberFromRoomOrFail_Should_Fail_When_TheMemberCannotLeave() {
@@ -510,7 +510,7 @@ class GroupChatMembershipServiceTest {
     verify(matrixSynapseService).leaveRoom("!side:x", "token");
   }
 
-  // ── resolveHumanMembers ────────────────────────────────────────────────────
+  // resolveHumanMembers
 
   @Test
   void resolveHumanMembers_Should_MapConsultantsAndAskers_AndFilterTechnicalAccounts() {
@@ -633,7 +633,7 @@ class GroupChatMembershipServiceTest {
     verifyNoInteractions(matrixSynapseService);
   }
 
-  // ── removeMemberFromRoom ───────────────────────────────────────────────────
+  // removeMemberFromRoom
 
   @Test
   void removeMemberFromRoom_Should_LeaveRoomWithMembersOwnToken() {
@@ -653,7 +653,7 @@ class GroupChatMembershipServiceTest {
     verifyNoInteractions(matrixSynapseService);
   }
 
-  // ── resolveMatrixRoomId(Session) ───────────────────────────────────────────
+  // resolveMatrixRoomId(Session)
 
   @Test
   void resolveMatrixRoomId_Should_PreferSessionMatrixRoomIdColumn() {
@@ -671,7 +671,7 @@ class GroupChatMembershipServiceTest {
     assertNull(groupChatMembershipService.resolveMatrixRoomId(session));
   }
 
-  // ── resolveMatrixRoomId(Chat) gaps ─────────────────────────────────────────
+  // resolveMatrixRoomId(Chat) gaps
 
   @Test
   void resolveMatrixRoomId_Should_ReturnNull_When_ChatIsNull() {

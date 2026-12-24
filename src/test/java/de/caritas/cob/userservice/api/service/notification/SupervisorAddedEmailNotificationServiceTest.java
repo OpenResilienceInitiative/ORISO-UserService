@@ -283,7 +283,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     assertThat(mail.getValue().text()).contains(readableUsername);
   }
 
-  // ── notifySupervisorAdded early-return paths ──────────────────────────────
+  // notifySupervisorAdded early-return paths
 
   @Test
   void notifySupervisorAdded_Should_ReturnEarly_When_SmtpSettingsNotAvailable() {
@@ -359,7 +359,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     // No exception should escape; the method exits cleanly
   }
 
-  // ── notifySupervisorRemoved early-return paths ────────────────────────────
+  // notifySupervisorRemoved early-return paths
 
   @Test
   void notifySupervisorRemoved_Should_ReturnEarly_When_SmtpSettingsNotAvailable() {
@@ -381,7 +381,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     verify(emailRoutes, never()).resolve(any());
   }
 
-  // ── notifyEmailAddressChanged early-return paths ──────────────────────────
+  // notifyEmailAddressChanged early-return paths
 
   @ParameterizedTest
   @ValueSource(strings = {"PLATFORM", "OWN"})
@@ -562,7 +562,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     }
   }
 
-  // ── resolveUserWithEmail ──────────────────────────────────────────────────
+  // resolveUserWithEmail
 
   @Test
   void notifySupervisorAdded_Should_FetchUserFromRepo_When_UserEmailIsDummyButHasUserId() {
@@ -586,7 +586,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     verify(userService).getUser("user-abc");
   }
 
-  // ── emailDummySuffix NPE bug ─────────────────────────────────────────────
+  // emailDummySuffix NPE bug
 
   @Test
   void notifySupervisorAdded_Should_NotThrowNPE_When_EmailDummySuffixIsNull() {
@@ -623,7 +623,7 @@ class SupervisorAddedEmailNotificationServiceTest {
         .doesNotThrowAnyException();
   }
 
-  // ── resolveUserWithEmail edge cases ──────────────────────────────────────
+  // resolveUserWithEmail edge cases
 
   @Test
   void notifySupervisorAdded_Should_NotFetchUser_When_UserIsNull() {
@@ -655,7 +655,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     verify(userService, never()).getUser(any());
   }
 
-  // ── public frontend URL validation ──────────────────────────────
+  // public frontend URL validation
 
   @Test
   void notifyEmailAddressChanged_Should_AllowExplicitLocalUrl_When_ConfigIsLocalhost() {
@@ -672,7 +672,7 @@ class SupervisorAddedEmailNotificationServiceTest {
         .doesNotThrowAnyException();
   }
 
-  // ── notifySupervisorRemoved — valid consultant email ─────────────────────
+  // notifySupervisorRemoved — valid consultant email
 
   @Test
   void notifySupervisorRemoved_Should_AttemptSend_When_ConsultantEmailIsValid() {
@@ -690,7 +690,7 @@ class SupervisorAddedEmailNotificationServiceTest {
         .doesNotThrowAnyException();
   }
 
-  // ── resolveAppFrontendUrl with tenantData ─────────────────────────────────
+  // resolveAppFrontendUrl with tenantData
 
   @Test
   void notifySupervisorAdded_Should_UseUrlFromTemplateSupplier_When_TenantDataProvided() {
@@ -753,7 +753,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     verifyNoInteractions(emailDelivery);
   }
 
-  // ── languageCodeOf — non-German (English) localization paths ─────────────
+  // languageCodeOf — non-German (English) localization paths
 
   @Test
   void notifySupervisorAdded_Should_LocalizeInEnglish_When_UserLanguageCodeIsEnglish() {
@@ -831,7 +831,7 @@ class SupervisorAddedEmailNotificationServiceTest {
         .doesNotThrowAnyException();
   }
 
-  // ── reject loopback and malformed URLs ────────────────────────────
+  // reject loopback and malformed URLs
 
   @Test
   void notifyEmailAddressChanged_Should_AllowExplicitLocalUrl_When_ConfigIs127_0_0_1() {
@@ -912,7 +912,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     assertThat(email.getValue().html()).doesNotContain(settings.emailThemeColor());
   }
 
-  // ── buildSessionUrl — null sessionId ──────────────────────────────────────
+  // buildSessionUrl — null sessionId
 
   @Test
   void notifySupervisorAdded_Should_BuildUrlWithEmptySessionPath_When_SessionIdIsNull() {
@@ -927,7 +927,7 @@ class SupervisorAddedEmailNotificationServiceTest {
         .doesNotThrowAnyException();
   }
 
-  // ── localizeSupervisorAssignmentRemoved — German path ────────────────────
+  // localizeSupervisorAssignmentRemoved — German path
 
   @Test
   void notifySupervisorRemoved_Should_LocalizeInGerman_When_UserLanguageCodeIsGerman() {
@@ -942,7 +942,7 @@ class SupervisorAddedEmailNotificationServiceTest {
         .doesNotThrowAnyException();
   }
 
-  // ── notifyEmailAddressChanged with non-null tenantData ────────────────────
+  // notifyEmailAddressChanged with non-null tenantData
 
   @Test
   void notifyEmailAddressChanged_Should_UseUrlFromTenantData_When_TenantDataProvided() {
@@ -962,7 +962,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     verify(tenantTemplateSupplier).getTemplateAttributes();
   }
 
-  // ── resolveUserWithEmail — userService.getUser() returns empty ────────────
+  // resolveUserWithEmail — userService.getUser() returns empty
 
   @Test
   void notifySupervisorAdded_Should_FallBackToOriginalUser_When_UserServiceReturnsEmpty() {
@@ -980,7 +980,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     verify(userService).getUser("user-xyz");
   }
 
-  // ── SSL SMTP path (isSecure() == true) ───────────────────────────────────
+  // SSL SMTP path (isSecure() == true)
 
   @Test
   void notifyEmailAddressChanged_Should_UseSslSmtp_When_SettingsIsSecureIsTrue() {
@@ -996,7 +996,7 @@ class SupervisorAddedEmailNotificationServiceTest {
         .doesNotThrowAnyException();
   }
 
-  // ── buildSessionUrl — trailing-slash strip ────────────────────────────────
+  // buildSessionUrl — trailing-slash strip
 
   @Test
   void notifyEmailAddressChanged_Should_StripTrailingSlash_When_AppBaseUrlEndsWithSlash() {
@@ -1010,14 +1010,14 @@ class SupervisorAddedEmailNotificationServiceTest {
         .doesNotThrowAnyException();
   }
 
-  // ── helpers ───────────────────────────────────────────────────────────────
+  // helpers
 
   private TenantSystemEmailRouteService.Route routeSettings() {
     return new TenantSystemEmailRouteService.Route(
         TenantSystemEmailRouteService.Mode.PLATFORM, null);
   }
 
-  // ── the design system, and the anonymity rule it enforces ─────────────────
+  // the design system, and the anonymity rule it enforces
 
   @Test
   void teamChangeMailToAnAdviceSeekerNamesNobody() {
@@ -1221,7 +1221,7 @@ class SupervisorAddedEmailNotificationServiceTest {
     verify(resolver).resolve(1L);
   }
 
-  // ── FE#1876 topic duplicate mail ─────────────────────────────────────────
+  // FE#1876 topic duplicate mail
 
   private Consultant topicDuplicateCounsellor() {
     Consultant counsellor = new Consultant();

@@ -29,10 +29,14 @@ public class AnonymousUserDeletionBatch {
   private final @NonNull AnonymousUserDeletionCandidates deletionCandidates;
   private final @NonNull AnonymousUserDeletionUnit deletionUnit;
   private final @NonNull LiveChatAccountClaimService claims;
+  private final @NonNull KeptAccountLiveChatDeletion keptAccountLiveChatDeletion;
   private final @NonNull de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
       archivedBeforeCleanupStart;
 
-  /** Deletes anonymous users whose sessions are done and overdue. */
+  /**
+   * Deletes anonymous users whose sessions are done and overdue, and the overdue live chats of
+   * guests who kept their account.
+   */
   public List<DeletionWorkflowError> deleteOverdueUsers() {
     List<DeletionWorkflowError> workflowErrors = new ArrayList<>();
 
@@ -42,8 +46,28 @@ public class AnonymousUserDeletionBatch {
     for (String userId : deletionCandidates.findOverdueAnonymousUserIds(cutoff)) {
       workflowErrors.addAll(deleteIsolated(userId, cutoff));
     }
+    workflowErrors.addAll(deleteLiveChatsOfKeptAccounts(cutoff));
 
     return workflowErrors;
+  }
+
+  /** A failure here must not lose the results of the guests deleted before. */
+  private List<DeletionWorkflowError> deleteLiveChatsOfKeptAccounts(LocalDateTime cutoff) {
+    try {
+      return keptAccountLiveChatDeletion.deleteOverdue(cutoff);
+    } catch (RuntimeException exception) {
+      log.error(
+          "Live chats of kept accounts could not be selected. Failure type: {}",
+          exception.getClass().getSimpleName());
+      return List.of(
+          DeletionWorkflowError.builder()
+              .deletionSourceType(ASKER)
+              .deletionTargetType(DeletionTargetType.DATABASE)
+              .identifier("live-chats-of-kept-accounts")
+              .reason("Unable to select live chats of kept accounts")
+              .timestamp(nowInUtc())
+              .build());
+    }
   }
 
   /**

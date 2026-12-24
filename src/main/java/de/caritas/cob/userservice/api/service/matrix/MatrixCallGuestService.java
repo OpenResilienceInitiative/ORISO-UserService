@@ -399,11 +399,13 @@ public class MatrixCallGuestService {
    * authority and liveness as admission) and the person holds an unrevoked guest seat in it.
    */
   public boolean isActiveGuest(MatrixCallBinding binding, String matrixUserId) {
+    long now = System.currentTimeMillis();
     return binding.getId() != null
         && binding.getEndedAt() == null
         && !blank(matrixUserId)
         && grantsGuestAuthority(binding)
-        && binding.isLive(System.currentTimeMillis())
+        // Seated guests may read the warning even when no source-room member remains.
+        && (binding.isLive(now) || binding.moderatorReconnectDeadline(now) != null)
         && guests.existsByBindingIdAndMatrixUserIdAndRevokedAtIsNull(binding.getId(), matrixUserId)
         // FE#2209 round 4: in a 1:1 session call a seat counts only while a counsellor is in the
         // call; a guest's own refreshed membership keeps nothing open after every counsellor left.
@@ -585,7 +587,7 @@ public class MatrixCallGuestService {
    * transaction it runs at once, so the takeover (round 10, F2) calls it only after its
    * TransactionTemplate committed revoked_at.
    */
-  private void evictFromLiveKit(String mediaRoomId, String guestMatrixId) {
+  void evictFromLiveKit(String mediaRoomId, String guestMatrixId) {
     var eviction = liveKitEviction == null ? null : liveKitEviction.getIfAvailable();
     if (eviction == null) return;
     Runnable evict = () -> evictQuietly(eviction, mediaRoomId, guestMatrixId);

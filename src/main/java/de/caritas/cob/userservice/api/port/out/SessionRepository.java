@@ -451,7 +451,7 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       select new de.caritas.cob.userservice.api.model.HandoverCandidate(
           s.id, s.agencyId, s.mainTopicId, s.postcode, s.matrixRoomId, s.conversationType,
           s.teamSession, asker.username, owner.username, owner.displayName, owner.internalDisplayName,
-          owner.firstName, owner.lastName)
+          owner.firstName, owner.lastName, owner.tenantId)
       from Session s
       left join s.user asker on :includeNames = true
       left join s.consultant owner on :includeNames = true
@@ -531,12 +531,6 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    */
   Page<Session> findByUserUserId(String userId, Pageable pageable);
 
-  /**
-   * Find the {@link Session} by Matrix room ID.
-   *
-   * @param matrixRoomId the Matrix room ID
-   * @return an {@link Optional} of the session
-   */
   Optional<Session> findByMatrixRoomId(String matrixRoomId);
 
   @Query(DIRECT_SESSIONS + "s.matrixRoomId in :rooms")
@@ -660,6 +654,10 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
 
   /** Sessions waiting for the nightly purge (ORISO-Admin#1524). */
   List<Session> findAllByDeleteDateNotNull();
+
+  /** Ids of the chats whose read window after the advice seeker's deletion has passed (ADR-049). */
+  @Query("select s.id from Session s where s.deletionDueAt <= :now order by s.deletionDueAt")
+  List<Long> findIdsByDeletionDueAtLessThanEqual(@Param("now") LocalDateTime now);
 
   /** Scoped current read even when a roster transaction has an earlier snapshot. */
   @Lock(LockModeType.PESSIMISTIC_READ)
@@ -871,6 +869,23 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   List<Session> findLiveChatSessionsByStatusIn(
       @Param("statuses") Set<SessionStatus> statuses,
       @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);
+
+  /**
+   * The ended live chats of guests who kept their account, unchanged since {@code cutoff}. Read
+   * without locks; {@code LiveChatAccountClaimService#claimOverdueChatOfKeptAccount} checks each
+   * one again.
+   */
+  @Query(
+      """
+      SELECT s.id FROM Session s
+      WHERE s.status IN :statuses
+        AND s.registrationType = de.caritas.cob.userservice.api.model.Session.RegistrationType.ANONYMOUS
+        AND s.updateDate < :cutoff
+        AND EXISTS (SELECT 1 FROM LiveChatAccountClaim claim WHERE claim.userId = s.user.userId
+          AND claim.lifecycle = de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle.PROMOTED)
+      """)
+  List<Long> findOverdueLiveChatIdsOfKeptAccounts(
+      @Param("statuses") Set<SessionStatus> statuses, @Param("cutoff") LocalDateTime cutoff);
 
   /** Find all sessions by a given {@link SessionStatus}. */
   List<Session> findByStatus(SessionStatus status);

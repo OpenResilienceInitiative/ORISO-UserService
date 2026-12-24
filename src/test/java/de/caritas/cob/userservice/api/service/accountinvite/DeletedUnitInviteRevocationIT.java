@@ -269,7 +269,7 @@ class DeletedUnitInviteRevocationIT {
             .build());
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private AccountInvite invite(Long tenantId, Long agencyId, AccountInviteStatus status) {
     return invites.save(row(tenantId, agencyId, status).build());

@@ -1,6 +1,5 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -13,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -31,11 +31,14 @@ import de.caritas.cob.userservice.api.port.in.Messaging;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
-import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
+import de.caritas.cob.userservice.api.tenant.TenantFixtures;
+import de.caritas.cob.userservice.api.tenant.TenantResolverService;
+import de.caritas.cob.userservice.api.tenant.Tenants;
+import de.caritas.cob.userservice.api.tenant.WithTenant;
 import jakarta.persistence.EntityManager;
 import jakarta.servlet.http.Cookie;
 import java.time.LocalDateTime;
@@ -43,12 +46,12 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
@@ -67,13 +70,15 @@ import org.springframework.transaction.annotation.Transactional;
 @AutoConfigureMockMvc
 @ActiveProfiles("testing")
 @Transactional
+@Import(TenantFixtures.class)
+@WithTenant(GroupChatCrossTenantAccessE2EIT.OWN_TENANT)
 class GroupChatCrossTenantAccessE2EIT {
 
   private static final String CSRF_HEADER = "X-CSRF-Token";
   private static final String CSRF_VALUE = "test";
   private static final Cookie CSRF_COOKIE = new Cookie("CSRF-TOKEN", CSRF_VALUE);
 
-  private static final long OWN_TENANT = 1L;
+  static final long OWN_TENANT = 1L;
   private static final long FOREIGN_TENANT = 2L;
   private static final long GROUP_AGENCY = 910_001L;
   private static final long OTHER_AGENCY_SAME_TENANT = 910_002L;
@@ -81,7 +86,7 @@ class GroupChatCrossTenantAccessE2EIT {
 
   @Autowired private MockMvc mockMvc;
   @Autowired private EntityManager entityManager;
-  @Autowired private ConsultantRepository consultantRepository;
+  @Autowired private TenantFixtures fixtures;
   @Autowired private ConsultantAgencyRepository consultantAgencyRepository;
   @Autowired private ChatRepository chatRepository;
   @Autowired private ChatAgencyRepository chatAgencyRepository;
@@ -89,12 +94,12 @@ class GroupChatCrossTenantAccessE2EIT {
   @Autowired private UserRepository userRepository;
 
   @MockitoBean private AuthenticatedUser authenticatedUser;
+  @MockitoBean private TenantResolverService tenantResolver;
+  @MockitoBean private TenantService tenantService;
   @Autowired private AgencyService agencyService;
   @MockitoBean private MatrixSynapseService matrixSynapseService;
   @MockitoSpyBean private GroupChatMembershipService membershipService;
   @MockitoSpyBean private Messaging messaging;
-
-  private String[] consultantIds;
 
   @Autowired
   private de.caritas.cob.userservice.api.config.apiclient.TenantServiceApiControllerFactory
@@ -121,23 +126,8 @@ class GroupChatCrossTenantAccessE2EIT {
   @BeforeEach
   void givenAGroupOfOneTragerAndACounsellorOfAnother() {
     permittedExternalOwnerAndAgencies();
-    consultantIds =
-        StreamSupport.stream(consultantRepository.findAll().spliterator(), false)
-            .filter(consultant -> consultant.getDeleteDate() == null)
-            .limit(3)
-            .map(Consultant::getId)
-            .toArray(String[]::new);
-    assertThat(consultantIds).hasSize(3);
-    owner =
-        inTenantAndAgency(
-            consultantRepository.findById(consultantIds[0]).orElseThrow(),
-            OWN_TENANT,
-            GROUP_AGENCY);
-    foreignCounsellor =
-        inTenantAndAgency(
-            consultantRepository.findById(consultantIds[1]).orElseThrow(),
-            FOREIGN_TENANT,
-            FOREIGN_AGENCY);
+    owner = inTenantAndAgency(OWN_TENANT, GROUP_AGENCY);
+    foreignCounsellor = inTenantAndAgency(FOREIGN_TENANT, FOREIGN_AGENCY);
 
     group =
         chatRepository.save(
@@ -295,9 +285,7 @@ class GroupChatCrossTenantAccessE2EIT {
   @Test
   @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
   void assignedAdviceSeekerCanReadTheScheduleBeforeJoiningFromAnotherTrager() throws Exception {
-    var participant = anAdviceSeekerWithMatrixId("@scheduled:matrix.test");
-    participant.setTenantId(FOREIGN_TENANT);
-    userRepository.save(participant);
+    var participant = anAdviceSeekerWithMatrixId(FOREIGN_TENANT, "@scheduled:matrix.test");
     assignToGroup(participant);
     actingAs(participant);
 
@@ -314,9 +302,7 @@ class GroupChatCrossTenantAccessE2EIT {
   @Test
   @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
   void sameAgencyDoesNotGrantAnAdviceSeekerTheSchedule() throws Exception {
-    var outsider = anAdviceSeekerWithMatrixId("@outsider:matrix.test");
-    outsider.setTenantId(OWN_TENANT);
-    userRepository.save(outsider);
+    var outsider = anAdviceSeekerWithMatrixId(OWN_TENANT, "@outsider:matrix.test");
     entityManager.persist(new UserAgency(outsider, GROUP_AGENCY));
     entityManager.flush();
     entityManager.clear();
@@ -328,7 +314,7 @@ class GroupChatCrossTenantAccessE2EIT {
   @Test
   @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
   void evenAnAssignedAdviceSeekerCannotReadAMembersOnlySchedule() throws Exception {
-    var participant = anAdviceSeekerWithMatrixId("@invalid-membership:matrix.test");
+    var participant = anAdviceSeekerWithMatrixId(OWN_TENANT, "@invalid-membership:matrix.test");
     var storedGroup = chatRepository.findById(group.getId()).orElseThrow();
     storedGroup.setConversationType(ConversationType.INTERNAL_GROUP);
     storedGroup.setMembersOnly(true);
@@ -430,7 +416,7 @@ class GroupChatCrossTenantAccessE2EIT {
   @Test
   @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT, AuthorityValue.UPDATE_CHAT})
   void counsellorOfAnotherTragerCannotBanAnAdviceSeekerFromTheGroup() throws Exception {
-    var adviceSeeker = anAdviceSeekerWithMatrixId("@seeker:matrix.test");
+    var adviceSeeker = anAdviceSeekerWithMatrixId(OWN_TENANT, "@seeker:matrix.test");
     actingAs(foreignCounsellor);
 
     mockMvc
@@ -443,7 +429,7 @@ class GroupChatCrossTenantAccessE2EIT {
   @Test
   @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT, AuthorityValue.UPDATE_CHAT})
   void theOwnerCanBanAnAdviceSeekerFromTheGroup() throws Exception {
-    var adviceSeeker = anAdviceSeekerWithMatrixId("@seeker:matrix.test");
+    var adviceSeeker = anAdviceSeekerWithMatrixId(OWN_TENANT, "@seeker:matrix.test");
     actingAs(owner);
     doReturn(true).when(messaging).banUserFromChat(adviceSeeker.getUserId(), group.getId());
 
@@ -458,7 +444,7 @@ class GroupChatCrossTenantAccessE2EIT {
   @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
   void aCounsellorOfAnotherTragerLinkedToTheGroupsAgencyIdIsStillRefused() throws Exception {
     // Agency ids are not scoped per Träger in this service; the Träger check must hold on its own.
-    var strayLink = inTenantAndAgency(thirdConsultant(), FOREIGN_TENANT, GROUP_AGENCY);
+    var strayLink = inTenantAndAgency(FOREIGN_TENANT, GROUP_AGENCY);
     actingAs(strayLink);
 
     mockMvc
@@ -483,7 +469,7 @@ class GroupChatCrossTenantAccessE2EIT {
   @Test
   @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
   void aColleagueOfTheSameBeratungsstelleKeepsTodaysAccess() throws Exception {
-    var colleague = inTenantAndAgency(thirdConsultant(), OWN_TENANT, GROUP_AGENCY);
+    var colleague = inTenantAndAgency(OWN_TENANT, GROUP_AGENCY);
     actingAs(colleague);
 
     mockMvc.perform(consultantGet("/users/chat/room/" + group.getId())).andExpect(status().isOk());
@@ -493,7 +479,7 @@ class GroupChatCrossTenantAccessE2EIT {
   @Test
   @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
   void aCoModeratorFromAnotherBeratungsstelleSeesTheGroup() throws Exception {
-    var coModerator = inTenantAndAgency(thirdConsultant(), OWN_TENANT, OTHER_AGENCY_SAME_TENANT);
+    var coModerator = inTenantAndAgency(OWN_TENANT, OTHER_AGENCY_SAME_TENANT);
     givenParticipant(coModerator, ParticipantRole.CO_MODERATOR);
     actingAs(coModerator);
 
@@ -527,7 +513,7 @@ class GroupChatCrossTenantAccessE2EIT {
   @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
   void aCoModeratorFromAnotherBeratungsstelleIsAModerator() throws Exception {
     givenTheGroupIsStarted();
-    var coModerator = inTenantAndAgency(thirdConsultant(), OWN_TENANT, OTHER_AGENCY_SAME_TENANT);
+    var coModerator = inTenantAndAgency(OWN_TENANT, OTHER_AGENCY_SAME_TENANT);
     givenParticipant(coModerator, ParticipantRole.CO_MODERATOR);
     actingAs(coModerator);
 
@@ -536,20 +522,28 @@ class GroupChatCrossTenantAccessE2EIT {
         .andExpect(status().isOk());
   }
 
-  private Consultant inTenantAndAgency(Consultant consultant, long tenantId, long agencyId) {
-    consultant.setTenantId(tenantId);
-    var saved = consultantRepository.save(consultant);
-    consultantAgencyRepository.save(
-        ConsultantAgency.builder()
-            .consultant(saved)
-            .agencyId(agencyId)
-            .tenantId(tenantId)
-            .status(ConsultantAgencyStatus.CREATED)
-            .build());
-    return saved;
+  private Consultant inTenantAndAgency(long tenantId, long agencyId) {
+    return Tenants.in(
+        tenantId,
+        () -> {
+          var consultant = fixtures.consultant(tenantId);
+          consultantAgencyRepository.save(
+              ConsultantAgency.builder()
+                  .consultant(consultant)
+                  .agencyId(agencyId)
+                  .tenantId(tenantId)
+                  .status(ConsultantAgencyStatus.CREATED)
+                  .build());
+          // Load the saved agency assignment on the next read, just as a new request would.
+          entityManager.flush();
+          entityManager.clear();
+          return consultant;
+        });
   }
 
   private void actingAs(Consultant consultant) {
+    Tenants.actIn(consultant.getTenantId());
+    when(authenticatedUser.getTenantId()).thenReturn(consultant.getTenantId());
     when(authenticatedUser.getUserId()).thenReturn(consultant.getId());
     when(authenticatedUser.getUsername()).thenReturn(consultant.getUsername());
     when(authenticatedUser.isConsultant()).thenReturn(true);
@@ -560,6 +554,8 @@ class GroupChatCrossTenantAccessE2EIT {
   }
 
   private void actingAs(User user) {
+    Tenants.actIn(user.getTenantId());
+    when(authenticatedUser.getTenantId()).thenReturn(user.getTenantId());
     when(authenticatedUser.getUserId()).thenReturn(user.getUserId());
     when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
     when(authenticatedUser.getRoles()).thenReturn(Set.of(UserRole.USER.getValue()));
@@ -577,10 +573,6 @@ class GroupChatCrossTenantAccessE2EIT {
         .queryParam("from", start.minusDays(1).toString())
         .queryParam("to", start.plusDays(1).toString())
         .queryParam("limit", "5");
-  }
-
-  private Consultant thirdConsultant() {
-    return consultantRepository.findById(consultantIds[2]).orElseThrow();
   }
 
   private void givenParticipant(Consultant consultant, ParticipantRole role) {
@@ -603,14 +595,17 @@ class GroupChatCrossTenantAccessE2EIT {
     entityManager.clear();
   }
 
-  private User anAdviceSeekerWithMatrixId(String matrixUserId) {
-    var adviceSeeker = userRepository.findAll().iterator().next();
-    adviceSeeker.setMatrixUserId(matrixUserId);
-    adviceSeeker.setDeleteDate(null);
-    var saved = userRepository.save(adviceSeeker);
-    entityManager.flush();
-    entityManager.clear();
-    return saved;
+  private User anAdviceSeekerWithMatrixId(long tenantId, String matrixUserId) {
+    return Tenants.in(
+        tenantId,
+        () -> {
+          var adviceSeeker = fixtures.adviceSeeker(tenantId);
+          adviceSeeker.setMatrixUserId(matrixUserId);
+          var saved = userRepository.save(adviceSeeker);
+          entityManager.flush();
+          entityManager.clear();
+          return saved;
+        });
   }
 
   private MockHttpServletRequestBuilder consultantPut(String path) {

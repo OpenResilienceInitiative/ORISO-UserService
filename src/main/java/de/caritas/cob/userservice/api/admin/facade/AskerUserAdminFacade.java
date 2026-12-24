@@ -52,11 +52,6 @@ public class AskerUserAdminFacade {
     return askerAdminSearchService.findAskers(page, perPage, filter);
   }
 
-  /**
-   * Marks the asker with the given id for deletion.
-   *
-   * @param userId the id of the asker
-   */
   public void markAskerForDeletion(String userId) {
     adminScope.assertMay(Target.adviceSeeker(userId));
     User user =

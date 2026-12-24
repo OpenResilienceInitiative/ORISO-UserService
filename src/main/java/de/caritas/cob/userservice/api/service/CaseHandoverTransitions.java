@@ -86,11 +86,21 @@ final class CaseHandoverTransitions {
     return status == Status.GRANTED || status == Status.GRANTED_PENDING_CLIENT_OPTOUT;
   }
 
+  /** Request and repair share time boundaries. Repair can also honor a newer, ended grant. */
+  static boolean isLiveCoAccess(CaseHandoverRequest request, LocalDateTime now) {
+    return effectiveAccessType(request) == AccessType.CO_ACCESS && hasUnexpiredGrant(request, now);
+  }
+
+  static boolean hasUnexpiredGrant(CaseHandoverRequest request, LocalDateTime now) {
+    return hasGrantedAccess(request.getStatus()) && !due(request.getExpiresAt(), now);
+  }
+
+  private static boolean due(LocalDateTime expiresAt, LocalDateTime now) {
+    return expiresAt != null && !expiresAt.isAfter(now);
+  }
+
   static boolean isExpiredCoAccess(
       Status status, AccessType accessType, LocalDateTime expiresAt, LocalDateTime now) {
-    return hasGrantedAccess(status)
-        && accessType == AccessType.CO_ACCESS
-        && expiresAt != null
-        && !expiresAt.isAfter(now);
+    return hasGrantedAccess(status) && accessType == AccessType.CO_ACCESS && due(expiresAt, now);
   }
 }

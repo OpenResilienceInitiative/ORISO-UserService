@@ -143,7 +143,7 @@ class CounsellorTopicPermissionWizardIT {
     Tenants.acrossAll(() -> seededInviteIds.forEach(accountInviteRepository::deleteById));
   }
 
-  // --- resolve -----------------------------------------------------------------------------------
+  // resolve
 
   @Test
   void resolve_create_offersTheAgencyTopicsPlusEveryTraegerTopic() throws Exception {
@@ -192,7 +192,7 @@ class CounsellorTopicPermissionWizardIT {
         .andExpect(jsonPath("$.availableTopics.length()").value(0));
   }
 
-  // --- register ----------------------------------------------------------------------------------
+  // register
 
   @Test
   void register_selectExisting_rejectsATopicTheAgencyDoesNotOffer() throws Exception {
@@ -268,7 +268,7 @@ class CounsellorTopicPermissionWizardIT {
     register(token, "[]").andExpect(status().isOk());
   }
 
-  // --- helpers -----------------------------------------------------------------------------------
+  // helpers
 
   private void agencyOffers(Long... topicIds) {
     when(agencyService.getAgencyWithoutCaching(AGENCY_ID))
