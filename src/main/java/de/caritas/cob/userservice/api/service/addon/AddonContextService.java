@@ -59,8 +59,11 @@ public class AddonContextService {
     }
     var asker = userRepository.findByUserIdAndDeleteDateIsNull(userId);
     if (asker.isPresent()) {
-      requireTenant(asker.get().getTenantId(), tenantId);
-      return askerContext(userId, tenantId);
+      var sessions = sessionRepository.findByUserUserId(userId);
+      if (!AddonAskerTenants.belongs(asker.get(), () -> sessions, tenantId)) {
+        throw new NotFoundException("User not found");
+      }
+      return askerContext(userId, tenantId, sessions);
     }
     var consultant = consultantRepository.findByIdAndDeleteDateIsNull(userId);
     if (consultant.isPresent()) {
@@ -70,9 +73,9 @@ public class AddonContextService {
     throw new NotFoundException("User not found");
   }
 
-  private AddonContextDTO askerContext(String userId, Long tenantId) {
+  private AddonContextDTO askerContext(String userId, Long tenantId, List<Session> allSessions) {
     var sessions =
-        sessionRepository.findByUserUserId(userId).stream()
+        allSessions.stream()
             .filter(session -> inTenant(session.getTenantId(), tenantId))
             .sorted(Comparator.comparing(Session::getId))
             .toList();

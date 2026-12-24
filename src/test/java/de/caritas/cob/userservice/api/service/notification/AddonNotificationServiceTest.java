@@ -52,6 +52,7 @@ class AddonNotificationServiceTest {
   @Mock private ConsultantRepository consultantRepository;
   @Mock private EventNotificationService eventNotificationService;
   @Mock private AddonNotificationMailer mailer;
+  @Mock private de.caritas.cob.userservice.api.port.out.SessionRepository sessionRepository;
   @InjectMocks private AddonNotificationService service;
 
   private final ObjectMapper objectMapper = new ObjectMapper();
@@ -168,6 +169,36 @@ class AddonNotificationServiceTest {
                     request("unknown", 1L, "asker.navigation", null, true, de("T"), de("X"))))
         .isInstanceOf(NotFoundException.class);
     verifyNoInteractions(mailer);
+  }
+
+  /** ORISO-Frontend#3066: an advice seeker may be counselled by a Träger they did not join at. */
+  @Test
+  void anAskerIsNotifiedByATenantThatCounselsThem() {
+    var asker = new User();
+    asker.setUserId("further");
+    asker.setTenantId(2L);
+    when(userRepository.findByUserIdForUpdate("further")).thenReturn(Optional.of(asker));
+    var own = new de.caritas.cob.userservice.api.model.Session();
+    own.setTenantId(1L);
+    var deleted = new de.caritas.cob.userservice.api.model.Session();
+    deleted.setTenantId(3L);
+    deleted.setDeleteDate(LocalDateTime.now());
+    org.mockito.Mockito.lenient()
+        .when(sessionRepository.findByUserUserId("further"))
+        .thenReturn(java.util.List.of(own, deleted));
+
+    service.create(request("further", 1L, "asker.navigation", null, false, de("T"), de("X")));
+
+    verify(eventNotificationService)
+        .createAddonNotification(any(), eq(1L), any(), any(), any(), any(), any());
+    for (long notTheirs : new long[] {3L, 4L}) {
+      assertThatThrownBy(
+              () ->
+                  service.create(
+                      request(
+                          "further", notTheirs, "asker.navigation", null, false, de("T"), de("X"))))
+          .isInstanceOf(BadRequestException.class);
+    }
   }
 
   @Test

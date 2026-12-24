@@ -85,8 +85,7 @@ public class SupervisorAddedEmailNotificationService {
       boolean includeAdviceSeeker) {
     var session = loadEmailableSession(sessionId);
     if (session == null) return;
-    Long tenantId =
-        tenantData != null ? tenantData.getTenantId() : resolveTenantId(sessionUser, supervisor);
+    Long tenantId = resolveTenantId(tenantData, session, sessionUser, supervisor);
     var route = resolveRoute(tenantId, TenantSystemEmailDelivery.Purpose.SUPERVISOR_ADDED);
     if (route == null) {
       return;
@@ -166,8 +165,7 @@ public class SupervisorAddedEmailNotificationService {
       boolean includeAdviceSeeker) {
     var session = loadEmailableSession(sessionId);
     if (session == null) return;
-    Long tenantId =
-        tenantData != null ? tenantData.getTenantId() : resolveTenantId(sessionUser, supervisor);
+    Long tenantId = resolveTenantId(tenantData, session, sessionUser, supervisor);
     var route = resolveRoute(tenantId, TenantSystemEmailDelivery.Purpose.SUPERVISOR_REMOVED);
     if (route == null) {
       return;
@@ -329,7 +327,15 @@ public class SupervisorAddedEmailNotificationService {
     }
   }
 
-  private Long resolveTenantId(User sessionUser, Consultant supervisor) {
+  /** The account may be registered with another Träger than the conversation's (FE#3066). */
+  private Long resolveTenantId(
+      TenantData tenantData, Session session, User sessionUser, Consultant supervisor) {
+    if (tenantData != null) {
+      return tenantData.getTenantId();
+    }
+    if (session.getTenantId() != null) {
+      return session.getTenantId();
+    }
     if (sessionUser != null && sessionUser.getTenantId() != null) {
       return sessionUser.getTenantId();
     }

@@ -222,8 +222,31 @@ class AddonContextServiceTest {
     assertThatThrownBy(() -> service.contextOf(ASKER_ID, 1L)).isInstanceOf(NotFoundException.class);
     assertThatThrownBy(() -> service.contextOf(CONSULTANT_ID, 3L))
         .isInstanceOf(NotFoundException.class);
-    verify(sessionRepository, never()).findByUserUserId(anyString());
     verify(sessionRepository, never()).findByConsultantId(anyString(), any(Pageable.class));
+  }
+
+  /** ORISO-Frontend#3066: counselled by tenant 1 as well, so tenant 1 sees its own part only. */
+  @Test
+  void anAskerOfAnotherTenantIsKnownWhereTheyAreCounselled() {
+    var asker = new User();
+    asker.setUserId(ASKER_ID);
+    asker.setTenantId(2L);
+    when(userRepository.findByUserIdAndDeleteDateIsNull(ASKER_ID)).thenReturn(Optional.of(asker));
+    var deleted = session(23L, 7L, consultant, SessionStatus.DONE, 3L);
+    deleted.setDeleteDate(java.time.LocalDateTime.now());
+    when(sessionRepository.findByUserUserId(ASKER_ID))
+        .thenReturn(
+            List.of(
+                session(21L, 7L, consultant, SessionStatus.IN_PROGRESS, 1L),
+                session(22L, 8L, consultant, SessionStatus.IN_PROGRESS, 2L),
+                deleted));
+
+    var context = service.contextOf(ASKER_ID, 1L);
+
+    assertThat(context.sessions())
+        .containsExactly(new SessionRef(21L, 7L, CONSULTANT_ID, "IN_PROGRESS"));
+    assertThat(context.agencyIds()).containsExactly(7L);
+    assertThatThrownBy(() -> service.contextOf(ASKER_ID, 3L)).isInstanceOf(NotFoundException.class);
   }
 
   @Test

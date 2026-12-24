@@ -780,6 +780,35 @@ class CreateSessionFacadeTest {
     verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
   }
 
+  /** ORISO-Frontend#3066: also without a verification the request goes to the centre's Träger. */
+  @Test
+  void createUserSession_Should_StoreTheFallbackWithTheTenantOfTheCentre() {
+    var agencies = mock(de.caritas.cob.userservice.api.service.agency.AgencyService.class);
+    when(agencies.getAgencyWithoutCaching(AGENCY_ID)).thenReturn(partlyBlockedAgency());
+    when(servingTenants.getRestrictedTenantData(41L))
+        .thenReturn(
+            new de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO()
+                .subdomain("other"));
+    var storedIn = new java.util.concurrent.atomic.AtomicReference<Long>();
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenAnswer(
+            call -> {
+              storedIn.set(de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant());
+              return SESSION_WITHOUT_CONSULTANT;
+            });
+
+    de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(40L);
+    try {
+      createSessionWithRefusedVerification(agencies, TOPIC_ID_SERVED_BY_AGENCY);
+    } finally {
+      de.caritas.cob.userservice.api.tenant.TenantContext.clear();
+    }
+
+    assertEquals(41L, storedIn.get());
+  }
+
+  private final TenantService servingTenants = mock(TenantService.class);
+
   /** A group chat consulting type, so no AVV decision can refuse in the fallback's place. */
   private void createSessionWithRefusedVerification(
       de.caritas.cob.userservice.api.service.agency.AgencyService agencies, Long mainTopicId) {
@@ -797,7 +826,7 @@ class CreateSessionFacadeTest {
             directSessionMatrixRoomService,
             caseSharingGate,
             teamSessionReadOnly,
-            new ServingTenant(mock(TenantService.class)));
+            new ServingTenant(servingTenants));
     when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
         .thenThrow(
             org.springframework.web.client.HttpClientErrorException.create(

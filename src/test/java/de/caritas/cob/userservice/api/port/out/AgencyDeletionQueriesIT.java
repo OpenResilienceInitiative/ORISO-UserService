@@ -89,7 +89,7 @@ class AgencyDeletionQueriesIT {
 
   @Test
   void countActiveAdviceSeekersOnlyInAgency_Should_countThoseWithNoOtherAgency() {
-    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY)).isEqualTo(2L);
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT)).isEqualTo(2L);
   }
 
   @Test
@@ -169,7 +169,25 @@ class AgencyDeletionQueriesIT {
   void countSessionsOfKeptAdviceSeekers_Should_leaveOutThoseDeletedWithTheAgency_BeforeMarking() {
     // The preview runs before the cascade marks anybody: onlyBySession's session goes with the
     // account, so only the sessions of advice seekers who belong elsewhere are counted.
-    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY)).isEqualTo(2L);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT)).isEqualTo(2L);
+  }
+
+  /** ORISO-Frontend#3066: registered with another Träger, counselled only here: account stays. */
+  @Test
+  void previewCounts_Should_keepTheAccountOfAnotherTenant() {
+    var registeredElsewhere = asker();
+    registeredElsewhere.setTenantId(TENANT + 1);
+    session(registeredElsewhere, AGENCY, SessionStatus.IN_PROGRESS, null);
+    var legacy = asker();
+    legacy.setTenantId(null);
+    session(legacy, AGENCY, SessionStatus.IN_PROGRESS, null);
+    entityManager.flush();
+
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT)).isEqualTo(2L);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT)).isEqualTo(4L);
+    // Without several Träger nobody is registered elsewhere.
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, null)).isEqualTo(4L);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, null)).isEqualTo(2L);
   }
 
   @Test

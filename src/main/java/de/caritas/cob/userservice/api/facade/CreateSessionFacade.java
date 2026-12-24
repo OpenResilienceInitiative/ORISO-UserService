@@ -291,8 +291,14 @@ public class CreateSessionFacade {
           ex.getMessage());
       // The stand-in below says nothing about legal texts, so ask before using it
       // (ORISO-Frontend#3068). Refuses when the centre cannot be read at all.
-      dpaPolicy.requireFoundAndReleasedCentre(userDTO.getAgencyId(), userDTO.getMainTopicId());
-      agencyDTO = new AgencyDTO().id(userDTO.getAgencyId()).teamAgency(false);
+      var centre =
+          dpaPolicy.requireFoundAndReleasedCentre(userDTO.getAgencyId(), userDTO.getMainTopicId());
+      // Its Träger is known all the same: the request belongs there (ORISO-Frontend#3066).
+      agencyDTO =
+          new AgencyDTO()
+              .id(userDTO.getAgencyId())
+              .teamAgency(false)
+              .tenantId(centre == null ? null : centre.getTenantId());
     }
 
     if (isNull(agencyDTO)) {

@@ -353,6 +353,30 @@ class AdditionalRequestAtAnotherTenantIT {
     assertThat(announce("$stranger")).isZero();
   }
 
+  @Test
+  void theCounsellorOfTheOtherTenantRestoresTheArchivedConversation() throws Exception {
+    requestAtOtherTenant();
+    var counsellor = fixtures.consultant(OTHER, OTHER_AGENCY);
+    Tenants.acrossAll(
+        () -> {
+          var session = sessions.findById(createdSessionId).orElseThrow();
+          session.setMatrixRoomId(ROOM);
+          session.setConsultant(counsellor);
+          session.setStatus(SessionStatus.IN_ARCHIVE);
+          sessions.save(session);
+        });
+    signInAs(fixtures.consultant(HOME, HOME_AGENCY));
+    assertThat(send("PUT", "/users/sessions/" + createdSessionId + "/dearchive", "").statusCode())
+        .isGreaterThanOrEqualTo(400);
+
+    signInAs(counsellor);
+    var restored = send("PUT", "/users/sessions/" + createdSessionId + "/dearchive", "");
+
+    assertThat(restored.statusCode()).as(restored.headers() + restored.body()).isEqualTo(200);
+    var stored = Tenants.acrossAll(() -> sessions.findById(createdSessionId)).orElseThrow();
+    assertThat(stored.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+  }
+
   /** How many people the caller's message in the other tenant's room notifies. */
   private long announce(String eventId) throws Exception {
     long before = Tenants.acrossAll(() -> notifications.count());

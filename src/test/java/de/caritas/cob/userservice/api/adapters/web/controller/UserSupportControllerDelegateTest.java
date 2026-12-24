@@ -11,11 +11,11 @@ import de.caritas.cob.userservice.api.facade.EmailNotificationFacade;
 import de.caritas.cob.userservice.api.service.ConsultantImportService;
 import de.caritas.cob.userservice.api.service.SessionDataService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
+import de.caritas.cob.userservice.api.tenant.ServingTenant;
 import de.caritas.cob.userservice.api.tenant.TenantData;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
@@ -33,8 +33,20 @@ class UserSupportControllerDelegateTest {
   @Mock private ConsultantImportService consultantImportService;
   @Mock private EmailNotificationFacade emailNotificationFacade;
   @Mock private SessionDataService sessionDataService;
+  @Mock private de.caritas.cob.userservice.api.admin.service.tenant.TenantService tenantService;
 
-  @InjectMocks private UserSupportControllerDelegate delegate;
+  private UserSupportControllerDelegate delegate;
+
+  @org.junit.jupiter.api.BeforeEach
+  void setUp() {
+    delegate =
+        new UserSupportControllerDelegate(
+            sessionService,
+            consultantImportService,
+            emailNotificationFacade,
+            sessionDataService,
+            new ServingTenant(tenantService));
+  }
 
   @Test
   void importConsultantsShouldStartImportAndReturnOk() {
@@ -83,6 +95,34 @@ class UserSupportControllerDelegateTest {
     verify(emailNotificationFacade).sendReassignRequestNotification(MATRIX_ROOM_ID, null);
     verify(emailNotificationFacade, never())
         .sendReassignConfirmationNotification(any(), any(TenantData.class));
+  }
+
+  /** ORISO-Frontend#3066: mails about a conversation are sent in the Träger it belongs to. */
+  @Test
+  void sendReassignmentNotificationShouldRunInTheTenantOfTheConversation() {
+    var session = new de.caritas.cob.userservice.api.model.Session();
+    session.setTenantId(8L);
+    org.mockito.Mockito.lenient()
+        .when(sessionService.getSessionByMatrixRoomId(MATRIX_ROOM_ID))
+        .thenReturn(session);
+    org.mockito.Mockito.lenient()
+        .when(tenantService.getRestrictedTenantData(8L))
+        .thenReturn(
+            new de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO()
+                .subdomain("other"));
+    var notification =
+        new ReassignmentNotificationDTO(MATRIX_ROOM_ID, CONSULTANT_UUID).isConfirmed(true);
+    var used = org.mockito.ArgumentCaptor.forClass(TenantData.class);
+
+    de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(7L);
+    try {
+      delegate.sendReassignmentNotification(notification);
+    } finally {
+      de.caritas.cob.userservice.api.tenant.TenantContext.clear();
+    }
+
+    verify(emailNotificationFacade).sendReassignConfirmationNotification(any(), used.capture());
+    assertThat(used.getValue().getTenantId()).isEqualTo(8L);
   }
 
   @Test

@@ -27,6 +27,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @RequiredArgsConstructor
 public class AgencyAdviceSeekerUnlinker {
 
+  /** Accounts without a Träger belong to the first one. */
+  private static final Long LEGACY_TENANT = 1L;
+
   /** What happened to the advice seeker. */
   public sealed interface Outcome {}
 
@@ -47,16 +50,17 @@ public class AgencyAdviceSeekerUnlinker {
   /**
    * An advice seeker may counsel with several Träger (ORISO-Frontend#3066). So whether they belong
    * elsewhere too is asked across all of them, and an account registered with another Träger than
-   * the acting admin's is never {@link OnlyHere}: it is not that admin's to delete.
+   * the Beratungsstelle's is never {@link OnlyHere}: it does not go with this one.
+   *
+   * @param centreTenant the Träger of the Beratungsstelle; null without several Träger
    */
-  public Outcome unlink(String userId, Long agencyId, LocalDateTime now) {
-    var actingTenant = TenantContext.getCurrentTenant();
+  public Outcome unlink(String userId, Long agencyId, Long centreTenant, LocalDateTime now) {
     return TenantContext.supplyAcrossTenants(
-        () -> unlinkAcrossTenants(userId, agencyId, now, actingTenant));
+        () -> unlinkAcrossTenants(userId, agencyId, centreTenant, now));
   }
 
   private Outcome unlinkAcrossTenants(
-      String userId, Long agencyId, LocalDateTime now, Long actingTenant) {
+      String userId, Long agencyId, Long centreTenant, LocalDateTime now) {
     var transaction = new TransactionTemplate(transactionManager);
     transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     return transaction.execute(
@@ -65,7 +69,7 @@ public class AgencyAdviceSeekerUnlinker {
           if (user.isEmpty() || user.get().getDeleteDate() != null) {
             return new Gone();
           }
-          if (!isForeign(user.get(), actingTenant)
+          if (!isForeign(user.get(), centreTenant)
               && !sessionRepository.hasActiveSessionOutsideAgency(userId, agencyId)
               && !userAgencyRepository.hasMembershipOutsideAgency(userId, agencyId)) {
             return new OnlyHere();
@@ -77,10 +81,8 @@ public class AgencyAdviceSeekerUnlinker {
         });
   }
 
-  private static boolean isForeign(User user, Long actingTenant) {
-    return actingTenant != null
-        && !TenantContext.TECHNICAL_TENANT_ID.equals(actingTenant)
-        && user.getTenantId() != null
-        && !actingTenant.equals(user.getTenantId());
+  private static boolean isForeign(User user, Long centreTenant) {
+    var registeredWith = user.getTenantId() == null ? LEGACY_TENANT : user.getTenantId();
+    return centreTenant != null && !centreTenant.equals(registeredWith);
   }
 }

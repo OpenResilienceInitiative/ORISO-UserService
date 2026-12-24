@@ -29,6 +29,7 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 class AgencyAdviceSeekerUnlinkerTest {
 
   private static final Long AGENCY = 7L;
+  private static final Long CENTRE_TENANT = 7L;
   private static final String USER = "asker";
   private static final LocalDateTime NOW = LocalDateTime.of(2026, 11, 24, 10, 0);
 
@@ -49,12 +50,12 @@ class AgencyAdviceSeekerUnlinkerTest {
 
   @Test
   void unlink_Should_takeSessionsAndMembershipHere_underTheRowLock_When_linkedElsewhere() {
-    when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(new User()));
+    when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(registeredHere()));
     when(sessionRepository.hasActiveSessionOutsideAgency(USER, AGENCY)).thenReturn(false);
     when(userAgencyRepository.hasMembershipOutsideAgency(USER, AGENCY)).thenReturn(true);
     when(sessionRepository.markSessionsOfUserInAgencyForDeletion(USER, AGENCY, NOW)).thenReturn(2);
 
-    var outcome = unlinker.unlink(USER, AGENCY, NOW);
+    var outcome = unlinker.unlink(USER, AGENCY, CENTRE_TENANT, NOW);
 
     assertThat(outcome).isEqualTo(new Kept(2));
     var order =
@@ -68,11 +69,11 @@ class AgencyAdviceSeekerUnlinkerTest {
 
   @Test
   void unlink_Should_takeNothing_When_theAdviceSeekerBelongsOnlyHere() {
-    when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(new User()));
+    when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(registeredHere()));
     when(sessionRepository.hasActiveSessionOutsideAgency(USER, AGENCY)).thenReturn(false);
     when(userAgencyRepository.hasMembershipOutsideAgency(USER, AGENCY)).thenReturn(false);
 
-    var outcome = unlinker.unlink(USER, AGENCY, NOW);
+    var outcome = unlinker.unlink(USER, AGENCY, CENTRE_TENANT, NOW);
 
     // Their link here is what lets the next call find them if marking the account fails.
     assertThat(outcome).isInstanceOf(OnlyHere.class);
@@ -86,7 +87,7 @@ class AgencyAdviceSeekerUnlinkerTest {
     marked.setDeleteDate(NOW.minusDays(1));
     when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(marked));
 
-    assertThat(unlinker.unlink(USER, AGENCY, NOW)).isInstanceOf(Gone.class);
+    assertThat(unlinker.unlink(USER, AGENCY, CENTRE_TENANT, NOW)).isInstanceOf(Gone.class);
     verify(sessionRepository, never()).markSessionsOfUserInAgencyForDeletion(any(), any(), any());
   }
 
@@ -94,8 +95,26 @@ class AgencyAdviceSeekerUnlinkerTest {
   void unlink_Should_doNothing_When_theAdviceSeekerIsGone() {
     when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.empty());
 
-    assertThat(unlinker.unlink(USER, AGENCY, NOW)).isInstanceOf(Gone.class);
+    assertThat(unlinker.unlink(USER, AGENCY, CENTRE_TENANT, NOW)).isInstanceOf(Gone.class);
     verify(userAgencyRepository, never()).deleteMembershipsOfUserInAgency(any(), any());
+  }
+
+  @Test
+  void unlink_Should_compareNothing_When_thereAreNoSeveralTenants() {
+    var registered = new User();
+    registered.setTenantId(8L);
+    when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(registered));
+
+    assertThat(unlinker.unlink(USER, AGENCY, null, NOW)).isInstanceOf(OnlyHere.class);
+  }
+
+  /** Accounts without a Träger belong to the first one. */
+  @Test
+  void unlink_Should_countALegacyAccountToTheFirstTenant() {
+    when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(new User()));
+
+    assertThat(unlinker.unlink(USER, AGENCY, 1L, NOW)).isInstanceOf(OnlyHere.class);
+    assertThat(unlinker.unlink(USER, AGENCY, CENTRE_TENANT, NOW)).isInstanceOf(Kept.class);
   }
 
   @Test
@@ -108,7 +127,7 @@ class AgencyAdviceSeekerUnlinkerTest {
 
     TenantContext.setCurrentTenant(7L);
     try {
-      assertThat(unlinker.unlink(USER, AGENCY, NOW)).isEqualTo(new Kept(1));
+      assertThat(unlinker.unlink(USER, AGENCY, CENTRE_TENANT, NOW)).isEqualTo(new Kept(1));
       assertThat(TenantContext.getCurrentTenant()).isEqualTo(7L);
     } finally {
       TenantContext.clear();
@@ -130,10 +149,30 @@ class AgencyAdviceSeekerUnlinkerTest {
 
     TenantContext.setCurrentTenant(7L);
     try {
-      assertThat(unlinker.unlink(USER, AGENCY, NOW)).isInstanceOf(Kept.class);
+      assertThat(unlinker.unlink(USER, AGENCY, CENTRE_TENANT, NOW)).isInstanceOf(Kept.class);
     } finally {
       TenantContext.clear();
     }
     assertThat(tenantOfTheQuestion.get()).isEqualTo(TenantContext.TECHNICAL_TENANT_ID);
+  }
+
+  @Test
+  void unlink_Should_keepTheAccountOfAnotherTenant_When_aPlatformAdminDeletesTheCentre() {
+    var registeredElsewhere = new User();
+    registeredElsewhere.setTenantId(8L);
+    when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(registeredElsewhere));
+
+    TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
+    try {
+      assertThat(unlinker.unlink(USER, AGENCY, CENTRE_TENANT, NOW)).isInstanceOf(Kept.class);
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  private static User registeredHere() {
+    var user = new User();
+    user.setTenantId(CENTRE_TENANT);
+    return user;
   }
 }

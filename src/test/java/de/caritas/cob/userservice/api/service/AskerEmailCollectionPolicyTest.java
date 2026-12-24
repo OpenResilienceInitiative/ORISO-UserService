@@ -208,13 +208,43 @@ class AskerEmailCollectionPolicyTest {
   }
 
   @ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(longs = {99L, 0L, -1L})
-  void explicitForeignOrInvalidPersonalSessionTenantDoesNotGrantAContext(long sessionTenant) {
+  @org.junit.jupiter.params.provider.ValueSource(longs = {0L, -1L})
+  void anInvalidPersonalSessionTenantDoesNotGrantAContext(long sessionTenant) {
     allowOnly(ConversationType.AGENCY_COUNSELLING);
     var foreign = session(ConversationType.AGENCY_COUNSELLING, user);
     foreign.setTenantId(sessionTenant);
     when(sessions.findByUser(user)).thenReturn(List.of(foreign));
     assertThat(policy.allowedForAccount(user)).isFalse();
+  }
+
+  /** ORISO-Frontend#3066: counselled by another Träger, whose own setting decides there. */
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({"true,true", "false,false"})
+  void aConversationWithAnotherTenantFollowsThatTenantsSetting(boolean theirs, boolean expected) {
+    allowOnly(ConversationType.SELF_HELP);
+    var further = session(ConversationType.AGENCY_COUNSELLING, user);
+    further.setTenantId(99L);
+    when(sessions.findByUser(user)).thenReturn(List.of(further));
+    when(tenants.getRestrictedTenantDataFresh(99L))
+        .thenReturn(
+            new RestrictedTenantDTO()
+                .id(99L)
+                .settings(
+                    new de.caritas.cob.userservice.tenantservice.generated.web.model.Settings()
+                        .featureAskerEmailCollectionAgencyCounsellingEnabled(theirs)));
+
+    assertThat(policy.allowedForAccount(user)).isEqualTo(expected);
+  }
+
+  @Test
+  void theAccountTenantsMasterSwitchAlsoCoversConversationsElsewhere() {
+    settings.featureAskerEmailEnabled(false);
+    var further = session(ConversationType.AGENCY_COUNSELLING, user);
+    further.setTenantId(99L);
+    lenient().when(sessions.findByUser(user)).thenReturn(List.of(further));
+
+    assertThat(policy.allowedForAccount(user)).isFalse();
+    verify(tenants, never()).getRestrictedTenantDataFresh(99L);
   }
 
   @Test
