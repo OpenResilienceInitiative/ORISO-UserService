@@ -54,9 +54,12 @@ public class GroupSeriesEndService {
       return Set.of();
     }
     var ids = groups.stream().map(Chat::getId).toList();
+    // A running group is never ended, whatever was noted about it earlier.
+    var running = groups.stream().filter(Chat::isActive).map(Chat::getId).toList();
     var closed =
         endedInvites.findByChatIdInAndEndedAtAfter(ids, cutoff()).stream()
             .map(EndedGroupInvite::getChatId)
+            .filter(id -> !running.contains(id))
             .collect(Collectors.toSet());
     var waiting =
         groups.stream()
@@ -101,7 +104,7 @@ public class GroupSeriesEndService {
     if (!isSelfHelpGroup(chat) || chat.getInviteToken() == null) {
       return;
     }
-    endedInvites.deleteByChatId(chat.getId());
+    forget(chat.getId());
     var tokenHash = hash(chat.getInviteToken());
     var now = nowInUtc();
     endedInvites.saveAll(
@@ -120,7 +123,10 @@ public class GroupSeriesEndService {
   /** A group that was given new dates is open again. */
   @Transactional
   public void forget(Long chatId) {
-    endedInvites.deleteByChatId(chatId);
+    // A delete that matches nothing still locks a gap on MariaDB, so look first.
+    if (endedInvites.existsByChatId(chatId)) {
+      endedInvites.deleteByChatId(chatId);
+    }
   }
 
   @Transactional

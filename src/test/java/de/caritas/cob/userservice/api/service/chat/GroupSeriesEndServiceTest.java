@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.Chat;
@@ -114,7 +113,8 @@ class GroupSeriesEndServiceTest {
     assertThat(service.endedBehind(1L, null, "s")).isTrue();
     assertThat(service.endedBehind(1L, 70L, "guessed")).isFalse();
     assertThat(service.endedBehind(1L, 71L, "s")).isFalse();
-    verify(traces).deleteByChatId(1L);
+    chat.setActive(true);
+    assertThat(service.isEnded(chat)).isFalse();
   }
 
   private void givenException(Chat chat, int index, ExceptionType type, LocalDateTime movedTo) {

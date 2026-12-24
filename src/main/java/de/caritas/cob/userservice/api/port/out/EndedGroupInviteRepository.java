@@ -14,6 +14,8 @@ public interface EndedGroupInviteRepository extends CrudRepository<EndedGroupInv
   List<EndedGroupInvite> findByChatIdInAndEndedAtAfter(
       Collection<Long> chatIds, LocalDateTime cutoff);
 
+  boolean existsByChatId(Long chatId);
+
   @Modifying
   @Query("delete from EndedGroupInvite e where e.chatId = :chatId")
   void deleteByChatId(@Param("chatId") Long chatId);

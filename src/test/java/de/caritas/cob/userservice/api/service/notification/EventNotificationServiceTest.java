@@ -1158,6 +1158,35 @@ class EventNotificationServiceTest {
   // createMessageNotificationFromRoom — routing and guards
 
   @Test
+  void createMessageNotificationFromRoom_alsoNotifiesConfirmedInvitationMembers() {
+    var members =
+        mock(de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        eventNotificationService, "directInvitationMembers", members);
+    var confirmed = new de.caritas.cob.userservice.api.model.DirectInvitationMember();
+    confirmed.setUserId("member-1");
+    var unconfirmed = new de.caritas.cob.userservice.api.model.DirectInvitationMember();
+    unconfirmed.setUserId("member-2");
+    unconfirmed.setJoinAttempt(java.util.UUID.randomUUID().toString());
+    when(members.findBySessionIdAndRemovedAtIsNull(100L))
+        .thenReturn(java.util.List.of(confirmed, unconfirmed));
+    Session session = sessionMock();
+    User owner = mock(User.class);
+    when(owner.getUserId()).thenReturn("asker-1");
+    when(session.getUser()).thenReturn(owner);
+    when(sessionRepository.findByMatrixRoomId("!room-1:matrix.example"))
+        .thenReturn(Optional.of(session));
+
+    eventNotificationService.createMessageNotificationFromRoom(
+        "!room-1:matrix.example", "someone-else", "body");
+
+    verify(eventNotificationRepository, org.mockito.Mockito.times(2)).save(eventCaptor.capture());
+    assertThat(eventCaptor.getAllValues())
+        .extracting(EventNotification::getRecipientUserId)
+        .containsExactlyInAnyOrder("asker-1", "member-1");
+  }
+
+  @Test
   void createMessageNotificationFromRoom_setsParamsAndNeverLeaksMessageBody() throws Exception {
     Session session = sessionMock();
     User user = mock(User.class);
