@@ -682,7 +682,8 @@ class ChatMembersOnlyMariaDbIT {
         new MembersOnlyChatAccess(chats, participants),
         mock(CalendarRoomAccess.class),
         tokens,
-        new ConsultantDisplayNameResolver());
+        new ConsultantDisplayNameResolver(),
+        de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted());
   }
 
   private ConsultantDataFacade nameFacade() {
@@ -822,7 +823,10 @@ class ChatMembersOnlyMariaDbIT {
         owner,
         colleague);
     var reader =
-        new ConsultantSessionReader(sessionLists, new MembersOnlyChatAccess(chats, participants));
+        new ConsultantSessionReader(
+            sessionLists,
+            new MembersOnlyChatAccess(chats, participants),
+            de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted());
     var tokens = mock(GroupChatInviteTokenService.class);
     var chatEnricher =
         new ConsultantChatEnricher(

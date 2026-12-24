@@ -1601,7 +1601,7 @@ class MatrixRoomClientTest {
     assertThat(matrixRoomClient.removeUserFromRoom(ROOM_ID, USER_ID, ACCESS_TOKEN)).isFalse();
   }
 
-  // ── banUserFromRoom ─────────────────────────────────────────────────────────
+  // banUserFromRoom
 
   @Test
   void banUserFromRoom_ShouldPostBanWithUserId_AndReturnTrue() {
@@ -1647,7 +1647,7 @@ class MatrixRoomClientTest {
     assertThat(matrixRoomClient.banUserFromRoom(ROOM_ID, USER_ID, ACCESS_TOKEN)).isFalse();
   }
 
-  // ── unbanUserFromRoom ───────────────────────────────────────────────────────
+  // unbanUserFromRoom
 
   @Test
   void unbanUserFromRoom_ShouldPostUnban_AndReturnTrue() {
@@ -1678,7 +1678,7 @@ class MatrixRoomClientTest {
     assertThat(matrixRoomClient.unbanUserFromRoom(ROOM_ID, USER_ID, ACCESS_TOKEN)).isTrue();
   }
 
-  // ── leaveRoom ───────────────────────────────────────────────────────────────
+  // leaveRoom
 
   @Test
   void leaveRoom_success_returnsTrue() {
@@ -1814,7 +1814,7 @@ class MatrixRoomClientTest {
     assertThat(matrixRoomClient.banUserFromRoom(ROOM_ID, USER_ID, ACCESS_TOKEN)).isFalse();
   }
 
-  // ── forceJoinUser / makeRoomAdmin (Synapse admin API, #1422) ────────────────
+  // forceJoinUser / makeRoomAdmin (Synapse admin API, #1422)
 
   private static final String ADMIN_TOKEN = "admin-token";
 

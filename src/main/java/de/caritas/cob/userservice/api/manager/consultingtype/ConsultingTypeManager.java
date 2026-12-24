@@ -45,11 +45,6 @@ public class ConsultingTypeManager {
     return getConsultingTypeSettings(Integer.parseInt(consultingTypeId));
   }
 
-  /**
-   * Returns the a list with all consulting type IDs
-   *
-   * @return {@link List} with all consulting type IDS
-   */
   public List<Integer> getAllConsultingTypeIds() {
     return consultingTypeService.getAllConsultingTypeIds(TenantContext.getCurrentTenant());
   }

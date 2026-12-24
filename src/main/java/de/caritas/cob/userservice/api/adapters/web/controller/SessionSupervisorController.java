@@ -389,7 +389,6 @@ public class SessionSupervisorController {
     }
   }
 
-  /** Request DTO for adding a supervisor. */
   public static class AddSupervisorRequestDTO {
     @NotNull private String supervisorConsultantId;
 

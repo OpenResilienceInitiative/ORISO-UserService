@@ -93,7 +93,7 @@ class InviteEmailTemplateWriteAccessIT {
     templateRepository.deleteAll();
   }
 
-  // --- Träger admin (tenant 1) -------------------------------------------------------------
+  // Träger admin (tenant 1)
 
   @Test
   void createTemplate_Should_Succeed_When_TenantAdminCreates() {
@@ -126,7 +126,7 @@ class InviteEmailTemplateWriteAccessIT {
         .contains(sharedTemplate.getId());
   }
 
-  // --- Beratungsstellen admin (restricted agency admin) ---------------------------------
+  // Beratungsstellen admin (restricted agency admin)
 
   @Test
   void createTemplate_Should_Succeed_When_AgencyAdminCreates() {
@@ -156,7 +156,7 @@ class InviteEmailTemplateWriteAccessIT {
         .contains(sharedTemplate.getId());
   }
 
-  // --- Platform admin (tenant 0) -----------------------------------------------------------
+  // Platform admin (tenant 0)
 
   @Test
   void updateTemplate_Should_Succeed_When_AgencyAdminEditsItsOwnCreation() {
@@ -182,7 +182,7 @@ class InviteEmailTemplateWriteAccessIT {
     assertThat(updated.getName()).isEqualTo("Edited");
   }
 
-  // --- helpers ---------------------------------------------------------------------------------
+  // helpers
 
   private static TemplateCommand command(String name) {
     return new TemplateCommand(

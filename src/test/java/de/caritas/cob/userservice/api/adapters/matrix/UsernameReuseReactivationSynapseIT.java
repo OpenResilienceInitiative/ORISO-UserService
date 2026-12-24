@@ -1,9 +1,11 @@
 package de.caritas.cob.userservice.api.adapters.matrix;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -28,11 +30,10 @@ import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
 /**
- * US#1779: a released username (its account deactivated and erased, ORISO-Admin#1489) is reused by
- * a new person. Against a real Synapse, {@link MatrixSynapseService#createUserId} must reactivate
- * the account and give it the new holder's display name. Erasure deletes the profile row and
- * Synapse's admin PUT sets a display name before it reactivates, so the name must not travel in the
- * reactivation request itself.
+ * US#1779 and Frank's decision of 21 Dec 2026, against a real Synapse: {@link
+ * MatrixSynapseService#createUserId} brings an account that was deactivated without erasure back
+ * under the new display name, in the one request Synapse accepts for it. An erased account is never
+ * reactivated, because that would clear its erased flag.
  */
 @Testcontainers
 @Timeout(120)
@@ -124,21 +125,31 @@ class UsernameReuseReactivationSynapseIT {
   }
 
   @Test
-  void aReleasedUsernameIsReactivatedWithTheNewHoldersDisplayName() throws Exception {
+  void anAccountDeactivatedWithoutErasureIsReactivatedWithTheNewDisplayName() throws Exception {
     var service = service();
-    var userId = service.createUserId("reused-name", "first-holder-secret", "Beratung 3");
-    assertThat(userId).isEqualTo("@reused-name:" + SERVER_NAME);
+    var userId = service.createUserId("kept-name", "first-secret", "Beratung 3");
+    assertThat(userId).isEqualTo("@kept-name:" + SERVER_NAME);
 
-    // The first holder is deleted the way ORISO deletes a consultant: deactivated and erased.
+    post("/_synapse/admin/v1/deactivate/" + userId, Map.of("erase", false));
+    assertThat(adminView(userId)).containsEntry("deactivated", true).containsEntry("erased", false);
+
+    assertThat(service.createUserId("kept-name", "second-secret", "Beratung 7")).isEqualTo(userId);
+    assertThat(adminView(userId))
+        .containsEntry("deactivated", false)
+        .containsEntry("displayname", "Beratung 7");
+  }
+
+  @Test
+  void anErasedAccountStaysErasedAndItsUsernameStaysTaken() throws Exception {
+    var service = service();
+    var userId = service.createUserId("erased-name", "first-secret", "Beratung 3");
+
+    // The way ORISO deletes a consultant: deactivated and erased.
     post("/_synapse/admin/v1/deactivate/" + userId, Map.of("erase", true));
-    assertThat(adminView(userId)).containsEntry("deactivated", true);
 
-    var reused = service.createUserId("reused-name", "second-holder-secret", "Beratung 7");
-
-    assertThat(reused).isEqualTo(userId);
-    var account = adminView(userId);
-    assertThat(account).containsEntry("deactivated", false);
-    assertThat(account).containsEntry("displayname", "Beratung 7");
+    assertThatThrownBy(() -> service.createUserId("erased-name", "second-secret", "Beratung 7"))
+        .isInstanceOf(MatrixErasedAccountException.class);
+    assertThat(adminView(userId)).containsEntry("deactivated", true).containsEntry("erased", true);
   }
 
   private static MatrixSynapseService service() {

@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.service.support;
 
 import static de.caritas.cob.userservice.api.adapters.matrix.FakeSynapseHomeserver.mxid;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -164,6 +165,22 @@ class SupportAdminConsultantIdentityCollisionTest {
     assertThat(stored.get().getMatrixUserId()).isEqualTo(mxid(USERNAME));
     assertThat(synapse.isDeactivated(mxid(USERNAME))).isFalse();
     assertThat(synapse.displayNameOf(mxid(USERNAME))).isEqualTo(USERNAME);
+  }
+
+  @Test
+  void anErasedSupportAccountIsNotReactivatedByTheGrant() {
+    // Frank's decision (21 Dec 2026): an erased account never comes back. Its username is taken,
+    // so the grant is refused instead of leaving a counsellor that can never chat.
+    synapse.deactivated(mxid(USERNAME));
+
+    assertThatThrownBy(() -> grant.grantConsultantIdentityToAdmin(ADMIN_ID, grantRequest()))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class);
+
+    assertThat(stored.get()).isNull();
+    assertThat(synapse.isDeactivated(mxid(USERNAME))).isTrue();
+    assertThat(synapse.isErased(mxid(USERNAME))).isTrue();
   }
 
   private static Admin admin() {

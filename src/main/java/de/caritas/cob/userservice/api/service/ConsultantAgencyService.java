@@ -58,12 +58,6 @@ public class ConsultantAgencyService {
     return consultantAgencyRepository.save(consultantAgency);
   }
 
-  /**
-   * Returns a List of {@link ConsultantAgency} Consultants with the given agency ID.
-   *
-   * @param agencyId agency ID
-   * @return {@link List} of {@link ConsultantAgency}
-   */
   public List<ConsultantAgency> findConsultantsByAgencyId(Long agencyId) {
     return consultantAgencyRepository.findByAgencyIdAndDeleteDateIsNull(agencyId);
   }

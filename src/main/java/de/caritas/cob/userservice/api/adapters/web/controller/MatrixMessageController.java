@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.adapters.web.controller;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixMediaClient;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixUploadException;
 import de.caritas.cob.userservice.api.adapters.web.dto.MatrixBrowserTokenResponseDTO;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixBrowserLoginRateLimitedException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -323,8 +324,6 @@ public class MatrixMessageController {
     roomAccess.ifPresent(room -> requireMediaUploadAllowed(room, file));
 
     try {
-      log.info("📤 Upload request for session {}, file: {}", sessionId, file.getOriginalFilename());
-
       if (roomAccess.isEmpty()) {
         log.error("Session/Chat {} not found or has no Matrix room", sessionId);
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
@@ -336,7 +335,6 @@ public class MatrixMessageController {
         return ResponseEntity.status(HttpStatus.CONFLICT)
             .body(Map.of("error", "Rejected conversation is read-only"));
       }
-      log.info("📤 Upload: Found authorized Matrix room: {}", authorizedRoom.getMatrixRoomId());
 
       String accessToken = createCurrentMatrixAccessToken();
       if (accessToken == null) {
@@ -355,10 +353,12 @@ public class MatrixMessageController {
 
       return ResponseEntity.ok(result);
 
+    } catch (MatrixUploadException e) {
+      return ResponseEntity.status(e.getStatus()).body(Map.of("error", e.getMessage()));
     } catch (Exception e) {
-      log.error("❌ Error uploading file", e);
+      log.error("Matrix media upload failed ({})", e.getClass().getSimpleName());
       return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-          .body(Map.of("error", "Internal server error: " + e.getMessage()));
+          .body(Map.of("error", "MEDIA_UPLOAD_FAILED"));
     }
   }
 
@@ -458,7 +458,6 @@ public class MatrixMessageController {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
       }
 
-      // Download file from Matrix
       byte[] fileBytes = matrixSynapseService.downloadFile(serverName, mediaId, adminToken);
 
       log.info("✅ File downloaded: {} bytes", fileBytes.length);

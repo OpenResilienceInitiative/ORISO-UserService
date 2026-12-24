@@ -182,6 +182,12 @@ public class UserDTO implements UserRegistrationDTO {
   @JsonProperty("registrationRef")
   private String registrationRef;
 
+  /** The solved bot check (ORISO-Helm#99); needed only while the check is switched on. */
+  @ApiModelProperty(required = false)
+  @JsonInclude(value = Include.NON_NULL)
+  @JsonProperty("altcha")
+  private String altcha;
+
   public Integer getUserAge() {
     return StringUtils.isNumeric(age) ? Integer.valueOf(age) : null;
   }

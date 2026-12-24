@@ -64,6 +64,7 @@ class AnonymousEnquiryConversationListProviderCrossTenantTest {
                 sessionRepository,
                 consultantTopicRepository,
                 new LiveChatQueuePresence(60, 15),
+                de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
                 userAccountProvider),
             consultantSessionEnricher);
     return provider;

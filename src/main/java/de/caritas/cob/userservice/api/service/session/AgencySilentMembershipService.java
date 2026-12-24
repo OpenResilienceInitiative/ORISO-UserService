@@ -343,11 +343,25 @@ public class AgencySilentMembershipService {
     try {
       matrixUserId =
           sessionRoomGateway.createUser(localpart, userHelper.getRandomPassword(), displayName);
+    } catch (
+        de.caritas.cob.userservice.api.exception.matrix.MatrixAccountNotReactivatedException
+            notReactivated) {
+      // A deactivated account that is erased, or may be: never handed to anyone again, and the
+      // login probe below would succeed for it although it is deactivated (Frank's decision of 21
+      // Dec 2026).
+      log.warn("The deactivated chat account of consultant {} is not reused", consultant.getId());
+      return null;
     } catch (Exception ex) {
       // Most commonly the account already exists from an earlier flow — verify by login probe
       // rather than trusting the error text.
       var candidate = sessionRoomGateway.userIdFor(localpart);
-      matrixUserId = isBlank(sessionRoomGateway.loginAsUser(candidate)) ? null : candidate;
+      // Only an account the homeserver confirms as active: the login probe alone also answers for
+      // a deactivated, even erased, account (Frank's decision of 21 Dec 2026).
+      matrixUserId =
+          sessionRoomGateway.isUsableAccount(candidate)
+                  && !isBlank(sessionRoomGateway.loginAsUser(candidate))
+              ? candidate
+              : null;
     }
 
     if (isBlank(matrixUserId)) {

@@ -68,4 +68,27 @@ public interface MatrixUserClient {
    * @throws IllegalStateException when the homeserver could not be asked; unknown is not "no"
    */
   boolean isTechnicalAccount(String matrixUserId);
+
+  /**
+   * Whether the homeserver holds an erased or locked account for this localpart. Such a localpart
+   * is taken for good: the account is never reactivated. Synapse clears the erased flag on
+   * reactivation, and a locked account belongs to a deletion that keeps its messages; either way
+   * the earlier person's messages would end up under the new person's account.
+   *
+   * @param localpart the part before {@code :server}
+   * @return {@code true} only for a confirmed erased or locked account; {@code false} for no
+   *     account, an account that is active or deactivated without erasure, and a lookup that could
+   *     not answer. In the last case reactivation itself refuses an account whose erased status it
+   *     cannot read, with {@code MatrixAccountNotReactivatedException}.
+   */
+  boolean isHeldByErasedAccount(String localpart);
+
+  /**
+   * Deactivates an account without erasing it, for undoing a provisioning attempt: an erased
+   * account is never reactivated, so erasing it would take its name out of use for good.
+   *
+   * @param matrixUserId the full Matrix user id
+   * @return {@code true} when the homeserver confirmed the deactivation
+   */
+  boolean deactivateWithoutErasure(String matrixUserId);
 }

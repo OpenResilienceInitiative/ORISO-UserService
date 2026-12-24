@@ -59,6 +59,7 @@ public class ConsultantImportService {
   private final @NonNull CreateConsultantSaga createConsultantSaga;
   private final @NonNull ConsultantAgencyRelationCreatorService
       consultantAgencyRelationCreatorService;
+  private final @NonNull de.caritas.cob.userservice.api.port.out.MatrixUserClient matrixUserClient;
 
   private static final String DELIMITER = ",";
   private static final String AGENCY_ROLE_DELIMITER = ";";
@@ -196,6 +197,16 @@ public class ConsultantImportService {
             continue;
           }
 
+          // The chat account behind this username was erased and is never reactivated, so the
+          // name is taken (Frank's decision of 21 Dec 2026).
+          if (matrixUserClient.isHeldByErasedAccount(importRecord.getUsername())) {
+            writeToImportLog(
+                String.format(
+                    "Could not create consultant for old id %s - the username belonged to an erased chat account and is taken.",
+                    importRecord.getIdOld()));
+            continue;
+          }
+
         } else {
 
           Optional<Consultant> currentConsultant =
@@ -227,7 +238,20 @@ public class ConsultantImportService {
         writeToImportLog(logMessage);
 
         if (importRecord.getConsultantId() == null) {
-          consultant = this.createConsultantSaga.createNewConsultant(importRecord, roles);
+          try {
+            consultant = this.createConsultantSaga.createNewConsultant(importRecord, roles);
+          } catch (
+              de.caritas.cob.userservice.api.exception.httpresponses
+                      .ErasedChatAccountUsernameException
+                  erased) {
+            // An erased chat account the pre-check above could not see concerns this row only;
+            // the saga undid its own work. Every other failure still stops the import.
+            writeToImportLog(
+                String.format(
+                    "Could not create consultant for old id %s - the username belonged to an erased chat account and is taken. Skipped entry.",
+                    importRecord.getIdOld()));
+            continue;
+          }
 
           importRecord.setConsultantId(consultant.getId());
           logMessage = "Keycloak-ID: " + consultant.getId();

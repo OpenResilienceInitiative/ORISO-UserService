@@ -14,8 +14,9 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
-public interface UserRepository extends CrudRepository<User, String> {
+public interface UserRepository extends CrudRepository<User, String>, UserRowLock {
 
   @EntityGraph(attributePaths = "userAgencies")
   Optional<User> findByUserIdAndDeleteDateIsNull(String userId);
@@ -23,6 +24,9 @@ public interface UserRepository extends CrudRepository<User, String> {
   Optional<User> findByEmailAndDeleteDateIsNull(String email);
 
   Optional<User> findByMatrixUserIdAndDeleteDateIsNull(String matrixUserId);
+
+  /** Whether another user who is not deleted holds this Matrix account (#1973). */
+  boolean existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(String matrixUserId, String userId);
 
   /**
    * Every advice seeker row referencing the given chat (Matrix) identity, <em>soft-deleted ones
@@ -116,6 +120,25 @@ public interface UserRepository extends CrudRepository<User, String> {
   int releaseInterruptedUserHardDeleteClaims(
       @Param("claimedState") DeletionLifecycleState claimedState,
       @Param("readyState") DeletionLifecycleState readyState);
+
+  /**
+   * Hands a kept account row to the nightly hard delete, which retries every marked row (#1973). A
+   * row already marked for deletion is not touched: its own claim decides the retry.
+   */
+  @Transactional
+  @Modifying(clearAutomatically = true, flushAutomatically = true)
+  @Query(
+      """
+      UPDATE User user
+         SET user.deleteDate = :deleteDate,
+             user.deletionLifecycleState = :retryState
+       WHERE user.userId = :userId
+         AND user.deleteDate IS NULL
+      """)
+  int markUnfinishedHardDelete(
+      @Param("userId") String userId,
+      @Param("deleteDate") LocalDateTime deleteDate,
+      @Param("retryState") DeletionLifecycleState retryState);
 
   /** Returns report IDs using the same session membership as the mapped collection. */
   @Query(

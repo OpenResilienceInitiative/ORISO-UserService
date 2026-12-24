@@ -192,6 +192,7 @@ public class CreateConsultantSaga {
             de.caritas.cob.userservice.api.service.AccountInactivityEnrollmentService.Group
                 .CONSULTANT);
     refuseUsernameHeldByDeletion(consultantCreationInput);
+    refuseUsernameOfErasedChatAccount(consultantCreationInput);
     String keycloakUserId = createKeycloakUser(consultantCreationInput);
 
     String password = consultantCreationInput.getPassword();
@@ -251,6 +252,16 @@ public class CreateConsultantSaga {
             keycloakUserId,
             keycloakUserId);
       }
+    } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException e) {
+      // The pre-check could not tell, but the account turned out erased. No repair can ever mint a
+      // chat identity under this username, so creation is undone and answered as a taken name.
+      log.warn(
+          "The chat account behind the username of consultant {} was erased; creation is undone",
+          keycloakUserId);
+      rollbackCreateNewConsultant(
+          buildConsultantDataForRollback(consultantCreationInput, keycloakUserId));
+      throw new de.caritas.cob.userservice.api.exception.httpresponses
+          .ErasedChatAccountUsernameException();
     } catch (Exception e) {
       // Not fatal: a chat outage must not stop onboarding. The consultant is stored with
       // chatIdentityStatus = MISSING and repaired via POST .../consultants/{id}/chat-identity.
@@ -288,9 +299,39 @@ public class CreateConsultantSaga {
                   consultantAgencyRelationCreatorService.createNewConsultantAgency(
                       consultant.getId(), new CreateConsultantAgencyDTO().agencyId(agencyId)));
     } catch (RuntimeException e) {
-      rollbackCreateNewConsultant(consultant);
+      rollbackCreateNewConsultant(releaseChatAccountWithoutErasure(consultant));
       throw e;
     }
+  }
+
+  /**
+   * Deactivates the chat account this attempt provisioned without erasing it, before the rollback
+   * runs the deletion workflow, which would erase it. An erased account is never reactivated
+   * (Frank's decision of 21 Dec 2026), so erasure would take the username out of use for good; and
+   * an account an earlier person left deactivated without erasure goes back to that state. The id
+   * is taken off the rollback consultant either way, so the deletion workflow never erases it. When
+   * the deactivation is not confirmed, the account stays behind unreferenced; the chat-identity
+   * repair can adopt it.
+   */
+  private Consultant releaseChatAccountWithoutErasure(Consultant consultant) {
+    var matrixUserId = consultant.getMatrixUserId();
+    if (matrixUserId == null) {
+      return consultant;
+    }
+    boolean deactivated;
+    try {
+      deactivated = matrixUserClient.deactivateWithoutErasure(matrixUserId);
+    } catch (RuntimeException e) {
+      deactivated = false;
+    }
+    if (!deactivated) {
+      log.error(
+          "Could not deactivate the chat account of consultant {} without erasure; it stays"
+              + " behind unreferenced and is not erased, so its username stays usable",
+          consultant.getId());
+    }
+    consultant.setMatrixUserId(null);
+    return consultant;
   }
 
   private void updateKeycloakPasswordOrRollback(
@@ -364,7 +405,7 @@ public class CreateConsultantSaga {
       log.error(
           "Unable to create consultant with encoded username {} in database. Rolling back identity creation",
           consultantCreationInput.getEncodedUsername());
-      rollbackCreateNewConsultant(consultant);
+      rollbackCreateNewConsultant(releaseChatAccountWithoutErasure(consultant));
 
       throw new DistributedTransactionException(
           e,
@@ -413,6 +454,20 @@ public class CreateConsultantSaga {
         consultantCreationInput.getEncodedUsername())) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.USERNAME_IN_DELETION, HttpStatus.CONFLICT);
+    }
+  }
+
+  /**
+   * A username whose chat account was erased is taken for good: that account is never reactivated,
+   * because reactivation would bring the earlier person's messages back under their name (Frank's
+   * decision of 21 Dec 2026). The admin is answered as for any taken username and chooses another
+   * one, before anything is created. A lookup that cannot answer lets creation go on; the
+   * reactivation itself refuses an account whose erased status it cannot read.
+   */
+  private void refuseUsernameOfErasedChatAccount(ConsultantCreationInput consultantCreationInput) {
+    if (matrixUserClient.isHeldByErasedAccount(consultantCreationInput.getUserName())) {
+      throw new de.caritas.cob.userservice.api.exception.httpresponses
+          .ErasedChatAccountUsernameException();
     }
   }
 

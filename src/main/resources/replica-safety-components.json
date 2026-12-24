@@ -664,6 +664,32 @@
       }
     },
     {
+      "id": "calendar-conflict-sweep-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/calendarconflict/scheduler/CalendarConflictSweepScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "settleConflicts"
+      ],
+      "decision": "One replica runs each sweep through ScheduledTaskClaimService; each conflict is settled under a lock on its row and only while OPEN, so a repeated run finds it closed, cancels nothing and sends no second notice.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "taskClaimService.tryClaim(TASK_NAME, Duration.ofMinutes(4))"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "inactive-account-notification-scheduler",
       "source": "src/main/java/de/caritas/cob/userservice/api/workflow/inactiveaccountnotification/scheduler/InactiveAccountNotificationScheduler.java",
       "kind": "scheduler",
@@ -1601,6 +1627,30 @@
         "retryRepairs"
       ],
       "decision": "A shared lease and request-row lock serialize reconciliation. A cleanup task is committed before a new Matrix join and removed only with a successful admission; failed removal is retried without revoking admitted members.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": ["claims.tryClaimLease(TASK_NAME, claimDuration)", "claims.runIfHeld("]
+          }
+        ]
+      }
+    },
+    {
+      "id": "pending-session-deletion-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/scheduler/PendingSessionDeletionScheduler.java",
+      "kind": "scheduler",
+      "owner": "deletion",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "purgeDue"
+      ],
+      "decision": "A shared lease serializes runs and each chat is purged only while the lease is held. The purge re-reads the session with a row lock and skips it unless it is still pending, archived and due, so an undo and a purge never both win; the Matrix room is purged first and a failed step keeps the session for the next run.",
       "signals": [
         "userservice.scheduler.executions",
         "userservice.scheduler.duration"

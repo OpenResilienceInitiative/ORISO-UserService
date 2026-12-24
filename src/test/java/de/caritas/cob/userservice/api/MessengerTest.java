@@ -76,7 +76,7 @@ class MessengerTest {
     ReflectionTestUtils.setField(messenger, "consultantAvailabilityActiveWindowMs", 120000L);
   }
 
-  // ── getAvailability ───────────────────────────────────────────────────────
+  // getAvailability
 
   @Test
   void getAvailability_Should_ReturnTrue_When_RegistryContainsConsultant() {
@@ -94,7 +94,7 @@ class MessengerTest {
     assertThat(messenger.getAvailability("consultant-1")).isFalse();
   }
 
-  // ── countPendingEnquiriesAheadOf ─────────────────────────────────────────
+  // countPendingEnquiriesAheadOf
 
   @Test
   void countPendingEnquiriesAheadOf_Should_ReturnZero_When_BeforeDateIsNull() {
@@ -163,7 +163,7 @@ class MessengerTest {
         .countPendingEnquiriesAheadOf(any(), any(), any(), any(), isNull(), eq(10L), any(), any());
   }
 
-  // ── touchLiveChatQueueHeartbeat ───────────────────────────────────────────
+  // touchLiveChatQueueHeartbeat
 
   @Test
   void touchLiveChatQueueHeartbeat_Should_DoNothing_When_SessionIdIsNull() {
@@ -256,7 +256,7 @@ class MessengerTest {
     assertThat(since.getValue()).isEqualTo(holdCutoff.getValue());
   }
 
-  // ── markAsDirectConsultant ────────────────────────────────────────────────
+  // markAsDirectConsultant
 
   @Test
   void markAsDirectConsultant_Should_ReturnFalse_When_SessionNotFound() {
@@ -280,7 +280,7 @@ class MessengerTest {
     verify(sessionRepository).save(session);
   }
 
-  // ── existsChat / findChat ─────────────────────────────────────────────────
+  // existsChat / findChat
 
   @Test
   void existsChat_Should_ReturnFalse_When_ChatNotFound() {
@@ -311,7 +311,7 @@ class MessengerTest {
     assertThat(messenger.findChat(20L)).contains(chat);
   }
 
-  // ── findSession ───────────────────────────────────────────────────────────
+  // findSession
 
   @Test
   void findSession_Should_ReturnMappedResult_When_SessionFound() {
@@ -333,7 +333,7 @@ class MessengerTest {
     assertThat(messenger.findSession(99L)).isEmpty();
   }
 
-  // ── isInChat ──────────────────────────────────────────────────────────────
+  // isInChat
 
   @Test
   void isInChat_Should_ReturnFalse_When_SessionOrConsultantNull() {
@@ -343,7 +343,7 @@ class MessengerTest {
 
   // Extended coverage — Matrix-native member queries
 
-  // ── isInChat (Matrix room) ────────────────────────────────────────────────
+  // isInChat (Matrix room)
 
   @Test
   void isInChat_Should_ReturnTrue_When_ConsultantIsMatrixRoomMember() {
@@ -405,7 +405,7 @@ class MessengerTest {
     assertThat(messenger.isInChat(session, consultant)).isFalse();
   }
 
-  // ── banUserFromChat ────────────────────────────────────────────────────────
+  // banUserFromChat
 
   @Test
   void banUserFromChat_Should_BanFromMatrixRoom_AsChatOwner() {
@@ -467,7 +467,7 @@ class MessengerTest {
     assertThat(messenger.banUserFromChat("u-1", 10L)).isFalse();
   }
 
-  // ── setAvailability ────────────────────────────────────────────────────────
+  // setAvailability
 
   @Test
   void setAvailability_Should_MarkConsultantAvailableInRegistry() {
@@ -483,7 +483,7 @@ class MessengerTest {
     verify(consultantActivityRegistry).markUnavailable("c-1");
   }
 
-  // ── removeConsultantFromSession ────────────────────────────────────────────
+  // removeConsultantFromSession
 
   @Test
   void removeConsultantFromSession_Should_SkipRemoval_When_ConsultantIsAdvisor() {

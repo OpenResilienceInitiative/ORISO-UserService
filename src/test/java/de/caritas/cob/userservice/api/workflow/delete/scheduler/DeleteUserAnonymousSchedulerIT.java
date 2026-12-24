@@ -2,11 +2,14 @@ package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 
 import static de.caritas.cob.userservice.api.testHelper.TestConstants.CONSULTING_TYPE_ID_AIDS;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
@@ -34,9 +37,11 @@ import de.caritas.cob.userservice.api.testConfig.KeycloakTestConfig;
 import de.caritas.cob.userservice.api.testConfig.TestAgencyControllerApi;
 import de.caritas.cob.userservice.api.testHelper.AccountInactivityPolicyHttpFixture;
 import de.caritas.cob.userservice.api.testHelper.ChatRecoveryPolicyFixtures;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeleteUserAccountService;
 import de.caritas.cob.userservice.api.workflow.delete.service.WorkflowErrorMailService;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -79,6 +84,12 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
 
   @Autowired private UserService userService;
 
+  @Autowired private DeleteUserAccountService deleteUserAccountService;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimRepository
+      liveChatAccountClaims;
+
   @Autowired
   private de.caritas.cob.userservice.api.config.apiclient.TenantServiceApiControllerFactory
       ownerFactory;
@@ -108,10 +119,14 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
     deleteSchedulerClaim();
     when(tenantService.getSingleTenancyTenantDataFresh())
         .thenReturn(ChatRecoveryPolicyFixtures.tenant());
-    var matrixUserResponse = new MatrixCreateUserResponseDTO();
-    matrixUserResponse.setUserId("@anonymous:matrix.test");
+    // One account per guest, as on a homeserver: users of earlier tests stay in the database.
     when(matrixSynapseService.createUser(anyString(), anyString(), anyString()))
-        .thenReturn(ResponseEntity.ok(matrixUserResponse));
+        .thenAnswer(
+            call -> {
+              var matrixUserResponse = new MatrixCreateUserResponseDTO();
+              matrixUserResponse.setUserId("@" + java.util.UUID.randomUUID() + ":matrix.test");
+              return ResponseEntity.ok(matrixUserResponse);
+            });
     when(matrixSynapseService.deactivateUser(anyString())).thenReturn(true);
     when(agencyServiceApiControllerFactory.createControllerApi())
         .thenReturn(
@@ -141,6 +156,7 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
   public void cleanDatabase() {
     dpaOwner.close();
     this.sessionRepository.deleteAll();
+    liveChatAccountClaims.deleteAll();
     deleteSchedulerClaim();
   }
 
@@ -202,8 +218,45 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
 
     assertDoesNotThrow(deleteUserAnonymousScheduler::performDeletionWorkflow);
 
-    assertSessionAndUserDoNotExistInDatabase(
-        currentSession.getId(), currentSession.getUser().getUserId());
+    assertSessionIsGoneAndUserWaitsForRetry();
+  }
+
+  /** #1973: the row stays while the Matrix account is active, and the nightly run finishes it. */
+  private void assertSessionIsGoneAndUserWaitsForRetry() {
+    var userId = currentSession.getUser().getUserId();
+    assertFalse(sessionRepository.findById(currentSession.getId()).isPresent());
+    var keptUser = userRepository.findById(userId).orElseThrow();
+    assertNotNull(keptUser.getDeleteDate());
+    assertEquals(
+        DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE, keptUser.getDeletionLifecycleState());
+
+    doReturn(true).when(matrixSynapseService).deactivateUser(anyString());
+    doNothing().when(workflowErrorMailService).buildAndSendErrorMail(anyList());
+    deleteUserAccountService.deleteUserAccounts();
+
+    assertFalse(userRepository.findById(userId).isPresent());
+  }
+
+  /** #1973: the deactivation went through unnoticed and someone else registered the name since. */
+  @Test
+  void nightlyRetry_Should_notDeactivateTheAccount_When_someoneElseHoldsItNow() {
+    prepareCurrentSessionForDeletion();
+    when(matrixSynapseService.deactivateUser(anyString())).thenReturn(false);
+    deleteUserAnonymousScheduler.performDeletionWorkflow();
+    var newHolder = new User("new-holder-1973", null, "new-holder", "new@example.invalid", false);
+    newHolder.setMatrixUserId(currentSession.getUser().getMatrixUserId());
+    userRepository.save(newHolder);
+    org.mockito.Mockito.clearInvocations(matrixSynapseService);
+
+    try {
+      deleteUserAccountService.deleteUserAccounts();
+
+      verify(matrixSynapseService, org.mockito.Mockito.never()).deactivateUser(anyString());
+      assertFalse(userRepository.findById(currentSession.getUser().getUserId()).isPresent());
+      assertTrue(userRepository.findById("new-holder-1973").isPresent());
+    } finally {
+      userRepository.deleteById("new-holder-1973");
+    }
   }
 
   private void prepareCurrentSessionForDeletion() {
@@ -216,6 +269,64 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
         LocalDateTime.now().minusMinutes(deletionPeriodInMinutes);
     session.setUpdateDate(oneMinuteBeforeDeletionPeriodIsOver);
     sessionRepository.save(session);
+  }
+
+  @Test
+  void performDeletionWorkflow_Should_deleteOnlyTheLiveChat_When_theGuestKeptTheAccount() {
+    // ORISO-Admin#1366 (Frank, 22 Dec 2026): the old live chat goes, the account and the written
+    // counselling the person started since stay.
+    var user = currentSession.getUser();
+    currentSession.setMatrixRoomId("!live-chat:matrix.test");
+    prepareCurrentSessionForDeletion();
+    var written = sessionRepository.save(writtenCounsellingOf(user));
+    keepAccountOf(user);
+    when(matrixSynapseService.purgeRoom("!live-chat:matrix.test")).thenReturn(true);
+
+    deleteUserAnonymousScheduler.performDeletionWorkflow();
+
+    assertFalse(sessionRepository.findById(currentSession.getId()).isPresent());
+    assertTrue(sessionRepository.findById(written.getId()).isPresent());
+    assertTrue(userService.getUser(user.getUserId()).isPresent());
+    verify(matrixSynapseService).purgeRoom("!live-chat:matrix.test");
+    verify(matrixSynapseService, org.mockito.Mockito.never()).deactivateUser(anyString());
+  }
+
+  @Test
+  void performDeletionWorkflow_Should_keepTheChatForARetry_When_itsRoomCannotBePurged() {
+    currentSession.setMatrixRoomId("!stuck:matrix.test");
+    prepareCurrentSessionForDeletion();
+    keepAccountOf(currentSession.getUser());
+    when(matrixSynapseService.purgeRoom("!stuck:matrix.test")).thenReturn(false);
+
+    deleteUserAnonymousScheduler.performDeletionWorkflow();
+
+    // Marked: the nightly deletion of marked sessions picks it up.
+    assertTrue(
+        sessionRepository.findAllByDeleteDateNotNull().stream()
+            .anyMatch(session -> session.getId().equals(currentSession.getId())));
+    verify(workflowErrorMailService).buildAndSendErrorMail(anyList());
+  }
+
+  private void keepAccountOf(User user) {
+    liveChatAccountClaims.save(
+        new de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaim(
+            user.getUserId(),
+            de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle.PROMOTED));
+  }
+
+  private static Session writtenCounsellingOf(User user) {
+    return Session.builder()
+        .user(user)
+        .consultingTypeId(1)
+        .registrationType(Session.RegistrationType.REGISTERED)
+        .postcode("12345")
+        .agencyId(1L)
+        .languageCode(com.neovisionaries.i18n.LanguageCode.de)
+        .isConsultantDirectlySet(false)
+        .status(SessionStatus.IN_ARCHIVE)
+        .updateDate(LocalDateTime.now().minusDays(30))
+        .createDate(LocalDateTime.now().minusDays(30))
+        .build();
   }
 
   private void assertSessionAndUserDoNotExistInDatabase(Long sessionId, String userId) {
@@ -249,8 +360,7 @@ class DeleteUserAnonymousSchedulerIT extends AccountInactivityPolicyHttpFixture 
 
     assertDoesNotThrow(deleteUserAnonymousScheduler::performDeletionWorkflow);
 
-    assertSessionAndUserDoNotExistInDatabase(
-        currentSession.getId(), currentSession.getUser().getUserId());
+    assertSessionIsGoneAndUserWaitsForRetry();
   }
 
   /**

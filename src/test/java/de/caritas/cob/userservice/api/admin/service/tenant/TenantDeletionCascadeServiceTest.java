@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -11,9 +12,11 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.adapters.web.dto.TenantDeletionFailureDTO.KindEnum;
 import de.caritas.cob.userservice.api.admin.facade.AskerUserAdminFacade;
 import de.caritas.cob.userservice.api.admin.facade.ConsultantAdminFacade;
+import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.admin.delete.DeleteAdminService;
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyAdminService;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.Admin.AdminType;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -46,6 +49,7 @@ class TenantDeletionCascadeServiceTest {
   @Mock private AdminRepository adminRepository;
   @Mock private DeleteAdminService deleteAdminService;
   @Mock private AgencyAdminService agencyAdminService;
+  @Mock private AdminScope adminScope;
 
   private TenantDeletionCascadeService service;
 
@@ -60,7 +64,26 @@ class TenantDeletionCascadeServiceTest {
             askerUserAdminFacade,
             adminRepository,
             deleteAdminService,
-            agencyAdminService);
+            agencyAdminService,
+            adminScope);
+    lenient().when(adminScope.current()).thenReturn(new AdminScope.Platform());
+  }
+
+  @Test
+  void cascade_Should_refuseAndTouchNothing_When_callerIsNotAPlatformAdmin() {
+    when(adminScope.current()).thenReturn(new AdminScope.Tenant(TENANT_ID));
+
+    assertThatThrownBy(() -> service.cascade(TENANT_ID)).isInstanceOf(ForbiddenException.class);
+
+    verifyNoInteractions(
+        inviteRevocation,
+        consultantRepository,
+        consultantAdminFacade,
+        userRepository,
+        askerUserAdminFacade,
+        adminRepository,
+        deleteAdminService,
+        agencyAdminService);
   }
 
   @Test

@@ -17,6 +17,7 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatRoleService;
@@ -47,13 +48,8 @@ public class JoinAndLeaveChatFacade {
   private final MatrixSynapseService matrixSynapseService;
   private final RecurringGroupStopCoordinator recurringStops;
   private final GroupWaitingRoomService groupWaitingRoom;
+  private final UserChatRepository userChatRepository;
 
-  /**
-   * Join a chat.
-   *
-   * @param chatId the chat id
-   * @param authenticatedUser the authenticated user
-   */
   public void joinChat(Long chatId, AuthenticatedUser authenticatedUser) {
     Chat chat = getChat(chatId);
     if (chat.isAppointmentRoom())
@@ -101,7 +97,11 @@ public class JoinAndLeaveChatFacade {
         return;
       }
       requireAdmissionToCallCircle(chat, authenticatedUser, requestedChatId);
-      groupCounsellingDpaPolicy.requireAuthorizedEnrolment(chat, matrixUserId);
+      if (isNewAdviceSeeker(chat, authenticatedUser)) {
+        groupCounsellingDpaPolicy.requireNewAdviceSeeker(chat, matrixUserId);
+      } else {
+        groupCounsellingDpaPolicy.requireAuthorizedEnrolment(chat, matrixUserId);
+      }
     }
     if (isBlank(matrixUserId)) {
       throw new InternalServerErrorException(
@@ -135,6 +135,15 @@ public class JoinAndLeaveChatFacade {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.GROUP_ADMISSION_REQUIRED, HttpStatus.FORBIDDEN);
     }
+  }
+
+  /** Counsellors are colleagues, and an enrolled advice seeker already belongs to the group. */
+  private boolean isNewAdviceSeeker(Chat chat, AuthenticatedUser authenticatedUser) {
+    return !authenticatedUser.isConsultant()
+        && userService
+            .getUserViaAuthenticatedUser(authenticatedUser)
+            .map(user -> userChatRepository.findByChatAndUser(chat, user).isEmpty())
+            .orElse(false);
   }
 
   private CustomValidationHttpStatusException unavailableMembership() {

@@ -34,6 +34,7 @@ public class DeleteAskerRoomsAndSessionsAction extends DeleteRoomsAndSessionActi
       TeamDiscussionRepository teamDiscussionRepository,
       TeamDiscussionPurgeService teamDiscussionPurgeService,
       de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure,
+      de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService matrixSynapseService,
       DeletedAskerSessionService deletedAskerSessionService,
       LifecycleEventPublisher lifecycleEventPublisher) {
     super(
@@ -44,7 +45,8 @@ public class DeleteAskerRoomsAndSessionsAction extends DeleteRoomsAndSessionActi
         sessionTopicRepository,
         teamDiscussionRepository,
         teamDiscussionPurgeService,
-        callIdentityErasure);
+        callIdentityErasure,
+        matrixSynapseService);
     this.deletedAskerSessionService = deletedAskerSessionService;
     this.lifecycleEventPublisher = lifecycleEventPublisher;
   }

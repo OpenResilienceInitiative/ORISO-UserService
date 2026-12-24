@@ -239,7 +239,7 @@ class MatrixDisplayNameReconciliationTest {
     assertThat(MatrixDisplayNameReconciliation.isRealName("x", null, " ")).isFalse();
   }
 
-  // ── fixtures ──────────────────────────────────────────────────────────────
+  // fixtures
 
   private Consultant consultant(
       String id,
@@ -348,6 +348,16 @@ class MatrixDisplayNameReconciliationTest {
 
     @Override
     public String findUserId(String localpart) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public boolean isHeldByErasedAccount(String localpart) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public boolean deactivateWithoutErasure(String matrixUserId) {
       throw new UnsupportedOperationException();
     }
   }
