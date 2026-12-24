@@ -31,11 +31,13 @@ import de.caritas.cob.userservice.api.supervision.SupervisionNotes;
 import de.caritas.cob.userservice.api.supervision.SupervisionReason;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -766,6 +768,62 @@ public class SessionSupervisorFacade {
    * an active supervisor. The tenant-filtered session lookup fails closed for cross-tenant ids.
    */
   public List<SessionSupervisor> getSupervisors(Long sessionId, Consultant requestingConsultant) {
+    Session session = requireAccessToSupervisions(sessionId, requestingConsultant);
+    if (isAnonymousForSupervision(session)) {
+      return List.of();
+    }
+    // Reconcile on open: the owner asks for the supervisors whenever the case opens, so a case
+    // handed over before the owner was synced into its side room repairs itself here.
+    if (session.isAdvisedBy(requestingConsultant)) {
+      ensureOwnerInSupervisionSideRooms(sessionId);
+    }
+    return getSupervisors(sessionId);
+  }
+
+  /** A side room whose supervisions have all ended; {@code endedAt} is the end of the last one. */
+  public record EndedSupervisionRoom(String matrixRoomId, LocalDateTime endedAt) {}
+
+  /**
+   * ORISO-Frontend#2974: the side rooms kept as the history of ended supervisions, oldest first,
+   * for the same people as {@link #getSupervisors(Long, Consultant)}. Names nobody, and changes
+   * nothing: whoever is not in a room does not get in by asking.
+   */
+  public List<EndedSupervisionRoom> getEndedSupervisionRooms(
+      Long sessionId, Consultant requestingConsultant) {
+    Session session = requireAccessToSupervisions(sessionId, requestingConsultant);
+    if (isAnonymousForSupervision(session)) {
+      return List.of();
+    }
+    var rows = sessionSupervisorRepository.findBySessionId(sessionId);
+    var roomsInUse =
+        rows.stream()
+            .filter(row -> Boolean.TRUE.equals(row.getIsActive()))
+            .map(SessionSupervisor::getMatrixRoomId)
+            .collect(Collectors.toSet());
+    var endOfRoom = new LinkedHashMap<String, LocalDateTime>();
+    for (var row : rows) {
+      var roomId = row.getMatrixRoomId();
+      // Rows older than ADR-008 name the chat with the advice seeker.
+      if (roomId == null
+          || roomId.isBlank()
+          || roomId.equals(session.getMatrixRoomId())
+          || roomsInUse.contains(roomId)) {
+        continue;
+      }
+      var ended = row.getRemovedDate();
+      var known = endOfRoom.get(roomId);
+      endOfRoom.put(
+          roomId, known == null || (ended != null && ended.isAfter(known)) ? ended : known);
+    }
+    return endOfRoom.entrySet().stream()
+        .map(room -> new EndedSupervisionRoom(room.getKey(), room.getValue()))
+        .sorted(
+            Comparator.comparing(
+                EndedSupervisionRoom::endedAt, Comparator.nullsFirst(Comparator.naturalOrder())))
+        .toList();
+  }
+
+  private Session requireAccessToSupervisions(Long sessionId, Consultant requestingConsultant) {
     Session session =
         sessionRepository
             .findById(sessionId)
@@ -779,15 +837,7 @@ public class SessionSupervisorFacade {
     if (!session.isAdvisedBy(requestingConsultant) && !activeSupervisor) {
       throw new ForbiddenException("Consultant does not have access to this supervision session");
     }
-    if (isAnonymousForSupervision(session)) {
-      return List.of();
-    }
-    // Reconcile on open: the owner asks for the supervisors whenever the case opens, so a case
-    // handed over before the owner was synced into its side room repairs itself here.
-    if (session.isAdvisedBy(requestingConsultant)) {
-      ensureOwnerInSupervisionSideRooms(sessionId);
-    }
-    return getSupervisors(sessionId);
+    return session;
   }
 
   /**

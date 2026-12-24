@@ -646,6 +646,8 @@ public class SecurityConfig {
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors",
+                    "/users/sessions/{sessionId:[0-9]+}/supervisors/history",
+                    "/service/users/sessions/{sessionId:[0-9]+}/supervisors/history",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
