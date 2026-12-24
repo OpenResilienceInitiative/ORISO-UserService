@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.AdditionalAnswers.returnsFirstArg;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -131,7 +133,9 @@ class TopicConsultantRoutingServiceTest {
         .thenReturn(List.of(consultant("c1", false), consultant("c2", false)));
     when(consultantActivityRegistry.filterActiveOrThrow(List.of("c1", "c2"), 120_000L))
         .thenReturn(Set.of("c1", "c2"));
-    when(acceptance.withoutBlocked(any(), any())).thenReturn(List.of("c2"));
+    when(acceptance.withoutBlocked(
+            argThat(ids -> Set.copyOf(ids).equals(Set.of("c1", "c2"))), eq(1L)))
+        .thenReturn(List.of("c2"));
 
     assertThat(service.findAvailableConsultantIds(1L)).containsExactly("c2");
   }
@@ -143,7 +147,7 @@ class TopicConsultantRoutingServiceTest {
         .thenReturn(List.of(consultant("c1", false)));
     when(consultantActivityRegistry.filterActiveOrThrow(List.of("c1"), 120_000L))
         .thenReturn(Set.of("c1"));
-    when(acceptance.withoutBlocked(any(), any())).thenReturn(List.of());
+    when(acceptance.withoutBlocked(List.of("c1"), 1L)).thenReturn(List.of());
 
     assertThat(service.findAvailableConsultantIds(1L)).isEmpty();
     verify(diagnosticMetrics)

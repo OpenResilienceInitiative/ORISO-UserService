@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.service.livechat;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.LiveChatAcceptBlockedReasonDTO;
@@ -14,9 +15,9 @@ import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Duration;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -24,8 +25,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -37,7 +38,6 @@ import org.springframework.stereotype.Component;
  * a moment; a lifted block shows after at most {@link #KEPT_FOR}.
  */
 @Component
-@RequiredArgsConstructor
 @Slf4j
 public class LiveChatAcceptance {
 
@@ -48,8 +48,35 @@ public class LiveChatAcceptance {
   private final AgencyService agencyService;
   private final NewCounsellingDpaPolicy dpaPolicy;
 
-  private final Cache<Question, Optional<LiveChatAcceptBlockedReasonDTO>> answers =
-      Caffeine.newBuilder().expireAfterWrite(KEPT_FOR).maximumSize(10_000).build();
+  private final Cache<Question, Optional<LiveChatAcceptBlockedReasonDTO>> answers;
+
+  @Autowired
+  public LiveChatAcceptance(
+      ConsultantAgencyRepository consultantAgencyRepository,
+      ConsultantRepository consultantRepository,
+      AgencyService agencyService,
+      NewCounsellingDpaPolicy dpaPolicy) {
+    this(
+        consultantAgencyRepository,
+        consultantRepository,
+        agencyService,
+        dpaPolicy,
+        Ticker.systemTicker());
+  }
+
+  LiveChatAcceptance(
+      ConsultantAgencyRepository consultantAgencyRepository,
+      ConsultantRepository consultantRepository,
+      AgencyService agencyService,
+      NewCounsellingDpaPolicy dpaPolicy,
+      Ticker ticker) {
+    this.consultantAgencyRepository = consultantAgencyRepository;
+    this.consultantRepository = consultantRepository;
+    this.agencyService = agencyService;
+    this.dpaPolicy = dpaPolicy;
+    this.answers =
+        Caffeine.newBuilder().expireAfterWrite(KEPT_FOR).maximumSize(10_000).ticker(ticker).build();
+  }
 
   private record Question(String consultantId, Long topicId) {}
 
@@ -66,7 +93,7 @@ public class LiveChatAcceptance {
             .collect(Collectors.toSet());
     var blocked = new HashMap<String, LiveChatAcceptBlockedReasonDTO>();
     answers
-        .getAll(questions, open -> answer(open, topicId))
+        .getAll(questions, this::answer)
         .forEach(
             (question, reason) ->
                 reason.ifPresent(value -> blocked.put(question.consultantId(), value)));
@@ -86,38 +113,40 @@ public class LiveChatAcceptance {
    * belongs to a centre is not decided by the topic, so it stays unmarked.
    */
   public void markBlocked(Collection<ConsultantSessionResponseDTO> enquiries, String consultantId) {
+    var questions = new IdentityHashMap<ConsultantSessionResponseDTO, Question>();
     for (var enquiry : enquiries) {
       var session = enquiry.getSession();
-      if (session == null || session.getAgencyId() != null || session.getTopic() == null) {
-        continue;
+      if (session != null
+          && session.getAgencyId() == null
+          && session.getTopic() != null
+          && session.getTopic().getId() != null) {
+        questions.put(enquiry, new Question(consultantId, session.getTopic().getId()));
       }
-      enquiry.setAcceptBlockedReason(
-          blocked(List.of(consultantId), session.getTopic().getId()).get(consultantId));
     }
+    // All topics of the page in one read.
+    var reasons = answers.getAll(new HashSet<>(questions.values()), this::answer);
+    questions.forEach(
+        (enquiry, question) -> enquiry.setAcceptBlockedReason(reasons.get(question).orElse(null)));
   }
 
   private Map<Question, Optional<LiveChatAcceptBlockedReasonDTO>> answer(
-      Set<? extends Question> questions, Long topicId) {
-    Map<String, LiveChatAcceptBlockedReasonDTO> reasons;
+      Set<? extends Question> questions) {
+    Map<Question, LiveChatAcceptBlockedReasonDTO> reasons;
     try {
-      reasons =
-          read(questions.stream().map(Question::consultantId).collect(Collectors.toSet()), topicId);
+      reasons = read(questions);
     } catch (RuntimeException failure) {
-      log.warn(
-          "Live chat acceptance for topic {} not readable: {}",
-          topicId,
-          failure.getClass().getSimpleName());
+      log.warn("Live chat acceptance not readable: {}", failure.getClass().getSimpleName());
       reasons = Map.of();
     }
-    var answers = new HashMap<Question, Optional<LiveChatAcceptBlockedReasonDTO>>();
+    var answered = new HashMap<Question, Optional<LiveChatAcceptBlockedReasonDTO>>();
     for (var question : questions) {
-      answers.put(question, Optional.ofNullable(reasons.get(question.consultantId())));
+      answered.put(question, Optional.ofNullable(reasons.get(question)));
     }
-    return answers;
+    return answered;
   }
 
-  private Map<String, LiveChatAcceptBlockedReasonDTO> read(
-      Set<String> consultantIds, Long topicId) {
+  private Map<Question, LiveChatAcceptBlockedReasonDTO> read(Set<? extends Question> questions) {
+    var consultantIds = questions.stream().map(Question::consultantId).collect(Collectors.toSet());
     // One topic queue is shared by all Träger, as in TopicConsultantRoutingService.
     List<ConsultantAgency> relations =
         TenantContext.supplyAcrossTenants(
@@ -138,22 +167,31 @@ public class LiveChatAcceptance {
             .filter(consultant -> consultant.getTenantId() != null)
             .collect(Collectors.toMap(Consultant::getId, Consultant::getTenantId, (a, b) -> a));
 
-    var agreements = new HashMap<Long, Boolean>();
-    var blocked = new HashMap<String, LiveChatAcceptBlockedReasonDTO>();
-    for (var consultantId : consultantIds) {
-      var ids = centreIds.getOrDefault(consultantId, Set.of());
+    var refusals = new HashMap<Long, Boolean>();
+    var blocked = new HashMap<Question, LiveChatAcceptBlockedReasonDTO>();
+    for (var question : questions) {
+      var ids = centreIds.getOrDefault(question.consultantId(), Set.of());
       // Centres missing from the answer are left out, as acceptance does.
       var own = ids.stream().map(centres::get).filter(Objects::nonNull).toList();
-      var rule = LiveChatAcceptanceRule.of(own, topicId, null);
       var reason =
-          rule.blocked() != null
-              ? rule.blocked()
-              : agreementMissing(rule, tenants.get(consultantId), agreements);
+          LiveChatAcceptanceRule.of(
+                  own,
+                  question.topicId(),
+                  null,
+                  tenants.get(question.consultantId()),
+                  tenantId -> refuses(tenantId, refusals))
+              .blocked();
       if (reason != null) {
-        blocked.put(consultantId, reason);
+        blocked.put(question, reason);
       }
     }
     return blocked;
+  }
+
+  private boolean refuses(Long tenantId, Map<Long, Boolean> refusals) {
+    return tenantId != null
+        && refusals.computeIfAbsent(
+            tenantId, id -> Boolean.FALSE.equals(dpaPolicy.allowsNewCounselling(id)));
   }
 
   private Map<Long, AgencyDTO> centres(Collection<Set<Long>> centreIds) {
@@ -171,26 +209,5 @@ public class LiveChatAcceptance {
         : centres.stream()
             .filter(centre -> centre != null && centre.getId() != null)
             .collect(Collectors.toMap(AgencyDTO::getId, Function.identity(), (a, b) -> a));
-  }
-
-  /** The AVV of the centre's Träger, or of the counsellor's own when no centre serves the topic. */
-  private LiveChatAcceptBlockedReasonDTO agreementMissing(
-      LiveChatAcceptanceRule rule, Long consultantTenantId, Map<Long, Boolean> agreements) {
-    var tenantIds =
-        rule.open().isEmpty()
-            ? Collections.singleton(consultantTenantId)
-            : rule.open().stream().map(AgencyDTO::getTenantId).collect(Collectors.toSet());
-    for (var tenantId : tenantIds) {
-      if (tenantId == null) {
-        return null;
-      }
-      var refused =
-          agreements.computeIfAbsent(
-              tenantId, id -> Boolean.FALSE.equals(dpaPolicy.allowsNewCounselling(id)));
-      if (!refused) {
-        return null;
-      }
-    }
-    return LiveChatAcceptBlockedReasonDTO.DPA_NEW_COUNSELLING_NOT_ALLOWED;
   }
 }

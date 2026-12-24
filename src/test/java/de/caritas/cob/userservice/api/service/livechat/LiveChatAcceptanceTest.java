@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,13 +36,16 @@ class LiveChatAcceptanceTest {
   private static final long TRAEGER = 1L;
   private static final long OTHER_TRAEGER = 2L;
 
+  private long now;
+
   private final ConsultantAgencyRepository relationRepository =
       mock(ConsultantAgencyRepository.class);
   private final ConsultantRepository consultantRepository = mock(ConsultantRepository.class);
   private final AgencyService agencyService = mock(AgencyService.class);
   private final NewCounsellingDpaPolicy dpaPolicy = mock(NewCounsellingDpaPolicy.class);
   private final LiveChatAcceptance acceptance =
-      new LiveChatAcceptance(relationRepository, consultantRepository, agencyService, dpaPolicy);
+      new LiveChatAcceptance(
+          relationRepository, consultantRepository, agencyService, dpaPolicy, this::nanos);
 
   private final List<ConsultantAgency> relations = new ArrayList<>();
   private final List<Consultant> consultants = new ArrayList<>();
@@ -148,6 +152,50 @@ class LiveChatAcceptanceTest {
   }
 
   @Test
+  void aNewAndALiftedBlockShowWhenTheKeptAnswerExpires() {
+    var centre = centre(10L);
+    counsellor("anna", 10L);
+    assertThat(acceptance.blocked(List.of("anna"), DEBT)).isEmpty();
+
+    centre.offline(true);
+    pass(LiveChatAcceptance.KEPT_FOR.minusNanos(1));
+    assertThat(acceptance.blocked(List.of("anna"), DEBT)).isEmpty();
+    pass(Duration.ofNanos(1));
+    assertThat(acceptance.blocked(List.of("anna"), DEBT)).containsEntry("anna", CENTRE_INACTIVE);
+
+    centre.offline(false);
+    pass(LiveChatAcceptance.KEPT_FOR.minusNanos(1));
+    assertThat(acceptance.blocked(List.of("anna"), DEBT)).containsEntry("anna", CENTRE_INACTIVE);
+    pass(Duration.ofNanos(1));
+    assertThat(acceptance.blocked(List.of("anna"), DEBT)).isEmpty();
+  }
+
+  @Test
+  void aPageOfWaitingChatsReadsTheCentresOnce() {
+    centre(10L).legallyBlockedTopicIds(List.of(DEBT));
+    counsellor("anna", 10L);
+    var debt = enquiry(null);
+    var other = enquiry(null);
+    other.getSession().getTopic().setId(OTHER_TOPIC);
+
+    acceptance.markBlocked(List.of(debt, other), "anna");
+
+    assertThat(debt.getAcceptBlockedReason()).isEqualTo(CENTRE_LEGAL_TEXTS_MISSING);
+    assertThat(other.getAcceptBlockedReason()).isNull();
+    verify(agencyService, times(1)).getAgenciesWithoutCaching(anyList());
+  }
+
+  @Test
+  void aCentreOfAnotherTraegerWithItsAgreementIsEnough() {
+    centre(10L);
+    centre(11L).tenantId(OTHER_TRAEGER);
+    counsellor("anna", 10L, 11L);
+    when(dpaPolicy.allowsNewCounselling(TRAEGER)).thenReturn(false);
+
+    assertThat(acceptance.blocked(List.of("anna"), DEBT)).isEmpty();
+  }
+
+  @Test
   void aWaitingChatCarriesTheReasonForThisCounsellor() {
     centre(10L).offline(true);
     counsellor("anna", 10L);
@@ -158,6 +206,14 @@ class LiveChatAcceptanceTest {
 
     assertThat(waiting.getAcceptBlockedReason()).isEqualTo(CENTRE_INACTIVE);
     assertThat(ofACentre.getAcceptBlockedReason()).isNull();
+  }
+
+  private long nanos() {
+    return now;
+  }
+
+  private void pass(Duration duration) {
+    now += duration.toNanos();
   }
 
   private LiveChatAcceptance fresh() {

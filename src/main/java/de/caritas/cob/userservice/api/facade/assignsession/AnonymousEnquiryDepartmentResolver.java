@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptanceRule;
 import java.util.List;
@@ -38,6 +39,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class AnonymousEnquiryDepartmentResolver {
 
   private final @NonNull AgencyService agencyService;
+  private final @NonNull NewCounsellingDpaPolicy dpaPolicy;
 
   /**
    * Returns the agency to bind to the given unbound anonymous session, or empty when the session is
@@ -86,14 +88,17 @@ public class AnonymousEnquiryDepartmentResolver {
           "Counselling centre lookup is temporarily unavailable; accept the enquiry again");
     }
 
-    var rule = LiveChatAcceptanceRule.of(agencies, topicId, session.getTenantId());
+    var rule =
+        LiveChatAcceptanceRule.of(
+            agencies,
+            topicId,
+            session.getTenantId(),
+            consultant.getTenantId(),
+            tenantId -> Boolean.FALSE.equals(dpaPolicy.allowsNewCounselling(tenantId)));
     if (rule.blocked() != null) {
       // Only blocked centres could serve this chat (ORISO-Frontend#3068, #3138). Accepting it
       // without a department would start counselling the centre may not take.
-      throw rule.blocked() == LiveChatAcceptBlockedReasonDTO.CENTRE_LEGAL_TEXTS_MISSING
-          ? CentreLegalTextsPolicy.refusal()
-          : new CustomValidationHttpStatusException(
-              HttpStatusExceptionReason.CENTRE_INACTIVE, HttpStatus.FORBIDDEN);
+      throw refusal(rule.blocked());
     }
 
     Optional<Long> agencyId = rule.open().stream().findFirst().map(AgencyDTO::getId);
@@ -105,6 +110,19 @@ public class AnonymousEnquiryDepartmentResolver {
           session.getId());
     }
     return agencyId;
+  }
+
+  private static CustomValidationHttpStatusException refusal(
+      LiveChatAcceptBlockedReasonDTO reason) {
+    return switch (reason) {
+      case CENTRE_LEGAL_TEXTS_MISSING -> CentreLegalTextsPolicy.refusal();
+      case CENTRE_INACTIVE ->
+          new CustomValidationHttpStatusException(
+              HttpStatusExceptionReason.CENTRE_INACTIVE, HttpStatus.FORBIDDEN);
+      case DPA_NEW_COUNSELLING_NOT_ALLOWED ->
+          new CustomValidationHttpStatusException(
+              HttpStatusExceptionReason.DPA_NEW_COUNSELLING_NOT_ALLOWED, HttpStatus.FORBIDDEN);
+    };
   }
 
   private static List<Long> activeAgencyIdsOf(Consultant consultant) {

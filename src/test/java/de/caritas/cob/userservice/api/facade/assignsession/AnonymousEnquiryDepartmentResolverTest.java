@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.facade.assignsession;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -13,11 +14,13 @@ import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -38,6 +41,12 @@ class AnonymousEnquiryDepartmentResolverTest {
 
   @InjectMocks AnonymousEnquiryDepartmentResolver resolver;
   @Mock AgencyService agencyService;
+  @Mock NewCounsellingDpaPolicy dpaPolicy;
+
+  @BeforeEach
+  void allAgreementsAllowNewCounselling() {
+    lenient().when(dpaPolicy.allowsNewCounselling(any())).thenReturn(true);
+  }
 
   @Test
   void resolveAgencyId_Should_returnTheOnlyAgencyOfTheConsultantThatOffersTheTopic() {
@@ -161,6 +170,31 @@ class AnonymousEnquiryDepartmentResolverTest {
               assertThat(e.getCustomHttpHeaders().getFirst("X-Reason"))
                   .isEqualTo("CENTRE_INACTIVE");
             });
+  }
+
+  @Test
+  void resolveAgencyId_Should_skipACentreWhoseTraegerMayNotStartNewCounselling() {
+    // ORISO-Frontend#3138: another centre of the counsellor can take the chat.
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(agency(10L, SESSION_TENANT_ID, TOPIC_ID), agency(11L, 2L, TOPIC_ID)));
+    when(dpaPolicy.allowsNewCounselling(SESSION_TENANT_ID)).thenReturn(false);
+
+    assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .contains(11L);
+  }
+
+  @Test
+  void resolveAgencyId_Should_refuse_When_noTraegerOfTheCentresMayStartNewCounselling() {
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(agency(10L, SESSION_TENANT_ID, TOPIC_ID)));
+    when(dpaPolicy.allowsNewCounselling(SESSION_TENANT_ID)).thenReturn(false);
+
+    assertThatThrownBy(() -> resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L)))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            e ->
+                assertThat(e.getCustomHttpHeaders().getFirst("X-Reason"))
+                    .isEqualTo("DPA_NEW_COUNSELLING_NOT_ALLOWED"));
   }
 
   @Test

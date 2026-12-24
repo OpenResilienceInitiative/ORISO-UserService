@@ -101,6 +101,7 @@ class ReplicaSafetyInventoryContractTest {
           "statistics-dashboard-snapshot-scheduler",
           "calendar-import-scheduler",
           "calendar-visibility-policy-cache",
+          "live-chat-acceptance-cache",
           "appointment-statistics-scheduler",
           "appointment-retention-scheduler",
           "appointment-key-rotation-scheduler",
