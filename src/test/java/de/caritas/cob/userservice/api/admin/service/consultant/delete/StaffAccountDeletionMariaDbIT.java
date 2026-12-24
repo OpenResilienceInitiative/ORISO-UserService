@@ -5,12 +5,15 @@ import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_PROG
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.neovisionaries.i18n.LanguageCode;
+import de.caritas.cob.userservice.api.actions.chat.MatrixChatShutdownService;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleAction;
@@ -28,6 +31,8 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
 import de.caritas.cob.userservice.api.model.ConversationType;
+import de.caritas.cob.userservice.api.model.GroupChatParticipant;
+import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.model.TeamDiscussionRoomCleanupTask;
@@ -58,11 +63,17 @@ import de.caritas.cob.userservice.api.service.adminlogs.AdminLogReach;
 import de.caritas.cob.userservice.api.service.archive.PendingCircleDeletionService;
 import de.caritas.cob.userservice.api.service.chat.CircleTakeoverService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
+import de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyRevocation;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKey;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
+import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
+import de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService;
+import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
 import de.caritas.cob.userservice.api.service.matrixgroup.GroupMatrixLifecycleCleanup;
+import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -227,6 +238,7 @@ class StaffAccountDeletionMariaDbIT {
                 .forEach(
                     chat -> {
                       chatAgencies.deleteAll(chatAgencies.findByChat_Id(chat.getId()));
+                      participants.deleteBySeriesId(chat.getId());
                       chats.deleteById(chat.getId());
                     });
             consultantAgencies.deleteAll(consultantAgencies.findByConsultantId(id));
@@ -281,6 +293,84 @@ class StaffAccountDeletionMariaDbIT {
 
     assertThat(answerWhileACircleIsCreated(() -> circles.lockForDeletionWithoutDecision(A)))
         .isEqualTo("CIRCLE_TAKEOVER_REQUIRED");
+  }
+
+  /** The deletion's own succession of private chats must not undo what the admin decided. */
+  @Test
+  void aPrivateTeamChatGoesToTheChosenParticipant_notToTheOneNextInLine() {
+    Long chatId = circle(A);
+    transactions.executeWithoutResult(
+        ignored -> {
+          var chat = chats.findById(chatId).orElseThrow();
+          chat.setConversationType(ConversationType.INTERNAL_GROUP);
+          chat.setMembersOnly(true);
+          chat.setMatrixRoomId(SIDE_ROOM);
+          chats.save(chat);
+          takesPart(chatId, B, ParticipantRole.OWNER);
+          takesPart(chatId, A, ParticipantRole.OWNER);
+          takesPart(chatId, C, ParticipantRole.PARTICIPANT);
+        });
+    var membership = mock(GroupChatMembershipService.class);
+    when(membership.isMemberInRoom(anyString(), any())).thenReturn(Optional.of(true));
+    when(membership.ensureOwnerCanInvite(any(), any())).thenReturn(true);
+    var matrix = mock(MatrixSynapseService.class);
+    when(matrix.memberPowerLevel(any(), any())).thenReturn(Optional.of(100));
+    var accounts = mock(AgencySilentMembershipService.class);
+    when(accounts.ensureMatrixAccount(any())).thenReturn("@c:test");
+    var takeover =
+        new CircleTakeoverService(
+            chats,
+            consultants,
+            participants,
+            membership,
+            mock(GroupChatMatrixCleanupService.class),
+            accounts,
+            mock(GroupCounsellingDpaPolicy.class),
+            mock(ChatMatrixRoomHistory.class),
+            matrix);
+    var revocation =
+        new MembersOnlyRevocation(
+            sessions,
+            consultants,
+            participants,
+            supervisors,
+            membership,
+            chats,
+            mock(MatrixChatShutdownService.class),
+            mock(GroupModeratorPowerService.class),
+            mock(CallIdentityErasure.class));
+
+    transactions.executeWithoutResult(
+        ignored -> {
+          var offered = circles.preview(A).circles();
+          assertThat(offered)
+              .singleElement()
+              .satisfies(
+                  chat ->
+                      assertThat(chat.newOwners())
+                          .extracting(StaffCircleService.NewOwner::id)
+                          .containsExactlyInAnyOrder(B, C));
+          var leaving = consultants.findById(A).orElseThrow();
+          takeover.takeOver(chatId, leaving, C);
+          revocation.revokeAllAccessOf(leaving);
+        });
+
+    assertThat(ownerOf(chatId)).isEqualTo(C);
+    assertThat(participants.findBySeriesId(chatId))
+        .extracting(GroupChatParticipant::getConsultantId, GroupChatParticipant::getRole)
+        .containsExactlyInAnyOrder(
+            tuple(B, ParticipantRole.OWNER), tuple(C, ParticipantRole.OWNER));
+    verify(membership).removeParticipantFromRoom(any(Chat.class), any());
+  }
+
+  private void takesPart(Long chatId, String consultantId, ParticipantRole role) {
+    participants.save(
+        GroupChatParticipant.builder()
+            .chatId(-2974L)
+            .seriesId(chatId)
+            .consultantId(consultantId)
+            .role(role)
+            .build());
   }
 
   private String answerWhileACircleIsCreated(Runnable deletionStep) throws Exception {

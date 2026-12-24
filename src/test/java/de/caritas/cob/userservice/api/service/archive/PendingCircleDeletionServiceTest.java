@@ -115,6 +115,25 @@ class PendingCircleDeletionServiceTest {
     verify(deletedChatRooms).close(ROOM);
   }
 
+  /** ORISO-Frontend#2974: an admin may also delete an internal team chat with its owner. */
+  @Test
+  void deleteWithOwnerAccount_closesATeamChatToo() {
+    circle.setConversationType(ConversationType.INTERNAL_GROUP);
+
+    assertThat(service.deleteWithOwnerAccount(42L, owner)).contains(circle);
+
+    verify(chatRepository).markDeletionPending(42L, NOW_UTC);
+    verify(deletedChatRooms).close(ROOM);
+  }
+
+  @Test
+  void deleteWithOwnerAccount_isRefusedForTheRoomOfAnAppointment() {
+    circle.setAppointmentRoom(true);
+
+    assertThatThrownBy(() -> service.deleteWithOwnerAccount(42L, owner))
+        .isInstanceOf(BadRequestException.class);
+  }
+
   @Test
   void schedule_cancelsTheDates_closesTheChat_andFixesTheDeletionDate() {
     assertThat(service.schedule(42L, owner)).contains(circle);

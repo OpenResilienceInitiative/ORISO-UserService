@@ -214,19 +214,20 @@ public enum HttpStatusExceptionReason {
    */
   BOT_CHECK_FAILED,
   /**
-   * ORISO-Frontend#2974: the counsellor owns self-help circles and the request does not say what
-   * happens to exactly these circles, or was confirmed under another platform setting. Nothing was
-   * deleted; the client reads the circles again and asks.
+   * ORISO-Frontend#2974: the counsellor owns self-help circles or team chats and the request does
+   * not say what happens to exactly these circles, or was confirmed under another platform setting.
+   * Nothing was deleted; the client reads the circles again and asks.
    */
   CIRCLE_DECISION_REQUIRED,
   /**
-   * ORISO-Frontend#2974: the platform requires a new owner for every self-help circle, so the
-   * account cannot be deleted together with one.
+   * ORISO-Frontend#2974: the platform requires a new owner for every self-help circle and team
+   * chat, so the account cannot be deleted together with one.
    */
   CIRCLE_TAKEOVER_REQUIRED,
   /**
    * ORISO-Frontend#2974: the chosen person cannot own the circle: not an active counsellor of one
-   * of its counselling centres, or outside the caller's reach.
+   * of its counselling centres, no participant of a private team chat, or outside the caller's
+   * reach.
    */
   CIRCLE_NEW_OWNER_NOT_ELIGIBLE,
   /**

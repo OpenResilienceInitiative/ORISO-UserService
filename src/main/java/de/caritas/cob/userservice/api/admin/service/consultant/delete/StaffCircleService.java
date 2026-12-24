@@ -50,11 +50,16 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * What happens to the self-help circles of a counsellor whose account an admin deletes at once
- * (decided 2026-12-23, ORISO-Frontend#2974, ADR-049). The delete dialog lists the circles and
- * proposes a colleague of the same counselling centre for each; the admin's answer names every
- * circle and what happens to it. The account is only deleted when that answer covers exactly the
- * circles the counsellor owns at that moment, so no circle ever goes without a decision.
+ * What happens to the self-help circles and internal team chats of a counsellor whose account an
+ * admin deletes at once (decided 2026-12-23 and 2026-12-24, ORISO-Frontend#2974, ADR-049). The
+ * delete dialog lists them and proposes a colleague for each; the admin's answer names every one
+ * and what happens to it. The account is only deleted when that answer covers exactly what the
+ * counsellor owns at that moment, so nothing goes without a decision.
+ *
+ * <p>"Circle" in the names below stands for both; {@link CircleKind} tells them apart. A
+ * members-only team chat is private: only a colleague who already takes part can take it over, and
+ * where the admin can pick nobody it is not listed. It then goes the way it always went, to the
+ * next participant ({@code MembersOnlyRevocation}).
  */
 @Service
 @RequiredArgsConstructor
@@ -68,6 +73,11 @@ public class StaffCircleService {
     DELETE
   }
 
+  public enum CircleKind {
+    CIRCLE,
+    TEAM_CHAT
+  }
+
   /** {@code newOwnerId} belongs to {@link CircleAction#TAKE_OVER} only. */
   public record CircleDecision(Long circleId, CircleAction action, String newOwnerId) {}
 
@@ -75,6 +85,7 @@ public class StaffCircleService {
 
   public record CircleView(
       Long id,
+      CircleKind kind,
       String topic,
       LocalDateTime nextDate,
       String proposedNewOwnerId,
@@ -96,6 +107,12 @@ public class StaffCircleService {
       Map<Long, String> takeovers,
       List<Long> deletions,
       LocalDateTime archivedUntil) {}
+
+  /** A circle or team chat that now belongs to somebody else. */
+  public record HandedOver(Long id, CircleKind kind, String roomId, String newOwnerId) {}
+
+  /** What was done, to tell the people concerned once it has committed. */
+  public record Outcome(List<Chat> deletedCircles, List<HandedOver> handedOver) {}
 
   private final ConsultantPictureStore consultantRows;
   private final ChatRepository chatRepository;
@@ -119,7 +136,7 @@ public class StaffCircleService {
     var owned = chatRepository.findByChatOwnerId(consultantId);
     var circles =
         owned.stream()
-            .filter(StaffCircleService::isLiveCircle)
+            .filter(this::needsDecision)
             .sorted(Comparator.comparing(Chat::getId))
             .map(this::view)
             .toList();
@@ -143,7 +160,7 @@ public class StaffCircleService {
   public Consultant lockForDeletionWithoutDecision(String consultantId) {
     var leaving = consultantRows.lockActiveConsultant(consultantId);
     if (deletionSettingsService.circleRuleForStaffDeletion() == StaffCircleRule.TAKEOVER_REQUIRED
-        && lockCirclesOf(consultantId).stream().anyMatch(StaffCircleService::isLiveCircle)) {
+        && lockCirclesOf(consultantId).stream().anyMatch(this::needsDecision)) {
       throw conflict(HttpStatusExceptionReason.CIRCLE_TAKEOVER_REQUIRED);
     }
     return leaving;
@@ -163,7 +180,7 @@ public class StaffCircleService {
     var accounts = lockAccounts(consultantId, decisions);
     var leaving = accounts.get(consultantId);
     var owned = lockCirclesOf(consultantId);
-    var live = owned.stream().filter(StaffCircleService::isLiveCircle).toList();
+    var live = owned.stream().filter(this::needsDecision).toList();
     var archived = owned.stream().filter(StaffCircleService::isArchivedCircle).toList();
 
     if (!live.stream().map(Chat::getId).collect(Collectors.toSet()).equals(decisions.keySet())) {
@@ -196,17 +213,33 @@ public class StaffCircleService {
    * The part that reaches Matrix. Takeovers first: they are taken back by the cleanup journal when
    * a later step fails, and a closed room is opened again.
    *
-   * @return the circles that were deleted now, to tell their members once this has committed
+   * <p>A deleted team chat has no dates to cancel, so it is not among the deleted circles.
    */
   @Transactional(propagation = Propagation.MANDATORY)
-  public List<Chat> carryOut(Plan plan) {
-    plan.takeovers()
-        .forEach(
-            (circle, newOwner) -> circleTakeoverService.takeOver(circle, plan.leaving(), newOwner));
-    return plan.deletions().stream()
-        .map(circle -> pendingCircleDeletionService.deleteWithOwnerAccount(circle, plan.leaving()))
-        .flatMap(Optional::stream)
-        .toList();
+  public Outcome carryOut(Plan plan) {
+    var handedOver =
+        plan.takeovers().entrySet().stream()
+            .map(
+                takeover -> {
+                  var circle =
+                      circleTakeoverService.takeOver(
+                          takeover.getKey(), plan.leaving(), takeover.getValue());
+                  return new HandedOver(
+                      circle.getId(),
+                      kindOf(circle),
+                      circle.getMatrixRoomId(),
+                      takeover.getValue());
+                })
+            .toList();
+    var deletedCircles =
+        plan.deletions().stream()
+            .map(
+                circle ->
+                    pendingCircleDeletionService.deleteWithOwnerAccount(circle, plan.leaving()))
+            .flatMap(Optional::stream)
+            .filter(StaffCircleService::isCircle)
+            .toList();
+    return new Outcome(deletedCircles, handedOver);
   }
 
   /** The caller holds the counsellor's row. */
@@ -291,6 +324,7 @@ public class StaffCircleService {
     var eligible = eligibleOwnersOf(circle);
     return new CircleView(
         circle.getId(),
+        kindOf(circle),
         circle.getTopic(),
         nextDateOf(circle),
         proposalFor(circle, eligible),
@@ -300,22 +334,17 @@ public class StaffCircleService {
   }
 
   /**
-   * Active counsellors of the circle's own counselling centres. An agency admin only sees and picks
-   * colleagues of the centres they administer.
+   * Active counsellors of the circle's own counselling centres; for a members-only team chat, the
+   * active colleagues who take part in it. An agency admin only sees and picks colleagues of the
+   * centres they administer.
    */
   private List<Consultant> eligibleOwnersOf(Chat circle) {
-    Set<Long> agencyIds =
-        chatAgencyRepository.findByChat_Id(circle.getId()).stream()
-            .map(ChatAgency::getAgencyId)
-            .collect(Collectors.toCollection(HashSet::new));
-    if (adminScope.current() instanceof AdminScope.Agencies own) {
-      agencyIds.retainAll(own.ids());
-    }
-    if (agencyIds.isEmpty()) {
-      return List.of();
-    }
     var leaving = circle.getChatOwner();
-    return consultantAgencyRepository.findByAgencyIdInAndDeleteDateIsNull(agencyIds).stream()
+    var candidates =
+        isTeamChat(circle) && circle.isMembersOnly()
+            ? participantsOf(circle)
+            : colleaguesAt(circle);
+    return candidates.stream()
         .map(ConsultantAgency::getConsultant)
         .filter(candidate -> !candidate.getId().equals(leaving.getId()))
         .filter(candidate -> Objects.equals(candidate.getTenantId(), leaving.getTenantId()))
@@ -332,6 +361,34 @@ public class StaffCircleService {
                     Consultant::getLastName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
                 .thenComparing(Consultant::getId))
         .toList();
+  }
+
+  private List<ConsultantAgency> participantsOf(Chat teamChat) {
+    var ids =
+        participantRepository.findBySeriesId(teamChat.getId()).stream()
+            .map(GroupChatParticipant::getConsultantId)
+            .collect(Collectors.toSet());
+    if (ids.isEmpty()) {
+      return List.of();
+    }
+    var relations = consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(ids);
+    return adminScope.current() instanceof AdminScope.Agencies own
+        ? relations.stream().filter(relation -> own.ids().contains(relation.getAgencyId())).toList()
+        : relations;
+  }
+
+  private List<ConsultantAgency> colleaguesAt(Chat circle) {
+    Set<Long> agencyIds =
+        chatAgencyRepository.findByChat_Id(circle.getId()).stream()
+            .map(ChatAgency::getAgencyId)
+            .collect(Collectors.toCollection(HashSet::new));
+    if (adminScope.current() instanceof AdminScope.Agencies own) {
+      agencyIds.retainAll(own.ids());
+    }
+    if (agencyIds.isEmpty()) {
+      return List.of();
+    }
+    return consultantAgencyRepository.findByAgencyIdInAndDeleteDateIsNull(agencyIds);
   }
 
   private static boolean isActive(Consultant candidate) {
@@ -398,8 +455,22 @@ public class StaffCircleService {
         && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP;
   }
 
-  private static boolean isLiveCircle(Chat chat) {
-    return isCircle(chat) && !chat.isDeletionPending();
+  /** An internal team chat: colleagues only, and no room of a single appointment. */
+  public static boolean isTeamChat(Chat chat) {
+    return !chat.isAppointmentRoom()
+        && ChatConverter.conversationTypeOf(chat) == ConversationType.INTERNAL_GROUP;
+  }
+
+  private static CircleKind kindOf(Chat chat) {
+    return isCircle(chat) ? CircleKind.CIRCLE : CircleKind.TEAM_CHAT;
+  }
+
+  private boolean needsDecision(Chat chat) {
+    if (chat.isDeletionPending()) {
+      return false;
+    }
+    return isCircle(chat)
+        || (isTeamChat(chat) && (!chat.isMembersOnly() || !eligibleOwnersOf(chat).isEmpty()));
   }
 
   private static boolean isArchivedCircle(Chat chat) {

@@ -28,6 +28,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
@@ -71,21 +72,27 @@ public class PendingCircleDeletionService {
     return delete(
         chatId,
         caller,
+        Set.of(ConversationType.SELF_HELP),
         deletionSettingsService.readWindowForAdviceSeekerDeletion(ConversationType.SELF_HELP));
   }
 
   /**
-   * ORISO-Frontend#2974: an admin deletes the circle on purpose together with its owner's account.
-   * The same path, so everybody in it gets the cancellation mail, but without a read window: the
-   * next minute run deletes it once the mails are out.
+   * ORISO-Frontend#2974: an admin deletes the circle, or the internal team chat, on purpose
+   * together with its owner's account. The same path, so everybody in it gets the cancellation
+   * mail, but without a read window: the next minute run deletes it once the mails are out.
    */
   @Transactional
   public Optional<Chat> deleteWithOwnerAccount(Long chatId, Consultant owner) {
-    return delete(chatId, owner, Duration.ZERO);
+    return delete(
+        chatId,
+        owner,
+        Set.of(ConversationType.SELF_HELP, ConversationType.INTERNAL_GROUP),
+        Duration.ZERO);
   }
 
-  private Optional<Chat> delete(Long chatId, Consultant caller, Duration readWindow) {
-    var circle = lockedCircle(chatId, caller);
+  private Optional<Chat> delete(
+      Long chatId, Consultant caller, Set<ConversationType> deletable, Duration readWindow) {
+    var circle = lockedCircle(chatId, caller, deletable);
     if (circle.isDeletionPending()) {
       return Optional.empty();
     }
@@ -116,9 +123,9 @@ public class PendingCircleDeletionService {
   }
 
   /** Owner row before the circle's, as every other group writer; then the latest committed row. */
-  private Chat lockedCircle(Long chatId, Consultant caller) {
+  private Chat lockedCircle(Long chatId, Consultant caller, Set<ConversationType> deletable) {
     var observed = chatRepository.findById(chatId).orElseThrow(() -> notFound(chatId));
-    requireOwnCircle(observed, caller);
+    requireOwnCircle(observed, caller, deletable);
     matrixCleanup.lockOwner(observed.getChatOwner());
     var circle = chatRepository.findByIdForUpdate(chatId).orElseThrow(() -> notFound(chatId));
     entityManager.refresh(circle, LockModeType.PESSIMISTIC_WRITE);
@@ -128,12 +135,12 @@ public class PendingCircleDeletionService {
     return circle;
   }
 
-  private static void requireOwnCircle(Chat chat, Consultant caller) {
+  private static void requireOwnCircle(
+      Chat chat, Consultant caller, Set<ConversationType> deletable) {
     if (!isOwner(chat, caller)) {
       throw new ForbiddenException("Only the owner can delete circle %s", chat.getId());
     }
-    if (chat.isAppointmentRoom()
-        || ChatConverter.conversationTypeOf(chat) != ConversationType.SELF_HELP) {
+    if (chat.isAppointmentRoom() || !deletable.contains(ChatConverter.conversationTypeOf(chat))) {
       throw new BadRequestException("Only a self-help circle is deleted through the archive");
     }
   }

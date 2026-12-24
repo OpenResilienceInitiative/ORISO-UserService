@@ -175,6 +175,22 @@ class CircleTakeoverServiceTest {
     verify(dpa, never()).requireAuthorizedEnrolments(any(), any());
   }
 
+  /** Its row still names the side room the account's deletion makes them leave. */
+  @Test
+  void inAPrivateTeamChat_theFormerOwnersRowIsLeftToTheDeletionOfTheAccount() {
+    circle.setConversationType(ConversationType.INTERNAL_GROUP);
+    circle.setMembersOnly(true);
+    var former = participant("leaving", ParticipantRole.OWNER);
+    var member = participant("new", ParticipantRole.PARTICIPANT);
+    when(participants.findBySeriesIdForUpdate(7L)).thenReturn(List.of(former, member));
+
+    assertThat(service.takeOver(7L, leaving, "new").getChatOwner()).isSameAs(newOwner);
+
+    assertThat(member.getRole()).isEqualTo(ParticipantRole.OWNER);
+    verify(participants, never()).delete(any());
+    assertThat(TransactionSynchronizationManager.getSynchronizations()).isEmpty();
+  }
+
   @Test
   void aNewcomerGetsARosterRow() {
     when(participants.findBySeriesIdForUpdate(7L))

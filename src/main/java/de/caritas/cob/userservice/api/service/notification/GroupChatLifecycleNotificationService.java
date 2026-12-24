@@ -26,6 +26,7 @@ public class GroupChatLifecycleNotificationService {
   public static final String EVENT_GROUP_CHAT_OPENED = "group_chat.opened";
   public static final String EVENT_GROUP_CHAT_REMINDER = "group_chat.reminder";
   public static final String EVENT_GROUP_CHAT_CANCELLED = "group_chat.cancelled";
+  public static final String EVENT_GROUP_CHAT_TAKEN_OVER = "group_chat.taken_over";
 
   private final @NonNull EventNotificationService eventNotificationService;
   private final @NonNull ObjectMapper objectMapper;
@@ -149,6 +150,23 @@ public class GroupChatLifecycleNotificationService {
   }
 
   /**
+   * Tells a counsellor that the chat of a colleague whose account was deleted is theirs now
+   * (ORISO-Frontend#2974). An account is deleted once, so the former owner's id keeps a later
+   * takeover of the same chat apart from a repeated request.
+   */
+  public void createTakenOverNotification(
+      Long seriesId, String roomRef, boolean teamChat, String formerOwnerId, String newOwnerId) {
+    var params = buildParams(seriesId, null, roomRef, null, null);
+    params.put("teamChat", teamChat);
+    createForRecipient(
+        LifecycleEvent.TAKEN_OVER,
+        seriesId,
+        serializeParams(params),
+        "group-chat:" + EVENT_GROUP_CHAT_TAKEN_OVER + ":" + seriesId + ":" + formerOwnerId,
+        newOwnerId);
+  }
+
+  /**
    * The key is stored with the feed row, so an occurrence without an index is named by a SHA-256 of
    * its series and start rather than by the start itself (ORISO-UserService#1874). The migration
    * 20261204_event_notification_strip_appointment_times_1874 rewrites older keys the same way, so a
@@ -214,7 +232,11 @@ public class GroupChatLifecycleNotificationService {
     CANCELLED(
         EVENT_GROUP_CHAT_CANCELLED,
         "Group chat cancelled",
-        "A group chat occurrence was cancelled.");
+        "A group chat occurrence was cancelled."),
+    TAKEN_OVER(
+        EVENT_GROUP_CHAT_TAKEN_OVER,
+        "Group chat taken over",
+        "You are the new owner of a group chat.");
 
     private final String eventType;
     private final String title;

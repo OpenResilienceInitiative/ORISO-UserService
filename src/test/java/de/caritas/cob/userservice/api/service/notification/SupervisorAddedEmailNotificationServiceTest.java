@@ -1253,6 +1253,41 @@ class SupervisorAddedEmailNotificationServiceTest {
         .contains("/sessions/consultant/sessionView/session/41");
   }
 
+  /** ORISO-Frontend#2974: an advertised language must not fall back to another one. */
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "de,true,Teamchat",
+    "de,false,Gesprächskreis",
+    "en,true,team chat",
+    "en,false,conversation circle",
+    "fr,false,cercle de discussion",
+    "ru,false,группу общения",
+    "ti,false,ዓንኬል",
+    "tr,false,sohbet çemberini"
+  })
+  void takeoverMailTellsTheNewOwner_withTheLinkOfTheirOwnTenant(
+      String language, boolean teamChat, String expected) {
+    ReflectionTestUtils.setField(service, "multitenancyEnabled", true);
+    var route = routeSettings();
+    when(emailRoutes.resolve(3L)).thenReturn(Optional.of(route));
+    when(tenantTemplateSupplier.getTenantBaseUrl(any())).thenReturn("https://own.example.org");
+    var newOwner = topicDuplicateCounsellor();
+    newOwner.setLanguageCode(LanguageCode.valueOf(language));
+
+    service.notifyCircleTakenOver(newOwner, teamChat);
+
+    var mail = ArgumentCaptor.forClass(OrisoEmailRenderer.RenderedEmail.class);
+    verify(emailDelivery)
+        .send(
+            eq(3L),
+            eq(route),
+            eq(TenantSystemEmailDelivery.Purpose.FREE_TEXT_NOTICE),
+            eq("old@example.org"),
+            mail.capture());
+    assertThat(mail.getValue().text()).contains(expected).contains("https://own.example.org");
+    verify(tenantPolicies).getRestrictedTenantDataFresh(3L);
+  }
+
   @Test
   void topicDuplicateMailRespectsTheSwitchedOffMailPreference() {
     when(emailRoutes.resolve(any())).thenReturn(Optional.of(routeSettings()));

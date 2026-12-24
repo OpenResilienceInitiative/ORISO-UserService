@@ -342,6 +342,25 @@ class MembersOnlyRevocationTest {
     verifyNoInteractions(shutdown);
   }
 
+  /** ORISO-Frontend#2974: the admin decided to delete it with the account. */
+  @Test
+  void aChatThatIsDeletedWithTheAccountGetsNoNewOwner() {
+    var deleted = consultant("owner");
+    deleted.setMatrixUserId("@owner:oriso");
+    var held = stored(1L, "owner", ParticipantRole.OWNER);
+    when(chat.isDeletionPending()).thenReturn(true);
+    when(participants.findByConsultantId("owner")).thenReturn(List.of(held));
+    when(chats.findById(5L)).thenReturn(Optional.of(chat));
+
+    revocation.revokeAllAccessOf(deleted);
+
+    verify(chat, never()).setChatOwner(any());
+    verify(chats, never()).delete(chat);
+    verify(participants).delete(held);
+    verify(membership).removeParticipantFromRoom(chat, "@owner:oriso");
+    verifyNoInteractions(shutdown);
+  }
+
   @Test
   void aCoModeratorIsPromotedBeforeAnOlderPlainParticipant() {
     var deleted = consultant("owner");

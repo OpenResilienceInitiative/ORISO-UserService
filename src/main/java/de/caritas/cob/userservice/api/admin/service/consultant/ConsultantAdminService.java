@@ -20,12 +20,12 @@ import de.caritas.cob.userservice.api.admin.service.consultant.create.CreateCons
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.ConsultantPreDeletionService;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.Outcome;
 import de.caritas.cob.userservice.api.admin.service.consultant.update.ConsultantUpdateService;
 import de.caritas.cob.userservice.api.exception.httpresponses.DistributedTransactionException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NoContentException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
-import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
@@ -45,10 +45,10 @@ import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetT
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import lombok.NonNull;
@@ -259,28 +259,29 @@ public class ConsultantAdminService {
   }
 
   /**
-   * Deletes the account at once, together with the admin's decision for every self-help circle of
-   * the counsellor (ORISO-Frontend#2974). There is no way back: the next minute run deletes it.
+   * Deletes the account at once, together with the admin's decision for every self-help circle and
+   * internal team chat of the counsellor (ORISO-Frontend#2974). There is no way back: the next
+   * minute run deletes it.
    *
-   * @return the circles deleted with the account, to tell their members once this has committed
+   * @return what happened to them, to tell the people concerned once this has committed
    */
   @Transactional
-  public List<Chat> deleteConsultantNow(
+  public Outcome deleteConsultantNow(
       String consultantId,
       boolean forceDeleteSessions,
       StaffCircleRule shownRule,
       List<CircleDecision> circleDecisions) {
     var plan = staffCircleService.prepare(consultantId, shownRule, circleDecisions);
-    var deletedCircles = new ArrayList<Chat>();
+    var outcome = new AtomicReference<Outcome>();
     markForDeletion(
         consultantId,
         plan.leaving(),
         forceDeleteSessions,
-        () -> deletedCircles.addAll(staffCircleService.carryOut(plan)),
+        () -> outcome.set(staffCircleService.carryOut(plan)),
         consultant ->
             deletionLifecycleService.beginImmediateConsultantDeletion(
                 consultant, authenticatedUser.getUserId(), plan.archivedUntil()));
-    return deletedCircles;
+    return outcome.get();
   }
 
   /** The caller holds the counsellor's row. */

@@ -30,8 +30,8 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * Hands a self-help circle, with all its dates, from a counsellor whose account is deleted to a
- * colleague (ORISO-Frontend#2974, ADR-049). Unlike {@link
+ * Hands a self-help circle, with all its dates, or an internal team chat from a counsellor whose
+ * account is deleted to a colleague (ORISO-Frontend#2974, ADR-049). Unlike {@link
  * GroupChatRoleService#transferPrimaryOwnership} the new owner need not take part yet, and the
  * former owner does not stay.
  *
@@ -56,8 +56,11 @@ public class CircleTakeoverService {
   private final ChatMatrixRoomHistory roomHistory;
   private final MatrixSynapseService matrixSynapseService;
 
+  /**
+   * @return the circle with its new owner
+   */
   @Transactional(propagation = Propagation.MANDATORY)
-  public void takeOver(Long circleId, Consultant leaving, String newOwnerId) {
+  public Chat takeOver(Long circleId, Consultant leaving, String newOwnerId) {
     // Read again: deleting the counsellor's cases in between empties the persistence context.
     var circle = chatRepository.findByIdForUpdate(circleId).orElseThrow(this::failed);
     var newOwner = consultantRepository.findById(newOwnerId).orElseThrow(this::failed);
@@ -81,7 +84,10 @@ public class CircleTakeoverService {
     circle.setUpdateDate(nowInUtc());
     chatRepository.save(circle);
     intents.forEach(matrixCleanup::clear);
-    leaveAfterCommit(rooms, leaving.getMatrixUserId());
+    if (!circle.isMembersOnly()) {
+      leaveAfterCommit(rooms, leaving.getMatrixUserId());
+    }
+    return circle;
   }
 
   /** The room of the current date and, when it is already prepared, the one of the next. */
@@ -127,6 +133,11 @@ public class CircleTakeoverService {
   /**
    * A circle without any roster row is open to all colleagues of its centres; a first row would
    * close it to them, so it stays without one.
+   *
+   * <p>In a members-only chat the former owner's row stays for {@link
+   * MembersOnlyRevocation#revokeAllAccessOf}, which the account's deletion runs next: it ends the
+   * former owner's supervision and side room, then the row and the membership, and answers 502 when
+   * a leave fails.
    */
   private void moveRoster(
       Chat circle, List<GroupChatParticipant> roster, Consultant leaving, Consultant newOwner) {
@@ -144,7 +155,9 @@ public class CircleTakeoverService {
                         .build());
     owner.setRole(ParticipantRole.OWNER);
     participantRepository.save(owner);
-    participationOf(roster, leaving).ifPresent(participantRepository::delete);
+    if (!circle.isMembersOnly()) {
+      participationOf(roster, leaving).ifPresent(participantRepository::delete);
+    }
   }
 
   private static Optional<GroupChatParticipant> participationOf(

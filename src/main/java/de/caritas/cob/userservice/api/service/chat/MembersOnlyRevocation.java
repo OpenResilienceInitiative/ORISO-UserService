@@ -169,7 +169,7 @@ public class MembersOnlyRevocation {
    * had left or been removed (supervision and side room first, the participation, the main room
    * last). A Matrix leave that fails answers 502 and rolls the whole deletion back, so a departing
    * counsellor never keeps reading private rooms until the account is finally deleted. Ordinary
-   * chats are left alone.
+   * chats are left alone. A chat that is deleted together with the account gets no new owner.
    */
   public void revokeAllAccessOf(Consultant leaving) {
     if (leaving == null || leaving.getId() == null) {
@@ -189,7 +189,9 @@ public class MembersOnlyRevocation {
       var chat = series.get();
       revokeAccessOf(chat, participation);
       participantRepository.delete(participation);
-      if (ownedBy(chat, participation) && !passOwnershipOn(chat, leaving.getId())) {
+      if (!chat.isDeletionPending()
+          && ownedBy(chat, participation)
+          && !passOwnershipOn(chat, leaving.getId())) {
         // Nobody is left to own it: the chat is retired like a deleted one, the strict purge of
         // its room (which removes the leaving member as well) last.
         retire(chat);

@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.facade.DeleteCircleFacade;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
+import de.caritas.cob.userservice.api.service.notification.CircleTakeoverNotificationService;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -25,6 +26,7 @@ public class ConsultantDeletionFacade {
   private final @NonNull StaffCircleService staffCircleService;
   private final @NonNull ConsultantAdminService consultantAdminService;
   private final @NonNull DeleteCircleFacade deleteCircleFacade;
+  private final @NonNull CircleTakeoverNotificationService takeoverNotifications;
 
   /** What the dialog has to say and ask before the account is deleted. */
   public Preview preview(String consultantId) {
@@ -37,7 +39,7 @@ public class ConsultantDeletionFacade {
 
   /**
    * Not transactional: the notices are written once the deletion has committed, so nobody reads of
-   * a cancelled circle that is still there.
+   * a cancelled circle that is still there, or of a takeover that was rolled back.
    */
   public void deleteNow(
       String consultantId,
@@ -45,9 +47,15 @@ public class ConsultantDeletionFacade {
       StaffCircleRule shownRule,
       List<CircleDecision> circleDecisions) {
     adminScope.assertMay(Target.counsellor(consultantId));
-    consultantAdminService
-        .deleteConsultantNow(consultantId, forceDeleteSessions, shownRule, circleDecisions)
+    var outcome =
+        consultantAdminService.deleteConsultantNow(
+            consultantId, forceDeleteSessions, shownRule, circleDecisions);
+    outcome
+        .deletedCircles()
         .forEach(circle -> deleteCircleFacade.publishCancelled(circle, consultantId));
+    outcome
+        .handedOver()
+        .forEach(circle -> takeoverNotifications.notifyNewOwner(circle, consultantId));
   }
 
   /** The former request, which says nothing about the circles and leaves 48 hours to cancel. */

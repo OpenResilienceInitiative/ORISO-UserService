@@ -14,6 +14,8 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -39,14 +41,17 @@ class ConsultantCircleDeletionGateTest {
 
   @Test
   void letsAnAccountWithoutCirclesGo() {
-    owns(chat(ConversationType.INTERNAL_GROUP));
+    var appointmentRoom = chat(ConversationType.INTERNAL_GROUP);
+    appointmentRoom.setAppointmentRoom(true);
+    owns(appointmentRoom);
 
     assertThat(gate.holdsBack(consultant)).isFalse();
   }
 
-  @Test
-  void keepsAnAccountWithAnUndecidedCircle_forTheOrdinaryWindow() {
-    owns(chat(ConversationType.SELF_HELP));
+  @ParameterizedTest
+  @EnumSource(names = {"SELF_HELP", "INTERNAL_GROUP"})
+  void keepsAnAccountWithAnUndecidedCircleOrTeamChat_forTheOrdinaryWindow(ConversationType type) {
+    owns(chat(type));
 
     assertThat(gate.holdsBack(consultant)).isTrue();
 

@@ -90,9 +90,9 @@ public enum DeletionSettingKey {
       true,
       false),
   /**
-   * In effect: what happens to the self-help circles of a counsellor whose account is deleted
-   * (decided 2026-12-23, ORISO-Frontend#2974). The one value of the card that is a choice and not a
-   * period; see {@link StaffCircleRule}.
+   * In effect: what happens to the self-help circles and internal team chats of a counsellor whose
+   * account is deleted (decided 2026-12-23, ORISO-Frontend#2974). The one value of the card that is
+   * a choice and not a period; see {@link StaffCircleRule}.
    */
   STAFF_ACCOUNT_CIRCLES(
       "deletion.staffAccount.circles",

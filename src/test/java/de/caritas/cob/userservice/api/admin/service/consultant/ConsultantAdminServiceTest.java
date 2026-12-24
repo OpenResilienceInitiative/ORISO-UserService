@@ -608,11 +608,12 @@ public class ConsultantAdminServiceTest {
     var rule =
         de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule.TAKEOVER_PROPOSED;
     when(staffCircleService.prepare("c-1", rule, List.of())).thenReturn(plan);
-    when(staffCircleService.carryOut(plan)).thenReturn(List.of(deletedCircle));
+    var outcome = new StaffCircleService.Outcome(List.of(deletedCircle), List.of());
+    when(staffCircleService.carryOut(plan)).thenReturn(outcome);
     when(authenticatedUser.getUserId()).thenReturn("admin-1");
 
     assertThat(consultantAdminService.deleteConsultantNow("c-1", false, rule, List.of()))
-        .containsExactly(deletedCircle);
+        .isSameAs(outcome);
 
     var order =
         inOrder(

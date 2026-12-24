@@ -13,6 +13,8 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleAction;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleKind;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.HandedOver;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.NewOwner;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
@@ -48,6 +50,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -118,9 +121,11 @@ class StaffCircleServiceTest {
   // --- what the dialog shows
 
   @Test
-  void preview_listsTheCirclesOnly_andProposesTheDeletingAdmin() {
+  void preview_listsNoOtherChats_andProposesTheDeletingAdmin() {
     circle(7L);
-    owned.add(chat(8L, ConversationType.INTERNAL_GROUP));
+    var appointmentRoom = chat(8L, ConversationType.INTERNAL_GROUP);
+    appointmentRoom.setAppointmentRoom(true);
+    owned.add(appointmentRoom);
     colleagues(leaving, admin, anna);
 
     var preview = service.preview(leaving.getId());
@@ -130,11 +135,74 @@ class StaffCircleServiceTest {
     assertThat(preview.circles()).singleElement();
     var circle = preview.circles().getFirst();
     assertThat(circle.id()).isEqualTo(7L);
+    assertThat(circle.kind()).isEqualTo(CircleKind.CIRCLE);
     assertThat(circle.proposedNewOwnerId()).isEqualTo(admin.getId());
     assertThat(circle.newOwners())
         .containsExactly(
             new NewOwner(anna.getId(), "Anna", "Muster"),
             new NewOwner(admin.getId(), "Zoe", "Muster"));
+  }
+
+  @Test
+  void preview_offersATeamChatLikeACircle_andSaysWhatItIs() {
+    teamChat(8L);
+    colleagues(leaving, admin, anna);
+
+    var teamChat = service.preview(leaving.getId()).circles().getFirst();
+
+    assertThat(teamChat.id()).isEqualTo(8L);
+    assertThat(teamChat.kind()).isEqualTo(CircleKind.TEAM_CHAT);
+    assertThat(teamChat.nextDate()).isNull();
+    assertThat(teamChat.proposedNewOwnerId()).isEqualTo(admin.getId());
+    assertThat(teamChat.newOwners()).hasSize(2);
+  }
+
+  /** Private: neither the deleting admin nor a colleague of the centre gets into it this way. */
+  @Test
+  void preview_offersAPrivateTeamChatOnlyToThoseWhoTakePart() {
+    privateTeamChat(8L, leaving, anna);
+
+    var teamChat = service.preview(leaving.getId()).circles().getFirst();
+
+    assertThat(teamChat.newOwners()).containsExactly(new NewOwner(anna.getId(), "Anna", "Muster"));
+    assertThat(teamChat.proposedNewOwnerId()).isEqualTo(anna.getId());
+    verify(consultantAgencies, never()).findByAgencyIdInAndDeleteDateIsNull(anyCollection());
+  }
+
+  @Test
+  void preview_offersAnAgencyAdminOnlyParticipantsOfTheirOwnCentres() {
+    privateTeamChat(8L, leaving, anna);
+    when(adminScope.current()).thenReturn(new AdminScope.Agencies(TENANT, Set.of(999L)));
+
+    assertThat(service.preview(leaving.getId()).circles()).isEmpty();
+  }
+
+  /** It is closed with the account as before; a decision nobody can make must not block that. */
+  @Test
+  void aPrivateTeamChatThatNobodyElseUses_needsNoDecision_evenWhenATakeoverIsRequired() {
+    privateTeamChat(8L, leaving);
+    when(settings.circleRuleForStaffDeletion()).thenReturn(StaffCircleRule.TAKEOVER_REQUIRED);
+
+    assertThat(service.preview(leaving.getId()).circles()).isEmpty();
+    var plan = service.prepare(leaving.getId(), StaffCircleRule.TAKEOVER_REQUIRED, List.of());
+    assertThat(plan.takeovers()).isEmpty();
+    assertThat(plan.deletions()).isEmpty();
+    assertThat(service.lockForDeletionWithoutDecision(leaving.getId())).isSameAs(leaving);
+  }
+
+  @Test
+  void prepare_refusesToDeleteTheAccount_whenATeamChatIsNotAnswered() {
+    teamChat(8L);
+
+    assertRefused(List.of(), HttpStatusExceptionReason.CIRCLE_DECISION_REQUIRED);
+  }
+
+  @Test
+  void prepare_refusesAnOutsiderForAPrivateTeamChat() {
+    privateTeamChat(8L, leaving, anna);
+
+    assertRefused(
+        List.of(takeOver(8L, admin)), HttpStatusExceptionReason.CIRCLE_NEW_OWNER_NOT_ELIGIBLE);
   }
 
   @Test
@@ -360,13 +428,32 @@ class StaffCircleServiceTest {
             leaving.getId(),
             settings.circleRuleForStaffDeletion(),
             List.of(takeOver(7L, admin), delete(8L)));
+    when(takeover.takeOver(7L, leaving, admin.getId())).thenReturn(owned.getLast());
     when(circleDeletion.deleteWithOwnerAccount(8L, leaving)).thenReturn(Optional.of(deleted));
 
-    assertThat(service.carryOut(plan)).containsExactly(deleted);
+    var outcome = service.carryOut(plan);
+
+    assertThat(outcome.deletedCircles()).containsExactly(deleted);
+    assertThat(outcome.handedOver())
+        .containsExactly(new HandedOver(7L, CircleKind.CIRCLE, "!room-7", admin.getId()));
 
     var order = inOrder(takeover, circleDeletion);
     order.verify(takeover).takeOver(7L, leaving, admin.getId());
     order.verify(circleDeletion).deleteWithOwnerAccount(8L, leaving);
+  }
+
+  /** It has no dates, so nobody is told about a cancelled one. */
+  @Test
+  void carryOut_deletesATeamChat_withoutACancelledDate() {
+    var teamChat = teamChat(8L);
+    var plan =
+        service.prepare(
+            leaving.getId(), settings.circleRuleForStaffDeletion(), List.of(delete(8L)));
+    when(circleDeletion.deleteWithOwnerAccount(8L, leaving)).thenReturn(Optional.of(teamChat));
+
+    assertThat(service.carryOut(plan).deletedCircles()).isEmpty();
+
+    verify(circleDeletion).deleteWithOwnerAccount(8L, leaving);
   }
 
   // --- the former request without a decision
@@ -374,6 +461,16 @@ class StaffCircleServiceTest {
   @Test
   void theFormerRequestCannotGetAroundARequiredTakeover() {
     circle(7L);
+    when(settings.circleRuleForStaffDeletion()).thenReturn(StaffCircleRule.TAKEOVER_REQUIRED);
+
+    assertThatThrownBy(() -> service.lockForDeletionWithoutDecision(leaving.getId()))
+        .satisfies(
+            refused -> assertReason(refused, HttpStatusExceptionReason.CIRCLE_TAKEOVER_REQUIRED));
+  }
+
+  @Test
+  void theFormerRequestCannotGetAroundARequiredTakeoverOfATeamChat() {
+    teamChat(8L);
     when(settings.circleRuleForStaffDeletion()).thenReturn(StaffCircleRule.TAKEOVER_REQUIRED);
 
     assertThatThrownBy(() -> service.lockForDeletionWithoutDecision(leaving.getId()))
@@ -413,10 +510,34 @@ class StaffCircleServiceTest {
   }
 
   private Chat circle(Long id) {
-    var circle = chat(id, ConversationType.SELF_HELP);
-    owned.add(circle);
-    lenient().when(chatAgencies.findByChat_Id(id)).thenReturn(List.of(new ChatAgency(circle, 11L)));
-    return circle;
+    return owned(chat(id, ConversationType.SELF_HELP));
+  }
+
+  private Chat teamChat(Long id) {
+    return owned(chat(id, ConversationType.INTERNAL_GROUP));
+  }
+
+  private void privateTeamChat(Long id, Consultant... members) {
+    teamChat(id).setMembersOnly(true);
+    var ids = Arrays.stream(members).map(Consultant::getId).collect(Collectors.toSet());
+    lenient()
+        .when(participants.findBySeriesId(id))
+        .thenReturn(
+            Arrays.stream(members)
+                .map(member -> participant(1L, member, ParticipantRole.CO_MODERATOR))
+                .toList());
+    lenient()
+        .when(consultantAgencies.findByConsultantIdInAndDeleteDateIsNull(ids))
+        .thenReturn(Arrays.stream(members).map(StaffCircleServiceTest::atTheCentre).toList());
+  }
+
+  private Chat owned(Chat chat) {
+    chat.setMatrixRoomId("!room-" + chat.getId());
+    owned.add(chat);
+    lenient()
+        .when(chatAgencies.findByChat_Id(chat.getId()))
+        .thenReturn(List.of(new ChatAgency(chat, 11L)));
+    return chat;
   }
 
   private Chat chat(Long id, ConversationType type) {
@@ -432,16 +553,14 @@ class StaffCircleServiceTest {
 
   private void colleagues(Consultant... consultants) {
     when(consultantAgencies.findByAgencyIdInAndDeleteDateIsNull(Set.of(11L)))
-        .thenReturn(
-            Arrays.stream(consultants)
-                .map(
-                    consultant -> {
-                      var relation = new ConsultantAgency();
-                      relation.setConsultant(consultant);
-                      relation.setAgencyId(11L);
-                      return relation;
-                    })
-                .toList());
+        .thenReturn(Arrays.stream(consultants).map(StaffCircleServiceTest::atTheCentre).toList());
+  }
+
+  private static ConsultantAgency atTheCentre(Consultant consultant) {
+    var relation = new ConsultantAgency();
+    relation.setConsultant(consultant);
+    relation.setAgencyId(11L);
+    return relation;
   }
 
   private static GroupChatParticipant participant(

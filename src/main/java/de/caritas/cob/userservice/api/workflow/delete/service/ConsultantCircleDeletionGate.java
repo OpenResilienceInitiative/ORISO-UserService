@@ -12,8 +12,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * Keeps a counsellor's account while its hard deletion would take a self-help circle with it too
- * early (ORISO-Frontend#2974). The account deletion purges every chat the account still owns.
+ * Keeps a counsellor's account while its hard deletion would take a self-help circle or an internal
+ * team chat with it too early (ORISO-Frontend#2974). The account deletion purges every chat the
+ * account still owns.
  *
  * <p>A circle nobody decided about never goes before the ordinary 48 hours, whichever way it came
  * to the account. A circle that was deleted together with the account is left to its own minute
@@ -32,7 +33,7 @@ public class ConsultantCircleDeletionGate {
   public boolean holdsBack(Consultant consultant) {
     var now = LocalDateTime.now(ZoneOffset.UTC);
     return chatRepository.findByChatOwnerId(consultant.getId()).stream()
-        .filter(StaffCircleService::isCircle)
+        .filter(chat -> StaffCircleService.isCircle(chat) || StaffCircleService.isTeamChat(chat))
         .anyMatch(
             circle ->
                 circle.isDeletionPending()
