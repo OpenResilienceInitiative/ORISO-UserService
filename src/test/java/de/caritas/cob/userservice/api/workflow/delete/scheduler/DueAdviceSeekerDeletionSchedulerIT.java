@@ -27,6 +27,9 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.DeletionSettingRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
+import de.caritas.cob.userservice.api.workflow.delete.service.ConsultantHardDeleteClaimService;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeleteUserAccountService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingCircleDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.delete.service.WorkflowErrorMailService;
@@ -68,6 +71,8 @@ class DueAdviceSeekerDeletionSchedulerIT {
   @Autowired private ChatRepository chats;
   @Autowired private PendingCircleDeletionPurgeService circlePurge;
   @Autowired private JdbcTemplate jdbc;
+  @Autowired private DeleteUserAccountService deletions;
+  @Autowired private ConsultantHardDeleteClaimService claims;
 
   @MockitoBean private KeycloakService keycloakService;
   @MockitoBean private MatrixSynapseService matrixSynapseService;
@@ -144,6 +149,60 @@ class DueAdviceSeekerDeletionSchedulerIT {
     consultants.deleteById(staying.getId());
     scheduler.deleteDue();
     verify(matrixSynapseService).deactivateWithoutErasure(matrixId);
+  }
+
+  /** Matrix is away for the minute run: the row stays until the account is really closed. */
+  @Test
+  void aCounsellorDeletedWhileMatrixIsAwayIsClosedOnceItIsBack_andOnlyThenGone() {
+    var matrixId = "@outage-2974:matrix.test";
+    var counsellor = aCounsellor(matrixId);
+    lifecycle.beginImmediateConsultantDeletion(counsellor, "admin", null);
+    consultants.save(counsellor);
+    var id = counsellor.getId();
+    letTheWindowOfTheCounsellorPass(id);
+
+    scheduler.deleteDue();
+
+    var kept = consultants.findById(id).orElseThrow();
+    assertThat(kept.isMatrixAccountClosed()).isFalse();
+    assertThat(kept.getMatrixUserId()).isEqualTo(matrixId);
+    assertThat(kept.getDeletionLifecycleState())
+        .isEqualTo(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
+
+    when(matrixSynapseService.deactivateWithoutErasure(matrixId)).thenReturn(true);
+    scheduler.deleteDue();
+
+    assertThat(consultants.findById(id).orElseThrow().isMatrixAccountClosed()).isTrue();
+
+    when(matrixSynapseService.deactivateUser(matrixId)).thenReturn(true);
+    // What the nightly run does with this one account.
+    claims.claim(id).ifPresent(deletions::performConsultantDeletion);
+
+    assertThat(consultants.findById(id)).isEmpty();
+  }
+
+  /** The final deletion must not erase the account of an advice seeker who is still here. */
+  @Test
+  void aMatrixAccountThatAnAdviceSeekerUsesIsNotErasedWithTheCounsellor() {
+    var matrixId = "@shared-seeker-2974:matrix.test";
+    seeker.setMatrixUserId(matrixId);
+    users.save(seeker);
+    var counsellor = aCounsellor(matrixId);
+    lifecycle.beginImmediateConsultantDeletion(counsellor, "admin", null);
+    consultants.save(counsellor);
+    letTheWindowOfTheCounsellorPass(counsellor.getId());
+
+    scheduler.deleteDue();
+
+    assertThat(consultants.findById(counsellor.getId())).isEmpty();
+    verify(matrixSynapseService, never()).deactivateWithoutErasure(matrixId);
+    verify(matrixSynapseService, never()).deactivateUser(matrixId);
+  }
+
+  private void letTheWindowOfTheCounsellorPass(String id) {
+    var counsellor = consultants.findById(id).orElseThrow();
+    counsellor.setDeletionReadOnlyUntil(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1));
+    consultants.save(counsellor);
   }
 
   private Consultant aCounsellor(String matrixId) {

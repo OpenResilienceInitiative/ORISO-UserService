@@ -67,6 +67,9 @@ public class DeleteDatabaseConsultantAction
    * deleting the account row would orphan it beyond any retry — the row is what the next scheduler
    * run needs to try again (#983, KDG epic #1010).
    *
+   * <p>The same holds while the Matrix account could not be closed (ORISO-Frontend#2974): without
+   * the row nobody would know which account to close, and the person could read on for good.
+   *
    * @param actionTarget the {@link ConsultantDeletionWorkflowDTO} with the {@link Consultant} to
    *     delete
    */
@@ -76,6 +79,11 @@ public class DeleteDatabaseConsultantAction
 
     if (UserContentCleanup.failed(actionTarget.getDeletionWorkflowErrors())) {
       log.warn("Keeping consultant account row: unencrypted user content could not be deleted");
+      return;
+    }
+    if (wentThroughDeletionLifecycle(actionTarget.getConsultant())
+        && matrixAccountStillOpen(actionTarget)) {
+      log.warn("Keeping consultant account row: the Matrix account could not be closed");
       return;
     }
 
@@ -154,14 +162,19 @@ public class DeleteDatabaseConsultantAction
   }
 
   private static boolean externalAccountsStillHeld(ConsultantDeletionWorkflowDTO actionTarget) {
+    return matrixAccountStillOpen(actionTarget)
+        || actionTarget.getDeletionWorkflowErrors().stream()
+            .anyMatch(error -> error.getDeletionTargetType() == DeletionTargetType.KEYCLOAK);
+  }
+
+  private static boolean matrixAccountStillOpen(ConsultantDeletionWorkflowDTO actionTarget) {
     var matrixUserId = actionTarget.getConsultant().getMatrixUserId();
-    return actionTarget.getDeletionWorkflowErrors().stream()
-        .anyMatch(
-            error ->
-                error.getDeletionTargetType() == DeletionTargetType.KEYCLOAK
-                    || (error.getDeletionTargetType() == DeletionTargetType.MATRIX
-                        && matrixUserId != null
-                        && matrixUserId.equals(error.getIdentifier())));
+    return matrixUserId != null
+        && actionTarget.getDeletionWorkflowErrors().stream()
+            .anyMatch(
+                error ->
+                    error.getDeletionTargetType() == DeletionTargetType.MATRIX
+                        && matrixUserId.equals(error.getIdentifier()));
   }
 
   /** Unique because the consultant id is; cannot be an encoded ("enc.") or valid plain username. */
@@ -179,9 +192,9 @@ public class DeleteDatabaseConsultantAction
   }
 
   /**
-   * EXECUTED promises that the account is gone. When an earlier step (Keycloak, Matrix, ...)
+   * EXECUTED promises that the account is gone. When an earlier step (Keycloak, a room, ...)
    * failed, the row is deleted all the same and cannot be purged again, so the log keeps the entry
-   * but says PARTIAL_FAILURE: the login or chat account may still exist (#1525).
+   * but says PARTIAL_FAILURE: the login or a room may still exist (#1525).
    */
   private static DeletionAuditOutcome outcomeOf(ConsultantDeletionWorkflowDTO actionTarget) {
     return actionTarget.getDeletionWorkflowErrors().isEmpty()

@@ -84,7 +84,8 @@ public class CircleTakeoverService {
     circle.setUpdateDate(nowInUtc());
     chatRepository.save(circle);
     intents.forEach(matrixCleanup::clear);
-    if (!circle.isMembersOnly()) {
+    // Two accounts can share a Matrix id: the new owner would leave their own circle.
+    if (!circle.isMembersOnly() && !matrixUserId.equals(leaving.getMatrixUserId())) {
       leaveAfterCommit(rooms, leaving.getMatrixUserId());
     }
     return circle;

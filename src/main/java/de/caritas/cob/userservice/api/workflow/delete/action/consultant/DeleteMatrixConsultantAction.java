@@ -7,8 +7,10 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.action.DeleteMatrixUserAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.MatrixAccountUse;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import lombok.NonNull;
 import org.springframework.data.domain.Pageable;
@@ -21,14 +23,17 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
 
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull ConsultantRepository consultantRepository;
+  private final @NonNull UserRepository userRepository;
 
   public DeleteMatrixConsultantAction(
       @NonNull MatrixSynapseService matrixSynapseService,
       @NonNull SessionRepository sessionRepository,
-      @NonNull ConsultantRepository consultantRepository) {
+      @NonNull ConsultantRepository consultantRepository,
+      @NonNull UserRepository userRepository) {
     super(matrixSynapseService);
     this.sessionRepository = sessionRepository;
     this.consultantRepository = consultantRepository;
+    this.userRepository = userRepository;
   }
 
   /**
@@ -50,10 +55,10 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
         // cancellable deletion, so this row never touches the account again (#1489).
         return;
       }
-      if (isReassignedToAnotherConsultant(consultant)) {
-        // The row survived an earlier failed run, its username was released, and a new counsellor
-        // took the name: creation reactivated this same Matrix account for them (#1489). It is no
-        // longer the deleted counsellor's account, so a retry must not deactivate it.
+      if (MatrixAccountUse.isUsedByAnotherPerson(
+          consultantRepository, userRepository, consultant.getMatrixUserId(), consultant.getId())) {
+        // Two accounts share this Matrix id, or the row survived an earlier failed run and somebody
+        // took the released name, which reactivated the account for them (#1489).
         return;
       }
       deactivateMatrixUser(consultant.getMatrixUserId());
@@ -64,17 +69,6 @@ public class DeleteMatrixConsultantAction extends DeleteMatrixUserAction
           actionTarget.getConsultant().getMatrixUserId(),
           e);
     }
-  }
-
-  private boolean isReassignedToAnotherConsultant(Consultant consultant) {
-    var matrixUserId = consultant.getMatrixUserId();
-    if (matrixUserId == null || matrixUserId.isBlank()) {
-      return false;
-    }
-    return TenantContext.supplyAcrossTenants(
-            () -> consultantRepository.findByMatrixUserIdAndDeleteDateIsNull(matrixUserId))
-        .filter(active -> !active.getId().equals(consultant.getId()))
-        .isPresent();
   }
 
   /**

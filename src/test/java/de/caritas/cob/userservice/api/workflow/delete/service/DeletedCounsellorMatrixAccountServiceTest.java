@@ -76,6 +76,17 @@ class DeletedCounsellorMatrixAccountServiceTest {
     verify(consultantRepository, never()).save(any());
   }
 
+  /** The homeserver was away during the final deletion, too. */
+  @Test
+  void close_triesAgainAfterAFinalDeletionThatCouldNotFinish() {
+    consultant.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
+    when(matrixUserClient.deactivateWithoutErasure(MATRIX_ID)).thenReturn(true);
+
+    service.close("c-1");
+
+    assertThat(consultant.isMatrixAccountClosed()).isTrue();
+  }
+
   @ParameterizedTest
   @MethodSource("accountsToLeaveAlone")
   void close_leavesEveryOtherAccountAlone(Consumer<Consultant> difference) {
@@ -93,11 +104,13 @@ class DeletedCounsellorMatrixAccountServiceTest {
         account -> account.setDeleteDate(null),
         account -> account.setMatrixAccountClosed(true),
         account -> account.setMatrixUserId(null),
-        // The final deletion has begun; the name may already belong to somebody else.
+        // The final deletion closes it itself; a released name may belong to somebody else.
         account ->
             account.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_IN_PROGRESS),
-        account ->
-            account.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE));
+        account -> {
+          account.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
+          account.setUsername("deleted:c-1");
+        });
   }
 
   /** The Matrix id is not unique: closing it would lock out somebody who is not deleted. */
@@ -127,8 +140,7 @@ class DeletedCounsellorMatrixAccountServiceTest {
 
   @Test
   void closeOpenAccounts_goesOnAfterAFailure() {
-    when(consultantRepository.findIdsDeletedAtOnceWithOpenMatrixAccount(
-            DeletionLifecycleState.READ_ONLY_SAFEGUARD))
+    when(consultantRepository.findIdsDeletedAtOnceWithOpenMatrixAccount(any()))
         .thenReturn(List.of("broken", "c-1"));
     when(consultantRepository.findPictureOwnerForUpdate("broken"))
         .thenThrow(new IllegalStateException("lock timeout"));
@@ -141,8 +153,7 @@ class DeletedCounsellorMatrixAccountServiceTest {
 
   @Test
   void closeOpenAccounts_stops_whenTheRunIsNotOwnedAnyMore() {
-    when(consultantRepository.findIdsDeletedAtOnceWithOpenMatrixAccount(
-            DeletionLifecycleState.READ_ONLY_SAFEGUARD))
+    when(consultantRepository.findIdsDeletedAtOnceWithOpenMatrixAccount(any()))
         .thenReturn(List.of("c-1"));
 
     service.closeOpenAccounts(() -> false);

@@ -399,7 +399,7 @@ public class DeleteDatabaseConsultantActionTest {
   }
 
   @Test
-  public void execute_Should_KeepTheUsername_When_theMatrixAccountCouldNotBeDeactivated() {
+  public void execute_Should_KeepTheRowAndTheUsername_When_theMatrixAccountCouldNotBeDeactivated() {
     var consultant = consultantInHardDeletion("c-matrix-failed");
     consultant.setMatrixUserId("@old:matrix.example");
     var matrixError =
@@ -415,6 +415,9 @@ public class DeleteDatabaseConsultantActionTest {
         new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>(List.of(matrixError))));
 
     verify(consultantRepository, never()).releaseUsernameOfDeletedConsultant(any(), any());
+    // The row is all that is left to find the open account with (ORISO-Frontend#2974).
+    verify(consultantRepository, never()).delete(any(Consultant.class));
+    org.mockito.Mockito.verifyNoInteractions(deletionAuditService);
   }
 
   @Test

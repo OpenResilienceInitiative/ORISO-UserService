@@ -27,7 +27,6 @@ import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflo
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -158,8 +157,8 @@ public class DeleteMatrixAskerActionTest {
   @Test
   void execute_Should_leaveTheMatrixAccountAlone_When_aCounsellorHoldsItNow() {
     var workflowDTO = new AskerDeletionWorkflowDTO(deletedUser(), new ArrayList<>());
-    when(consultantRepository.findByMatrixUserIdAndDeleteDateIsNull(MATRIX_USER_ID))
-        .thenReturn(Optional.of(consultantWithId("someone-else")));
+    when(consultantRepository.findAllByMatrixUserIdAndDeleteDateIsNull(MATRIX_USER_ID))
+        .thenReturn(List.of(consultantWithId("someone-else")));
 
     deleteMatrixAskerAction.execute(workflowDTO);
 
@@ -169,8 +168,8 @@ public class DeleteMatrixAskerActionTest {
 
   @Test
   void execute_Should_deactivateMatrixUser_When_theCounsellorIsTheSamePerson() {
-    when(consultantRepository.findByMatrixUserIdAndDeleteDateIsNull(MATRIX_USER_ID))
-        .thenReturn(Optional.of(consultantWithId("deleted-user")));
+    when(consultantRepository.findAllByMatrixUserIdAndDeleteDateIsNull(MATRIX_USER_ID))
+        .thenReturn(List.of(consultantWithId("deleted-user")));
     when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
 
     deleteMatrixAskerAction.execute(new AskerDeletionWorkflowDTO(deletedUser(), new ArrayList<>()));

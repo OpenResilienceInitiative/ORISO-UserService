@@ -116,10 +116,7 @@ class DeleteMatrixDeletionWorkflowTest {
 
     var workflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
     new DeleteMatrixConsultantAction(
-            matrixSynapseService,
-            sessionRepository,
-            org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.port.out.ConsultantRepository.class))
+            matrixSynapseService, sessionRepository, consultantRepository, userRepository)
         .execute(workflowDTO);
 
     var order = inOrder(matrixSynapseService);

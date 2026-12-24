@@ -162,6 +162,17 @@ class CircleTakeoverServiceTest {
   }
 
   @Test
+  void theNewOwnerStays_whenBothShareAMatrixAccount() {
+    leaving.setMatrixUserId(NEW_MXID);
+
+    service.takeOver(7L, leaving, "new");
+
+    TransactionSynchronizationManager.getSynchronizations()
+        .forEach(TransactionSynchronization::afterCommit);
+    verify(membership, never()).removeMemberFromRoom(anyString(), anyString());
+  }
+
+  @Test
   void aCoModeratorBecomesOwner_andTheFormerOwnerLeavesTheRoster() {
     var former = participant("leaving", ParticipantRole.OWNER);
     var coModerator = participant("new", ParticipantRole.CO_MODERATOR);

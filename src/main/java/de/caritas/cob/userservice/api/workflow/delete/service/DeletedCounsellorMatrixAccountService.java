@@ -1,11 +1,12 @@
 package de.caritas.cob.userservice.api.workflow.delete.service;
 
-import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixUserClient;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
-import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.action.MatrixAccountUse;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -25,6 +26,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Slf4j
 @Service
 public class DeletedCounsellorMatrixAccountService {
+
+  /** Before the final deletion, and after one that could not finish, e.g. while Matrix was down. */
+  private static final Set<DeletionLifecycleState> ACCOUNT_MAY_BE_OPEN =
+      Set.of(
+          DeletionLifecycleState.READ_ONLY_SAFEGUARD,
+          DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
 
   private final ConsultantRepository consultantRepository;
   private final UserRepository userRepository;
@@ -48,8 +55,7 @@ public class DeletedCounsellorMatrixAccountService {
    */
   public void closeOpenAccounts(BooleanSupplier runStillOwned) {
     for (var consultantId :
-        consultantRepository.findIdsDeletedAtOnceWithOpenMatrixAccount(
-            DeletionLifecycleState.READ_ONLY_SAFEGUARD)) {
+        consultantRepository.findIdsDeletedAtOnceWithOpenMatrixAccount(ACCOUNT_MAY_BE_OPEN)) {
       if (!runStillOwned.getAsBoolean()) {
         return;
       }
@@ -70,8 +76,8 @@ public class DeletedCounsellorMatrixAccountService {
   }
 
   /**
-   * Under the row lock of the final deletion: once that has claimed the account, it closes the
-   * Matrix account itself, and the name may belong to somebody else afterwards.
+   * Under the row lock of the final deletion: while that runs, it closes the Matrix account itself.
+   * Once it has released the username, the account may belong to somebody else.
    */
   private void closeIfOpen(String consultantId) {
     var consultant = consultantRepository.findPictureOwnerForUpdate(consultantId).orElse(null);
@@ -79,12 +85,14 @@ public class DeletedCounsellorMatrixAccountService {
         || consultant.getDeleteDate() == null
         || !consultant.isDeletionImmediate()
         || consultant.isMatrixAccountClosed()
-        || consultant.getDeletionLifecycleState() != DeletionLifecycleState.READ_ONLY_SAFEGUARD
+        || !ACCOUNT_MAY_BE_OPEN.contains(consultant.getDeletionLifecycleState())
+        || DeleteDatabaseConsultantAction.hasReleasedUsername(consultant)
         || consultant.getMatrixUserId() == null
         || consultant.getMatrixUserId().isBlank()) {
       return;
     }
-    if (isUsedBySomebodyElse(consultant)) {
+    if (MatrixAccountUse.isUsedByAnotherPerson(
+        consultantRepository, userRepository, consultant.getMatrixUserId(), consultantId)) {
       // Like the final deletion (#1489): closing it would lock out a person who is not deleted.
       log.warn(
           "The Matrix account of deleted counsellor {} stays open: another account uses it too",
@@ -96,16 +104,5 @@ public class DeletedCounsellorMatrixAccountService {
     }
     consultant.setMatrixAccountClosed(true);
     consultantRepository.save(consultant);
-  }
-
-  /** The Matrix id is not unique, and the other person may belong to another Träger. */
-  private boolean isUsedBySomebodyElse(Consultant consultant) {
-    var matrixUserId = consultant.getMatrixUserId();
-    return TenantContext.supplyAcrossTenants(
-        () ->
-            consultantRepository.findAllByMatrixUserIdAndDeleteDateIsNull(matrixUserId).stream()
-                    .anyMatch(other -> !other.getId().equals(consultant.getId()))
-                || userRepository.existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(
-                    matrixUserId, consultant.getId()));
   }
 }

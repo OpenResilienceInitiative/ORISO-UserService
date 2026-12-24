@@ -49,6 +49,8 @@ public class DeleteMatrixConsultantActionTest {
 
   @Mock private de.caritas.cob.userservice.api.port.out.ConsultantRepository consultantRepository;
 
+  @Mock private de.caritas.cob.userservice.api.port.out.UserRepository userRepository;
+
   @BeforeEach
   public void setup() {
     lenient()
@@ -161,10 +163,25 @@ public class DeleteMatrixConsultantActionTest {
     Consultant consultant = consultantWithMatrixUserId();
     Consultant successor = new Consultant();
     successor.setId("successor-id");
-    when(consultantRepository.findByMatrixUserIdAndDeleteDateIsNull(MATRIX_USER_ID))
-        .thenReturn(java.util.Optional.of(successor));
+    when(consultantRepository.findAllByMatrixUserIdAndDeleteDateIsNull(MATRIX_USER_ID))
+        .thenReturn(List.of(successor, successor));
     ConsultantDeletionWorkflowDTO workflowDTO =
         new ConsultantDeletionWorkflowDTO(consultant, emptyList());
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    verify(matrixSynapseService, org.mockito.Mockito.never()).deactivateUser(any());
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
+  /** ORISO-Frontend#2974: an advice seeker who is not deleted uses the same Matrix account. */
+  @Test
+  public void execute_Should_notDeactivateMatrixUser_When_anAdviceSeekerUsesItToo() {
+    when(userRepository.existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(
+            MATRIX_USER_ID, CONSULTANT_ID))
+        .thenReturn(true);
+    ConsultantDeletionWorkflowDTO workflowDTO =
+        new ConsultantDeletionWorkflowDTO(consultantWithMatrixUserId(), emptyList());
 
     deleteMatrixConsultantAction.execute(workflowDTO);
 

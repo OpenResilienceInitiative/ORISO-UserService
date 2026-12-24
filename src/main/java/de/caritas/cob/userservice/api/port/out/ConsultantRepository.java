@@ -119,7 +119,8 @@ public interface ConsultantRepository
 
   /**
    * Accounts deleted at once that can still read in Matrix, whenever their row goes. One that
-   * somebody else uses as well waits until that person is gone, too.
+   * somebody else uses as well waits until that person is gone, too. A released username means that
+   * the final deletion has closed the account.
    */
   @Query(
       """
@@ -128,7 +129,8 @@ public interface ConsultantRepository
          AND consultant.deletionImmediate = TRUE
          AND consultant.matrixAccountClosed = FALSE
          AND consultant.matrixUserId IS NOT NULL
-         AND consultant.deletionLifecycleState = :readOnlyState
+         AND consultant.deletionLifecycleState IN :states
+         AND consultant.username NOT LIKE 'deleted:%'
          AND NOT EXISTS (
              SELECT other.id FROM Consultant other
               WHERE other.matrixUserId = consultant.matrixUserId AND other.deleteDate IS NULL)
@@ -138,7 +140,7 @@ public interface ConsultantRepository
        ORDER BY consultant.deleteDate
       """)
   List<String> findIdsDeletedAtOnceWithOpenMatrixAccount(
-      @Param("readOnlyState") DeletionLifecycleState readOnlyState);
+      @Param("states") Collection<DeletionLifecycleState> states);
 
   /**
    * Ends every standing supervision that points at {@code supervisorId} (#1419): a counsellor who
