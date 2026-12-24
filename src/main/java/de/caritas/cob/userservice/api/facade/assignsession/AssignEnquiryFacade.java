@@ -30,6 +30,7 @@ import de.caritas.cob.userservice.api.service.session.AgencyEnquiryRoomRetiremen
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService.OwnershipChange;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import java.util.UUID;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -663,7 +664,8 @@ public class AssignEnquiryFacade {
     }
 
     var matrixLocalpart = usernameTranscoder.decodeUsername(user.getUsername());
-    var matrixUserId = createOrResolveMatrixUserId(matrixLocalpart, matrixLocalpart);
+    var matrixUserId =
+        createOrResolveMatrixUserId(matrixLocalpart, matrixLocalpart, null, user.getUserId());
     if (!isBlank(matrixUserId)) {
       user.setMatrixUserId(matrixUserId);
       userRepository.save(user);
@@ -678,7 +680,8 @@ public class AssignEnquiryFacade {
 
     var matrixLocalpart = usernameTranscoder.decodeUsername(consultant.getUsername());
     var displayName = consultantDisplayNameResolver.resolveMatrixDisplayName(consultant);
-    var matrixUserId = createOrResolveMatrixUserId(matrixLocalpart, displayName);
+    var matrixUserId =
+        createOrResolveMatrixUserId(matrixLocalpart, displayName, consultant.getId(), null);
     if (!isBlank(matrixUserId)) {
       consultant.setMatrixUserId(matrixUserId);
       consultantRepository.save(consultant);
@@ -689,7 +692,8 @@ public class AssignEnquiryFacade {
     }
   }
 
-  private String createOrResolveMatrixUserId(String matrixLocalpart, String displayName) {
+  private String createOrResolveMatrixUserId(
+      String matrixLocalpart, String displayName, String consultantId, String userId) {
     boolean tryFallback = false;
     try {
       var matrixUserId =
@@ -734,6 +738,10 @@ public class AssignEnquiryFacade {
       // a deactivated, even erased, account (Frank's decision of 21 Dec 2026).
       if (sessionRoomGateway.isUsableAccount(candidateUserId)
           && !isBlank(sessionRoomGateway.loginAsUser(candidateUserId))) {
+        if (isHeldByAnother(candidateUserId, consultantId, userId)) {
+          log.warn("The existing Matrix account belongs to someone else; not renaming or using it");
+          return null;
+        }
         // The account behind the localpart may still show an earlier holder's name (#1203): it is
         // only attached once it carries the name this provisioning asked for.
         if (!sessionRoomGateway.updateUserDisplayName(candidateUserId, displayName)) {
@@ -749,6 +757,17 @@ public class AssignEnquiryFacade {
     }
 
     return null;
+  }
+
+  /** A username can be freed while its former holder still owns the chat account (#1203). */
+  private boolean isHeldByAnother(String matrixUserId, String consultantId, String userId) {
+    return consultantRepository.findByMatrixUserId(matrixUserId).stream()
+            .filter(holder -> !holder.getId().equals(consultantId))
+            .anyMatch(holder -> !DeleteDatabaseConsultantAction.hasReleasedUsername(holder))
+        || userRepository
+            .findByMatrixUserIdAndDeleteDateIsNull(matrixUserId)
+            .filter(holder -> !holder.getUserId().equals(userId))
+            .isPresent();
   }
 
   private String buildUniqueSessionRoomAlias(Long sessionId, String consultantId) {

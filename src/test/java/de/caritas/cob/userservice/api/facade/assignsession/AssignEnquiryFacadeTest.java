@@ -299,6 +299,33 @@ class AssignEnquiryFacadeTest {
   }
 
   @Test
+  void assignEnquiry_Should_LeaveAnExistingMatrixAccountAlone_ThatAnotherPersonHolds()
+      throws MatrixCreateUserException {
+    TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
+    USER_WITH_MATRIX_ID.setMatrixUserId(null);
+    USER_WITH_MATRIX_ID.setUsername("asker");
+    when(sessionRoomGateway.createUser(eq("asker"), anyString(), eq("asker")))
+        .thenThrow(new MatrixCreateUserException("User ID already taken"));
+    when(sessionRoomGateway.isUsableAccount("@asker:matrix.example.com")).thenReturn(true);
+    when(sessionRoomGateway.loginAsUser("@asker:matrix.example.com")).thenReturn(MATRIX_TOKEN);
+    var holder = new de.caritas.cob.userservice.api.model.User();
+    holder.setUserId("another-person");
+    when(userRepository.findByMatrixUserIdAndDeleteDateIsNull("@asker:matrix.example.com"))
+        .thenReturn(java.util.Optional.of(holder));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                assignEnquiryFacade.assignRegisteredEnquiry(
+                    SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException
+                .class);
+
+    assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(sessionRoomGateway, never()).updateUserDisplayName(anyString(), anyString());
+  }
+
+  @Test
   void
       assignEnquiry_Should_DeriveConstructedMxidServerPartFromConfiguredServerName_SoConfigChangesTheMxid()
           throws MatrixCreateUserException {

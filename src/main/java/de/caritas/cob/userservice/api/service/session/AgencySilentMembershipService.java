@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -361,6 +362,7 @@ public class AgencySilentMembershipService {
       matrixUserId =
           sessionRoomGateway.isUsableAccount(candidate)
                   && !isBlank(sessionRoomGateway.loginAsUser(candidate))
+                  && !isHeldByAnotherConsultant(candidate, consultant)
                   && sessionRoomGateway.updateUserDisplayName(candidate, displayName)
               ? candidate
               : null;
@@ -374,6 +376,13 @@ public class AgencySilentMembershipService {
     consultantRepository.save(consultant);
     log.info("Ensured Matrix account {} for consultant {}", matrixUserId, consultant.getId());
     return matrixUserId;
+  }
+
+  /** A username can be freed while its former holder still owns the chat account (#1203). */
+  private boolean isHeldByAnotherConsultant(String matrixUserId, Consultant consultant) {
+    return consultantRepository.findByMatrixUserId(matrixUserId).stream()
+        .filter(holder -> !holder.getId().equals(consultant.getId()))
+        .anyMatch(holder -> !DeleteDatabaseConsultantAction.hasReleasedUsername(holder));
   }
 
   /** One counsellor's outcome, with separate evidence that the invitation was refused. */
