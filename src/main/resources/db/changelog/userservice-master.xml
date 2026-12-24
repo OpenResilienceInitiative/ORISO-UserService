@@ -365,4 +365,5 @@
   <include file="db/changelog/changeset/20261223_staff_account_deletion_2974/changeSet.xml"/>
   <include file="db/changelog/changeset/20261223_group_cleanup_power_level_2974/changeSet.xml"/>
   <include file="db/changelog/changeset/20261223_consultant_immediate_deletion_2974/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261224_supervision_room_outlives_supervisor_2974/changeSet.xml"/>
 </databaseChangeLog>

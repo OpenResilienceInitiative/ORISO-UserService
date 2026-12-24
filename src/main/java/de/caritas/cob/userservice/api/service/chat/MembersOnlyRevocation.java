@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
+import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import java.util.Comparator;
@@ -26,6 +27,7 @@ import java.util.Optional;
 import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
 /**
@@ -61,6 +63,7 @@ public class MembersOnlyRevocation {
       moderatorPower;
   private final de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure
       callIdentityErasure;
+  private final TeamDiscussionRoomCleanupService roomCleanupService;
 
   /**
    * Call before the participation of {@code leaving} is deleted, in the same transaction. Does
@@ -104,8 +107,9 @@ public class MembersOnlyRevocation {
   /**
    * Call when a members-only chat is deleted, before its participations are, in the same
    * transaction: the technical session of the chat is closed and every supervision of it ends, so
-   * nobody keeps an in-progress case that points at a room that no longer exists. Does nothing for
-   * an ordinary chat.
+   * nobody keeps an in-progress case that points at a room that no longer exists. The supervision
+   * side rooms go once the transaction has committed: the closed session stays, so no later
+   * deletion of a case would purge them. Does nothing for an ordinary chat.
    */
   public void retireCaseOf(Chat series) {
     if (series == null || !series.isMembersOnly()) {
@@ -127,9 +131,22 @@ public class MembersOnlyRevocation {
           sessionIds.stream()
               .map(sessionRepository::findById)
               .flatMap(Optional::stream)
-              .forEach(this::close);
+              .forEach(
+                  session -> {
+                    close(session);
+                    purgeSideRoomsOf(session);
+                  });
           return null;
         });
+  }
+
+  private void purgeSideRoomsOf(Session session) {
+    supervisorRepository.findBySessionId(session.getId()).stream()
+        .map(SessionSupervisor::getMatrixRoomId)
+        // Rows older than ADR-008 name the room of the chat itself.
+        .filter(room -> StringUtils.isNotBlank(room) && !room.equals(session.getMatrixRoomId()))
+        .distinct()
+        .forEach(room -> roomCleanupService.purgeAfterCommit(session.getId(), room));
   }
 
   private void close(Session session) {

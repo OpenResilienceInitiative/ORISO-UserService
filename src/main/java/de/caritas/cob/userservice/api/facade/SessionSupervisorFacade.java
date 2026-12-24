@@ -521,6 +521,7 @@ public class SessionSupervisorFacade {
                     sessionId.equals(row.getSession().getId())
                         && Boolean.FALSE.equals(row.getIsActive())
                         && !row.isTemporary()
+                        && row.getSupervisorConsultant() != null
                         && actor.getId().equals(row.getSupervisorConsultant().getId()))
             .orElseThrow(() -> new NotFoundException("No pending return"));
     if (!returnEligibility(actor).test(cover)) {

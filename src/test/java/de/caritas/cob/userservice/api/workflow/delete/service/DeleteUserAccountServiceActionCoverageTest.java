@@ -33,12 +33,12 @@ import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteCo
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantEventNotificationsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageEmailDeliveriesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageStatsAction;
-import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantSupervisionRoomsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAgencyAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteKeycloakConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteMatrixConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.LeaveSupervisionRoomsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.PublishConsultantDeletedEventAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
@@ -89,7 +89,7 @@ class DeleteUserAccountServiceActionCoverageTest {
           DeleteChatAction.class,
           DeleteConsultantCallIdentitiesAction.class,
           DetachCaseHandoverRequestsFromConsultantAction.class,
-          DeleteConsultantSupervisionRoomsAction.class,
+          LeaveSupervisionRoomsAction.class,
           DeleteConsultantDraftMessagesAction.class,
           DeleteConsultantEventNotificationsAction.class,
           DeleteConsultantMessageEmailDeliveriesAction.class,

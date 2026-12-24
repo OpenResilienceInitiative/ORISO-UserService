@@ -28,7 +28,8 @@ class MatrixRtcPolicyContextResolver {
 
   @Transactional(readOnly = true)
   public Optional<MatrixRtcPolicyContext> resolve(String sourceRoomId) {
-    var supervision = sessionSupervisorRepository.findByMatrixRoomId(sourceRoomId);
+    var supervision =
+        sessionSupervisorRepository.findFirstByMatrixRoomIdOrderByIdDesc(sourceRoomId);
     if (supervision.isPresent()) {
       if (supervision.get().getSession().getStatus() == Session.SessionStatus.REJECTED)
         return Optional.empty();

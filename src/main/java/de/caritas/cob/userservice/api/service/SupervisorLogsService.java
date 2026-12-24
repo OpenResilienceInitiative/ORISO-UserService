@@ -68,9 +68,13 @@ public class SupervisorLogsService {
     // replaces_session_supervisor_id) is listed as REPLACED with the previous supervisor; the
     // removal half of the old row is not listed on its own. Removals name who made them
     // (removed_by_consultant_id; NULL for rows recorded before, shown as unknown).
+    // A row that lost a name to an account deletion (ORISO-Frontend#2974) is not listed, so it
+    // cannot stand for the removal of the supervisor it replaced either.
     final String notReplaced =
         "NOT EXISTS (SELECT 1 FROM session_supervisor nx"
-            + " WHERE nx.replaces_session_supervisor_id = ss.id)";
+            + " WHERE nx.replaces_session_supervisor_id = ss.id"
+            + " AND nx.supervisor_consultant_id IS NOT NULL"
+            + " AND nx.added_by_consultant_id IS NOT NULL)";
 
     final String events =
         "(\n"

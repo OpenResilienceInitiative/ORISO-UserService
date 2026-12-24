@@ -1520,6 +1520,24 @@ class SessionSupervisorFacadeTest {
     assertThat(returns.get(0).standInName()).isEqualTo(expected);
   }
 
+  /** ORISO-Frontend#2974: the row of a deleted supervisor stays with the case, without a name. */
+  @Test
+  void nobodyMayAnswerForADeletedOriginal() {
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    var original = activeSupervisorRow(1L);
+    original.setIsActive(false);
+    original.setSupervisorConsultant(null);
+    var cover = activeSupervisorRow(2L);
+    cover.setReplacesSessionSupervisorId(1L);
+    cover.setTemporary(true);
+    when(sessionSupervisorRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(cover));
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(original));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.answerReturn(SESSION_ID, 2L, supervisor, "keep_permanent"))
+        .isInstanceOf(NotFoundException.class);
+  }
+
   @Test
   void onlyOriginalMayResolvePendingReturnAndLaterLeavesItOpen() {
     session.setStatus(Session.SessionStatus.IN_PROGRESS);

@@ -246,7 +246,7 @@ public class DeleteDatabaseConsultantActionTest {
   }
 
   @Test
-  public void execute_Should_deleteSupervisionsAndMobileTokensBeforeConsultant() {
+  public void execute_Should_detachSupervisionsAndDeleteMobileTokensBeforeConsultant() {
     var consultant = new Consultant();
     consultant.setId("consultant id");
     var mobileToken = new ConsultantMobileToken();
@@ -264,19 +264,22 @@ public class DeleteDatabaseConsultantActionTest {
     inOrder
         .verify(this.sessionSupervisorRepository)
         .handAddedSupervisionsToCaseOwner("consultant id");
-    inOrder.verify(this.sessionSupervisorRepository).deleteAllByConsultantId("consultant id");
+    inOrder
+        .verify(this.sessionSupervisorRepository)
+        .detachSupervisor(
+            org.mockito.ArgumentMatchers.eq("consultant id"), any(java.time.LocalDateTime.class));
     inOrder.verify(this.consultantMobileTokenRepository).deleteAll(List.of(mobileToken));
     inOrder.verify(this.consultantRepository).delete(consultant);
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
   }
 
   @Test
-  public void execute_Should_reportWorkflowError_When_supervisionDeletionFails() {
+  public void execute_Should_reportWorkflowError_When_supervisionsCannotBeDetached() {
     var consultant = new Consultant();
     consultant.setId("consultant id");
     doThrow(new RuntimeException())
         .when(this.sessionSupervisorRepository)
-        .deleteAllByConsultantId("consultant id");
+        .detachSupervisor(any(), any());
     var workflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
 
     this.deleteDatabaseConsultantAction.execute(workflowDTO);
@@ -284,7 +287,7 @@ public class DeleteDatabaseConsultantActionTest {
     var workflowErrors = workflowDTO.getDeletionWorkflowErrors();
     assertThat(workflowErrors, hasSize(1));
     assertThat(
-        workflowErrors.get(0).getReason(), is("Unable to delete the counsellor's supervisions"));
+        workflowErrors.get(0).getReason(), is("Unable to end the counsellor's supervisions"));
     assertThat(workflowErrors.get(0).getDeletionSourceType(), is(CONSULTANT));
     assertThat(workflowErrors.get(0).getDeletionTargetType(), is(DATABASE));
   }

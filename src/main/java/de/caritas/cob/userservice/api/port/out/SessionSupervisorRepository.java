@@ -29,7 +29,8 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
      """)
   List<SessionSupervisor> pendingReturns(@Param("caller") String caller);
 
-  Optional<SessionSupervisor> findByMatrixRoomId(String matrixRoomId);
+  /** All supervisors of a case share one side room, so several rows can name it. */
+  Optional<SessionSupervisor> findFirstByMatrixRoomIdOrderByIdDesc(String matrixRoomId);
 
   /**
    * The row locked for a swap (ORISO-Frontend#2494 *6): a second swap of the same supervisor waits
@@ -142,69 +143,54 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
   int deleteAllBySessionId(@Param("sessionId") Long sessionId);
 
   /**
-   * The side rooms nobody would know any more once {@link #handAddedSupervisionsToCaseOwner} and
-   * {@link #deleteAllByConsultantId} have run. A supervision the counsellor only added stays with a
-   * case somebody else owns by now, and so does its room. Rows older than ADR-008 name the client's
-   * own room, which is not a side room.
+   * Every supervision that names the consultant as supervisor or as the one who added it, with its
+   * case. Active or ended: they name the rooms the consultant's Matrix account may be joined to.
    */
+  @EntityGraph(attributePaths = {"session"})
   @Query(
       """
-      select distinct supervisor.matrixRoomId from SessionSupervisor supervisor
-        join supervisor.session session
-        left join session.consultant caseOwner
-       where (supervisor.supervisorConsultant.id = :consultantId
-              or (supervisor.addedByConsultant.id = :consultantId
-                  and (caseOwner.id is null or caseOwner.id = :consultantId)))
-         and supervisor.matrixRoomId is not null and supervisor.matrixRoomId <> ''
-         and (session.matrixRoomId is null or supervisor.matrixRoomId <> session.matrixRoomId)
-         and not exists (
-           select other.id from SessionSupervisor other
-             join other.session otherCase
-             left join otherCase.consultant otherOwner
-            where other.matrixRoomId = supervisor.matrixRoomId
-              and other.supervisorConsultant.id <> :consultantId
-              and (other.addedByConsultant.id <> :consultantId
-                   or otherOwner.id <> :consultantId))
+      select supervisor from SessionSupervisor supervisor
+       where supervisor.supervisorConsultant.id = :consultantId
+          or supervisor.addedByConsultant.id = :consultantId
       """)
-  List<String> findSideRoomsOnlyKnownThrough(@Param("consultantId") String consultantId);
+  List<SessionSupervisor> findAllReferencing(@Param("consultantId") String consultantId);
 
   /**
    * Names the present owner of the case as the one who added a supervision, where the given
-   * consultant added it and the case has gone on to somebody else (ADR-049 D10). Active or ended,
-   * the supervision belongs to that case and must not go with the account of a former owner.
+   * consultant added it (ADR-049 D10). Nobody is named when the case has no other owner. The
+   * supervision belongs to the case and stays with it, active or ended.
    *
-   * @return the number of supervisions that stay
+   * @return the number of supervisions the consultant had added
    */
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query(
       """
       update SessionSupervisor supervisor
          set supervisor.addedByConsultant =
-             (select session.consultant from Session session where session = supervisor.session)
+             (select caseOwner from Session session join session.consultant caseOwner
+               where session = supervisor.session and caseOwner.id <> :consultantId)
        where supervisor.addedByConsultant.id = :consultantId
-         and supervisor.supervisorConsultant.id <> :consultantId
-         and exists (
-           select session.id from Session session
-            where session = supervisor.session and session.consultant.id <> :consultantId)
       """)
   int handAddedSupervisionsToCaseOwner(@Param("consultantId") String consultantId);
 
   /**
-   * Deletes every supervision row that references the given consultant, through either the
-   * supervisor or the "added by" column.
+   * Ends every supervision of a consultant whose account is deleted and takes their name off it.
+   * The row stays: it is the only record of the side room, which belongs to the case and is purged
+   * with it (ADR-049 D10, ORISO-Frontend#2974).
    *
-   * <p>Both columns are {@code NOT NULL} in the schema, so a row cannot outlive either consultant
-   * it points at. Rows that belong to a case of somebody else are kept by calling {@link
-   * #handAddedSupervisionsToCaseOwner} first.
-   *
-   * @param consultantId the consultant ID
-   * @return number of deleted rows
+   * @return the number of supervisions the consultant had
    */
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query(
-      "delete from SessionSupervisor supervisor where supervisor.supervisorConsultant.id ="
-          + " :consultantId or supervisor.addedByConsultant.id = :consultantId")
-  int deleteAllByConsultantId(@Param("consultantId") String consultantId);
+      """
+      update SessionSupervisor supervisor
+         set supervisor.supervisorConsultant = null,
+             supervisor.isActive = false,
+             supervisor.removedDate = coalesce(supervisor.removedDate, :removedAt)
+       where supervisor.supervisorConsultant.id = :consultantId
+      """)
+  int detachSupervisor(
+      @Param("consultantId") String consultantId, @Param("removedAt") LocalDateTime removedAt);
 
   /**
    * Ends every active supervision of a counsellor, e.g. when they move to another Träger (#1421).

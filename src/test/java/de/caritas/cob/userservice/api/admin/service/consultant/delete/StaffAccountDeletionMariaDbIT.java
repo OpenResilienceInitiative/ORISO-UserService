@@ -50,8 +50,10 @@ import de.caritas.cob.userservice.api.port.out.ConsultantMobileTokenRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatMatrixCleanupTaskRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
+import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRoomCleanupTaskRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
@@ -69,6 +71,7 @@ import de.caritas.cob.userservice.api.service.chat.MembersOnlyRevocation;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKey;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
+import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
 import de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService;
@@ -78,16 +81,19 @@ import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipServ
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteSingleRoomAndSessionAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteChatAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.service.ConsultantCircleDeletionGate;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import de.caritas.cob.userservice.api.workflow.delete.service.IdentityTombstoneService;
+import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Duration;
@@ -339,7 +345,8 @@ class StaffAccountDeletionMariaDbIT {
             chats,
             mock(MatrixChatShutdownService.class),
             mock(GroupModeratorPowerService.class),
-            mock(CallIdentityErasure.class));
+            mock(CallIdentityErasure.class),
+            mock(TeamDiscussionRoomCleanupService.class));
 
     transactions.executeWithoutResult(
         ignored -> {
@@ -520,18 +527,84 @@ class StaffAccountDeletionMariaDbIT {
     assertThat(levelTasks.findById(intent.get())).isEmpty();
   }
 
+  /** Decided 2026-12-24: the room belongs to the case. It goes with the case, and only then. */
   @Test
-  void onlySideRoomsNobodyElseKnowsGoWithTheAccount() {
-    Long sessionId = session(B, "!client-2974:test");
+  void theSideRoomOutlivesItsSupervisorsAccount_andGoesWithTheCase() {
+    Long caseId = session(B, "!client-2974:test");
     transactions.executeWithoutResult(
         ignored -> {
-          supervision(sessionId, A, B, "!own-2974:test");
-          supervision(sessionId, A, B, "!shared-2974:test");
-          supervision(sessionId, C, B, "!shared-2974:test");
-          supervision(sessionId, A, B, "!client-2974:test");
+          supervision(caseId, A, B, "!own-2974:test");
+          supervision(caseId, A, B, "!shared-2974:test");
+          supervision(caseId, C, B, "!shared-2974:test");
+          var ended = supervision(caseId, A, B, "!ended-2974:test");
+          ended.setIsActive(false);
+          ended.setRemovedDate(NOW);
         });
 
-    assertThat(supervisors.findSideRoomsOnlyKnownThrough(A)).containsExactly("!own-2974:test");
+    assertThat(deleteAccountRow(A)).isEmpty();
+
+    assertThat(consultants.findById(A)).isEmpty();
+    var rows = supervisors.findBySessionId(caseId);
+    assertThat(rows)
+        .extracting(
+            SessionSupervisor::getMatrixRoomId,
+            SessionSupervisor::getIsActive,
+            row -> idOf(row.getSupervisorConsultant()),
+            row -> idOf(row.getAddedByConsultant()))
+        .containsExactlyInAnyOrder(
+            tuple("!own-2974:test", false, null, B),
+            tuple("!shared-2974:test", false, null, B),
+            tuple("!shared-2974:test", true, C, B),
+            tuple("!ended-2974:test", false, null, B));
+    assertThat(rows)
+        .filteredOn(row -> !row.getIsActive())
+        .allSatisfy(row -> assertThat(row.getRemovedDate()).isNotNull());
+    assertThat(rows)
+        .filteredOn(row -> "!ended-2974:test".equals(row.getMatrixRoomId()))
+        .extracting(SessionSupervisor::getRemovedDate)
+        .containsExactly(NOW);
+    // Several rows name one room: the lookup by room still answers.
+    assertThat(supervisors.findFirstByMatrixRoomIdOrderByIdDesc("!shared-2974:test")).isPresent();
+
+    assertThat(purgedWithTheCase(caseId))
+        .containsExactlyInAnyOrder("!own-2974:test", "!shared-2974:test", "!ended-2974:test");
+  }
+
+  /** Two runs at the same time: neither may take the last record of the shared room with it. */
+  @Test
+  void bothSupervisorsOfARoomDeletedAtOnce_leaveItsRecordToTheCase() throws Exception {
+    Long caseId = session(B, "!client-2974:test");
+    transactions.executeWithoutResult(
+        ignored -> {
+          supervision(caseId, A, B, "!shared-2974:test");
+          supervision(caseId, C, B, "!shared-2974:test");
+        });
+    var start = new CountDownLatch(1);
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      var runs =
+          List.of(A, C).stream()
+              .map(id -> pool.submit(afterStart(start, () -> deleteAccountRow(id).toString())))
+              .toList();
+      start.countDown();
+      for (var run : runs) {
+        run.get(30, TimeUnit.SECONDS);
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+    // A run that lost a deadlock keeps its account row; the next one finishes it.
+    for (String id : List.of(A, C)) {
+      if (consultants.findById(id).isPresent()) {
+        assertThat(deleteAccountRow(id)).isEmpty();
+      }
+    }
+
+    assertThat(consultants.findAllById(List.of(A, C))).isEmpty();
+    assertThat(supervisors.findBySessionId(caseId))
+        .extracting(SessionSupervisor::getMatrixRoomId, SessionSupervisor::getIsActive)
+        .containsExactly(tuple("!shared-2974:test", false), tuple("!shared-2974:test", false));
+    assertThat(purgedWithTheCase(caseId)).containsExactly("!shared-2974:test");
   }
 
   /** A added C and handed the case to B: C and B still talk in that room (ADR-049 D10). */
@@ -541,14 +614,10 @@ class StaffAccountDeletionMariaDbIT {
     transactions.executeWithoutResult(
         ignored -> {
           supervision(handedOver, C, A, "!in-use-2974:test");
-          supervision(handedOver, A, B, "!in-use-2974:test");
-          supervision(handedOver, A, B, "!own-2974:test");
           var ended = supervision(handedOver, C, A, "!ended-2974:test");
           ended.setIsActive(false);
           ended.setRemovedDate(NOW);
         });
-
-    assertThat(supervisors.findSideRoomsOnlyKnownThrough(A)).containsExactly("!own-2974:test");
 
     assertThat(deleteAccountRow(A)).isEmpty();
     assertThat(consultants.findById(A)).isEmpty();
@@ -556,19 +625,86 @@ class StaffAccountDeletionMariaDbIT {
         .extracting(
             SessionSupervisor::getMatrixRoomId,
             SessionSupervisor::getIsActive,
-            row -> row.getSupervisorConsultant().getId(),
-            row -> row.getAddedByConsultant().getId())
+            row -> idOf(row.getSupervisorConsultant()),
+            row -> idOf(row.getAddedByConsultant()))
         .containsExactlyInAnyOrder(
             tuple("!in-use-2974:test", true, C, B), tuple("!ended-2974:test", false, C, B));
   }
 
-  /** Nobody is left to name as the one who added it, so the row and its room go. */
+  /** Nobody owns the case any more, so nobody is named as the one who added the supervision. */
   @Test
-  void aSupervisionInACaseTheLeavingPersonStillOwns_goesWithTheAccount() {
-    Long own = session(A, "!client-2974:test");
-    transactions.executeWithoutResult(ignored -> supervision(own, C, A, "!own-2974:test"));
+  void aSupervisionInACaseWithoutAnOwner_staysUntilTheCaseGoes() {
+    Long caseId = session(A, "!client-2974:test");
+    transactions.executeWithoutResult(ignored -> supervision(caseId, C, A, "!own-2974:test"));
 
-    assertThat(supervisors.findSideRoomsOnlyKnownThrough(A)).containsExactly("!own-2974:test");
+    assertThat(deleteAccountRow(A)).isEmpty();
+
+    assertThat(consultants.findById(A)).isEmpty();
+    assertThat(supervisors.findBySessionId(caseId))
+        .singleElement()
+        .satisfies(
+            row -> {
+              assertThat(row.getMatrixRoomId()).isEqualTo("!own-2974:test");
+              assertThat(row.getIsActive()).isTrue();
+              assertThat(idOf(row.getSupervisorConsultant())).isEqualTo(C);
+              assertThat(row.getAddedByConsultant()).isNull();
+            });
+    assertThat(purgedWithTheCase(caseId)).containsExactly("!own-2974:test");
+  }
+
+  /** The rooms a leaving account may still be joined to: the side rooms and the observed chats. */
+  @Test
+  void theSupervisionsOfAnAccountNameTheRoomsItHasToLeave() {
+    Long caseId = session(B, "!client-2974:test");
+    transactions.executeWithoutResult(
+        ignored -> {
+          supervision(caseId, A, B, "!supervised-2974:test");
+          supervision(caseId, C, A, "!added-2974:test");
+          supervision(caseId, C, B, "!foreign-2974:test");
+        });
+
+    assertThat(supervisors.findAllReferencing(A))
+        .extracting(SessionSupervisor::getMatrixRoomId, row -> row.getSession().getMatrixRoomId())
+        .containsExactlyInAnyOrder(
+            tuple("!supervised-2974:test", "!client-2974:test"),
+            tuple("!added-2974:test", "!client-2974:test"));
+  }
+
+  /** Runs the real deletion of a case and returns the rooms it purged. */
+  private List<String> purgedWithTheCase(Long caseId) {
+    var purged = new ArrayList<String>();
+    var matrix = mock(MatrixSynapseService.class);
+    when(matrix.purgeRoom(anyString()))
+        .thenAnswer(
+            call -> {
+              purged.add(call.getArgument(0));
+              return true;
+            });
+    var workflow =
+        new SessionDeletionWorkflowDTO(
+            sessions.findById(caseId).orElseThrow(), new ArrayList<>(), true);
+    transactions.executeWithoutResult(
+        ignored ->
+            new DeleteSingleRoomAndSessionAction(
+                    sessions,
+                    mock(SessionDataRepository.class),
+                    handovers,
+                    supervisors,
+                    mock(SessionTopicRepository.class),
+                    mock(TeamDiscussionRepository.class),
+                    mock(TeamDiscussionPurgeService.class),
+                    mock(CallIdentityErasure.class),
+                    matrix,
+                    mock(LifecycleEventPublisher.class))
+                .execute(workflow));
+    assertThat(workflow.getDeletionWorkflowErrors()).isEmpty();
+    assertThat(supervisors.findBySessionId(caseId)).isEmpty();
+    assertThat(sessions.findById(caseId)).isEmpty();
+    return purged;
+  }
+
+  private static String idOf(Consultant consultant) {
+    return consultant == null ? null : consultant.getId();
   }
 
   /**
@@ -621,6 +757,21 @@ class StaffAccountDeletionMariaDbIT {
         consultants.findById(id).orElseThrow(), new ArrayList<>());
   }
 
+  /** Clears the owner like the real one, which needs a Matrix client for what else it does. */
+  private SessionOwnershipService ownership() {
+    var ownership = mock(SessionOwnershipService.class);
+    doAnswer(
+            call ->
+                entityManager
+                    .createQuery(
+                        "update Session s set s.consultant = null where s.consultant.id = :id")
+                    .setParameter("id", call.<Consultant>getArgument(0).getId())
+                    .executeUpdate())
+        .when(ownership)
+        .clearOwnerFromSessions(any(), any());
+    return ownership;
+  }
+
   /** The last step of the account deletion; its agencies went in an earlier one. */
   private List<DeletionWorkflowError> deleteAccountRow(String id) {
     transactions.executeWithoutResult(
@@ -629,7 +780,7 @@ class StaffAccountDeletionMariaDbIT {
     new DeleteDatabaseConsultantAction(
             transactionManager,
             consultants,
-            mock(SessionOwnershipService.class),
+            ownership(),
             supervisors,
             mock(ConsultantMobileTokenRepository.class),
             mock(IdentityTombstoneService.class),

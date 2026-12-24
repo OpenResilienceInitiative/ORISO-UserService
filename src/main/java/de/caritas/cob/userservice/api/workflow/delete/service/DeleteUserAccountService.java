@@ -25,12 +25,12 @@ import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteCo
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantEventNotificationsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageEmailDeliveriesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageStatsAction;
-import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantSupervisionRoomsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAgencyAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteKeycloakConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteMatrixConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.LeaveSupervisionRoomsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.PublishConsultantDeletedEventAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
@@ -231,8 +231,10 @@ public class DeleteUserAccountService {
         .addActionToExecute(DeleteChatAction.class)
         .addActionToExecute(DeleteConsultantCallIdentitiesAction.class)
         .addActionToExecute(DetachCaseHandoverRequestsFromConsultantAction.class)
-        // Before the account row: its supervisions, and with them the room ids, go with that row.
-        .addActionToExecute(DeleteConsultantSupervisionRoomsAction.class)
+        // After the Matrix account, whose failure it makes up for, and before the account row,
+        // which
+        // takes the consultant's name off the supervisions.
+        .addActionToExecute(LeaveSupervisionRoomsAction.class)
         .addActionToExecute(DeleteConsultantDraftMessagesAction.class)
         .addActionToExecute(DeleteConsultantEventNotificationsAction.class)
         .addActionToExecute(DeleteConsultantMessageEmailDeliveriesAction.class)

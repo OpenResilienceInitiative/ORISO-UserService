@@ -295,7 +295,7 @@ class MatrixRtcCallPolicyServiceTest {
     var session = mock(Session.class);
     when(session.getTenantId()).thenReturn(TENANT_ID);
     when(supervision.getSession()).thenReturn(session);
-    when(sessionSupervisorRepository.findByMatrixRoomId(ROOM_ID))
+    when(sessionSupervisorRepository.findFirstByMatrixRoomIdOrderByIdDesc(ROOM_ID))
         .thenReturn(Optional.of(supervision));
     when(tenantService.getRestrictedTenantDataFresh(TENANT_ID))
         .thenReturn(
