@@ -108,7 +108,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     accounts.add(adminMxid());
   }
 
-  // ── wiring ────────────────────────────────────────────────────────────────
+  // wiring
 
   /** The production gateway, talking to this homeserver. */
   public MatrixSynapseService gateway() {
@@ -132,7 +132,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return "@" + localpart + ":" + SERVER_NAME;
   }
 
-  // ── seeding the world ─────────────────────────────────────────────────────
+  // seeding the world
 
   public FakeSynapseHomeserver account(String mxid) {
     accounts.add(mxid);
@@ -187,7 +187,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
-  // ── what a test asserts on ────────────────────────────────────────────────
+  // what a test asserts on
 
   public boolean isMember(String roomId, String mxid) {
     return room(roomId).joined.contains(mxid);
@@ -352,7 +352,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return Set.copyOf(room(roomId).joined);
   }
 
-  // ── RestTemplate surface used by the gateway ──────────────────────────────
+  // RestTemplate surface used by the gateway
 
   @Override
   @SuppressWarnings("unchecked")
@@ -390,7 +390,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     handle(HttpMethod.PUT, url, request, Map.class);
   }
 
-  // ── the homeserver ────────────────────────────────────────────────────────
+  // the homeserver
 
   private ResponseEntity<?> handle(
       HttpMethod method, URI url, Object request, Class<?> responseType) {
@@ -770,7 +770,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return content;
   }
 
-  // ── helpers ───────────────────────────────────────────────────────────────
+  // helpers
 
   private void requireMayInvite(Room room, String inviter) {
     requireJoined(room, inviter);

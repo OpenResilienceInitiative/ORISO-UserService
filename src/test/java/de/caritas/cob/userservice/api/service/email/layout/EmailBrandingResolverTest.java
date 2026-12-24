@@ -286,7 +286,7 @@ class EmailBrandingResolverTest {
         .hasMessageContaining("EMAIL_BRANDING_NAME");
   }
 
-  // --- logo -----------------------------------------------------------------------------
+  // logo
 
   @Test
   void resolve_Should_preferTheTenantLogo() {
@@ -546,7 +546,7 @@ class EmailBrandingResolverTest {
         .hasMessageContaining("app.base.url");
   }
 
-  // --- colour ---------------------------------------------------------------------------
+  // colour
 
   /**
    * The mail follows the product colour rule and nothing else (#914, final decision): the light
@@ -706,7 +706,7 @@ class EmailBrandingResolverTest {
     assertThat(resolver("").resolve(7L).accentColor()).isEqualTo("#1c4f8f");
   }
 
-  // --- degradation ----------------------------------------------------------------------
+  // degradation
 
   /** Tenant-admin invites are sent before the tenant exists — a 404 is normal, not an error. */
   @Test
@@ -797,7 +797,7 @@ class EmailBrandingResolverTest {
     org.mockito.Mockito.verify(tenantService).getPlatformTenantDataFresh();
   }
 
-  // --- footer ---------------------------------------------------------------------------
+  // footer
 
   @Test
   void resolve_Should_buildTheImprintAndPrivacyUrlsFromTheResolvedTenantsOwnBaseUrl() {

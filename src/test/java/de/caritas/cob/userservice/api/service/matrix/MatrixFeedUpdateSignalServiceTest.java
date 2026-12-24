@@ -122,7 +122,7 @@ class MatrixFeedUpdateSignalServiceTest {
         .thenReturn(true);
   }
 
-  // ---------------------------------------------------------------- contract
+  // contract
 
   @Test
   void shouldUseTheAgreedEventType() {
@@ -165,7 +165,7 @@ class MatrixFeedUpdateSignalServiceTest {
             MatrixFeedUpdateSignalService.FEED_UPDATE_EVENT_TYPE, MATRIX_USER_ID, Map.of());
   }
 
-  // ------------------------------------------------------------- switchability
+  // switchability
 
   @Test
   void shouldDoNothingButCountWhenDisabledByConfiguration() {
@@ -185,7 +185,7 @@ class MatrixFeedUpdateSignalServiceTest {
     verifyNoInteractions(matrixSynapseService, userRepository, consultantRepository, metrics);
   }
 
-  // ---------------------------------------------------------------- coalescing
+  // coalescing
 
   @Test
   void aBurstOfRowsForOneRecipientCostsExactlyOneToDeviceSend() {
@@ -277,7 +277,7 @@ class MatrixFeedUpdateSignalServiceTest {
     verify(matrixSynapseService, times(2)).sendToDeviceMessage(anyString(), anyString(), any());
   }
 
-  // ------------------------------------------------------------ async hand-off
+  // async hand-off
 
   @Test
   void shouldNeverRunTheMatrixCallOnTheCallingThread() throws Exception {
@@ -322,7 +322,7 @@ class MatrixFeedUpdateSignalServiceTest {
     verifyNoInteractions(matrixSynapseService);
   }
 
-  // -------------------------------------------------------------- best effort
+  // best effort
 
   @Test
   void shouldCountAndSwallowARecipientWithoutAChatIdentity() {
@@ -380,7 +380,7 @@ class MatrixFeedUpdateSignalServiceTest {
     verify(metrics).record(Outcome.FAILED);
   }
 
-  // ------------------------------------------------------------ after commit
+  // after commit
 
   @Test
   void shouldDeferEverythingUntilAfterCommitWhenATransactionIsActive() {
