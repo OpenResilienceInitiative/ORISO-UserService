@@ -67,6 +67,7 @@ class CreateAdminServiceTest {
   @Mock private AuthenticatedUser authenticatedUser;
   @Mock private AdminScope adminScope;
   @Mock private ExistingAccountSetupIssuer accountSetupIssuer;
+  @Mock private de.caritas.cob.userservice.api.service.ConsultantService consultantService;
 
   private final EasyRandom easyRandom = new EasyRandom();
 
@@ -115,6 +116,24 @@ class CreateAdminServiceTest {
             assertThrows(
                 RuntimeException.class, () -> createAdminService.createNewTenantAdmin(admin)))
         .isSameAs(failure);
+    verifyNoInteractions(identityClient);
+  }
+
+  @Test
+  void aNameThatADeletedCounsellorStillHoldsIsRefusedBeforeAnyAccountExists() {
+    var admin = givenValidCreateAdminDTO(42);
+    when(consultantService.isUsernameHeldByDeletedConsultant(
+            new de.caritas.cob.userservice.api.helper.UsernameTranscoder()
+                .encodeUsername(admin.getUsername())))
+        .thenReturn(true);
+
+    var refused =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> createAdminService.createNewTenantAdmin(admin));
+
+    assertThat(refused.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo("USERNAME_IN_DELETION");
     verifyNoInteractions(identityClient);
   }
 

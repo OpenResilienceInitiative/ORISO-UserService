@@ -55,16 +55,20 @@ public class DeleteDatabaseConsultantAction
    * restricting foreign key on it.
    *
    * <p>{@code session_supervisor} references the consultant through both {@code
-   * supervisor_consultant_id} and {@code added_by_consultant_id}, and both columns are {@code NOT
-   * NULL}. A supervision row therefore cannot outlive either consultant it points at, so the row is
-   * deleted rather than detached. Where the deleted consultant was only the one who <em>added</em>
-   * a supervision performed by somebody else, that supervision is lost as collateral — making
-   * {@code added_by_consultant_id} nullable in a migration would allow it to survive.
+   * supervisor_consultant_id} and {@code added_by_consultant_id}. The rows stay with the case,
+   * because they are the only record of the supervision side room, which is purged with the case
+   * and not before (ADR-049 D10). The consultant's own supervisions end and lose their name. Where
+   * the consultant only <em>added</em> a supervision performed by somebody else, that supervision
+   * goes on, and the present owner of the case, if there is one, takes the place in {@code
+   * added_by_consultant_id}.
    *
    * <p>The row is also kept when clearing the consultant's unencrypted content (drafts,
    * notification feed) failed earlier in the workflow. That content is keyed by the consultant, so
    * deleting the account row would orphan it beyond any retry — the row is what the next scheduler
    * run needs to try again (#983, KDG epic #1010).
+   *
+   * <p>The same holds while the Matrix account could not be closed (ORISO-Frontend#2974): without
+   * the row nobody would know which account to close, and the person could read on for good.
    *
    * @param actionTarget the {@link ConsultantDeletionWorkflowDTO} with the {@link Consultant} to
    *     delete
@@ -73,8 +77,20 @@ public class DeleteDatabaseConsultantAction
   public void execute(ConsultantDeletionWorkflowDTO actionTarget) {
     releaseUsername(actionTarget);
 
+    var matrixAccountStillOpen =
+        wentThroughDeletionLifecycle(actionTarget.getConsultant())
+            && matrixAccountStillOpen(actionTarget);
+    if (matrixAccountStillOpen) {
+      // Before any other reason to keep the row: with the chat server down, leaving the supervision
+      // rooms fails too, and the minute run must still find the account.
+      consultantRepository.reopenMatrixAccountClosing(actionTarget.getConsultant().getId());
+    }
     if (UserContentCleanup.failed(actionTarget.getDeletionWorkflowErrors())) {
       log.warn("Keeping consultant account row: unencrypted user content could not be deleted");
+      return;
+    }
+    if (matrixAccountStillOpen) {
+      log.warn("Keeping consultant account row: the Matrix account could not be closed");
       return;
     }
 
@@ -90,8 +106,10 @@ public class DeleteDatabaseConsultantAction
                 // Marking already refused running or archived sessions unless the admin chose to
                 // delete them anyway, so every session left keeps its history without an owner.
                 sessionOwnershipService.clearOwnerFromSessions(consultant, ALL_SESSION_STATUSES);
-                step[0] = "delete the counsellor's supervisions";
-                sessionSupervisorRepository.deleteAllByConsultantId(consultant.getId());
+                step[0] = "hand over the supervisions the counsellor added";
+                sessionSupervisorRepository.handAddedSupervisionsToCaseOwner(consultant.getId());
+                step[0] = "end the counsellor's supervisions";
+                sessionSupervisorRepository.detachSupervisor(consultant.getId(), nowInUtc());
                 step[0] = "delete the counsellor's mobile tokens";
                 consultantMobileTokenRepository.deleteAll(
                     consultantMobileTokenRepository.findByConsultant(consultant));
@@ -151,14 +169,19 @@ public class DeleteDatabaseConsultantAction
   }
 
   private static boolean externalAccountsStillHeld(ConsultantDeletionWorkflowDTO actionTarget) {
+    return matrixAccountStillOpen(actionTarget)
+        || actionTarget.getDeletionWorkflowErrors().stream()
+            .anyMatch(error -> error.getDeletionTargetType() == DeletionTargetType.KEYCLOAK);
+  }
+
+  private static boolean matrixAccountStillOpen(ConsultantDeletionWorkflowDTO actionTarget) {
     var matrixUserId = actionTarget.getConsultant().getMatrixUserId();
-    return actionTarget.getDeletionWorkflowErrors().stream()
-        .anyMatch(
-            error ->
-                error.getDeletionTargetType() == DeletionTargetType.KEYCLOAK
-                    || (error.getDeletionTargetType() == DeletionTargetType.MATRIX
-                        && matrixUserId != null
-                        && matrixUserId.equals(error.getIdentifier())));
+    return matrixUserId != null
+        && actionTarget.getDeletionWorkflowErrors().stream()
+            .anyMatch(
+                error ->
+                    error.getDeletionTargetType() == DeletionTargetType.MATRIX
+                        && matrixUserId.equals(error.getIdentifier()));
   }
 
   /** Unique because the consultant id is; cannot be an encoded ("enc.") or valid plain username. */
@@ -176,9 +199,9 @@ public class DeleteDatabaseConsultantAction
   }
 
   /**
-   * EXECUTED promises that the account is gone. When an earlier step (Keycloak, Matrix, ...)
+   * EXECUTED promises that the account is gone. When an earlier step (Keycloak, a room, ...)
    * failed, the row is deleted all the same and cannot be purged again, so the log keeps the entry
-   * but says PARTIAL_FAILURE: the login or chat account may still exist (#1525).
+   * but says PARTIAL_FAILURE: the login or a room may still exist (#1525).
    */
   private static DeletionAuditOutcome outcomeOf(ConsultantDeletionWorkflowDTO actionTarget) {
     return actionTarget.getDeletionWorkflowErrors().isEmpty()

@@ -214,6 +214,7 @@ class DeleteUserAccountSchedulerMariaDbReplicaIT {
             mock(ConsultantHardDeleteClaimService.class),
             identityReactivationRepairService);
     ReflectionTestUtils.setField(scheduler, "claimDuration", Duration.ofHours(12));
+    ReflectionTestUtils.setField(scheduler, "dueRunClaimDuration", Duration.ofHours(1));
     return scheduler;
   }
 

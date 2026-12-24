@@ -4,11 +4,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.service.PendingCircleDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingSessionDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
@@ -33,6 +38,7 @@ class PendingSessionDeletionSchedulerTest {
           PendingSessionDeletionScheduler.TASK_NAME, LocalDateTime.parse("2026-12-23T10:02:00"));
 
   @Mock private PendingSessionDeletionPurgeService purgeService;
+  @Mock private PendingCircleDeletionPurgeService circlePurgeService;
   @Mock private ScheduledTaskClaimService claims;
 
   private final List<Long> tried = new ArrayList<>();
@@ -42,7 +48,7 @@ class PendingSessionDeletionSchedulerTest {
 
   @BeforeEach
   void setUp() {
-    scheduler = new PendingSessionDeletionScheduler(purgeService, claims);
+    scheduler = new PendingSessionDeletionScheduler(purgeService, circlePurgeService, claims);
     ReflectionTestUtils.setField(scheduler, "claimDuration", Duration.ofMinutes(2));
     lenient()
         .when(
@@ -81,7 +87,7 @@ class PendingSessionDeletionSchedulerTest {
 
     scheduler.purgeDue();
 
-    verifyNoInteractions(purgeService);
+    verifyNoInteractions(purgeService, circlePurgeService);
   }
 
   /** The lease ends before the run is through: the next run must get past the failing chats. */
@@ -112,6 +118,73 @@ class PendingSessionDeletionSchedulerTest {
     runWith(2L);
 
     assertThat(runWith(1L, 3L)).containsExactly(1L, 3L);
+  }
+
+  /** ORISO-Frontend#2730: chats and deleted circles leave the archive in the same run. */
+  @Test
+  void purgeDue_purgesDueCirclesAndChats() {
+    when(circlePurgeService.dueCircleIds()).thenReturn(List.of(42L));
+
+    runWith(1L);
+
+    var order = inOrder(purgeService, circlePurgeService);
+    order.verify(circlePurgeService).purge(42L);
+    order.verify(purgeService).purge(1L);
+    assertThat(TenantContext.getCurrentTenant()).isNull();
+  }
+
+  /** Failing chats alone use up the lease of every run; the circle still gets its turn. */
+  @Test
+  void purgeDue_neverLetsAChatBacklogHoldUpACircle() {
+    failing = Set.of(1L, 2L);
+    circlesTakeTheirTurn(1);
+    assertThat(runWith(1L, 2L)).containsExactly(1L);
+
+    circlesTakeTheirTurn(1, 42L);
+    assertThat(runWith(1L, 2L)).containsExactly(42L);
+  }
+
+  /** And the other way round: failing circles and chats take turns. */
+  @Test
+  void purgeDue_neverLetsASlowCircleHoldUpAChat() {
+    failing = Set.of(1L);
+    circlesTakeTheirTurn(1, 42L);
+    assertThat(runWith(1L)).containsExactly(42L);
+    assertThat(runWith(1L)).containsExactly(1L);
+    assertThat(runWith(1L)).containsExactly(42L);
+  }
+
+  /** One slow circle uses up the whole lease in every run; the next one still gets its turn. */
+  @Test
+  void purgeDue_triesTheNextCircleFirst_afterASlowOneUsedUpTheLease() {
+    circlesTakeTheirTurn(1, 42L, 43L);
+    assertThat(runWith()).containsExactly(42L);
+
+    assertThat(runWith()).containsExactly(43L);
+    verify(claims, times(2)).release(LEASE);
+  }
+
+  @Test
+  void purgeDue_startsNoCircle_whenTheLeaseIsAlreadyLost() {
+    circlesTakeTheirTurn(0, 42L, 43L);
+
+    assertThat(runWith()).isEmpty();
+
+    verify(circlePurgeService, never()).purge(anyLong());
+    verify(claims).release(LEASE);
+    assertThat(TenantContext.getCurrentTenant()).isNull();
+  }
+
+  private void circlesTakeTheirTurn(int withinTheLease, Long... due) {
+    triesWithinTheLease = withinTheLease;
+    when(circlePurgeService.dueCircleIds()).thenReturn(List.of(due));
+    lenient()
+        .when(circlePurgeService.purge(anyLong()))
+        .thenAnswer(
+            call -> {
+              tried.add(call.getArgument(0));
+              return false;
+            });
   }
 
   private List<Long> runWith(Long... due) {

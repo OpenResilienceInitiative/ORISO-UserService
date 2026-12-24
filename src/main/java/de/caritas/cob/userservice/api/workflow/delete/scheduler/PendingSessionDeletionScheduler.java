@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.service.PendingCircleDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingSessionDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
@@ -17,9 +18,9 @@ import org.springframework.stereotype.Component;
 
 /**
  * Runs every minute by default, because the read window can be as short as "immediately" (ADR-049
- * D1): a due chat goes with the next run, so at most about a minute later. One replica at a time:
- * each chat is purged only while this run still holds its lease, so a long run is never overlapped
- * by the next one.
+ * D1): a due chat goes with the next run, so at most about a minute later. Deleted self-help
+ * circles go the same way (ORISO-Frontend#2730). One replica at a time: each chat is purged only
+ * while this run still holds its lease, so a long run is never overlapped by the next one.
  */
 @Slf4j
 @Component
@@ -29,16 +30,17 @@ public class PendingSessionDeletionScheduler {
   static final String TASK_NAME = "pending-session-deletion";
 
   private final @NonNull PendingSessionDeletionPurgeService purgeService;
+  private final @NonNull PendingCircleDeletionPurgeService circlePurgeService;
   private final @NonNull ScheduledTaskClaimService claims;
 
   @Value("${session.deletion.purge.claim.duration:PT2M}")
   private Duration claimDuration;
 
   /**
-   * The due chats this replica could not delete, the last tried at the end. Only decides the order:
-   * after a restart or on another replica a failing chat goes first once more, then last again.
+   * What this replica could not delete, the last tried at the end. Only decides the order: after a
+   * restart or on another replica a failing one goes first once more, then last again.
    */
-  private final Set<Long> notDeleted = new LinkedHashSet<>();
+  private final Set<Due> notDeleted = new LinkedHashSet<>();
 
   @Scheduled(cron = "${session.deletion.purge.cron:0 * * * * *}")
   public void purgeDue() {
@@ -48,9 +50,9 @@ public class PendingSessionDeletionScheduler {
     }
     try {
       TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
-      for (var sessionId : failedLast(purgeService.dueSessionIds())) {
-        if (!claims.runIfHeld(lease.get(), () -> purge(sessionId))) {
-          break;
+      for (var due : failedLast(allDue())) {
+        if (!claims.runIfHeld(lease.get(), () -> purge(due))) {
+          return;
         }
       }
     } finally {
@@ -66,22 +68,35 @@ public class PendingSessionDeletionScheduler {
   }
 
   /**
-   * A chat that cannot be deleted stays due and is tried again in every run. So that such chats
-   * never use up the lease before the others get their turn, they go last, the one that has waited
-   * longest for its next try first.
+   * Circles and chats share one lease and one order. The few circles go first, so that a long list
+   * of chats never keeps them waiting; a slow circle in turn goes behind the chats once it failed.
    */
-  private List<Long> failedLast(List<Long> due) {
-    notDeleted.retainAll(Set.copyOf(due));
+  private List<Due> allDue() {
     return Stream.concat(
-            due.stream().filter(sessionId -> !notDeleted.contains(sessionId)), notDeleted.stream())
+            circlePurgeService.dueCircleIds().stream().map(id -> new Due(true, id)),
+            purgeService.dueSessionIds().stream().map(id -> new Due(false, id)))
         .toList();
   }
 
-  private void purge(Long sessionId) {
-    var deleted = purgeService.purge(sessionId);
-    notDeleted.remove(sessionId);
-    if (!deleted) {
-      notDeleted.add(sessionId);
+  /**
+   * A chat or circle that cannot be deleted stays due and is tried again in every run. So that they
+   * never use up the lease before the others get their turn, they go last, the one that has waited
+   * longest for its next try first.
+   */
+  private List<Due> failedLast(List<Due> due) {
+    notDeleted.retainAll(Set.copyOf(due));
+    return Stream.concat(due.stream().filter(id -> !notDeleted.contains(id)), notDeleted.stream())
+        .toList();
+  }
+
+  private void purge(Due due) {
+    // Put last before the try, so that even one that never comes back in time has had its turn.
+    notDeleted.remove(due);
+    notDeleted.add(due);
+    if (due.circle() ? circlePurgeService.purge(due.id()) : purgeService.purge(due.id())) {
+      notDeleted.remove(due);
     }
   }
+
+  private record Due(boolean circle, Long id) {}
 }

@@ -134,6 +134,35 @@ class MatrixMessageControllerTest {
     verifyNoInteractions(matrixSynapseService);
   }
 
+  /** ADR-049: a chat that waits for its deletion date is only read. */
+  @Test
+  void aDeletedConversationTakesNoMessage() {
+    var session = sessionWithMatrixRoom();
+    session.setDeletionDueAt(LocalDateTime.now().plusDays(1));
+    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(session);
+
+    var response = controller.sendMessage(SESSION_ID, Map.of("message", "too late"));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
+  void aDeletedConversationTakesNoFile() {
+    var session = sessionWithMatrixRoom();
+    session.setDeletionDueAt(LocalDateTime.now().plusDays(1));
+    when(sessionService.getSession(SESSION_ID)).thenReturn(Optional.of(session));
+    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(session);
+
+    var response =
+        controller.uploadFile(
+            SESSION_ID,
+            new MockMultipartFile("file", "synthetic.txt", "text/plain", "late".getBytes()));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verifyNoInteractions(matrixSynapseService);
+  }
+
   @Test
   void uploadFile_ShouldBeRefusedBeforeAnyMatrixCall_WhenAttachmentsAreSwitchedOff() {
     var session = sessionWithMatrixRoom();

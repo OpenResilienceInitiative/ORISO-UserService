@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole
 import de.caritas.cob.userservice.api.port.out.ChatOccurrenceExceptionRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.notification.GroupAppointmentMailQueue;
 import de.caritas.cob.userservice.api.service.notification.GroupChatLifecycleNotificationService;
 import de.caritas.cob.userservice.api.service.notification.GroupChatNotificationRecipientService;
@@ -38,6 +39,7 @@ public class ChatOccurrenceCommandService {
         chatRepository
             .findById(seriesId)
             .orElseThrow(() -> new NotFoundException("Chat Series not found"));
+    CircleDeletionGuard.requireNotDeleted(series);
     int index = requireOccurrenceIndex(series, originalStartUtc);
     var existingException =
         exceptionRepository.findBySeries_IdAndOriginalOccurrenceStartUtc(
@@ -77,6 +79,7 @@ public class ChatOccurrenceCommandService {
         chatRepository
             .findById(seriesId)
             .orElseThrow(() -> new NotFoundException("Chat Series not found"));
+    CircleDeletionGuard.requireNotDeleted(series);
     int index = requireOccurrenceIndex(series, originalStartUtc);
     var exception =
         exceptionRepository

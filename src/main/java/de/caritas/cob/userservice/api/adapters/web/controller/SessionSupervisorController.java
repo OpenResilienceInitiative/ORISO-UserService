@@ -359,7 +359,10 @@ public class SessionSupervisorController {
         supervisorMatrixUserId == null || supervisorMatrixUserId.isBlank()
             ? null
             : supervisorMatrixUserId);
-    dto.setAddedByConsultantId(supervisor.getAddedByConsultant().getId());
+    dto.setAddedByConsultantId(
+        supervisor.getAddedByConsultant() == null
+            ? null
+            : supervisor.getAddedByConsultant().getId());
     dto.setAddedDate(supervisor.getAddedDate());
     dto.setMatrixRoomId(supervisor.getMatrixRoomId());
     // Expose the decoded, human-readable justification as `notes` — never the raw stored value,

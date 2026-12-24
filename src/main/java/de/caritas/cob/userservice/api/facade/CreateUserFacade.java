@@ -42,6 +42,7 @@ import de.caritas.cob.userservice.api.service.AskerEmailCollectionPolicy;
 import de.caritas.cob.userservice.api.service.AskerIdentityPolicy;
 import de.caritas.cob.userservice.api.service.ChatRecoveryEnrollmentPolicyService;
 import de.caritas.cob.userservice.api.service.ChatRecoveryEnrollmentPolicyService.RecoveryPolicySnapshot;
+import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.SessionDataService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkKind;
@@ -115,6 +116,7 @@ public class CreateUserFacade {
   private final @NonNull LifecycleEventPublisher lifecycleEvents;
   private final @NonNull AnonymousConversationCreatorService anonymousConversationCreatorService;
   private final @NonNull IdentityAuthentication identityAuthentication;
+  private final @NonNull ConsultantService consultantService;
 
   private static final String GUEST_POSTCODE = "00000";
 
@@ -384,6 +386,9 @@ public class CreateUserFacade {
    * The chat account behind a released username may have been erased; it is never reactivated
    * (Frank's decision of 21 Dec 2026), so the name is taken. Refused before any account exists. A
    * guest's rolled name is already checked against every chat account, erased or not.
+   *
+   * <p>A deleted counsellor's row keeps the name as long as their chat account is not erased. Their
+   * login may be gone by then, so the identity provider alone would give the name away.
    */
   private void refuseUsernameOfErasedChatAccount(
       de.caritas.cob.userservice.api.helper.PlainCredentialsHolder.PlainCredentials plainCreds,
@@ -392,7 +397,10 @@ public class CreateUserFacade {
         plainCreds != null && plainCreds.getUsername() != null
             ? plainCreds.getUsername()
             : new UsernameTranscoder().decodeUsername(userDTO.getUsername());
-    if (!isBlank(plainUsername) && matrixSynapseService.isHeldByErasedAccount(plainUsername)) {
+    if (!isBlank(plainUsername)
+        && (consultantService.isUsernameHeldByDeletedConsultant(
+                new UsernameTranscoder().encodeUsername(plainUsername))
+            || matrixSynapseService.isHeldByErasedAccount(plainUsername))) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
     }

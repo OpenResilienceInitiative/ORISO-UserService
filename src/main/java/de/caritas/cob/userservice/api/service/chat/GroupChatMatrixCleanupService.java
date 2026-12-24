@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatMatrixCleanupTaskRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
+import de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
@@ -28,13 +29,17 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Journals only newly created group rooms or new remote joins, never pre-existing access. */
+/**
+ * Journals newly created group rooms, new remote joins and raised power levels, never pre-existing
+ * access.
+ */
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class GroupChatMatrixCleanupService {
   // About an hour at the default one-minute backoff; repeats so a stuck task stays visible.
   private static final int STUCK_ATTEMPT_WARNING_INTERVAL = 60;
+  private static final int MODERATOR_LEVEL = 50;
 
   private final GroupChatMatrixCleanupTaskRepository tasks;
   private final ConsultantRepository consultants;
@@ -92,19 +97,19 @@ public class GroupChatMatrixCleanupService {
   // No entity/proxy access or owner/chat lookup here: the suspended writer holds those locks.
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public Long recordRoom(GroupOwner owner, String roomId) {
-    return record(Action.PURGE_ROOM, owner, null, roomId, null);
+    return record(Action.PURGE_ROOM, owner, null, roomId, null, null);
   }
 
   /** Commit before creating the room, so a crash right after creation stays recoverable. */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public Long recordAlias(GroupOwner owner, String roomAlias) {
-    return record(Action.PURGE_ALIAS, owner, null, roomAlias, null);
+    return record(Action.PURGE_ALIAS, owner, null, roomAlias, null, null);
   }
 
   /** The room now exists: replace its alias intent with an ordinary room intent. */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public Long bindRoom(Long aliasTaskId, GroupOwner owner, String roomId) {
-    var id = record(Action.PURGE_ROOM, owner, null, roomId, null);
+    var id = record(Action.PURGE_ROOM, owner, null, roomId, null, null);
     if (aliasTaskId != null) tasks.discard(aliasTaskId);
     return id;
   }
@@ -117,7 +122,21 @@ public class GroupChatMatrixCleanupService {
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public Long recordJoin(GroupOwner owner, String consultantId, String roomId, String memberId) {
-    return record(Action.REMOVE_MEMBER, owner, consultantId, roomId, memberId);
+    return record(Action.REMOVE_MEMBER, owner, consultantId, roomId, memberId, null);
+  }
+
+  /** Like {@link #recordJoin} for a newcomer who also gets the owner's power level. */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public Long recordOwnerJoin(
+      GroupOwner owner, String consultantId, String roomId, String memberId, int levelBefore) {
+    return record(Action.REMOVE_MEMBER, owner, consultantId, roomId, memberId, levelBefore);
+  }
+
+  /** Commit before raising a member's power level: Matrix does not roll back with the database. */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public Long recordRaise(
+      GroupOwner owner, String consultantId, String roomId, String memberId, int levelBefore) {
+    return record(Action.RESTORE_LEVEL, owner, consultantId, roomId, memberId, levelBefore);
   }
 
   /** A rollback leaves this intent behind together with the original participation. */
@@ -129,11 +148,16 @@ public class GroupChatMatrixCleanupService {
             .map(Consultant::getMatrixUserId)
             .filter(id -> !id.isBlank())
             .orElseThrow(() -> new ConflictException("Room member has no active Matrix identity"));
-    return record(Action.RESTORE_MEMBER, owner, consultantId, roomId, matrixId);
+    return record(Action.RESTORE_MEMBER, owner, consultantId, roomId, matrixId, null);
   }
 
   private Long record(
-      Action action, GroupOwner owner, String consultantId, String roomId, String memberId) {
+      Action action,
+      GroupOwner owner,
+      String consultantId,
+      String roomId,
+      String memberId,
+      Integer powerLevel) {
     return tasks
         .saveAndFlush(
             GroupChatMatrixCleanupTask.builder()
@@ -144,6 +168,7 @@ public class GroupChatMatrixCleanupService {
                 .consultantId(consultantId)
                 .roomId(roomId)
                 .memberId(memberId)
+                .powerLevel(powerLevel)
                 .createdAt(LocalDateTime.now(clock))
                 .build())
         .getId();
@@ -198,6 +223,11 @@ public class GroupChatMatrixCleanupService {
     var task = tasks.findByIdForUpdate(id);
     if (task.isEmpty()) return;
     var pending = task.get();
+    // Before the owner checks: a second attempt may have handed the group to a third person.
+    if (pending.getPowerLevel() != null && series.isPresent()) {
+      takeBackPowerLevel(pending, series.get());
+      return;
+    }
     if (owner.isPresent() && !Objects.equals(owner.get().getTenantId(), pending.getTenantId())) {
       defer(pending);
       return;
@@ -307,9 +337,7 @@ public class GroupChatMatrixCleanupService {
       tasks.delete(task);
       return;
     }
-    var moderator =
-        de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService.isModerator(
-            participation.get().getRole());
+    var moderator = GroupModeratorPowerService.isModerator(participation.get().getRole());
     boolean joined =
         membership.isMemberInRoom(chat, task.getMemberId()).orElse(false)
             || membership.addMemberToRoom(chat, task.getMemberId());
@@ -321,8 +349,52 @@ public class GroupChatMatrixCleanupService {
     else defer(task);
   }
 
+  /**
+   * A takeover raised this colleague and then rolled back. Unless they own the group after all,
+   * they get the level they held before, or the one of the role they have now; whoever was not in
+   * the room before leaves it afterwards. The committed owner and roster are read under the same
+   * locks as every takeover.
+   */
+  private void takeBackPowerLevel(GroupChatMatrixCleanupTask task, Chat chat) {
+    var accountIsGone =
+        TenantContext.supplyAcrossTenants(() -> consultants.findById(task.getConsultantId()))
+            .isEmpty();
+    if (accountIsGone || task.getConsultantId().equals(chat.getChatOwner().getId())) {
+      tasks.delete(task);
+      return;
+    }
+    var participation =
+        participants.findBySeriesIdAndConsultantIdForUpdate(
+            task.getSeriesId(), task.getConsultantId());
+    var moderates =
+        participation
+            .filter(participant -> GroupModeratorPowerService.isModerator(participant.getRole()))
+            .isPresent();
+    var level = moderates ? Math.max(task.getPowerLevel(), MODERATOR_LEVEL) : task.getPowerLevel();
+    var newcomer = task.getAction() == Action.REMOVE_MEMBER;
+    var done =
+        lower(task, level, newcomer)
+            && (!newcomer
+                || participation.isPresent()
+                || membership.removeMemberFromRoomAndConfirm(task.getRoomId(), task.getMemberId()));
+    if (done) tasks.delete(task);
+    else defer(task);
+  }
+
+  /** Only a joined member can lower themselves; a newcomer may have been raised but not joined. */
+  private boolean lower(GroupChatMatrixCleanupTask task, int level, boolean newcomer) {
+    if (matrix.lowerOwnPowerLevel(task.getRoomId(), task.getMemberId(), level)) return true;
+    if (!newcomer) return false;
+    var token = matrix.loginAsUserAccessToken(task.getMemberId());
+    return token != null
+        && matrix.joinRoom(task.getRoomId(), token)
+        && matrix.lowerOwnPowerLevel(task.getRoomId(), task.getMemberId(), level);
+  }
+
   private boolean attempt(GroupChatMatrixCleanupTask task) {
     if (task.getAction() == Action.RESTORE_MEMBER) return false;
+    // The group is gone, and its room with it.
+    if (task.getAction() == Action.RESTORE_LEVEL) return true;
     return task.getAction() == Action.PURGE_ROOM
         ? purgeUnjournaledRoom(task.getRoomId())
         : membership.removeMemberFromRoomAndConfirm(task.getRoomId(), task.getMemberId());

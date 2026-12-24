@@ -116,7 +116,8 @@ class CreateUserFacadeMatrixUserTest {
                 de.caritas.cob.userservice.api.conversation.service
                     .AnonymousConversationCreatorService.class),
             org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.port.out.IdentityAuthentication.class));
+                de.caritas.cob.userservice.api.port.out.IdentityAuthentication.class),
+            consultantService);
 
     org.mockito.Mockito.lenient()
         .when(consultingTypeManager.getConsultingTypeSettings(org.mockito.ArgumentMatchers.any()))
@@ -137,6 +138,8 @@ class CreateUserFacadeMatrixUserTest {
   }
 
   private CreateUserFacade createUserFacade;
+
+  @Mock private de.caritas.cob.userservice.api.service.ConsultantService consultantService;
 
   @Mock private UserVerifier userVerifier;
   @Mock private IdentityClient identityClient;

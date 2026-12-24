@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
@@ -24,6 +25,9 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
           case when c.appointmentRoom = true and c.conversationType = SELF_HELP then true else false end)
       from Chat c left join c.chatOwner co where c.matrixRoomId is not null and
       """;
+  // ORISO-Frontend#2730: a deleted circle leaves the lists at once and is read in the archive.
+  String NOT_DELETED = "c.deletionDueAt is null and ";
+  String IN_ARCHIVE = "c.deletionDueAt is not null and ";
   String MEMBERSHIP =
       """
       exists (select m.id from GroupChatParticipant m
@@ -46,9 +50,41 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
 
   // Separate, disjoint branches let MariaDB start at the viewer's agencies and memberships.
   // A single OR across the two paths scans all chats, even with both indexes present.
-  @Query(LIST_ROW + AGENCY_CHAT + " union all " + LIST_ROW + MEMBERS_ONLY_CHAT)
+  @Query(
+      LIST_ROW
+          + NOT_DELETED
+          + AGENCY_CHAT
+          + " union all "
+          + LIST_ROW
+          + NOT_DELETED
+          + MEMBERS_ONLY_CHAT)
   List<ChatListRow> findVisibleListRows(
       @Param("viewer") String viewer, @Param("agencyIds") Set<Long> agencyIds);
+
+  /** The deleted circles the viewer still reads in the archive (ORISO-Frontend#2730, ADR-049). */
+  @Query(LIST_ROW + IN_ARCHIVE + AGENCY_CHAT)
+  List<ChatListRow> findVisibleDeletionPendingRows(
+      @Param("viewer") String viewer, @Param("agencyIds") Set<Long> agencyIds);
+
+  /**
+   * Takes the circle out of use and fixes its deletion date. The one place that writes the date; a
+   * date that is already set stays.
+   */
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "update Chat c set c.deletionDueAt = :dueAt, c.active = false"
+          + " where c.id = :chatId and c.deletionDueAt is null")
+  int markDeletionPending(@Param("chatId") Long chatId, @Param("dueAt") LocalDateTime dueAt);
+
+  /** Deleted circles whose window has passed, as candidates; each is checked again when purged. */
+  @Query("select c.id from Chat c where c.deletionDueAt <= :now order by c.deletionDueAt, c.id")
+  List<Long> findIdsByDeletionDueAtLessThanEqual(@Param("now") LocalDateTime now);
+
+  /** Of these rooms, the ones of a deleted circle that waits in the archive. */
+  @Query(
+      "select c.matrixRoomId from Chat c"
+          + " where c.deletionDueAt is not null and c.matrixRoomId in :roomIds")
+  Set<String> findDeletionPendingRoomIds(@Param("roomIds") Collection<String> roomIds);
 
   @Query(
       "select c from Chat c left join fetch c.chatOwner where c.id in :chatIds and (("
@@ -138,6 +174,14 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
   @Query("select c from Chat c where c.chatOwner.id = :ownerId")
   List<Chat> findByChatOwnerId(@Param("ownerId") String ownerId);
 
+  /**
+   * The chats a counsellor owns, locked in id order. A locking read sees the committed rows, not
+   * the snapshot of a transaction that waited for the counsellor's lock.
+   */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select c from Chat c where c.chatOwner.id = :ownerId order by c.id")
+  List<Chat> findByChatOwnerIdForUpdate(@Param("ownerId") String ownerId);
+
   /** The chats an asker has joined (calendar, ADR-032). */
   @Query("select uc.chat from UserChat uc where uc.user.userId = :userId")
   List<Chat> findJoinedByUserId(@Param("userId") String userId);
@@ -146,7 +190,7 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
   List<Chat> findAllByActiveIsTrue();
 
   /** Candidate discovery only; each chat is locked and revalidated before it is stopped. */
-  @Query("select c from Chat c where c.active = true")
+  @Query("select c from Chat c where c.active = true and c.deletionDueAt is null")
   List<Chat> findActiveDeactivationCandidates();
 
   @Lock(LockModeType.PESSIMISTIC_WRITE)
@@ -160,7 +204,8 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
   @Query(
       """
       select c.id from Chat c
-      where c.active = false and c.currentOccurrenceIndex < c.repeatCount
+      where c.active = false and c.deletionDueAt is null
+        and c.currentOccurrenceIndex < c.repeatCount
         and (
           c.startDate between :windowStart and :windowEnd
           or (

@@ -156,4 +156,51 @@ class GroupAppointmentSeriesEventProducerTest {
     verify(queue).recordOccurrence(series, 0, firstUtc, movedFirstUtc, false);
     verify(queue).recordOccurrence(series, 1, secondUtc, secondUtc, true);
   }
+
+  /** ORISO-Frontend#2730: one mail for the whole circle, not one per date. */
+  @Test
+  void deletingACircleCancelsEveryComingDateAndTellsTheMembersOnce() {
+    var series = daily(LocalDateTime.now(java.time.ZoneOffset.UTC).minusDays(1).plusHours(3), 3);
+    when(exceptions.findBySeries_Id(42L)).thenReturn(List.of());
+
+    org.assertj.core.api.Assertions.assertThat(producer.recordSeriesDeleted(series)).isTrue();
+
+    verify(queue, org.mockito.Mockito.never())
+        .cancelOccurrence(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.eq(0),
+            org.mockito.ArgumentMatchers.anyBoolean());
+    verify(queue).cancelOccurrence(series, 1, true);
+    verify(queue).cancelOccurrence(series, 2, false);
+  }
+
+  @Test
+  void deletingACircleDoesNotAnnounceADateThatWasAlreadyCancelled() {
+    var first = LocalDateTime.now(java.time.ZoneOffset.UTC).plusDays(2);
+    var series = daily(first, 2);
+    when(exceptions.findBySeries_Id(42L))
+        .thenReturn(List.of(ChatOccurrenceException.skip(series, first)));
+
+    producer.recordSeriesDeleted(series);
+
+    verify(queue).cancelOccurrence(series, 1, true);
+    verify(queue, org.mockito.Mockito.times(1))
+        .cancelOccurrence(
+            org.mockito.ArgumentMatchers.any(),
+            org.mockito.ArgumentMatchers.anyInt(),
+            org.mockito.ArgumentMatchers.anyBoolean());
+  }
+
+  private static Chat daily(LocalDateTime first, int dates) {
+    return Chat.builder()
+        .id(42L)
+        .topic("hidden from mail")
+        .initialStartDate(first)
+        .startDate(first)
+        .timezone("Europe/Berlin")
+        .repeatCount(dates)
+        .chatInterval(ChatInterval.DAILY)
+        .conversationType(ConversationType.SELF_HELP)
+        .build();
+  }
 }

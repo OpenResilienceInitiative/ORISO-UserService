@@ -72,4 +72,12 @@ public interface MatrixUserClient {
    * @return {@code true} when the homeserver confirmed the deactivation
    */
   boolean deactivateWithoutErasure(String matrixUserId);
+
+  /**
+   * Deactivates an account and erases it, so that nobody can ever reactivate it.
+   *
+   * @param matrixUserId the full Matrix user id
+   * @return {@code true} when the homeserver confirmed the deactivation
+   */
+  boolean deactivateUser(String matrixUserId);
 }

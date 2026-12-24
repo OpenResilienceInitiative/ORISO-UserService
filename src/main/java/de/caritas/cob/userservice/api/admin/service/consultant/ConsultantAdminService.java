@@ -15,8 +15,12 @@ import de.caritas.cob.userservice.api.adapters.web.dto.CreateConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UpdateAdminConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UpdateConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.mapping.ConsultantTopicsByAgencyMapper;
+import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.admin.service.consultant.create.CreateConsultantSaga;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.ConsultantPreDeletionService;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.Outcome;
 import de.caritas.cob.userservice.api.admin.service.consultant.update.ConsultantUpdateService;
 import de.caritas.cob.userservice.api.exception.httpresponses.DistributedTransactionException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NoContentException;
@@ -24,15 +28,19 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
+import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
+import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
@@ -41,10 +49,14 @@ import de.caritas.cob.userservice.topicservice.generated.web.model.TopicDTO;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -78,6 +90,9 @@ public class ConsultantAdminService {
 
   private final @NonNull DeletionLifecycleService deletionLifecycleService;
   private final @NonNull DeletionAuditService deletionAuditService;
+
+  private final @NonNull StaffCircleService staffCircleService;
+  private final @NonNull TeamDiscussionRoomCleanupService roomCleanupService;
 
   private final @NonNull ConsultantTopicRepository consultantTopicRepository;
   private final @NonNull TopicService topicService;
@@ -209,15 +224,76 @@ public class ConsultantAdminService {
   }
 
   /**
-   * Marks the {@link Consultant} as deleted.
+   * Marks the {@link Consultant} as deleted, whatever circles they lead: for the deletion of a
+   * whole Träger or counselling centre, where the circles go too.
    *
    * @param consultantId the consultant id
    * @param forceDeleteSessions
    */
   @Transactional
   public void markConsultantForDeletion(String consultantId, Boolean forceDeleteSessions) {
-    var consultant = pictureStore.lockActiveConsultant(consultantId);
+    markWithTimeToCancel(
+        consultantId, pictureStore.lockActiveConsultant(consultantId), forceDeleteSessions);
+  }
 
+  /**
+   * The same for an admin's request about one counsellor that says nothing about their circles;
+   * refused where the platform requires a takeover and circles are left.
+   */
+  @Transactional
+  public void markConsultantForDeletionWithoutDecision(
+      String consultantId, boolean forceDeleteSessions) {
+    markWithTimeToCancel(
+        consultantId,
+        staffCircleService.lockForDeletionWithoutDecision(consultantId),
+        forceDeleteSessions);
+  }
+
+  private void markWithTimeToCancel(
+      String consultantId, Consultant locked, Boolean forceDeleteSessions) {
+    markForDeletion(
+        consultantId,
+        locked,
+        forceDeleteSessions,
+        () -> {},
+        consultant ->
+            deletionLifecycleService.beginConsultantDeletion(
+                consultant, authenticatedUser.getUserId()));
+  }
+
+  /**
+   * Deletes the account at once, together with the admin's decision for every self-help circle and
+   * internal team chat of the counsellor (ORISO-Frontend#2974). There is no way back: the next
+   * minute run deletes it.
+   *
+   * @return what happened to them, to tell the people concerned once this has committed
+   */
+  @Transactional
+  public Outcome deleteConsultantNow(
+      String consultantId,
+      boolean forceDeleteSessions,
+      StaffCircleRule shownRule,
+      List<CircleDecision> circleDecisions) {
+    var plan = staffCircleService.prepare(consultantId, shownRule, circleDecisions);
+    var outcome = new AtomicReference<Outcome>();
+    markForDeletion(
+        consultantId,
+        plan.leaving(),
+        forceDeleteSessions,
+        () -> outcome.set(staffCircleService.carryOut(plan)),
+        consultant ->
+            deletionLifecycleService.beginImmediateConsultantDeletion(
+                consultant, authenticatedUser.getUserId(), plan.archivedUntil()));
+    return outcome.get();
+  }
+
+  /** The caller holds the counsellor's row. */
+  private void markForDeletion(
+      String consultantId,
+      Consultant consultant,
+      Boolean forceDeleteSessions,
+      Runnable circles,
+      Consumer<Consultant> beginDeletion) {
     // One date for the counsellor and the relations removed with it: that pair marks the agencies
     // it belonged to when deleted, as opposed to those it had left before.
     var deletedAt = nowInUtc();
@@ -233,11 +309,13 @@ public class ConsultantAdminService {
           consultantId);
     }
 
+    circles.run();
+
     // Private rooms are left now, in this transaction and while the chat account still works.
     membersOnlyRevocation.revokeAllAccessOf(consultant);
 
     consultant.setDeleteDate(deletedAt);
-    deletionLifecycleService.beginConsultantDeletion(consultant, authenticatedUser.getUserId());
+    beginDeletion.accept(consultant);
     pictureStore.removeForConsultantDeletion(consultantId);
     consultant.setStatus(ConsultantStatus.IN_DELETION);
     this.consultantRepository.save(consultant);
@@ -310,26 +388,55 @@ public class ConsultantAdminService {
     sessionOwnershipService.clearOwnerFromSessions(consultant, Lists.newArrayList(NEW, INITIAL));
   }
 
+  /**
+   * The chat with the advice seeker and the side rooms of its supervisions. A technical session
+   * names the room of a group chat, which goes with that chat.
+   */
+  private Stream<String> roomsToPurge(Session session, List<SessionSupervisor> supervisions) {
+    var clientRoom =
+        GroupChatSystemAccounts.isTechnicalSession(session) ? null : session.getMatrixRoomId();
+    return Stream.concat(
+            Stream.ofNullable(clientRoom),
+            supervisions.stream()
+                .map(SessionSupervisor::getMatrixRoomId)
+                // Rows older than ADR-008 name the client room.
+                .filter(room -> room != null && !room.equals(session.getMatrixRoomId())))
+        .filter(StringUtils::isNotBlank)
+        .distinct();
+  }
+
   private void deleteSessionsInProgressOrArchived(Consultant consultant) {
-    sessionRepository
-        .findByConsultantAndStatusIn(consultant, Lists.newArrayList(IN_PROGRESS, IN_ARCHIVE))
-        .forEach(
-            session -> {
-              // The case of a members-only chat lives with the chat: it goes to a remaining
-              // participant, or is retired, never deleted under a chat that still exists.
-              if (membersOnlyChatAccess.concerns(session)
-                  && membersOnlyRevocation.keepCaseOnDeletionOf(session, consultant)) {
-                return;
-              }
-              var deletedSession = DeletedSession.of(session);
-              caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
-              sessionSupervisorRepository.deleteAllBySessionId(session.getId());
-              // #1627: call observations have no foreign key on the session; its call bindings
-              // go with the session row (ON DELETE CASCADE).
-              callIdentityErasure.eraseSessionCalls(java.util.List.of(session.getId()));
-              sessionRepository.delete(session);
-              // Sent after this transaction commits, like the asker deletion paths (ADR-034).
-              lifecycleEventPublisher.sessionDeleted(deletedSession);
-            });
+    var sessions =
+        sessionRepository.findByConsultantAndStatusIn(
+            consultant, Lists.newArrayList(IN_PROGRESS, IN_ARCHIVE));
+    // Read before the first case goes: each deletion detaches the rows still loaded.
+    var supervisions =
+        sessions.isEmpty()
+            ? Map.<Long, List<SessionSupervisor>>of()
+            : sessionSupervisorRepository
+                .findBySessionIdIn(sessions.stream().map(Session::getId).toList())
+                .stream()
+                .collect(Collectors.groupingBy(row -> row.getSession().getId()));
+    sessions.forEach(
+        session -> {
+          // The case of a members-only chat lives with the chat: it goes to a remaining
+          // participant, or is retired, never deleted under a chat that still exists.
+          if (membersOnlyChatAccess.concerns(session)
+              && membersOnlyRevocation.keepCaseOnDeletionOf(session, consultant)) {
+            return;
+          }
+          var deletedSession = DeletedSession.of(session);
+          caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
+          // The rows go with this transaction, and a purged room does not come back.
+          roomsToPurge(session, supervisions.getOrDefault(session.getId(), List.of()))
+              .forEach(room -> roomCleanupService.purgeAfterCommit(session.getId(), room));
+          sessionSupervisorRepository.deleteAllBySessionId(session.getId());
+          // #1627: call observations have no foreign key on the session; its call bindings
+          // go with the session row (ON DELETE CASCADE).
+          callIdentityErasure.eraseSessionCalls(java.util.List.of(session.getId()));
+          sessionRepository.delete(session);
+          // Sent after this transaction commits, like the asker deletion paths (ADR-034).
+          lifecycleEventPublisher.sessionDeleted(deletedSession);
+        });
   }
 }

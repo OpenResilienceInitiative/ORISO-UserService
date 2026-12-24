@@ -12,6 +12,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface SessionSupervisorRepository extends JpaRepository<SessionSupervisor, Long> {
 
@@ -28,7 +29,12 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
      """)
   List<SessionSupervisor> pendingReturns(@Param("caller") String caller);
 
-  Optional<SessionSupervisor> findByMatrixRoomId(String matrixRoomId);
+  /**
+   * All supervisors of a case share one side room, so several rows can name it. Only a supervision
+   * that still runs counts: the room of an ended one is kept to be read, not to be used.
+   */
+  Optional<SessionSupervisor> findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc(
+      String matrixRoomId);
 
   /**
    * The row locked for a swap (ORISO-Frontend#2494 *6): a second swap of the same supervisor waits
@@ -59,6 +65,9 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
    * @return all supervisor rows for the session
    */
   List<SessionSupervisor> findBySessionId(Long sessionId);
+
+  /** The same for several cases in one query. */
+  List<SessionSupervisor> findBySessionIdIn(Collection<Long> sessionIds);
 
   /**
    * Find all sessions supervised by a consultant.
@@ -134,25 +143,61 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
    */
   long countBySessionIdAndIsActiveTrue(Long sessionId);
 
+  /** Joins the caller's transaction; the account deletion has none and gets its own. */
+  @Transactional
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query("delete from SessionSupervisor supervisor where supervisor.session.id = :sessionId")
   int deleteAllBySessionId(@Param("sessionId") Long sessionId);
 
   /**
-   * Deletes every supervision row that references the given consultant, through either the
-   * supervisor or the "added by" column.
+   * Every supervision that names the consultant as supervisor or as the one who added it, with its
+   * case. Active or ended: they name the rooms the consultant's Matrix account may be joined to.
+   */
+  @EntityGraph(attributePaths = {"session"})
+  @Query(
+      """
+      select supervisor from SessionSupervisor supervisor
+       where supervisor.supervisorConsultant.id = :consultantId
+          or supervisor.addedByConsultant.id = :consultantId
+      """)
+  List<SessionSupervisor> findAllReferencing(@Param("consultantId") String consultantId);
+
+  /**
+   * Names the present owner of the case as the one who added a supervision, where the given
+   * consultant added it (ADR-049 D10). Nobody is named when the case has no other owner. The
+   * supervision belongs to the case and stays with it, active or ended.
    *
-   * <p>Both columns are {@code NOT NULL} in the schema, so a row cannot outlive either consultant
-   * it points at. Deleting is therefore forced rather than chosen.
-   *
-   * @param consultantId the consultant ID
-   * @return number of deleted rows
+   * @return the number of supervisions the consultant had added
    */
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query(
-      "delete from SessionSupervisor supervisor where supervisor.supervisorConsultant.id ="
-          + " :consultantId or supervisor.addedByConsultant.id = :consultantId")
-  int deleteAllByConsultantId(@Param("consultantId") String consultantId);
+      """
+      update SessionSupervisor supervisor
+         set supervisor.addedByConsultant =
+             (select caseOwner from Session session join session.consultant caseOwner
+               where session = supervisor.session and caseOwner.id <> :consultantId)
+       where supervisor.addedByConsultant.id = :consultantId
+      """)
+  int handAddedSupervisionsToCaseOwner(@Param("consultantId") String consultantId);
+
+  /**
+   * Ends every supervision of a consultant whose account is deleted and takes their name off it.
+   * The row stays: it is the only record of the side room, which belongs to the case and is purged
+   * with it (ADR-049 D10, ORISO-Frontend#2974).
+   *
+   * @return the number of supervisions the consultant had
+   */
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      """
+      update SessionSupervisor supervisor
+         set supervisor.supervisorConsultant = null,
+             supervisor.isActive = false,
+             supervisor.removedDate = coalesce(supervisor.removedDate, :removedAt)
+       where supervisor.supervisorConsultant.id = :consultantId
+      """)
+  int detachSupervisor(
+      @Param("consultantId") String consultantId, @Param("removedAt") LocalDateTime removedAt);
 
   /**
    * Ends every active supervision of a counsellor, e.g. when they move to another Träger (#1421).

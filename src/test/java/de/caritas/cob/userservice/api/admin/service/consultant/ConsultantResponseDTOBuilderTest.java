@@ -6,6 +6,8 @@ import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantDTO;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAvatarKind;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ConsultantResponseDTOBuilderTest {
 
@@ -39,6 +41,17 @@ class ConsultantResponseDTOBuilderTest {
             .getEmbedded();
 
     assertThat(dto.getAdminRemarks()).isNull();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void buildResponseDTO_Should_sayWhetherTheDeletionIsFinal(boolean immediate) {
+    var consultant = consultantWithPersonalInfo();
+    consultant.setDeletionImmediate(immediate);
+
+    var dto = ConsultantResponseDTOBuilder.getInstance(consultant).buildResponseDTO().getEmbedded();
+
+    assertThat(dto.getDeletionImmediate()).isEqualTo(immediate);
   }
 
   @Test

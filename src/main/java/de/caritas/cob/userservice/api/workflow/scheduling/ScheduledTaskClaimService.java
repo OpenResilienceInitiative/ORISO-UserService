@@ -65,6 +65,15 @@ public class ScheduledTaskClaimService {
     return claimWriter.runIfHeld(lease, operation);
   }
 
+  /**
+   * Gives a lease that is still held its full duration again, for a run that works through several
+   * long steps. Empty when the lease expired or another run took it; the caller has to stop then.
+   */
+  public Optional<ClaimLease> renew(ClaimLease lease, Duration claimDuration) {
+    validate(lease.taskName(), claimDuration);
+    return claimWriter.renew(lease, claimDuration);
+  }
+
   public boolean release(ClaimLease lease) {
     return claimWriter.release(lease.taskName(), lease.claimedUntil());
   }

@@ -10,11 +10,13 @@ import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimServ
 import java.time.Duration;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /** Scheduler for deletion of users with delete flag. */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class DeleteUserAccountScheduler {
@@ -32,6 +34,9 @@ public class DeleteUserAccountScheduler {
   @Value("${user.account.deleteworkflow.claim.duration:PT12H}")
   private Duration claimDuration;
 
+  @Value("${user.account.due.deleteworkflow.claim.duration:PT1H}")
+  private Duration dueRunClaimDuration;
+
   /** Entry method to perform deletion workflow. */
   @Scheduled(cron = "${user.account.deleteworkflow.cron}")
   public void performDeletionWorkflow() {
@@ -40,10 +45,29 @@ public class DeleteUserAccountScheduler {
     }
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
     identityReactivationRepairService.retryOutstandingRepairs();
-    userHardDeleteClaimService.releaseInterruptedClaims();
-    consultantHardDeleteClaimService.releaseInterruptedClaims();
+    releaseInterruptedClaims();
     this.deleteUserAccountService.deleteUserAccounts();
     // Last: a Träger in deletion goes once the run above has removed everything in it (#1525).
     this.tenantDeletionFinisher.finishMarkedTenants();
+  }
+
+  /**
+   * Not while the minute run ({@link DueAdviceSeekerDeletionScheduler}) is deleting: its claims are
+   * live, not left behind by a crash. They are then recovered the next night.
+   */
+  private void releaseInterruptedClaims() {
+    var lease =
+        taskClaimService.tryClaimLease(
+            DueAdviceSeekerDeletionScheduler.TASK_NAME, dueRunClaimDuration);
+    if (lease.isEmpty()) {
+      log.info("Interrupted account deletions stay until the next run: one is in progress");
+      return;
+    }
+    try {
+      userHardDeleteClaimService.releaseInterruptedClaims();
+      consultantHardDeleteClaimService.releaseInterruptedClaims();
+    } finally {
+      taskClaimService.release(lease.get());
+    }
   }
 }

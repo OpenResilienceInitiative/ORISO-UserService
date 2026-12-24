@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-Frontend#2974: a circle in the archive can keep the row of an account deleted at once for
+    weeks. Its Matrix account is closed right away; false means that this is still to be done.
+  -->
+  <changeSet id="20261224-consultant-matrix-account-closed-2974" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="consultant"/>
+      <not><columnExists tableName="consultant" columnName="matrix_account_closed"/></not>
+    </preConditions>
+    <addColumn tableName="consultant">
+      <column name="matrix_account_closed" type="BOOLEAN" defaultValueBoolean="false">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+    <rollback><dropColumn tableName="consultant" columnName="matrix_account_closed"/></rollback>
+  </changeSet>
+</databaseChangeLog>

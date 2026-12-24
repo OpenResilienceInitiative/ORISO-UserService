@@ -18,7 +18,6 @@ import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteDatabas
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteKeycloakAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteMatrixAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.PublishAskerDeletedEventAction;
-import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteCaseHandoverRequestsForConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteChatAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantCalendarAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantCallIdentitiesAction;
@@ -30,14 +29,20 @@ import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDa
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAgencyAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteKeycloakConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteMatrixConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.LeaveSupervisionRoomsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.PublishConsultantDeletedEventAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionFailureSummary;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -66,6 +71,67 @@ public class DeleteUserAccountService {
     // Sessions a deleted Beratungsstelle left with advice seekers who keep their account (#1524).
     workflowErrors.addAll(markedSessionPurgeService.purgeMarkedSessions());
 
+    if (isNotEmpty(workflowErrors)) {
+      this.workflowErrorMailService.buildAndSendErrorMail(workflowErrors);
+    }
+  }
+
+  /**
+   * Deletes the advice seekers whose read window is over (ORISO-Frontend#2974), so that an account
+   * goes when the setting says and not only the night after. An account whose deletion failed once
+   * is no longer due here: the nightly run retries it, so its errors are mailed once a night.
+   *
+   * @param runStillOwned asked before each account; false ends the run
+   */
+  public void deleteDueAdviceSeekers(BooleanSupplier runStillOwned) {
+    var workflowErrors = new ArrayList<DeletionWorkflowError>();
+    var dueUserIds =
+        userRepository.findIdsWithElapsedReadWindow(
+            DeletionLifecycleState.READ_ONLY_SAFEGUARD, LocalDateTime.now(ZoneOffset.UTC));
+    for (var userId : dueUserIds) {
+      if (!runStillOwned.getAsBoolean()) {
+        break;
+      }
+      try {
+        userHardDeleteClaimService
+            .claim(userId)
+            .map(this::performClaimedUserDeletion)
+            .ifPresent(workflowErrors::addAll);
+      } catch (RuntimeException exception) {
+        // One account must not keep the others waiting.
+        log.error("Could not delete advice seeker {} after its read window", userId, exception);
+      }
+    }
+    if (isNotEmpty(workflowErrors)) {
+      this.workflowErrorMailService.buildAndSendErrorMail(workflowErrors);
+    }
+  }
+
+  /**
+   * The same for counsellors: an account an admin deletes goes within about a minute (decided
+   * 2026-12-23, ORISO-Frontend#2974).
+   *
+   * @param runStillOwned asked before each account; false ends the run
+   */
+  public void deleteDueConsultants(BooleanSupplier runStillOwned) {
+    var workflowErrors = new ArrayList<DeletionWorkflowError>();
+    var dueConsultantIds =
+        consultantRepository.findIdsWithElapsedReadWindow(
+            DeletionLifecycleState.READ_ONLY_SAFEGUARD, LocalDateTime.now(ZoneOffset.UTC));
+    for (var consultantId : dueConsultantIds) {
+      if (!runStillOwned.getAsBoolean()) {
+        break;
+      }
+      try {
+        consultantHardDeleteClaimService
+            .claim(consultantId)
+            .map(this::performClaimedConsultantDeletion)
+            .ifPresent(workflowErrors::addAll);
+      } catch (RuntimeException exception) {
+        // One account must not keep the others waiting.
+        log.error("Could not delete counsellor {} when due", consultantId, exception);
+      }
+    }
     if (isNotEmpty(workflowErrors)) {
       this.workflowErrorMailService.buildAndSendErrorMail(workflowErrors);
     }
@@ -164,7 +230,11 @@ public class DeleteUserAccountService {
         .addActionToExecute(DeleteDatabaseConsultantAgencyAction.class)
         .addActionToExecute(DeleteChatAction.class)
         .addActionToExecute(DeleteConsultantCallIdentitiesAction.class)
-        .addActionToExecute(DeleteCaseHandoverRequestsForConsultantAction.class)
+        .addActionToExecute(DetachCaseHandoverRequestsFromConsultantAction.class)
+        // After the Matrix account, whose failure it makes up for, and before the account row,
+        // which
+        // takes the consultant's name off the supervisions.
+        .addActionToExecute(LeaveSupervisionRoomsAction.class)
         .addActionToExecute(DeleteConsultantDraftMessagesAction.class)
         .addActionToExecute(DeleteConsultantEventNotificationsAction.class)
         .addActionToExecute(DeleteConsultantMessageEmailDeliveriesAction.class)

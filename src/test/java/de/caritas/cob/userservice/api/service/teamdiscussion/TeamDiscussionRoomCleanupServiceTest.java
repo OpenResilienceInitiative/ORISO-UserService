@@ -1,8 +1,10 @@
 package de.caritas.cob.userservice.api.service.teamdiscussion;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
@@ -22,6 +24,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @ExtendWith(MockitoExtension.class)
 class TeamDiscussionRoomCleanupServiceTest {
@@ -31,6 +36,7 @@ class TeamDiscussionRoomCleanupServiceTest {
   @Mock private TeamDiscussionRoomCleanupTaskRepository cleanupTaskRepository;
   @Mock private TeamDiscussionRepository discussionRepository;
   @Mock private MatrixSynapseService matrixSynapseService;
+  @Mock private PlatformTransactionManager transactionManager;
   private final Clock clock = Clock.fixed(Instant.parse("2026-09-14T15:00:00Z"), ZoneOffset.UTC);
 
   private TeamDiscussionRoomCleanupService underTest;
@@ -41,7 +47,11 @@ class TeamDiscussionRoomCleanupServiceTest {
   void setUp() {
     underTest =
         new TeamDiscussionRoomCleanupService(
-            cleanupTaskRepository, discussionRepository, matrixSynapseService, clock);
+            cleanupTaskRepository,
+            discussionRepository,
+            matrixSynapseService,
+            transactionManager,
+            clock);
     task =
         TeamDiscussionRoomCleanupTask.builder()
             .id(1L)
@@ -60,6 +70,45 @@ class TeamDiscussionRoomCleanupServiceTest {
     assertThat(saved.getValue().getSessionId()).isEqualTo(42L);
     assertThat(saved.getValue().getMatrixRoomId()).isEqualTo(LOSING_ROOM);
     assertThat(saved.getValue().getCreateDate()).isEqualTo(LocalDateTime.now(clock));
+  }
+
+  /** ORISO-Frontend#2974: a purge cannot be rolled back, so nothing happens before the commit. */
+  @Test
+  void aRoomIsPurgedOnlyAfterTheCommit_andOnSuccessTheHandleGoes() {
+    when(cleanupTaskRepository.saveAndFlush(any())).thenReturn(task);
+    when(matrixSynapseService.purgeRoomOrConfirmGone(LOSING_ROOM))
+        .thenReturn(MatrixSynapseService.RoomPurgeOutcome.PURGED);
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      underTest.purgeAfterCommit(42L, LOSING_ROOM);
+
+      verify(cleanupTaskRepository).saveAndFlush(any());
+      verifyNoInteractions(matrixSynapseService);
+
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(TransactionSynchronization::afterCommit);
+      verify(matrixSynapseService).purgeRoomOrConfirmGone(LOSING_ROOM);
+      verify(cleanupTaskRepository).deleteById(1L);
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
+  }
+
+  @Test
+  void aFailedPurgeAfterTheCommitKeepsTheHandle_andDoesNotFailTheRequest() {
+    when(cleanupTaskRepository.saveAndFlush(any())).thenReturn(task);
+    when(matrixSynapseService.purgeRoomOrConfirmGone(LOSING_ROOM))
+        .thenThrow(new IllegalStateException("matrix unavailable"));
+    TransactionSynchronizationManager.initSynchronization();
+    try {
+      underTest.purgeAfterCommit(42L, LOSING_ROOM);
+      TransactionSynchronizationManager.getSynchronizations()
+          .forEach(TransactionSynchronization::afterCommit);
+
+      verify(cleanupTaskRepository, never()).deleteById(any());
+    } finally {
+      TransactionSynchronizationManager.clearSynchronization();
+    }
   }
 
   @Test

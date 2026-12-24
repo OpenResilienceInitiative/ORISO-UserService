@@ -29,6 +29,7 @@ import de.caritas.cob.userservice.api.adapters.web.mapping.AdminDtoMapper;
 import de.caritas.cob.userservice.api.admin.facade.AdminUserFacade;
 import de.caritas.cob.userservice.api.admin.facade.AskerUserAdminFacade;
 import de.caritas.cob.userservice.api.admin.facade.ConsultantAdminFacade;
+import de.caritas.cob.userservice.api.admin.facade.ConsultantDeletionFacade;
 import de.caritas.cob.userservice.api.admin.report.service.ViolationReportGenerator;
 import de.caritas.cob.userservice.api.admin.service.consultant.create.GrantConsultantIdentityService;
 import de.caritas.cob.userservice.api.admin.service.listpreference.AdminListPreferenceService;
@@ -97,6 +98,8 @@ class UserAdminControllerIT {
   @MockitoBean private SessionAdminService sessionAdminService;
 
   @MockitoBean private ConsultantAdminFacade consultantAdminFacade;
+
+  @MockitoBean private ConsultantDeletionFacade consultantDeletionFacade;
 
   @MockitoBean private ViolationReportGenerator violationReportGenerator;
 
@@ -483,7 +486,7 @@ class UserAdminControllerIT {
         .perform(delete(DELETE_CONSULTANT_PATH).contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk());
 
-    verify(this.consultantAdminFacade, times(1)).markConsultantForDeletion("1234", false);
+    verify(this.consultantDeletionFacade, times(1)).deleteWithTimeToCancel("1234", false);
   }
 
   @Test
@@ -495,7 +498,7 @@ class UserAdminControllerIT {
                 .contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk());
 
-    verify(this.consultantAdminFacade, times(1)).markConsultantForDeletion("1234", true);
+    verify(this.consultantDeletionFacade, times(1)).deleteWithTimeToCancel("1234", true);
   }
 
   @Test

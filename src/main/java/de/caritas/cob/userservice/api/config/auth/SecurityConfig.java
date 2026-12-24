@@ -383,6 +383,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET, "/users/addon-context", "/users/addon-context/client-profile")
                 .hasAuthority(TECHNICAL_DEFAULT)
+                // ORISO-Frontend#2730: ahead of the shared chat matcher below; ownership is checked
+                // in
+                // the service.
+                .requestMatchers(HttpMethod.DELETE, "/users/chat/{chatId:[0-9]+}")
+                .hasAuthority(UPDATE_CHAT)
                 .requestMatchers(
                     "/users/email",
                     "/users/drafts",
@@ -744,6 +749,18 @@ public class SecurityConfig {
                     HttpMethod.DELETE,
                     "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}",
                     "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}")
+                .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
+                // The delete dialog (ORISO-Frontend#2974): the same callers, the same scoping, in
+                // ConsultantDeletionFacade.
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion",
+                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion")
+                .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion",
+                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion")
                 .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
                 .requestMatchers(
                     HttpMethod.PUT,

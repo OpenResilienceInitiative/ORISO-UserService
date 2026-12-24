@@ -13,7 +13,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-/** Durable retry handle for a confirmed losing team-discussion Matrix room. */
+/** Durable retry handle for a Matrix room beside a case that has to be purged. */
 @Entity
 @Table(name = "team_discussion_room_cleanup_task")
 @Getter

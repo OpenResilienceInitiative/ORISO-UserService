@@ -75,6 +75,11 @@ class UserAdminControllerTest {
   @Mock private SessionAdminService sessionAdminService;
   @Mock private ViolationReportGenerator violationReportGenerator;
   @Mock private ConsultantAdminFacade consultantAdminFacade;
+
+  @Mock
+  private de.caritas.cob.userservice.api.admin.facade.ConsultantDeletionFacade
+      consultantDeletionFacade;
+
   @Mock private AskerUserAdminFacade askerUserAdminFacade;
   @Mock private AdminUserFacade adminUserFacade;
   @Mock private AdminDtoMapper adminDtoMapper;
@@ -96,6 +101,7 @@ class UserAdminControllerTest {
             sessionAdminService,
             violationReportGenerator,
             consultantAdminFacade,
+            consultantDeletionFacade,
             askerUserAdminFacade,
             adminUserFacade,
             adminDtoMapper,
@@ -379,7 +385,7 @@ class UserAdminControllerTest {
     var response = controller.markConsultantForDeletion("c-1", true);
 
     assertEquals(HttpStatus.OK, response.getStatusCode());
-    verify(consultantAdminFacade).markConsultantForDeletion("c-1", true);
+    verify(consultantDeletionFacade).deleteWithTimeToCancel("c-1", true);
   }
 
   @Test

@@ -29,7 +29,9 @@ public class GroupChatMatrixCleanupTask {
     /** Written before a room is created; {@code roomId} holds the full alias it will get. */
     PURGE_ALIAS,
     REMOVE_MEMBER,
-    RESTORE_MEMBER
+    RESTORE_MEMBER,
+    /** Written before a member is raised to the owner's level; gives {@code powerLevel} back. */
+    RESTORE_LEVEL
   }
 
   @Id
@@ -57,6 +59,10 @@ public class GroupChatMatrixCleanupTask {
 
   @Column(name = "member_id", length = 255, updatable = false)
   private String memberId;
+
+  /** The level held before it was raised; also set for a newcomer. Null: nothing was raised. */
+  @Column(name = "power_level", updatable = false)
+  private Integer powerLevel;
 
   @Column(name = "created_at", nullable = false, updatable = false)
   private LocalDateTime createdAt;

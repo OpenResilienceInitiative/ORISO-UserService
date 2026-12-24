@@ -38,6 +38,29 @@ class GroupChatLifecycleNotificationServiceTest {
   }
 
   @Test
+  void takenOver_tellsTheNewOwner_withoutNamingTheChatOrTheFormerOwner() throws Exception {
+    service.createTakenOverNotification(42L, "!room:matrix.example", true, "former", "new-owner");
+
+    var params = ArgumentCaptor.forClass(String.class);
+    verify(eventNotificationService)
+        .createEventOnce(
+            eq("group-chat:group_chat.taken_over:42:former"),
+            eq("new-owner"),
+            eq(GroupChatLifecycleNotificationService.EVENT_GROUP_CHAT_TAKEN_OVER),
+            eq(EventNotificationService.CATEGORY_SYSTEM),
+            eq("Group chat taken over"),
+            eq("You are the new owner of a group chat."),
+            params.capture(),
+            isNull(),
+            eq(42L),
+            isNull());
+    assertThat(objectMapper.readTree(params.getValue()))
+        .isEqualTo(
+            objectMapper.readTree(
+                "{\"seriesId\":42,\"roomRef\":\"!room:matrix.example\",\"teamChat\":true}"));
+  }
+
+  @Test
   void opened_fansOutDistinctRecipientsWithMetadataOnlyParams() throws Exception {
     LocalDateTime occurrenceStart = LocalDateTime.of(2026, 7, 10, 18, 30);
 

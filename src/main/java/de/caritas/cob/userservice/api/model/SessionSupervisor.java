@@ -42,12 +42,14 @@ public class SessionSupervisor {
   @JoinColumn(name = "session_id", nullable = false)
   private Session session;
 
+  /** Null once the supervisor's account is deleted: the row keeps the side room with the case. */
   @ManyToOne
-  @JoinColumn(name = "supervisor_consultant_id", nullable = false)
+  @JoinColumn(name = "supervisor_consultant_id")
   private Consultant supervisorConsultant;
 
+  /** Null when that account is deleted and the case has no other owner to name. */
   @ManyToOne
-  @JoinColumn(name = "added_by_consultant_id", nullable = false)
+  @JoinColumn(name = "added_by_consultant_id")
   private Consultant addedByConsultant;
 
   @Column(name = "added_date", nullable = false)

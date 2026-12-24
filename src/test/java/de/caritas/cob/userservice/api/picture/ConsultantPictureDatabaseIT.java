@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.admin.service.agency.ConsultantAgencyAdmin
 import de.caritas.cob.userservice.api.admin.service.consultant.ConsultantAdminService;
 import de.caritas.cob.userservice.api.admin.service.consultant.create.CreateConsultantSaga;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.ConsultantPreDeletionService;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService;
 import de.caritas.cob.userservice.api.admin.service.consultant.update.ConsultantUpdateService;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -17,6 +18,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.onboarding.CounsellorOnboardingService;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
+import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
@@ -58,6 +60,11 @@ import org.springframework.transaction.support.TransactionTemplate;
   de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure.class
 })
 class ConsultantPictureDatabaseIT {
+
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  private de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService
+      deletionSettings;
+
   @org.springframework.test.context.bean.override.mockito.MockitoBean
   private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
       teamSessionReadOnly;
@@ -101,6 +108,8 @@ class ConsultantPictureDatabaseIT {
   @MockitoBean CreateConsultantSaga create;
   @MockitoBean ConsultantUpdateService update;
   @MockitoBean ConsultantPreDeletionService preDelete;
+  @MockitoBean StaffCircleService staffCircles;
+  @MockitoBean TeamDiscussionRoomCleanupService roomCleanup;
   @MockitoBean AccountManager accountManager;
   @MockitoBean TopicService topics;
   @MockitoBean de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess membersOnlyAccess;

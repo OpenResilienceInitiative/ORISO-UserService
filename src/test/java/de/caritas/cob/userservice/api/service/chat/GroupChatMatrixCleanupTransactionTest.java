@@ -203,16 +203,21 @@ class GroupChatMatrixCleanupTransactionTest {
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=5000",
             "sa",
             "");
-    try (var connection = data.getConnection()) {
-      var db =
-          DatabaseFactory.getInstance()
-              .findCorrectDatabaseImplementation(new JdbcConnection(connection));
-      try (var migration =
-          new Liquibase(
-              "db/changelog/changeset/20261008_group_matrix_cleanup/changeSet.xml",
-              new ClassLoaderResourceAccessor(),
-              db)) {
-        migration.update(new liquibase.Contexts());
+    // Closing a Liquibase closes its connection too.
+    for (var changeSet :
+        java.util.List.of(
+            "20261008_group_matrix_cleanup", "20261223_group_cleanup_power_level_2974")) {
+      try (var connection = data.getConnection()) {
+        var db =
+            DatabaseFactory.getInstance()
+                .findCorrectDatabaseImplementation(new JdbcConnection(connection));
+        try (var migration =
+            new Liquibase(
+                "db/changelog/changeset/" + changeSet + "/changeSet.xml",
+                new ClassLoaderResourceAccessor(),
+                db)) {
+          migration.update(new liquibase.Contexts());
+        }
       }
     }
     return data;

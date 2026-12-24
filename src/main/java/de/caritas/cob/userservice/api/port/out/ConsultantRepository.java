@@ -101,6 +101,89 @@ public interface ConsultantRepository
   Optional<Consultant> findByIdAndDeleteDateIsNull(String id);
 
   /**
+   * Accounts whose deletion is due and which nobody has paused, oldest first (ORISO-Frontend#2974).
+   * Candidates only: each is checked again under its row lock.
+   */
+  @Query(
+      """
+      SELECT consultant.id FROM Consultant consultant
+       WHERE consultant.deleteDate IS NOT NULL
+         AND consultant.deletionLifecycleState = :readOnlyState
+         AND consultant.deletionReadOnlyUntil <= :now
+         AND (consultant.deletionPausedUntil IS NULL OR consultant.deletionPausedUntil <= :now)
+       ORDER BY consultant.deletionReadOnlyUntil
+      """)
+  List<String> findIdsWithElapsedReadWindow(
+      @Param("readOnlyState") DeletionLifecycleState readOnlyState,
+      @Param("now") LocalDateTime now);
+
+  /**
+   * Whether another counsellor uses this Matrix account, or could again: one in a deletion that can
+   * still be cancelled counts, one whose deletion is final does not.
+   */
+  @Query(
+      """
+      SELECT COUNT(other) > 0 FROM Consultant other
+       WHERE other.matrixUserId = :matrixUserId AND other.id <> :ownId
+         AND (other.deleteDate IS NULL
+                   OR (other.deletionImmediate = FALSE
+                     AND other.deletionLifecycleState IN (
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.PENDING_DELETION,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.READ_ONLY_SAFEGUARD,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.REACTIVATION_IN_PROGRESS,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.REACTIVATION_REPAIR_REQUIRED)))
+      """)
+  boolean isMatrixAccountUsedByAnother(
+      @Param("matrixUserId") String matrixUserId, @Param("ownId") String ownId);
+
+  /**
+   * After a final deletion that could not erase the Matrix account: the minute run closes it again,
+   * also when it was already closed without erasing it.
+   */
+  @Modifying
+  @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+  @Query("UPDATE Consultant c SET c.matrixAccountClosed = FALSE WHERE c.id = :id")
+  int reopenMatrixAccountClosing(@Param("id") String id);
+
+  /**
+   * Accounts deleted at once that can still read in Matrix, whenever their row goes. One that
+   * somebody else uses as well waits until that person is gone, too. A released username means that
+   * the final deletion has closed the account.
+   */
+  @Query(
+      """
+      SELECT consultant.id FROM Consultant consultant
+       WHERE consultant.deleteDate IS NOT NULL
+         AND consultant.deletionImmediate = TRUE
+         AND consultant.matrixAccountClosed = FALSE
+         AND consultant.matrixUserId IS NOT NULL
+         AND consultant.deletionLifecycleState IN :states
+         AND consultant.username NOT LIKE 'deleted:%'
+         AND NOT EXISTS (
+             SELECT other.id FROM Consultant other
+              WHERE other.matrixUserId = consultant.matrixUserId AND other.id <> consultant.id
+                AND (other.deleteDate IS NULL
+                   OR (other.deletionImmediate = FALSE
+                     AND other.deletionLifecycleState IN (
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.PENDING_DELETION,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.READ_ONLY_SAFEGUARD,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.REACTIVATION_IN_PROGRESS,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.REACTIVATION_REPAIR_REQUIRED))))
+         AND NOT EXISTS (
+             SELECT asker.userId FROM User asker
+              WHERE asker.matrixUserId = consultant.matrixUserId AND asker.userId <> consultant.id
+                AND (asker.deleteDate IS NULL
+                   OR (asker.deletionLifecycleState IN (
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.PENDING_DELETION,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.READ_ONLY_SAFEGUARD,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.REACTIVATION_IN_PROGRESS,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.REACTIVATION_REPAIR_REQUIRED))))
+       ORDER BY consultant.deleteDate
+      """)
+  List<String> findIdsDeletedAtOnceWithOpenMatrixAccount(
+      @Param("states") Collection<DeletionLifecycleState> states);
+
+  /**
    * Ends every standing supervision that points at {@code supervisorId} (#1419): a counsellor who
    * moves to another Träger must not stay attached, read-only, to the cases their former colleagues
    * accept.
@@ -126,6 +209,19 @@ public interface ConsultantRepository
 
   /** Whether a counsellor marked for deletion still holds this (encoded) username. */
   boolean existsByUsernameAndDeleteDateIsNotNull(String username);
+
+  /**
+   * Whether a deleted counsellor whose username is not released yet has the Matrix account with
+   * this local name. Matrix ignores upper and lower case, the encoded username does not.
+   */
+  @Query(
+      """
+      SELECT COUNT(consultant) > 0 FROM Consultant consultant
+       WHERE consultant.deleteDate IS NOT NULL
+         AND consultant.username NOT LIKE 'deleted:%'
+         AND LOCATE(CONCAT('@', LOWER(:localpart), ':'), LOWER(consultant.matrixUserId)) = 1
+      """)
+  boolean isMatrixNameHeldByDeletedConsultant(@Param("localpart") String localpart);
 
   /**
    * Frees the username of a counsellor that is being hard-deleted, so the name can be given to a

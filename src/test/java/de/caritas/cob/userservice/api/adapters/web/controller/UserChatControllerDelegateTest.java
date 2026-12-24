@@ -26,6 +26,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.facade.AssignChatFacade;
 import de.caritas.cob.userservice.api.facade.CreateChatFacade;
+import de.caritas.cob.userservice.api.facade.DeleteCircleFacade;
 import de.caritas.cob.userservice.api.facade.GetChatFacade;
 import de.caritas.cob.userservice.api.facade.GetChatMembersFacade;
 import de.caritas.cob.userservice.api.facade.InternalChatInvitationFacade;
@@ -83,6 +84,7 @@ class UserChatControllerDelegateTest {
   @Mock private InternalSubsetChatFacade internalSubsetChatFacade;
   @Mock private InternalChatInvitationFacade internalChatInvitationFacade;
   @Mock private StopChatFacade stopChatFacade;
+  @Mock private DeleteCircleFacade deleteCircleFacade;
   @Mock private GetChatMembersFacade getChatMembersFacade;
   @Mock private AccountManaging accountManager;
   @Mock private Messaging messenger;
@@ -262,6 +264,17 @@ class UserChatControllerDelegateTest {
 
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
     verify(stopChatFacade).stopChat(chat, consultant);
+  }
+
+  @Test
+  void deleteChatShouldDeleteTheCircleForTheCallerAndReturnNoContent() {
+    var consultant = consultant();
+    when(userAccountProvider.retrieveValidatedConsultant()).thenReturn(consultant);
+
+    var response = delegate.deleteChat(1L);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+    verify(deleteCircleFacade).deleteCircle(1L, consultant);
   }
 
   @Test

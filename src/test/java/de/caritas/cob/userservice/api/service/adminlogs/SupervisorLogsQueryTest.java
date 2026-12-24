@@ -77,6 +77,24 @@ class SupervisorLogsQueryTest {
     assertThat(result.getData()).allSatisfy(e -> assertThat(e.getTenantId()).isEqualTo(4L));
   }
 
+  /**
+   * ORISO-Frontend#2974: the supervisor of row 104 was deleted and their row stays with the case.
+   * Without a name it is not listed, so the removal of the one they replaced is.
+   */
+  @Test
+  void aDeletedSuccessor_Should_NotHideTheRemovalOfTheOneBefore() {
+    tenantAdminOf(4L);
+    db.jdbc.update("UPDATE session_supervisor SET supervisor_consultant_id = NULL WHERE id = 104");
+
+    var result = list(AdminLogFilter.none());
+
+    assertThat(result.getTotal()).isEqualTo(5);
+    assertThat(result.getData())
+        .extracting(SupervisorLogEntry::getRelationId, SupervisorLogEntry::getAction)
+        .contains(org.assertj.core.groups.Tuple.tuple(105L, "REMOVED"))
+        .doesNotContain(org.assertj.core.groups.Tuple.tuple(104L, "REPLACED"));
+  }
+
   @Test
   void tenantAdmin_Should_ReadNothing_When_ForeignTenantRequested() {
     tenantAdminOf(4L);

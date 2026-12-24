@@ -3128,6 +3128,13 @@ components:
           type: string
         deleteDate:
           type: string
+        deletionImmediate:
+          type: boolean
+          readOnly: true
+          description: >-
+            True when an admin deleted the account at once. Such a deletion can neither be cancelled
+            nor paused: `POST /useradmin/consultants/{consultantId}/deletion/cancel` and
+            `.../deletion/pause` answer 409.
         status:
           type: string
         agencies:

@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.matrixrtc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -295,7 +296,7 @@ class MatrixRtcCallPolicyServiceTest {
     var session = mock(Session.class);
     when(session.getTenantId()).thenReturn(TENANT_ID);
     when(supervision.getSession()).thenReturn(session);
-    when(sessionSupervisorRepository.findByMatrixRoomId(ROOM_ID))
+    when(sessionSupervisorRepository.findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc(ROOM_ID))
         .thenReturn(Optional.of(supervision));
     when(tenantService.getRestrictedTenantDataFresh(TENANT_ID))
         .thenReturn(
@@ -306,6 +307,47 @@ class MatrixRtcCallPolicyServiceTest {
 
     assertThat(service.resolve(ROOM_ID, MATRIX_USER_ID))
         .isEqualTo(new CallMediaPolicy(false, true));
+  }
+
+  /** ORISO-Frontend#2730: a supervision is no way around the read-only archive of a circle. */
+  @ParameterizedTest
+  @ValueSource(strings = {ROOM_ID, "!circle-of-the-supervision:test"})
+  void supervisionOfADeletedCircleAllowsNoCall(String deletedCircleRoom) {
+    var supervision = mock(SessionSupervisor.class);
+    var session = mock(Session.class);
+    when(session.getMatrixRoomId()).thenReturn(deletedCircleRoom);
+    when(supervision.getSession()).thenReturn(session);
+    when(sessionSupervisorRepository.findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc(ROOM_ID))
+        .thenReturn(Optional.of(supervision));
+    when(chatRepository.findDeletionPendingRoomIds(
+            org.mockito.ArgumentMatchers.argThat(
+                rooms -> rooms != null && rooms.contains(deletedCircleRoom))))
+        .thenReturn(java.util.Set.of(deletedCircleRoom));
+
+    assertThat(service.resolve(ROOM_ID, MATRIX_USER_ID))
+        .isEqualTo(new CallMediaPolicy(false, false));
+  }
+
+  /** Only the side room itself is being deleted; nothing else would refuse the call. */
+  @Test
+  void supervisionRoomBeingDeletedAllowsNoCall_whateverTheRoomOfItsCase() {
+    var supervision = mock(SessionSupervisor.class);
+    var session = mock(Session.class);
+    lenient().when(session.getTenantId()).thenReturn(TENANT_ID);
+    when(session.getMatrixRoomId()).thenReturn("!case:test");
+    when(supervision.getSession()).thenReturn(session);
+    when(sessionSupervisorRepository.findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc(ROOM_ID))
+        .thenReturn(Optional.of(supervision));
+    lenient()
+        .when(tenantService.getRestrictedTenantDataFresh(TENANT_ID))
+        .thenReturn(tenant(enabledSettings().featureVideoCallsSupervisionChatsEnabled(true)));
+    when(chatRepository.findDeletionPendingRoomIds(
+            org.mockito.ArgumentMatchers.argThat(
+                rooms -> rooms != null && rooms.contains(ROOM_ID))))
+        .thenReturn(java.util.Set.of(ROOM_ID));
+
+    assertThat(service.resolve(ROOM_ID, MATRIX_USER_ID))
+        .isEqualTo(new CallMediaPolicy(false, false));
   }
 
   @Test

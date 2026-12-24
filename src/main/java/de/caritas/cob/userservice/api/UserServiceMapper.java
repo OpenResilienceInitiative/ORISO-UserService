@@ -308,6 +308,7 @@ public class UserServiceMapper {
         nonNull(fullConsultant) && nonNull(fullConsultant.getDeleteDate())
             ? fullConsultant.getDeleteDate().toString()
             : null);
+    map.put("deletionImmediate", nonNull(fullConsultant) && fullConsultant.isDeletionImmediate());
     map.put("agencies", agencies);
     Long tenantId = nonNull(fullConsultant) ? fullConsultant.getTenantId() : null;
     map.put("tenantId", tenantId);

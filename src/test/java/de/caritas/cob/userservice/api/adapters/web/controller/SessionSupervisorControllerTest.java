@@ -392,6 +392,21 @@ class SessionSupervisorControllerTest {
     assertEquals("note-30", dto.getNotes());
   }
 
+  /** ORISO-Frontend#2974: the account that added them is deleted, and the case has no owner. */
+  @Test
+  void getSupervisors_addedByADeletedAccount_leavesAddedByNull() {
+    var first = supervisor(33L, "sup-6", "added-by-6", "Display Six", "Full Six", user("u-6"));
+    first.setAddedByConsultant(null);
+    var current = consultant("current-1", "Current");
+    when(userAccountService.retrieveValidatedConsultant()).thenReturn(current);
+    when(sessionSupervisorFacade.getSupervisors(81L, current)).thenReturn(List.of(first));
+
+    var response = controller.getSupervisors(81L);
+
+    assertNull(response.getBody().get(0).getAddedByConsultantId());
+    assertEquals("sup-6", response.getBody().get(0).getSupervisorConsultantId());
+  }
+
   @Test
   void getSupervisors_supervisorWithoutMatrixAccount_leavesMatrixUserIdNull() {
     var first = supervisor(31L, "sup-4", "added-by-4", "Display Four", "Full Four", user("u-4"));

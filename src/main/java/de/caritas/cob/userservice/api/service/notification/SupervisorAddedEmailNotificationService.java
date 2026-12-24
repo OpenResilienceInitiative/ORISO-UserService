@@ -49,6 +49,9 @@ public class SupervisorAddedEmailNotificationService {
   @Value("${system.notification.frontend.base-url}")
   private String publicFrontendBaseUrl;
 
+  @Value("${multitenancy.enabled}")
+  private boolean multitenancyEnabled;
+
   @Value("${identity.email-dummy-suffix}")
   private String emailDummySuffix;
 
@@ -256,6 +259,50 @@ public class SupervisorAddedEmailNotificationService {
           existingSessionId,
           failure.getClass().getSimpleName());
     }
+  }
+
+  /**
+   * ORISO-Frontend#2974: tells a counsellor that the circle or team chat of a colleague whose
+   * account was deleted is theirs now. The mail names neither the chat nor the colleague. The admin
+   * may belong to no centre organisation at all, so route and links come from the counsellor's own.
+   */
+  @Async
+  public void notifyCircleTakenOver(Consultant newOwner, boolean teamChat) {
+    if (!hasValidConsultantEmail(newOwner)) {
+      return;
+    }
+    Long tenantId = newOwner.getTenantId();
+    var purpose = TenantSystemEmailDelivery.Purpose.FREE_TEXT_NOTICE;
+    var route = resolveRoute(tenantId, purpose);
+    if (route == null) {
+      return;
+    }
+    renderAndSendTeamChange(
+        tenantId,
+        route,
+        purpose,
+        newOwner.getEmail(),
+        "counsellor",
+        () -> {
+          LanguageCode language = languageCodeOf(newOwner);
+          String appUrl = ownFrontendUrl(tenantId);
+          return renderTeamChange(
+              language,
+              staffStatementCircleTakenOver(language, teamChat),
+              appUrl,
+              appUrl,
+              null,
+              tenantId);
+        });
+  }
+
+  private String ownFrontendUrl(Long tenantId) {
+    return requireFrontendUrl(
+        multitenancyEnabled
+            ? tenantTemplateSupplier.getTenantBaseUrl(
+                tenantPolicies.getRestrictedTenantDataFresh(tenantId))
+            : publicFrontendBaseUrl,
+        "tenant email URL");
   }
 
   // The counsellor's new-message mail rule (AdviceSeekerReplyEmailService): never saved = on.
@@ -595,6 +642,43 @@ public class SupervisorAddedEmailNotificationService {
       case RU -> "Вы добавлены к этому делу в качестве консультанта-супервизора.";
       case TI -> "ከም ተቆጻጻሪ ኣማኻሪ ናብዚ ጉዳይ ተወሲኽኩም ኣለኹም።";
       case TR -> "Bu vakaya süpervizör danışman olarak eklendiniz.";
+    };
+  }
+
+  String staffStatementCircleTakenOver(LanguageCode languageCode, boolean teamChat) {
+    return switch (OrisoEmailRenderer.Tone.of(languageCode)) {
+      case DE_FORMAL, DE_INFORMAL ->
+          teamChat
+              ? "Sie leiten ab sofort einen internen Gruppenchat. Das Konto der bisherigen Leitung"
+                  + " wurde gelöscht."
+              : "Sie leiten ab sofort einen Gesprächskreis mit allen seinen Terminen. Das Konto der"
+                  + " bisherigen Leitung wurde gelöscht.";
+      case EN ->
+          teamChat
+              ? "You now lead an internal group chat. The account of the previous lead was deleted."
+              : "You now lead a conversation circle with all its dates. The account of the previous"
+                  + " lead was deleted.";
+      case FR ->
+          teamChat
+              ? "Vous dirigez désormais une discussion de groupe interne. Le compte de la personne"
+                  + " qui la dirigeait a été supprimé."
+              : "Vous animez désormais un cercle de discussion avec toutes ses dates. Le compte de"
+                  + " la personne qui l'animait a été supprimé.";
+      case RU ->
+          teamChat
+              ? "Теперь вы ведёте внутренний групповой чат. Учётная запись прежнего ведущего удалена."
+              : "Теперь вы ведёте круг общения со всеми его встречами. Учётная запись прежнего"
+                  + " ведущего удалена.";
+      case TI ->
+          teamChat
+              ? "ካብ ሕጂ ንደሓር ውሽጣዊ ቻት ጉጅለ ትመርሑ ኣለኹም። ኣካውንት ናይቲ ዝነበረ መራሒ ተደምሲሱ።"
+              : "ካብ ሕጂ ንደሓር ክቢ ዝርርብ ምስ ኩሉ ቆጸራታቱ ትመርሑ ኣለኹም። ኣካውንት ናይቲ ዝነበረ መራሒ ተደምሲሱ።";
+      case TR ->
+          teamChat
+              ? "Artık bir dahili grup sohbetini siz yönetiyorsunuz. Önceki yöneticinin hesabı"
+                  + " silindi."
+              : "Artık tüm tarihleriyle birlikte bir sohbet çemberini siz yönetiyorsunuz. Önceki"
+                  + " yöneticinin hesabı silindi.";
     };
   }
 

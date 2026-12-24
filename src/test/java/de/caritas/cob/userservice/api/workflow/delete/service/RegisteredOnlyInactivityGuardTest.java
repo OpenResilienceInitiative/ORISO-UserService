@@ -107,7 +107,10 @@ class RegisteredOnlyInactivityGuardTest {
               consultants,
               new ActionsRegistry(context),
               mail,
-              new DeletionLifecycleService(),
+              new DeletionLifecycleService(
+                  org.mockito.Mockito.mock(
+                      de.caritas.cob.userservice.api.service.deletionsettings
+                          .DeletionSettingsService.class)),
               org.mockito.Mockito.mock(UserHardDeleteClaimService.class),
               org.mockito.Mockito.mock(ConsultantHardDeleteClaimService.class),
               org.mockito.Mockito.mock(MarkedSessionPurgeService.class));

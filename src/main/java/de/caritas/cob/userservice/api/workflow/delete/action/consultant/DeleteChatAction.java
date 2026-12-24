@@ -2,25 +2,25 @@ package de.caritas.cob.userservice.api.workflow.delete.action.consultant;
 
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType.CONSULTANT;
-import static java.util.Collections.singletonList;
 import static org.apache.commons.collections4.CollectionUtils.isNotEmpty;
-import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 import de.caritas.cob.userservice.api.actions.ActionCommand;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import java.util.ArrayList;
-import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Set;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
 /** Action to delete chats owned by a {@link Consultant}. */
@@ -32,6 +32,7 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
   private static final String MATRIX_ROOM_ERROR_REASON = "Unable to delete Matrix room";
 
   private final @NonNull ChatRepository chatRepository;
+  private final @NonNull ChatMatrixRoomRepository chatMatrixRoomRepository;
   private final @NonNull MatrixSynapseService matrixSynapseService;
   private final @NonNull de.caritas.cob.userservice.api.service.ChatService chatService;
   private final @NonNull de.caritas.cob.userservice.api.service.matrixgroup
@@ -39,7 +40,9 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
       participationHistory;
 
   /**
-   * Deletes all chats in the database and purges their Matrix rooms.
+   * Purges the Matrix rooms of all chats and deletes the chats in the database. Only the chat's
+   * rows know its rooms: a chat with a room that cannot be purged stays, keeps the account row with
+   * it, and the next run tries again (ORISO-Frontend#2974).
    *
    * @param actionTarget the {@link ConsultantDeletionWorkflowDTO} containing the {@link Consultant}
    */
@@ -62,29 +65,52 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
                   .build());
       return;
     }
-    var workflowErrors =
-        chatsByChatOwner.stream()
-            .map(chat -> purgeMatrixRoom(chat.getMatrixRoomId()))
-            .flatMap(Collection::stream)
-            .collect(Collectors.toList());
+    var workflowErrors = new ArrayList<DeletionWorkflowError>();
+    var chatsWithoutRooms = new ArrayList<Chat>();
+    for (var chat : chatsByChatOwner) {
+      // Every room is tried: one that cannot be purged must not keep the others readable.
+      var unpurged = roomsOf(chat).stream().filter(room -> !isPurged(room)).toList();
+      if (unpurged.isEmpty()) {
+        chatsWithoutRooms.add(chat);
+      }
+      unpurged.forEach(room -> workflowErrors.add(roomError(room)));
+    }
 
-    deleteDatabaseChat(chatsByChatOwner, workflowErrors);
+    deleteDatabaseChat(chatsWithoutRooms, workflowErrors);
     actionTarget.getDeletionWorkflowErrors().addAll(workflowErrors);
   }
 
-  private List<DeletionWorkflowError> purgeMatrixRoom(String matrixRoomId) {
-    if (!isNotBlank(matrixRoomId) || matrixSynapseService.purgeRoom(matrixRoomId)) {
-      return new ArrayList<>();
+  /** The current room and those of earlier and prepared dates. */
+  private Set<String> roomsOf(Chat chat) {
+    var rooms = new LinkedHashSet<String>();
+    rooms.add(chat.getMatrixRoomId());
+    chatMatrixRoomRepository
+        .findBySeries_IdOrderByOccurrenceIndexAsc(chat.getId())
+        .forEach(room -> rooms.add(room.getRoomId()));
+    rooms.removeIf(StringUtils::isBlank);
+    return rooms;
+  }
+
+  private boolean isPurged(String matrixRoomId) {
+    try {
+      if (matrixSynapseService.purgeRoom(matrixRoomId)) {
+        return true;
+      }
+      log.error("UserService delete workflow error: Unable to purge Matrix room {}", matrixRoomId);
+    } catch (RuntimeException e) {
+      log.error("UserService delete workflow error: ", e);
     }
-    log.error("UserService delete workflow error: Unable to purge Matrix room {}", matrixRoomId);
-    return singletonList(
-        DeletionWorkflowError.builder()
-            .deletionSourceType(CONSULTANT)
-            .deletionTargetType(DeletionTargetType.MATRIX)
-            .identifier(matrixRoomId)
-            .reason(MATRIX_ROOM_ERROR_REASON)
-            .timestamp(nowInUtc())
-            .build());
+    return false;
+  }
+
+  private static DeletionWorkflowError roomError(String matrixRoomId) {
+    return DeletionWorkflowError.builder()
+        .deletionSourceType(CONSULTANT)
+        .deletionTargetType(DeletionTargetType.MATRIX)
+        .identifier(matrixRoomId)
+        .reason(MATRIX_ROOM_ERROR_REASON)
+        .timestamp(nowInUtc())
+        .build();
   }
 
   private void deleteDatabaseChat(

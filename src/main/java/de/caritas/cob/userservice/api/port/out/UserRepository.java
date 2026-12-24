@@ -25,6 +25,21 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
 
   Optional<User> findByMatrixUserIdAndDeleteDateIsNull(String matrixUserId);
 
+  /** Like the query of the same name for counsellors, for advice seekers. */
+  @Query(
+      """
+      SELECT COUNT(asker) > 0 FROM User asker
+       WHERE asker.matrixUserId = :matrixUserId AND asker.userId <> :ownId
+         AND (asker.deleteDate IS NULL
+                   OR (asker.deletionLifecycleState IN (
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.PENDING_DELETION,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.READ_ONLY_SAFEGUARD,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.REACTIVATION_IN_PROGRESS,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.REACTIVATION_REPAIR_REQUIRED)))
+      """)
+  boolean isMatrixAccountUsedByAnother(
+      @Param("matrixUserId") String matrixUserId, @Param("ownId") String ownId);
+
   /** Whether another user who is not deleted holds this Matrix account (#1973). */
   boolean existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(String matrixUserId, String userId);
 
@@ -110,6 +125,23 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
   int releaseInterruptedUserHardDeleteClaims(
       @Param("claimedState") DeletionLifecycleState claimedState,
       @Param("readyState") DeletionLifecycleState readyState);
+
+  /**
+   * Accounts whose read window is over and whose deletion nobody has paused, oldest first
+   * (ORISO-Frontend#2974). Candidates only: each is checked again under its row lock.
+   */
+  @Query(
+      """
+      SELECT user.userId FROM User user
+       WHERE user.deleteDate IS NOT NULL
+         AND user.deletionLifecycleState = :readOnlyState
+         AND user.deletionReadOnlyUntil <= :now
+         AND (user.deletionPausedUntil IS NULL OR user.deletionPausedUntil <= :now)
+       ORDER BY user.deletionReadOnlyUntil
+      """)
+  List<String> findIdsWithElapsedReadWindow(
+      @Param("readOnlyState") DeletionLifecycleState readOnlyState,
+      @Param("now") LocalDateTime now);
 
   /**
    * Hands a kept account row to the nightly hard delete, which retries every marked row (#1973). A

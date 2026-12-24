@@ -20,6 +20,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.ConsultantService;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.chat.GroupChatRoleService;
 import de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.service.chat.GroupWaitingRoomService;
@@ -74,6 +75,7 @@ public class JoinAndLeaveChatFacade {
       Chat chat, AuthenticatedUser authenticatedUser, Long requestedChatId) {
     // Checked again on the occurrence this join works on (the locked row for a recurring circle):
     // nobody is added to the room of a circle the moderation has not started.
+    CircleDeletionGuard.requireNotDeleted(chat);
     requireStarted(chat);
     requireMatrixRoom(chat);
     String matrixUserId = retrieveMatrixUserId(authenticatedUser);
@@ -173,6 +175,8 @@ public class JoinAndLeaveChatFacade {
       throw new de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException(
           "Use the calendar invitation.");
     this.chatPermissionVerifier.verifyPermissionForChat(chat);
+    // The last person to leave closes the circle and its room, which the window has to keep.
+    CircleDeletionGuard.requireNotDeleted(chat);
     requireMatrixRoom(chat);
     if (chat.isRepetitive()
         && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {

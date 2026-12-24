@@ -146,7 +146,8 @@ public class CreateUserFacadeTest {
             temporaryAccountSettings,
             lifecycleEvents,
             anonymousConversationCreatorService,
-            identityAuthentication);
+            identityAuthentication,
+            consultantService);
 
     org.mockito.Mockito.lenient()
         .when(consultingTypeManager.getConsultingTypeSettings(org.mockito.ArgumentMatchers.any()))
@@ -180,6 +181,8 @@ public class CreateUserFacadeTest {
   }
 
   private CreateUserFacade createUserFacade;
+  @Mock private de.caritas.cob.userservice.api.service.ConsultantService consultantService;
+
   @Mock private IdentityClient identityClient;
   @Mock private IdentityAccountRemover identityAccountRemover;
   @Mock private IdentityPasswordUpdater identityPasswordUpdater;
@@ -1941,5 +1944,20 @@ public class CreateUserFacadeTest {
     verify(matrixSynapseService).deactivateUser("@" + GUEST_HANDLE + ":matrix.example.org", false);
     verify(userService).deleteUser(user);
     verify(identityAccountRemover).rollbackUser(USER_ID);
+  }
+
+  /** Their login can be gone while the chat account is not erased yet. */
+  @Test
+  void aNameThatADeletedCounsellorsRowStillHoldsIsTaken() {
+    when(consultantService.isUsernameHeldByDeletedConsultant(any())).thenReturn(true);
+
+    var refused =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> createUserFacade.createUserAccountWithInitializedConsultingType(USER_DTO_SUCHT));
+
+    assertThat(
+        refused.getCustomHttpHeaders().getFirst("X-Reason"), is(USERNAME_NOT_AVAILABLE.name()));
+    org.mockito.Mockito.verifyNoInteractions(identityClient);
   }
 }
