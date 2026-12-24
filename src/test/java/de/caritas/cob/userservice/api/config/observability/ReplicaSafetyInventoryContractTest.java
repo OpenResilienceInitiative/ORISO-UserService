@@ -107,7 +107,8 @@ class ReplicaSafetyInventoryContractTest {
           "appointment-data-key-cache",
           "appointment-statistics-walk-cursor",
           "appointment-statistics-deferred-tenants",
-          "appointment-encryption-maintenance-scheduler");
+          "appointment-encryption-maintenance-scheduler",
+          "ended-group-invite-sweep");
 
   @Test
   void shouldInventoryEveryKnownReplicaLocalComponentWithAnActionableSignal() throws Exception {
