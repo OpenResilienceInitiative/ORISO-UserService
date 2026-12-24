@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.livechat;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
@@ -11,13 +12,22 @@ class LiveChatAccountConversionServiceTest {
   private final LiveChatAccountConversionExecutor executor =
       mock(LiveChatAccountConversionExecutor.class);
   private final AuthenticatedUser authenticated = mock(AuthenticatedUser.class);
+  private final LiveChatAccountConversionSwitch conversionSwitch =
+      mock(LiveChatAccountConversionSwitch.class);
   private final LiveChatAccountConversionService service =
-      new LiveChatAccountConversionService(claims, executor, authenticated);
+      new LiveChatAccountConversionService(claims, executor, authenticated, conversionSwitch);
+
+  private void stored(String state) {
+    when(authenticated.getUserId()).thenReturn("guest-id");
+    when(authenticated.getUsername()).thenReturn("guest-name");
+    when(claims.status("guest-id"))
+        .thenReturn(new LiveChatAccountClaimService.Status("guest-id", state, null, false));
+  }
 
   @Test
   void commitsClaimBeforeTheExternalIdentityStep() {
-    when(authenticated.getUserId()).thenReturn("guest-id");
-    when(authenticated.getUsername()).thenReturn("guest-name");
+    stored("ELIGIBLE");
+    when(conversionSwitch.isOnFor("guest-id")).thenReturn(true);
     service.convert("guest-id", "intent", "chosen-password-123");
     var order = inOrder(claims, executor);
     order.verify(claims).claimConversion("guest-id", "intent", "chosen-password-123");
@@ -49,7 +59,7 @@ class LiveChatAccountConversionServiceTest {
     assertThatThrownBy(() -> service.convert("guest-id", "intent", "chosen-password-123"))
         .isInstanceOf(
             de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException.class);
-    org.assertj.core.api.Assertions.assertThat(service.status().state()).isEqualTo("NOT_ELIGIBLE");
+    assertThat(service.status().state()).isEqualTo("NOT_ELIGIBLE");
     verifyNoInteractions(claims, executor);
   }
 
@@ -60,7 +70,7 @@ class LiveChatAccountConversionServiceTest {
     assertThatThrownBy(() -> service.convert("guest-id", "intent", "chosen-password-123"))
         .isInstanceOf(
             de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException.class);
-    org.assertj.core.api.Assertions.assertThat(service.status().state()).isEqualTo("NOT_ELIGIBLE");
+    assertThat(service.status().state()).isEqualTo("NOT_ELIGIBLE");
     verifyNoInteractions(claims, executor);
   }
 
@@ -70,5 +80,45 @@ class LiveChatAccountConversionServiceTest {
         .isInstanceOf(
             de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException.class);
     verifyNoInteractions(claims, executor);
+  }
+
+  @Test
+  void switchedOffRefusesANewConversionBeforeClaimOrIdentityAction() {
+    for (var state : new String[] {"ELIGIBLE", "ANONYMOUS_FINISHED"}) {
+      stored(state);
+      assertThatThrownBy(() -> service.convert("guest-id", "intent", "chosen-password-123"))
+          .isInstanceOf(
+              de.caritas.cob.userservice.api.exception.httpresponses
+                  .CustomValidationHttpStatusException.class);
+      assertThat(service.status().state()).isEqualTo("NOT_ELIGIBLE");
+    }
+    verify(claims, never()).claimConversion(any(), any(), any());
+    verifyNoInteractions(executor);
+  }
+
+  @Test
+  void switchedOffStillFinishesAStartedConversion() {
+    stored("PROMOTION_PENDING");
+    service.convert("guest-id", "intent", "chosen-password-123");
+    verify(executor).execute("guest-id", "guest-name", "intent", "chosen-password-123");
+    assertThat(service.status().state()).isEqualTo("PROMOTION_PENDING");
+    verifyNoInteractions(conversionSwitch);
+  }
+
+  @Test
+  void switchedOnOffersTheConversion() {
+    stored("ELIGIBLE");
+    when(conversionSwitch.isOnFor("guest-id")).thenReturn(true);
+    assertThat(service.status().state()).isEqualTo("ELIGIBLE");
+  }
+
+  @Test
+  void unreadableTenantSettingsOfferNothing() {
+    stored("ELIGIBLE");
+    when(conversionSwitch.isOnFor("guest-id"))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException(
+                "down"));
+    assertThat(service.status().state()).isEqualTo("NOT_ELIGIBLE");
   }
 }
