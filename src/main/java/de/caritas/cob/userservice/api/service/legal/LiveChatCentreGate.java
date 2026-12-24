@@ -7,10 +7,13 @@ import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatCentres;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -77,30 +80,33 @@ public class LiveChatCentreGate {
     }
   }
 
-  /** The centres of every counsellor of the topic; none when one of them cannot be read. */
+  /**
+   * The centres of every counsellor of the topic; none when one of them cannot be read. A centre
+   * that no longer exists is left out, as at acceptance.
+   */
   private List<AgencyDTO> centresOfTopicCounsellors(Long topicId) {
-    List<Long> agencyIds;
-    List<AgencyDTO> agencies;
+    Map<String, Set<Long>> centreIds;
+    LiveChatCentres centres;
     try {
       // One topic queue is shared by all Träger, as in TopicConsultantRoutingService.
-      agencyIds = TenantContext.supplyAcrossTenants(() -> agencyIdsServing(topicId));
-      if (agencyIds.isEmpty()) {
-        return List.of();
-      }
-      var ids = agencyIds;
+      centreIds = TenantContext.supplyAcrossTenants(() -> centreIdsByCounsellor(topicId));
+      var ids = centreIds.values().stream().flatMap(Set::stream).collect(Collectors.toSet());
       // Across tenants too: AgencyService hides the centres of other Träger from the caller's.
-      agencies =
-          TenantContext.supplyAcrossTenants(() -> agencyService.getAgenciesWithoutCaching(ids));
+      centres = TenantContext.supplyAcrossTenants(() -> LiveChatCentres.read(agencyService, ids));
     } catch (RuntimeException failure) {
       log.warn(
           "Centres for topic {} not readable: {}", topicId, failure.getClass().getSimpleName());
       return List.of();
     }
-    if (agencies == null || agencies.size() < agencyIds.size()) {
-      // A centre missing from the answer might be a released one.
+    var known = centres.known();
+    if (!centres.unreadable().isEmpty()
+        // A counsellor left without any centre accepts without one, under the AVV of their own
+        // Träger, which is not known here.
+        || centreIds.values().stream()
+            .anyMatch(own -> own.stream().noneMatch(known::containsKey))) {
       return List.of();
     }
-    return agencies;
+    return List.copyOf(known.values());
   }
 
   private static boolean serves(AgencyDTO centre, Long topicId) {
@@ -109,19 +115,19 @@ public class LiveChatCentreGate {
         && centre.getTopicIds().contains(topicId);
   }
 
-  private List<Long> agencyIdsServing(Long topicId) {
+  private Map<String, Set<Long>> centreIdsByCounsellor(Long topicId) {
     var consultantIds = consultantTopicRepository.findConsultantIdsByTopicId(topicId);
     if (consultantIds.isEmpty()) {
-      return List.of();
+      return Map.of();
     }
     List<ConsultantAgency> relations =
         consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(
             new HashSet<>(consultantIds));
     return relations.stream()
-        .map(ConsultantAgency::getAgencyId)
-        .filter(Objects::nonNull)
-        .distinct()
-        .sorted()
-        .toList();
+        .filter(relation -> relation.getAgencyId() != null)
+        .collect(
+            Collectors.groupingBy(
+                relation -> relation.getConsultant().getId(),
+                Collectors.mapping(ConsultantAgency::getAgencyId, Collectors.toSet())));
   }
 }

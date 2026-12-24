@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
@@ -99,10 +100,36 @@ class LiveChatCentreGateTest {
   }
 
   @Test
-  void leavesTheDecisionToAcceptanceWhenACentreIsMissingFromTheAnswer() {
+  void leavesTheDecisionToAcceptanceWhenACentreIsUnreadable() {
     givenRelations(1L, 2L);
-    when(agencyService.getAgenciesWithoutCaching(any()))
+    when(agencyService.getAgenciesWithoutCaching(List.of(1L, 2L)))
         .thenReturn(List.of(centre(1L).legalTextsMissing(true)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(2L)))
+        .thenThrow(new IllegalStateException());
+
+    assertAllowed();
+  }
+
+  @Test
+  void ignoresACentreThatNoLongerExists() {
+    // An assignment left over from a deleted centre (#86) must not let the guest queue in vain.
+    givenRelations(1L, 2L);
+    when(agencyService.getAgenciesWithoutCaching(List.of(1L, 2L)))
+        .thenReturn(List.of(centre(1L).legalTextsMissing(true)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(2L))).thenReturn(List.of());
+
+    assertRefused("CENTRE_LEGAL_TEXTS_MISSING");
+  }
+
+  @Test
+  void leavesTheDecisionToAcceptanceForACounsellorWhoseOnlyCentreNoLongerExists() {
+    // They accept without a centre, under the AVV of their own Träger.
+    when(consultantTopicRepository.findConsultantIdsByTopicId(TOPIC)).thenReturn(List.of("c", "d"));
+    when(consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(Set.of("c", "d")))
+        .thenReturn(List.of(relation("c", 1L), relation("d", 2L)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(1L, 2L)))
+        .thenReturn(List.of(centre(1L).legalTextsMissing(true)));
+    when(agencyService.getAgenciesWithoutCaching(List.of(2L))).thenReturn(List.of());
 
     assertAllowed();
   }
@@ -216,6 +243,12 @@ class LiveChatCentreGateTest {
   }
 
   private static ConsultantAgency relation(Long agencyId) {
-    return ConsultantAgency.builder().agencyId(agencyId).build();
+    return relation("c", agencyId);
+  }
+
+  private static ConsultantAgency relation(String consultantId, Long agencyId) {
+    var consultant = new Consultant();
+    consultant.setId(consultantId);
+    return ConsultantAgency.builder().consultant(consultant).agencyId(agencyId).build();
   }
 }
