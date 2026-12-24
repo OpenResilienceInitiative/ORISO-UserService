@@ -49,6 +49,8 @@ public class CalendarGroupRooms {
 
   private final CalendarRoomAccess access;
   private final de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService membership;
+  private final de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure
+      callIdentityErasure;
 
   boolean enabled(Long tenant) {
     return access.enabled(tenant);
@@ -283,6 +285,8 @@ public class CalendarGroupRooms {
             chat -> {
               users.deleteAll(users.findByChat(chat));
               staff.deleteBySeriesId(chat.getId());
+              // #1627: call observations have no foreign key on the chat.
+              callIdentityErasure.eraseChatCalls(chat.getId());
               chats.delete(chat);
             });
     g.setChatId(null);

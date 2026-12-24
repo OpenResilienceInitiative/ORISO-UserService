@@ -22,6 +22,8 @@ import de.caritas.cob.userservice.api.facade.InternalSubsetChatFacade.OpenedRoom
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.MatrixCallObservation;
+import de.caritas.cob.userservice.api.model.MatrixCallObservationEnd;
 import de.caritas.cob.userservice.api.port.out.CalendarAutoAcceptRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarColleagueAppointmentRepository;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
@@ -103,6 +105,14 @@ class CalendarGroupAppointmentControllerIT {
 
   @Autowired private de.caritas.cob.userservice.api.service.sessionlist.ChatListService chatService;
   @Autowired private MockMvc mockMvc;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.MatrixCallObservationRepository observations;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.MatrixCallObservationEndRepository
+      observationEnds;
+
   @Autowired private CalendarColleagueAppointmentRepository meetings;
   @Autowired private CalendarAutoAcceptRepository autoAccept;
 
@@ -148,6 +158,8 @@ class CalendarGroupAppointmentControllerIT {
           groups.deleteAll();
           meetings.deleteAll();
           autoAccept.deleteAll();
+          observations.deleteAll();
+          observationEnds.deleteAll();
         });
     fixtures.removeAll();
   }
@@ -348,6 +360,9 @@ class CalendarGroupAppointmentControllerIT {
       assertThat(userChats.findByUser(alice)).isEmpty();
       assertThat(groups.findById(id).orElseThrow().getChatId()).isNotNull();
       org.mockito.Mockito.verify(matrixSynapseService).createPrivateAppointmentRoom(any());
+      // A call held in the room, and one of another chat that must stay (#1627).
+      recordCall("closing", chatId, counsellor.getMatrixUserId());
+      recordCall("other", chatId + 100_000, counsellor.getMatrixUserId());
     } finally {
       row = groups.findById(id).orElseThrow();
       row.setEnd(java.time.Instant.now().minusSeconds(1));
@@ -357,6 +372,47 @@ class CalendarGroupAppointmentControllerIT {
     mockMvc.perform(join(route, true)).andExpect(status().isConflict());
     org.mockito.Mockito.verify(matrixSynapseService).purgeRoom(created.getRoomId());
     assertThat(groups.findById(id).orElseThrow().getChatId()).isNull();
+    // #1627: the chat is deleted, so the ids in its call records go at once.
+    Tenants.acrossAll(
+        () -> {
+          assertThat(observations.findAll())
+              .extracting(MatrixCallObservation::getCallId)
+              .containsExactly("other");
+          assertThat(observationEnds.findAll())
+              .extracting(MatrixCallObservationEnd::getCallId)
+              .containsExactly("other");
+        });
+  }
+
+  private void recordCall(String callId, long chatId, String matrixId) {
+    long now = System.currentTimeMillis();
+    Tenants.in(
+        TENANT,
+        () -> {
+          observations.save(
+              MatrixCallObservation.builder()
+                  .origin(MatrixCallObservation.ORIGIN_CREATOR_REGISTRATION)
+                  .sourceRoomId("!appointment:synthetic.oriso.test")
+                  .callId(callId)
+                  .mediaRoomId("!" + callId + ":synthetic.oriso.test")
+                  .creatorMatrixId(matrixId)
+                  .tenantId(TENANT)
+                  .chatId(chatId)
+                  .registeredAt(now)
+                  .lastSeenAt(now)
+                  .expiresAt(now + 60_000)
+                  .endedAt(now)
+                  .build());
+          observationEnds.save(
+              MatrixCallObservationEnd.builder()
+                  .sourceRoomId("!appointment:synthetic.oriso.test")
+                  .callId(callId)
+                  .actorMatrixId(matrixId)
+                  .tenantId(TENANT)
+                  .chatId(chatId)
+                  .endedAt(now)
+                  .build());
+        });
   }
 
   /** #1845: a handover during the call cuts only that person; a refused removal is retried. */
