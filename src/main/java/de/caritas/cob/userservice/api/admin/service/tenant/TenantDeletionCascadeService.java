@@ -20,6 +20,7 @@ import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.DeletedUnitInviteRevocation;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -37,8 +38,10 @@ import org.springframework.stereotype.Service;
  * Beratungsstelle cascade (ORISO-Admin#1524): its enquiries are closed, its group chats stopped,
  * and the counsellors and advice seekers it alone held are marked. Whatever no Beratungsstelle
  * covered is marked after that: counsellors and advice seekers without one, then the agency and
- * Träger admins. Each child goes through the same path an admin uses to delete it one by one, so
- * logins stop at once and the nightly jobs remove the rest.
+ * Träger admins. An advice seeker whom another Träger still counsels keeps the account, which moves
+ * there; only their conversations here go (ORISO-Frontend#3066). Each other child goes through the
+ * same path an admin uses to delete it one by one, so logins stop at once and the nightly jobs
+ * remove the rest.
  *
  * <p>Not one transaction: every child is marked on its own, and a child that fails is reported and
  * left for the next call. Every step only picks up what is not marked yet, so TenantService can
@@ -57,6 +60,7 @@ public class TenantDeletionCascadeService {
   private final @NonNull ConsultantAdminFacade consultantAdminFacade;
   private final @NonNull UserRepository userRepository;
   private final @NonNull AskerUserAdminFacade askerUserAdminFacade;
+  private final @NonNull AdviceSeekerTenantMove adviceSeekerTenantMove;
   private final @NonNull AdminRepository adminRepository;
   private final @NonNull DeleteAdminService deleteAdminService;
   private final @NonNull AgencyAdminService agencyAdminService;
@@ -97,13 +101,21 @@ public class TenantDeletionCascadeService {
             Consultant::getId,
             id -> consultantAdminFacade.markConsultantForDeletion(id, true),
             failures));
-    result.adviceSeekers(
+    var kept = new AtomicLong();
+    long handled =
         markEach(
             KindEnum.ADVICE_SEEKER,
             () -> userRepository.findActiveAdviceSeekersOfTenant(tenantId),
             User::getUserId,
-            askerUserAdminFacade::markAskerForDeletion,
-            failures));
+            id -> {
+              if (adviceSeekerTenantMove.moveAwayFrom(id, tenantId)) {
+                kept.incrementAndGet();
+              } else {
+                askerUserAdminFacade.markAskerForDeletion(id);
+              }
+            },
+            failures);
+    result.adviceSeekers(handled - kept.get());
     result.agencyAdmins(
         markEach(
             KindEnum.AGENCY_ADMIN,

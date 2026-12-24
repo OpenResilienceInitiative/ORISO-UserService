@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -46,6 +47,7 @@ class TenantDeletionCascadeServiceTest {
   @Mock private ConsultantAdminFacade consultantAdminFacade;
   @Mock private UserRepository userRepository;
   @Mock private AskerUserAdminFacade askerUserAdminFacade;
+  @Mock private AdviceSeekerTenantMove adviceSeekerTenantMove;
   @Mock private AdminRepository adminRepository;
   @Mock private DeleteAdminService deleteAdminService;
   @Mock private AgencyAdminService agencyAdminService;
@@ -62,6 +64,7 @@ class TenantDeletionCascadeServiceTest {
             consultantAdminFacade,
             userRepository,
             askerUserAdminFacade,
+            adviceSeekerTenantMove,
             adminRepository,
             deleteAdminService,
             agencyAdminService,
@@ -127,6 +130,39 @@ class TenantDeletionCascadeServiceTest {
     order.verify(askerUserAdminFacade).markAskerForDeletion("u1");
     order.verify(deleteAdminService).deleteAgencyAdmin("aa1");
     order.verify(deleteAdminService).deleteTenantAdmin("ta1");
+  }
+
+  /** ORISO-Frontend#3066: Träger 8 still counsels u2, so only what they have here goes. */
+  @Test
+  void cascade_Should_keepTheAccount_When_anotherTraegerStillCounselsTheAdviceSeeker() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(userRepository.findActiveAdviceSeekersOfTenant(TENANT_ID))
+        .thenReturn(List.of(asker("u1"), asker("u2")));
+    lenient().when(adviceSeekerTenantMove.moveAwayFrom("u2", TENANT_ID)).thenReturn(true);
+
+    var result = service.cascade(TENANT_ID);
+
+    assertThat(result.getAdviceSeekers()).isEqualTo(1L);
+    assertThat(result.getComplete()).isTrue();
+    verify(askerUserAdminFacade).markAskerForDeletion("u1");
+    verify(askerUserAdminFacade, never()).markAskerForDeletion("u2");
+  }
+
+  /** Not knowing whether somebody else counsels them must not delete their account. */
+  @Test
+  void cascade_Should_keepTheAccountAndReportIt_When_theMoveFails() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(userRepository.findActiveAdviceSeekersOfTenant(TENANT_ID))
+        .thenReturn(List.of(asker("u1")));
+    lenient()
+        .when(adviceSeekerTenantMove.moveAwayFrom("u1", TENANT_ID))
+        .thenThrow(new IllegalStateException("Keycloak down"));
+
+    var result = service.cascade(TENANT_ID);
+
+    assertThat(result.getComplete()).isFalse();
+    assertThat(result.getFailures()).extracting(failure -> failure.getId()).containsExactly("u1");
+    verify(askerUserAdminFacade, never()).markAskerForDeletion("u1");
   }
 
   @Test

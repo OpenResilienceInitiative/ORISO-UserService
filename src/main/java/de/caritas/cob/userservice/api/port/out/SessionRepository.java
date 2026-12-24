@@ -14,6 +14,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
@@ -635,6 +636,34 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   int markSessionsOfUserInAgencyForDeletion(
       @Param("userId") String userId,
       @Param("agencyId") Long agencyId,
+      @Param("now") LocalDateTime now);
+
+  /**
+   * The Träger, other than the given one, that still counsel the advice seeker, newest conversation
+   * first (ORISO-Frontend#3066). A session without a Träger belongs to Träger 1.
+   */
+  @Query(
+      "select coalesce(s.tenantId, 1L) from Session s where s.user.userId = :userId"
+          + " and s.deleteDate is null and coalesce(s.tenantId, 1L) <> :tenantId"
+          + " and coalesce(s.tenantId, 1L) > 0 order by s.createDate desc, s.id desc")
+  List<Long> findTenantsCounsellingElsewhere(
+      @Param("userId") String userId, @Param("tenantId") Long tenantId, Limit limit);
+
+  /**
+   * Marks what an advice seeker who keeps their account has at a Träger that is being deleted.
+   *
+   * @return how many sessions were marked
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "update Session s set s.deleteDate = :now, s.updateDate = :now,"
+          + " s.rowVersion = s.rowVersion + 1"
+          + " where coalesce(s.tenantId, 1L) = :tenantId and s.deleteDate is null"
+          + " and s.user.userId = :userId")
+  int markSessionsOfUserInTenantForDeletion(
+      @Param("userId") String userId,
+      @Param("tenantId") Long tenantId,
       @Param("now") LocalDateTime now);
 
   /** Whether the advice seeker has a session outside the Beratungsstelle that is not marked. */
