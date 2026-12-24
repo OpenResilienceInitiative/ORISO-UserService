@@ -50,12 +50,6 @@ public class JoinAndLeaveChatFacade {
   private final GroupWaitingRoomService groupWaitingRoom;
   private final UserChatRepository userChatRepository;
 
-  /**
-   * Join a chat.
-   *
-   * @param chatId the chat id
-   * @param authenticatedUser the authenticated user
-   */
   public void joinChat(Long chatId, AuthenticatedUser authenticatedUser) {
     Chat chat = getChat(chatId);
     if (chat.isAppointmentRoom())

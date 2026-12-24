@@ -68,6 +68,7 @@ class ReplicaSafetyInventoryContractTest {
           "group-chat-reminder-scheduler",
           "appointment-request-expiry-scheduler",
           "absence-appointment-sweep-scheduler",
+          "calendar-conflict-sweep-scheduler",
           "appointment-interaction-announcement-scheduler",
           "absence-yearly-check-scheduler",
           "session-interaction-debounce",

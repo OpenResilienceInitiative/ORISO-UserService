@@ -2509,11 +2509,9 @@ class MatrixSynapseServiceTest {
     assertThat(matrixSynapseService().loginUserViaAdmin("@alice:example.org")).isNull();
   }
 
-  // -------------------------------------------------------------------------
   // ensureAdminInRoom — the /sync listener only sees rooms the admin joined,
   // so session rooms must have the technical admin as a member for message
   // notifications to work at all.
-  // -------------------------------------------------------------------------
 
   private MatrixSynapseService ensureAdminServiceSpy() {
     matrixConfig.setAdminUsername("matrixadm");

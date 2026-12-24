@@ -48,7 +48,7 @@ class TopicConsultantRoutingServiceTest {
     ReflectionTestUtils.setField(service, "activeWindowMs", 120_000L);
   }
 
-  // ── helpers ───────────────────────────────────────────────────────────────
+  // helpers
 
   private Consultant consultant(String id, boolean absent) {
     Consultant c = new Consultant();
@@ -63,7 +63,7 @@ class TopicConsultantRoutingServiceTest {
     return c;
   }
 
-  // ── findAvailableConsultantIds ────────────────────────────────────────────
+  // findAvailableConsultantIds
 
   @Test
   void findAvailableConsultantIds_Should_ReturnEmpty_When_TopicIdIsNull() {
@@ -178,7 +178,7 @@ class TopicConsultantRoutingServiceTest {
     assertThat(result).isEmpty();
   }
 
-  // ── findEligibleConsultantIds ─────────────────────────────────────────────
+  // findEligibleConsultantIds
 
   @Test
   void findEligibleConsultantIds_Should_ReturnEmpty_When_TopicIdIsNull() {
@@ -316,7 +316,7 @@ class TopicConsultantRoutingServiceTest {
     assertThat(result).containsExactly("c1");
   }
 
-  // ── database interaction: correct IDs forwarded between repo calls ─────────
+  // database interaction: correct IDs forwarded between repo calls
 
   @Test
   @SuppressWarnings("unchecked")
@@ -375,7 +375,7 @@ class TopicConsultantRoutingServiceTest {
     assertThat(result).containsExactly("c1");
   }
 
-  // ── concurrency: activeWindowMs is forwarded correctly ────────────────────
+  // concurrency: activeWindowMs is forwarded correctly
 
   @Test
   void findAvailableConsultantIds_Should_PassConfiguredWindowMs_To_Registry() {
@@ -392,7 +392,7 @@ class TopicConsultantRoutingServiceTest {
     verify(consultantActivityRegistry).filterActiveOrThrow(List.of("c1"), 30_000L);
   }
 
-  // ── edge cases ─────────────────────────────────────────────────────────────
+  // edge cases
 
   @Test
   void findEligibleConsultantIds_Should_ExcludeBlankMatrixUserId_From_MatrixCandidates() {

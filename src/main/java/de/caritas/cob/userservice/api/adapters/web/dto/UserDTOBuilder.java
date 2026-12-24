@@ -9,11 +9,6 @@ public class UserDTOBuilder {
 
   private UserDTOBuilder() {}
 
-  /**
-   * Creates an {@link UserDTOBuilder} instance.
-   *
-   * @return an instance of {@link UserDTOBuilder}
-   */
   public static UserDTOBuilder getInstance() {
     return new UserDTOBuilder();
   }

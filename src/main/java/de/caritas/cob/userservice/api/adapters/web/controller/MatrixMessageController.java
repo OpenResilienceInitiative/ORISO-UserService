@@ -458,7 +458,6 @@ public class MatrixMessageController {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
       }
 
-      // Download file from Matrix
       byte[] fileBytes = matrixSynapseService.downloadFile(serverName, mediaId, adminToken);
 
       log.info("✅ File downloaded: {} bytes", fileBytes.length);

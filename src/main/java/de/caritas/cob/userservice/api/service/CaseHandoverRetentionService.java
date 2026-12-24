@@ -6,6 +6,8 @@ import de.caritas.cob.userservice.api.model.CaseHandoverRequest.Status;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverMatrixRepairTaskRepository;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKey;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Collection;
@@ -15,16 +17,17 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Deletes finished case handover records once they are older than the retention period (#1115, DSFA
- * rule: 12 months after creation). The explanation can carry details of the counselling case.
+ * Deletes finished case handover records once they are older than the retention period (#1115). The
+ * period is {@code deletion.caseHandover.retention} in the "Löschen" card (ADR-049 D7), 12 months
+ * after creation by default. The explanation can carry details of the counselling case.
  *
  * <p>A record that still drives a workflow stays: a pending decision, a granted co-access (the
  * expiry sweep finishes it), a takeover its previous owner can still reclaim, and every record of a
@@ -48,6 +51,11 @@ public class CaseHandoverRetentionService {
           Status.RECLAIMED,
           Status.WITHDRAWN);
 
+  /** What the case lookup asks for; a granted takeover can be finished as well. */
+  private static final Set<Status> DELETABLE =
+      Stream.concat(FINISHED.stream(), Stream.of(Status.GRANTED))
+          .collect(Collectors.toUnmodifiableSet());
+
   /** Repository order of "latest": created last, then highest id. */
   private static final Comparator<CaseHandoverRequest> CREATION_ORDER =
       Comparator.comparing(
@@ -59,35 +67,38 @@ public class CaseHandoverRetentionService {
   private final Clock clock;
   private final TransactionTemplate transactions;
 
-  @Value("${case.handover.retention.days:0}")
-  private int retentionDays;
+  private final DeletionSettingsService deletionSettings;
 
   public CaseHandoverRetentionService(
       @NonNull CaseHandoverRequestRepository requests,
       @NonNull CaseHandoverMatrixRepairTaskRepository repairTasks,
+      @NonNull DeletionSettingsService deletionSettings,
       @NonNull Clock clock,
       @NonNull PlatformTransactionManager transactionManager) {
     this.requests = requests;
     this.repairTasks = repairTasks;
+    this.deletionSettings = deletionSettings;
     this.clock = clock;
     this.transactions = new TransactionTemplate(transactionManager);
   }
 
-  /** A non-positive setting disables the deletion. Returns the number of deleted records. */
+  /** Does nothing while the setting is off. Returns the number of deleted records. */
   public int purgeExpired() {
-    if (retentionDays <= 0) {
+    var retention = deletionSettings.periodOf(DeletionSettingKey.CASE_HANDOVER_RETENTION);
+    if (retention.isEmpty()) {
       return 0;
     }
-    LocalDateTime now = LocalDateTime.now(clock);
-    LocalDateTime cutoff = now.minusDays(retentionDays);
+    LocalDateTime cutoff = LocalDateTime.now(clock).minus(retention.get());
     int deleted = 0;
-    for (Long sessionId : requests.findSessionIdsWithRequestsCreatedBefore(cutoff)) {
+    for (Long sessionId : requests.findSessionIdsWithRequestsCreatedBefore(cutoff, DELETABLE)) {
       Integer count = transactions.execute(status -> purgeSession(sessionId, cutoff));
       deleted += count == null ? 0 : count;
     }
     // Aggregate count only: the record content is what this job removes.
-    log.info(
-        "Case handover retention deleted {} records older than {} days", deleted, retentionDays);
+    if (deleted > 0) {
+      log.info(
+          "Case handover retention deleted {} records older than {}", deleted, retention.get());
+    }
     return deleted;
   }
 

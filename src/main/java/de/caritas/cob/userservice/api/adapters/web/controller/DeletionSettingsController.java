@@ -48,7 +48,8 @@ public class DeletionSettingsController {
       String appliesTo,
       boolean inEffect,
       String min,
-      String max) {}
+      String max,
+      boolean offAllowed) {}
 
   public record SettingsDTO(List<SettingDTO> settings) {}
 
@@ -142,7 +143,8 @@ public class DeletionSettingsController {
                                 v.appliesTo(),
                                 v.inEffect(),
                                 v.min(),
-                                v.max()))
+                                v.max(),
+                                v.offAllowed()))
                     .toList()));
   }
 }

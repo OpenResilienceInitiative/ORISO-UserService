@@ -1064,11 +1064,9 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository, never()).save(any());
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1201: resolveConsultantName used to fall back to getFullName(). It feeds three
   // advice-seeker feeds -- the inquiry.accepted entry, every message notification and every thread
   // reply -- so the fallback quietly became the real name for every counsellor with no pseudonym.
-  // ---------------------------------------------------------------------------
 
   @Test
   void createInquiryAcceptedNotification_neverFallsBackToTheRealName_When_NoPseudonymIsSet()
@@ -2635,14 +2633,12 @@ class EventNotificationServiceTest {
     verify(eventNotificationRepository, never()).markReadByEventTypes(any(), any(), any());
   }
 
-  // ---------------------------------------------------------------------------
   // ORISO-Frontend#1824 slice S6: backend proof for the writable Timeline preview.
   //
   // The preview never PATCHes /active-view, so a counsellor whose only "view" is the preview must
   // keep receiving Timeline entries. Suppression is a property of the recipient's own active view
   // and is scoped to that exact room (and, for thread replies, that exact thread). The supervision
   // side room and the team discussion are documented in docs/timeline-active-view-suppression.md.
-  // ---------------------------------------------------------------------------
 
   private static final String S6_ROOM_A = "!room-a:matrix.example";
   private static final String S6_ROOM_B = "!room-b:matrix.example";

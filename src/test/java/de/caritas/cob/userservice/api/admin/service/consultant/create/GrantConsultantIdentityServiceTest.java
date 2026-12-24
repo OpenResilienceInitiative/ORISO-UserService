@@ -420,10 +420,8 @@ class GrantConsultantIdentityServiceTest {
         .ensureRoles(ADMIN_ID, Set.of(CONSULTANT.getValue(), GROUP_CHAT_CONSULTANT.getValue()));
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1200: granting a consultant identity must not publish the admin's real name.
   // This class's javadoc says it "mirrors CreateConsultantSaga" — it mirrored the defect too.
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionMatrixWithTheUsername_And_neverTheRealName() throws Exception {

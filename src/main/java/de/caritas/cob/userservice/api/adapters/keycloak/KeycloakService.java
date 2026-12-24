@@ -924,7 +924,6 @@ public class KeycloakService
 
   @Override
   public void removeRoleIfPresent(final String userId, final String roleName) {
-    // Get realm and user resources
     var realmResource = keycloakClient.getRealmResource();
     UsersResource userRessource = realmResource.users();
     UserResource user = userRessource.get(userId);
@@ -973,7 +972,6 @@ public class KeycloakService
   }
 
   private void updateRolesOnce(final String userId, final Collection<String> roleNames) {
-    // Get realm and user resources
     var realmResource = keycloakClient.getRealmResource();
     UsersResource userRessource = realmResource.users();
     UserResource user = userRessource.get(userId);
@@ -1031,12 +1029,6 @@ public class KeycloakService
         .allMatch(assignedRoleNames::contains);
   }
 
-  /**
-   * Updates the Keycloak password for a user.
-   *
-   * @param userId Keycloak user ID
-   * @param password user password
-   */
   @Override
   public void updatePassword(final String userId, final String password) {
     resetPassword(userId, password, false);
@@ -1186,12 +1178,6 @@ public class KeycloakService
     }
   }
 
-  /**
-   * Updates the email address of user with given id in keycloak.
-   *
-   * @param userId Keycloak user ID
-   * @param emailAddress the email address to set
-   */
   private void updateEmail(String userId, String emailAddress) {
     var userResource = keycloakClient.getUsersResource().get(userId);
     UserRepresentation representation = userResource.toRepresentation();
@@ -1242,11 +1228,6 @@ public class KeycloakService
     }
   }
 
-  /**
-   * Deletes the user with the given user id in keycloak.
-   *
-   * @param userId the userId
-   */
   @Override
   public void deleteUser(String userId) {
     try {

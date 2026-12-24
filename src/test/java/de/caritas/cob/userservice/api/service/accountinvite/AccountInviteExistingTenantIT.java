@@ -124,7 +124,7 @@ class AccountInviteExistingTenantIT {
     accountInviteRepository.deleteAll();
   }
 
-  // --- Träger-admin invites into an existing Träger ---------------------------------------------
+  // Träger-admin invites into an existing Träger
 
   @Test
   void createInvite_Should_BindTheTenantAdminToTheExistingTenantWithoutReserving() {
@@ -194,7 +194,7 @@ class AccountInviteExistingTenantIT {
         .isInstanceOf(BadRequestException.class);
   }
 
-  // --- counsellor / agency-admin invites whose Träger is given ---------------------------------
+  // counsellor / agency-admin invites whose Träger is given
 
   @Test
   void createInvite_Should_AcceptACounsellorIntoAnExistingAgencyOfTheExistingTenant() {
@@ -305,7 +305,7 @@ class AccountInviteExistingTenantIT {
     assertThatThrownBy(() -> service.createInvite(command)).isInstanceOf(BadRequestException.class);
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private void actAsTenantAdmin() {
     Tenants.actAs(
