@@ -4,6 +4,10 @@ import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingSessionDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Stream;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -30,6 +34,12 @@ public class PendingSessionDeletionScheduler {
   @Value("${session.deletion.purge.claim.duration:PT2M}")
   private Duration claimDuration;
 
+  /**
+   * The due chats this replica could not delete, the last tried at the end. Only decides the order:
+   * after a restart or on another replica a failing chat goes first once more, then last again.
+   */
+  private final Set<Long> notDeleted = new LinkedHashSet<>();
+
   @Scheduled(cron = "${session.deletion.purge.cron:0 * * * * *}")
   public void purgeDue() {
     var lease = claims.tryClaimLease(TASK_NAME, claimDuration);
@@ -38,8 +48,8 @@ public class PendingSessionDeletionScheduler {
     }
     try {
       TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
-      for (var sessionId : purgeService.dueSessionIds()) {
-        if (!claims.runIfHeld(lease.get(), () -> purgeService.purge(sessionId))) {
+      for (var sessionId : failedLast(purgeService.dueSessionIds())) {
+        if (!claims.runIfHeld(lease.get(), () -> purge(sessionId))) {
           break;
         }
       }
@@ -52,6 +62,26 @@ public class PendingSessionDeletionScheduler {
             "Could not release pending session deletion claim ({})",
             exception.getClass().getSimpleName());
       }
+    }
+  }
+
+  /**
+   * A chat that cannot be deleted stays due and is tried again in every run. So that such chats
+   * never use up the lease before the others get their turn, they go last, the one that has waited
+   * longest for its next try first.
+   */
+  private List<Long> failedLast(List<Long> due) {
+    notDeleted.retainAll(Set.copyOf(due));
+    return Stream.concat(
+            due.stream().filter(sessionId -> !notDeleted.contains(sessionId)), notDeleted.stream())
+        .toList();
+  }
+
+  private void purge(Long sessionId) {
+    var deleted = purgeService.purge(sessionId);
+    notDeleted.remove(sessionId);
+    if (!deleted) {
+      notDeleted.add(sessionId);
     }
   }
 }

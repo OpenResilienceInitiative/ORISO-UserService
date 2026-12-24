@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Session;
@@ -105,9 +106,14 @@ public class SessionDeleteService {
       log.warn("Could not post Matrix user-left message before deleting session {}", sessionId, e);
     }
 
-    var errors = executeDeletion(session, false, true);
+    // A failure never answers 2xx (docs/api-error-contract.md). The exception rolls the database
+    // back, so the chat stays whole and the counsellor can delete it again; a Matrix room that is
+    // already gone counts as purged then.
+    var errors = executeDeletion(session, true, true);
     if (!errors.isEmpty()) {
-      log.warn("Deleting session {} had {} failed cleanup step(s)", sessionId, errors.size());
+      throw new ServiceUnavailableException(
+          String.format(
+              "Session %s was not deleted: %d cleanup step(s) failed", sessionId, errors.size()));
     }
   }
 
@@ -141,8 +147,8 @@ public class SessionDeleteService {
    * action and, once the read window has passed, for a chat the advice seeker deleted ({@code
    * PendingSessionDeletionPurgeService}).
    *
-   * @param keepSessionOnChildFailure true for the purge: a failed cleanup step keeps the row, so
-   *     the next run tries again
+   * @param keepSessionOnChildFailure a failed cleanup step keeps the row, so the next run or the
+   *     counsellor's next click tries again
    * @param deactivateIdentityWithLastSession true for the counsellor's live-chat deletion: the
    *     guest's identity goes with their last chat, and only after the deletion has committed, so a
    *     rolled-back deletion never leaves a deactivated account behind
