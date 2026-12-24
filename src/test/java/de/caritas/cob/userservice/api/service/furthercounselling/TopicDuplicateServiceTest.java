@@ -93,6 +93,8 @@ class TopicDuplicateServiceTest {
 
     verifyNoInteractions(systemMessages, eventNotificationService, emailNotifications);
     assertThat(service.olderActiveSameTopicSessions(accepted)).isEmpty();
+    accepted.setTenantId(41L);
+    assertThat(service.olderActiveSameTopicSessions(accepted)).containsExactly(old);
     old.setTenantId(1L);
     accepted.setTenantId(null);
     assertThat(service.olderActiveSameTopicSessions(accepted)).containsExactly(old);

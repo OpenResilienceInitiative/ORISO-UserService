@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -28,6 +29,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -40,6 +42,8 @@ import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** Which account survives the deletion of its Träger, with committed transactions (#3066). */
 @DataJpaTest
@@ -92,6 +96,8 @@ class AdviceSeekerTenantMoveIT {
     assertThat(tenantOf(anna)).isEqualTo(NEWEST);
     assertThat(users.findById(anna).orElseThrow().getDeleteDate()).isNull();
     assertThat(isMarked(here)).isTrue();
+    // The new Träger gets the account, not the old conversation.
+    assertThat(sessions.findById(here).orElseThrow().getTenantId()).isEqualTo(DELETED);
     assertThat(isMarked(older)).isFalse();
     assertThat(isMarked(newest)).isFalse();
     verify(identity).updateTenant(anna, NEWEST);
@@ -117,16 +123,84 @@ class AdviceSeekerTenantMoveIT {
   @Test
   void belongingToACentreOfAnotherTraegerIsEnough() {
     var anna = adviceSeeker();
-    var membership = new UserAgency();
-    membership.setUser(users.findById(anna).orElseThrow());
-    membership.setAgencyId(990_721L);
-    memberships.save(membership);
+    belongTo(anna, 990_721L);
     when(agencies.getAgenciesWithoutCaching(List.of(990_721L)))
         .thenReturn(List.of(new AgencyDTO().id(990_721L).tenantId(OTHER)));
 
     assertThat(move.moveAwayFrom(anna, DELETED)).isTrue();
 
     assertThat(tenantOf(anna)).isEqualTo(OTHER);
+  }
+
+  /** The centre was deleted while the Träger of the centres was being looked up. */
+  @Test
+  void aMembershipThatEndedMeanwhileIsNoReasonToMoveThere() {
+    var anna = adviceSeeker();
+    var membership = belongTo(anna, 990_721L);
+    when(agencies.getAgenciesWithoutCaching(List.of(990_721L)))
+        .thenAnswer(
+            call -> {
+              memberships.deleteById(membership);
+              return List.of(new AgencyDTO().id(990_721L).tenantId(OTHER));
+            });
+
+    assertThat(move.moveAwayFrom(anna, DELETED)).isFalse();
+
+    assertThat(tenantOf(anna)).isEqualTo(DELETED);
+    verify(identity, never()).updateTenant(anyString(), anyLong());
+  }
+
+  /** Its Träger is not known yet, so the account must not be left to the deletion. */
+  @Test
+  void aMembershipThatBeganMeanwhileIsLeftToTheNextRun() {
+    var anna = adviceSeeker();
+    belongTo(anna, 990_721L);
+    when(agencies.getAgenciesWithoutCaching(List.of(990_721L)))
+        .thenAnswer(
+            call -> {
+              belongTo(anna, 990_722L);
+              return List.of(new AgencyDTO().id(990_721L).tenantId(DELETED));
+            });
+
+    assertThatThrownBy(() -> move.moveAwayFrom(anna, DELETED))
+        .isInstanceOf(IllegalStateException.class);
+
+    assertThat(tenantOf(anna)).isEqualTo(DELETED);
+  }
+
+  /** The other run finished between the rollback and the repair: its result stands. */
+  @Test
+  void theIdentityProviderFollowsAnotherRunThatMovedTheAccountMeanwhile() {
+    var anna = adviceSeeker();
+    session(anna, OTHER, LONG_AGO);
+    doAnswer(
+            call -> {
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                      CompletableFuture.runAsync(
+                              () ->
+                                  jdbc.update(
+                                      "UPDATE user SET tenant_id = ? WHERE user_id = ?",
+                                      NEWEST,
+                                      anna))
+                          .join();
+                    }
+                  });
+              throw new IllegalStateException("timeout");
+            })
+        .doNothing()
+        .when(identity)
+        .updateTenant(any(), any());
+
+    assertThatThrownBy(() -> move.moveAwayFrom(anna, DELETED))
+        .isInstanceOf(IllegalStateException.class);
+
+    var order = inOrder(identity);
+    order.verify(identity).updateTenant(anna, OTHER);
+    order.verify(identity).updateTenant(anna, NEWEST);
+    order.verifyNoMoreInteractions();
   }
 
   @Test
@@ -166,6 +240,13 @@ class AdviceSeekerTenantMoveIT {
     var order = inOrder(identity);
     order.verify(identity).updateTenant(anna, OTHER);
     order.verify(identity).updateTenant(anna, DELETED);
+  }
+
+  private Long belongTo(String userId, long agencyId) {
+    var membership = new UserAgency();
+    membership.setUser(users.findById(userId).orElseThrow());
+    membership.setAgencyId(agencyId);
+    return memberships.save(membership).getId();
   }
 
   private Long tenantOf(String userId) {

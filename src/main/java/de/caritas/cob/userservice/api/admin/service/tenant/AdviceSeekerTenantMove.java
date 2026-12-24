@@ -1,6 +1,5 @@
 package de.caritas.cob.userservice.api.admin.service.tenant;
 
-import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserAgency;
 import de.caritas.cob.userservice.api.port.out.IdentityTenantUpdater;
@@ -11,7 +10,9 @@ import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -33,6 +34,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @RequiredArgsConstructor
 public class AdviceSeekerTenantMove {
+
+  private static final Long NO_TENANT = -1L;
 
   private final @NonNull UserRepository userRepository;
   private final @NonNull SessionRepository sessionRepository;
@@ -56,37 +59,38 @@ public class AdviceSeekerTenantMove {
 
   private boolean move(String userId, long leaving) {
     // Asked before the row is locked: it is a call to another service.
-    var byMembership = tenantOfAMembershipElsewhere(userId, leaving);
+    var tenantByCentre = tenantsOfCentresOf(userId);
     var identitySwitched = new AtomicBoolean();
-    var transaction = new TransactionTemplate(transactionManager);
-    transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     try {
       return Boolean.TRUE.equals(
-          transaction.execute(
-              status -> {
-                var user = userRepository.findByUserIdForUpdate(userId).orElse(null);
-                if (user == null || user.getDeleteDate() != null) {
-                  return false;
-                }
-                if (!Objects.equals(user.getTenantId(), leaving)) {
-                  // Another run moved them after the list was read.
-                  return true;
-                }
-                var target =
-                    sessionRepository
-                        .findTenantsCounsellingElsewhere(userId, leaving, Limit.of(1))
-                        .stream()
-                        .findFirst()
-                        .or(() -> byMembership);
-                if (target.isEmpty()) {
-                  return false;
-                }
-                register(user, leaving, target.get(), identitySwitched);
-                return true;
-              }));
+          newTransaction()
+              .execute(
+                  status -> {
+                    var user = userRepository.findByUserIdForUpdate(userId).orElse(null);
+                    if (user == null || user.getDeleteDate() != null) {
+                      return false;
+                    }
+                    if (!Objects.equals(user.getTenantId(), leaving)) {
+                      // Another run moved them after the list was read.
+                      return true;
+                    }
+                    var target =
+                        sessionRepository
+                            .findTenantsCounsellingElsewhere(userId, leaving, Limit.of(1))
+                            .stream()
+                            .findFirst()
+                            .or(
+                                () ->
+                                    tenantOfAMembershipElsewhere(userId, leaving, tenantByCentre));
+                    if (target.isEmpty()) {
+                      return false;
+                    }
+                    register(user, leaving, target.get(), identitySwitched);
+                    return true;
+                  }));
     } catch (RuntimeException failure) {
       if (identitySwitched.get()) {
-        restoreIdentityTenant(userId, leaving);
+        alignIdentityTenant(userId);
       }
       throw failure;
     }
@@ -109,25 +113,56 @@ public class AdviceSeekerTenantMove {
         marked);
   }
 
-  /** Someone can belong to a centre without a conversation there, e.g. for its group chats. */
-  private Optional<Long> tenantOfAMembershipElsewhere(String userId, long leaving) {
-    var agencyIds =
-        userAgencyRepository.findByUserUserIdIn(List.of(userId)).stream()
-            .map(UserAgency::getAgencyId)
-            .distinct()
-            .toList();
-    if (agencyIds.isEmpty()) {
-      return Optional.empty();
+  /** The Träger of every centre the person belongs to; -1 for a centre that no longer exists. */
+  private Map<Long, Long> tenantsOfCentresOf(String userId) {
+    var agencyIds = centresOf(userId);
+    var tenantByCentre = new HashMap<Long, Long>();
+    agencyIds.forEach(id -> tenantByCentre.put(id, NO_TENANT));
+    if (!agencyIds.isEmpty()) {
+      agencyService.getAgenciesWithoutCaching(agencyIds).stream()
+          .filter(agency -> agency.getTenantId() != null)
+          .forEach(agency -> tenantByCentre.put(agency.getId(), agency.getTenantId()));
     }
-    return agencyService.getAgenciesWithoutCaching(agencyIds).stream()
-        .map(AgencyDTO::getTenantId)
-        .filter(tenant -> tenant != null && tenant > 0 && tenant != leaving)
+    return tenantByCentre;
+  }
+
+  /**
+   * Someone can belong to a centre without a conversation there, e.g. for its group chats. The
+   * memberships are read again under the row lock: a centre deleted meanwhile has taken its own.
+   */
+  private Optional<Long> tenantOfAMembershipElsewhere(
+      String userId, long leaving, Map<Long, Long> tenantByCentre) {
+    var agencyIds = centresOf(userId);
+    if (!tenantByCentre.keySet().containsAll(agencyIds)) {
+      throw new IllegalStateException(
+          "Advice seeker joined a centre during the move; the next run decides again");
+    }
+    return agencyIds.stream()
+        .map(tenantByCentre::get)
+        .filter(tenant -> tenant > 0 && tenant != leaving)
         .min(Long::compare);
   }
 
-  private void restoreIdentityTenant(String userId, long leaving) {
+  private List<Long> centresOf(String userId) {
+    return userAgencyRepository.findByUserUserIdIn(List.of(userId)).stream()
+        .map(UserAgency::getAgencyId)
+        .distinct()
+        .toList();
+  }
+
+  /**
+   * Sets the identity provider back to what the database says, under the row lock again: another
+   * run may have moved the account after the rollback released it, and then its result stands.
+   */
+  private void alignIdentityTenant(String userId) {
     try {
-      identityTenantUpdater.updateTenant(userId, leaving);
+      newTransaction()
+          .executeWithoutResult(
+              status ->
+                  userRepository
+                      .findByUserIdForUpdate(userId)
+                      .map(User::getTenantId)
+                      .ifPresent(tenant -> identityTenantUpdater.updateTenant(userId, tenant)));
     } catch (RuntimeException failure) {
       // The next run of the deletion moves the account again and brings both together.
       log.error(
@@ -136,5 +171,11 @@ public class AdviceSeekerTenantMove {
           userId,
           failure.getClass().getSimpleName());
     }
+  }
+
+  private TransactionTemplate newTransaction() {
+    var transaction = new TransactionTemplate(transactionManager);
+    transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    return transaction;
   }
 }

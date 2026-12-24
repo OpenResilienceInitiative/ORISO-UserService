@@ -123,6 +123,43 @@ class RequestedContactSheetServiceTest {
     verifyNoInteractions(emailBrand, renderer);
   }
 
+  /** ORISO-Frontend#3066: registered with 7, the conversation and its mail belong to 8. */
+  @Test
+  void contactSheetOfAFurtherTenantIsSentWithThatTenant() {
+    var session = session(user("asker", "asker@example.org"));
+    session.setTenantId(8L);
+    when(sessions.findById(42L)).thenReturn(Optional.of(session));
+    when(agencies.read(9L, 8L))
+        .thenReturn(
+            new AgencyContactDetailsClient.ContactDetails(
+                9L, 8L, "Centre", "+49 30 123", "centre@example.org", null));
+    var tenant = new RestrictedTenantDTO().id(8L).subdomain("further");
+    when(tenants.getRestrictedTenantDataFresh(8L)).thenReturn(tenant);
+    when(tenantTemplates.getTenantBaseUrl(tenant)).thenReturn("https://further.example.org");
+    var route =
+        new TenantSystemEmailRouteService.Route(TenantSystemEmailRouteService.Mode.PLATFORM, null);
+    when(routes.resolve(8L)).thenReturn(Optional.of(route));
+    when(branding.resolveNotification(8L, "https://further.example.org"))
+        .thenReturn(
+            new EmailBranding(
+                "Further",
+                null,
+                "#124078",
+                "https://further.example.org/impressum",
+                "https://further.example.org/datenschutz"));
+    ReflectionTestUtils.setField(
+        service,
+        "emailBrand",
+        new OrisoEmailBrand(SenderOrganisationFixture.platformOwner(), branding));
+    ReflectionTestUtils.setField(service, "renderer", new OrisoEmailRenderer(true));
+    when(delivery.sendConfirmed(eq(8L), eq(route), any(), eq("asker@example.org"), any()))
+        .thenReturn(true);
+
+    service.send(42L, "asker");
+
+    verify(delivery).sendConfirmed(eq(8L), eq(route), any(), eq("asker@example.org"), any());
+  }
+
   @Test
   void anotherUserCannotRequestTheSessionContactSheet() {
     when(sessions.findById(42L))

@@ -234,12 +234,16 @@ class AddonContextServiceTest {
     when(userRepository.findByUserIdAndDeleteDateIsNull(ASKER_ID)).thenReturn(Optional.of(asker));
     var deleted = session(23L, 7L, consultant, SessionStatus.DONE, 3L);
     deleted.setDeleteDate(java.time.LocalDateTime.now());
+    // A deleted conversation is neither a reason to know the person nor part of the answer.
+    var deletedHere = session(24L, 9L, consultant, SessionStatus.DONE, 1L);
+    deletedHere.setDeleteDate(java.time.LocalDateTime.now());
     when(sessionRepository.findByUserUserId(ASKER_ID))
         .thenReturn(
             List.of(
                 session(21L, 7L, consultant, SessionStatus.IN_PROGRESS, 1L),
                 session(22L, 8L, consultant, SessionStatus.IN_PROGRESS, 2L),
-                deleted));
+                deleted,
+                deletedHere));
 
     var context = service.contextOf(ASKER_ID, 1L);
 

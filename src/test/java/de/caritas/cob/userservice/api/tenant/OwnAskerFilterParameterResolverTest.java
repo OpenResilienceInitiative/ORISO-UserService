@@ -52,6 +52,15 @@ class OwnAskerFilterParameterResolverTest {
   }
 
   @Test
+  void aClientRoleCountsLikeARealmRole() {
+    signIn(
+        Map.of(
+            "realm_access", Map.of("roles", List.of("user")),
+            "resource_access", Map.of("app", Map.of("roles", List.of("consultant")))));
+    assertThat(resolver.get()).isEmpty();
+  }
+
+  @Test
   void noKnownRoleNoCallerAndAGuestMatchNothing() {
     signInWith(List.of("offline_access"));
     assertThat(resolver.get()).isEmpty();
@@ -67,11 +76,15 @@ class OwnAskerFilterParameterResolverTest {
   }
 
   private static void signInWith(List<String> roles) {
+    signIn(Map.of("realm_access", Map.of("roles", roles)));
+  }
+
+  private static void signIn(Map<String, Object> claims) {
     var token =
         Jwt.withTokenValue("token")
             .header("alg", "none")
             .subject("caller")
-            .claim("realm_access", Map.of("roles", roles))
+            .claims(all -> all.putAll(claims))
             .build();
     SecurityContextHolder.getContext()
         .setAuthentication(
