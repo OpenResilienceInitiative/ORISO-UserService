@@ -255,6 +255,13 @@ class ReminderMailSkipReasonTest {
   }
 
   @Test
+  void languageWithoutTemplatesStillGetsTheGermanReminder() {
+    asker.setLanguageCode(LanguageCode.es);
+
+    assertThat(prepare(false).content().subject()).isEqualTo("Erinnerung an deinen Termin");
+  }
+
+  @Test
   void logsNothingWhenTheMailIsPrepared() {
     assertThat(prepare(true)).isNotNull();
     assertThat(lines()).isEmpty();

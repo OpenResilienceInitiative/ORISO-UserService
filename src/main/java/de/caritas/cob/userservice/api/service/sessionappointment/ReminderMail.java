@@ -130,11 +130,7 @@ class ReminderMail {
     values.put("settingsUrl", baseUrl + "/profile/einstellungen");
     values.put("unsubscribeUrl", baseUrl + "/profile/einstellungen/email");
     values.put("appointmentUrl", baseUrl + path);
-    var tone =
-        language == null ? OrisoEmailRenderer.Tone.DE_FORMAL : OrisoEmailRenderer.Tone.of(language);
-    if (tone == OrisoEmailRenderer.Tone.DE_FORMAL && !formal) {
-      tone = OrisoEmailRenderer.Tone.DE_INFORMAL;
-    }
+    var tone = toneOf(language, formal);
     var rendered =
         renderer.render(
             "selbsthilfe-termin-erinnerung-" + (consultant ? "beratung" : "teilnahme"),
@@ -146,6 +142,22 @@ class ReminderMail {
       throw new IllegalStateException("Appointment reminder template data is incomplete");
     }
     return rendered;
+  }
+
+  /** The recipient's language; German, in their form of address, where no template fits. */
+  private static OrisoEmailRenderer.Tone toneOf(LanguageCode language, boolean formal) {
+    OrisoEmailRenderer.Tone tone;
+    try {
+      tone =
+          language == null
+              ? OrisoEmailRenderer.Tone.DE_FORMAL
+              : OrisoEmailRenderer.Tone.of(language);
+    } catch (IllegalArgumentException noTemplateInThatLanguage) {
+      tone = OrisoEmailRenderer.Tone.DE_FORMAL;
+    }
+    return tone == OrisoEmailRenderer.Tone.DE_FORMAL && !formal
+        ? OrisoEmailRenderer.Tone.DE_INFORMAL
+        : tone;
   }
 
   private Prepared skip(
