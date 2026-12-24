@@ -58,8 +58,8 @@ class TopicConsultantAvailabilityControllerTest {
   @BeforeEach
   void captureLog() {
     lenient()
-        .when(liveChatCentreGate.counsellorsWhoMayAccept(any(), any()))
-        .thenAnswer(call -> call.getArgument(1));
+        .when(liveChatCentreGate.counsellorsWhoMayAccept(any(), any(), any()))
+        .thenAnswer(call -> call.getArgument(2));
     logger = (Logger) LoggerFactory.getLogger(TopicConsultantAvailabilityController.class);
     logAppender = new ListAppender<>();
     logAppender.start();

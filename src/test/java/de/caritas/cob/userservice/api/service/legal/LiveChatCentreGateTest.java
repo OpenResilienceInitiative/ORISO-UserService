@@ -186,7 +186,7 @@ class LiveChatCentreGateTest {
     givenAgencies(
         centre(1L).tenantId(1L).legallyBlockedTopicIds(List.of(20L)), centre(2L).tenantId(1L));
 
-    assertThat(gate.counsellorsWhoMayAccept(TOPIC, List.of("blocked", "free", "both")))
+    assertThat(gate.counsellorsWhoMayAccept(TOPIC, null, List.of("blocked", "free", "both")))
         .containsExactly("free", "both");
   }
 
@@ -196,7 +196,7 @@ class LiveChatCentreGateTest {
     givenAgencies(centre(1L).tenantId(1L), centre(2L).tenantId(2L));
     givenRefusedAgreement(1L);
 
-    assertThat(gate.counsellorsWhoMayAccept(TOPIC, List.of("unsigned", "signed")))
+    assertThat(gate.counsellorsWhoMayAccept(TOPIC, null, List.of("unsigned", "signed")))
         .containsExactly("signed");
   }
 
@@ -205,7 +205,32 @@ class LiveChatCentreGateTest {
     givenCounsellors(relation("c", 1L));
     when(agencyService.getAgenciesWithoutCaching(any())).thenThrow(new IllegalStateException());
 
-    assertThat(gate.counsellorsWhoMayAccept(TOPIC, List.of("c"))).containsExactly("c");
+    assertThat(gate.counsellorsWhoMayAccept(TOPIC, null, List.of("c"))).containsExactly("c");
+  }
+
+  @Test
+  void doesNotCountACounsellorWithoutCentreOrWithoutTheConsultingType() {
+    givenCounsellors(relation("other-type", 1L), relation("right-type", 2L));
+    givenAgencies(
+        centre(1L).tenantId(1L).consultingType(2), centre(2L).tenantId(1L).consultingType(1));
+
+    assertThat(
+            gate.counsellorsWhoMayAccept(
+                TOPIC, 1, List.of("no-centre", "other-type", "right-type")))
+        .containsExactly("right-type");
+  }
+
+  @Test
+  void asksForTheCounsellorsOwnTraegerWhenNoCentreServesTheTopic() {
+    givenCounsellors(relation("c", 1L));
+    givenAgencies(centre(1L).tenantId(1L).topicIds(List.of(99L)));
+    var consultant = new Consultant();
+    consultant.setId("c");
+    consultant.setTenantId(2L);
+    when(consultantRepository.findAllByIdIn(List.of("c"))).thenReturn(List.of(consultant));
+    givenRefusedAgreement(2L);
+
+    assertThat(gate.counsellorsWhoMayAccept(TOPIC, null, List.of("c"))).isEmpty();
   }
 
   private void givenCounsellors(ConsultantAgency... relations) {

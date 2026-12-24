@@ -41,7 +41,9 @@ public class TopicConsultantAvailabilityController {
       // Only counsellors who could actually accept count as available (ORISO-Frontend#3076).
       availableConsultantIds =
           liveChatCentreGate.counsellorsWhoMayAccept(
-              topicId, topicConsultantRoutingService.findAvailableConsultantIds(topicId));
+              topicId,
+              consultingTypeId,
+              topicConsultantRoutingService.findAvailableConsultantIds(topicId));
     } catch (Exception ex) {
       // Still answered as "nobody", the endpoint's contract — but no longer silently (#1270). Only
       // the topic and the exception class are logged: no message, stack trace or user data (KDG).
