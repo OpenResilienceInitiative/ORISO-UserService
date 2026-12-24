@@ -60,7 +60,7 @@ class GroupInviteContextControllerTest {
                 .header("X-Invite-Token", "secret"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.state").value("ENDED"))
-        .andExpect(jsonPath("$.guestAccountMode").doesNotExist());
+        .andExpect(jsonPath("$.guestAccountMode").value("PERMANENT"));
   }
 
   @Test

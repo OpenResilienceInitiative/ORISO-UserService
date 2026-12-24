@@ -38,11 +38,13 @@ public class GroupInviteContextController {
       throw new MissingServletRequestParameterException("inviteToken", "String");
     }
     var invite = registration.publicInvite(chatId, agencyId, inviteToken);
+    // The contract keeps the mode non-null; for an ended circle it is a fixed value without use.
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
         .body(
             new GroupInviteContext(
-                invite.ended() ? GroupInviteState.ENDED : GroupInviteState.OPEN, invite.mode()));
+                invite.ended() ? GroupInviteState.ENDED : GroupInviteState.OPEN,
+                invite.ended() ? GuestAccountMode.PERMANENT : invite.mode()));
   }
 
   public enum GroupInviteState {

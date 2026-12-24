@@ -72,7 +72,8 @@ paths:
         Public. For the holder of a Gesprächskreis invite link (group id, its Beratungsstelle and
         the invite secret) only: the circle's guest account mode, capped by what the platform and
         the circle's Träger allow now, and whether the circle has ended. An ended circle answers
-        state ENDED without a mode, also after a one-off circle was deleted, for as long as the
+        state ENDED (the mode is then the fixed value PERMANENT and means nothing), also after a
+        one-off circle was deleted, for as long as the
         retention period lasts. Nothing else about the circle is returned. Refusals match the
         registration with a group invite (reason GROUP_INVITE_INVALID); registering or joining an
         ended circle answers 409 GROUP_SERIES_ENDED.
@@ -112,15 +113,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [state]
+                required: [state, guestAccountMode]
                 properties:
                   state:
                     type: string
                     enum: [OPEN, ENDED]
                   guestAccountMode:
                     type: string
-                    nullable: true
-                    description: Absent or null when the circle has ended.
                     enum: [TEMPORARY, GUEST_CHOOSES, PERMANENT]
         '400':
           description: >-

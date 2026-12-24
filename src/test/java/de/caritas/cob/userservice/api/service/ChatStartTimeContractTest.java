@@ -78,6 +78,8 @@ class ChatStartTimeContractTest {
 
   @Mock private ChatAgencyRepository chatAgencyRepository;
 
+  @Mock private de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService seriesEnd;
+
   @Mock
   private de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure;
 
