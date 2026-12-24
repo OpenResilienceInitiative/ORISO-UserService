@@ -5,7 +5,6 @@ import static de.caritas.cob.userservice.api.model.Session.SessionStatus.INITIAL
 import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_ARCHIVE;
 import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_PROGRESS;
 import static de.caritas.cob.userservice.api.model.Session.SessionStatus.NEW;
-import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 import com.google.common.collect.Lists;
 import de.caritas.cob.userservice.api.AccountManager;
@@ -16,6 +15,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.CreateConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UpdateAdminConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UpdateConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.mapping.ConsultantTopicsByAgencyMapper;
+import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.admin.service.consultant.create.CreateConsultantSaga;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.ConsultantPreDeletionService;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService;
@@ -28,6 +28,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
@@ -51,9 +52,11 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -385,6 +388,23 @@ public class ConsultantAdminService {
     sessionOwnershipService.clearOwnerFromSessions(consultant, Lists.newArrayList(NEW, INITIAL));
   }
 
+  /**
+   * The chat with the advice seeker and the side rooms of its supervisions. A technical session
+   * names the room of a group chat, which goes with that chat.
+   */
+  private Stream<String> roomsToPurge(Session session) {
+    var clientRoom =
+        GroupChatSystemAccounts.isTechnicalSession(session) ? null : session.getMatrixRoomId();
+    return Stream.concat(
+            Stream.ofNullable(clientRoom),
+            sessionSupervisorRepository.findBySessionId(session.getId()).stream()
+                .map(SessionSupervisor::getMatrixRoomId)
+                // Rows older than ADR-008 name the client room.
+                .filter(room -> room != null && !room.equals(session.getMatrixRoomId())))
+        .filter(StringUtils::isNotBlank)
+        .distinct();
+  }
+
   private void deleteSessionsInProgressOrArchived(Consultant consultant) {
     sessionRepository
         .findByConsultantAndStatusIn(consultant, Lists.newArrayList(IN_PROGRESS, IN_ARCHIVE))
@@ -399,11 +419,7 @@ public class ConsultantAdminService {
               var deletedSession = DeletedSession.of(session);
               caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
               // The rows go with this transaction, and a purged room does not come back.
-              sessionSupervisorRepository.findBySessionId(session.getId()).stream()
-                  .map(SessionSupervisor::getMatrixRoomId)
-                  // Rows older than ADR-008 name the client room.
-                  .filter(room -> isNotBlank(room) && !room.equals(session.getMatrixRoomId()))
-                  .distinct()
+              roomsToPurge(session)
                   .forEach(room -> roomCleanupService.purgeAfterCommit(session.getId(), room));
               sessionSupervisorRepository.deleteAllBySessionId(session.getId());
               // #1627: call observations have no foreign key on the session; its call bindings

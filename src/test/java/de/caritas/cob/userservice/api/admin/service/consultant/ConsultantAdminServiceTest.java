@@ -661,23 +661,36 @@ public class ConsultantAdminServiceTest {
 
   /** The purge cannot be undone: it is only written down here and runs once this has committed. */
   @Test
-  void markConsultantForDeletion_Should_leaveThePurgeOfTheSupervisionRoomsUntilTheCommit() {
+  void markConsultantForDeletion_Should_leaveThePurgeOfTheCasesRoomsUntilTheCommit() {
     givenACaseWithSupervisionRooms("!side:matrix", "!side:matrix", "!client:matrix", null);
 
     consultantAdminService.markConsultantForDeletion("c-1", true);
 
     var order = inOrder(roomCleanupService, consultantPreDeletionService);
+    order.verify(roomCleanupService).purgeAfterCommit(77L, "!client:matrix");
     order.verify(roomCleanupService).purgeAfterCommit(77L, "!side:matrix");
     order.verify(consultantPreDeletionService).deactivateIdentity(any());
     verifyNoMoreInteractions(roomCleanupService);
   }
 
-  private void givenACaseWithSupervisionRooms(String... rooms) {
+  /** The room of a group chat goes with that chat, not with its technical session. */
+  @Test
+  void markConsultantForDeletion_Should_notPurgeTheRoomOfAGroupChatWithItsTechnicalSession() {
+    givenACaseWithSupervisionRooms().getUser().setUserId("group-chat-system-5");
+
+    consultantAdminService.markConsultantForDeletion("c-1", true);
+
+    org.mockito.Mockito.verifyNoInteractions(roomCleanupService);
+  }
+
+  private de.caritas.cob.userservice.api.model.Session givenACaseWithSupervisionRooms(
+      String... rooms) {
     var consultant = new Consultant();
     consultant.setId("c-1");
     var session = new de.caritas.cob.userservice.api.model.Session();
     session.setId(77L);
     session.setMatrixRoomId("!client:matrix");
+    session.setUser(new de.caritas.cob.userservice.api.model.User());
     when(pictureStore.lockActiveConsultant("c-1")).thenReturn(consultant);
     when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any()))
         .thenReturn(List.of(session));
@@ -691,5 +704,6 @@ public class ConsultantAdminServiceTest {
                       return row;
                     })
                 .toList());
+    return session;
   }
 }
