@@ -2018,6 +2018,21 @@
         "userservice.replica.local_state"
       ],
       "status": "safe"
+    },
+    {
+      "id": "live-chat-acceptance-cache",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/livechat/LiveChatAcceptance.java",
+      "kind": "local-state",
+      "owner": "live-chat",
+      "risk": "performance",
+      "components": [
+        "answers"
+      ],
+      "decision": "Retain locally per counsellor and topic for ten seconds, at most 10,000 answers (ORISO-Frontend#3138): waiting guests poll the availability every few seconds. The answer only steers what is shown and who is notified; accepting a live chat never uses it and reads the centres and the agreement afresh. A block that starts or ends therefore shows up to ten seconds late and at different moments per replica, but never lets a blocked counsellor accept. A failed read is kept for the same ten seconds as not blocked, so an outage does not close live chat.",
+      "signals": [
+        "userservice.replica.local_state"
+      ],
+      "status": "bounded"
     }
   ]
 }
