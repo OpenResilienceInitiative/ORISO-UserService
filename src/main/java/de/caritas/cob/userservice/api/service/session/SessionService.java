@@ -459,9 +459,14 @@ public class SessionService {
     }
   }
 
-  /** Returns true for invite-link / live-chat style registrations stored as REGISTERED. */
+  /**
+   * Whether the conversation was registered anonymous-style, by its stored mark and never by its
+   * postcode (#1050): finishing one may deactivate the account behind it.
+   */
   public boolean isAnonymousStyleRegistration(Session session) {
-    return AnonymousSessionRegistration.matches(session);
+    return session != null
+        && (session.isAnonymousStyle()
+            || session.getRegistrationType() == RegistrationType.ANONYMOUS);
   }
 
   /**

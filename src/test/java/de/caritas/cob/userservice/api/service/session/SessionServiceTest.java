@@ -1542,11 +1542,24 @@ class SessionServiceTest {
   }
 
   @Test
-  void isAnonymousStyleRegistration_Should_ReturnTrue_When_PostcodeIsZeros() {
-    Session session = easyRandom.nextObject(Session.class);
-    session.setPostcode("00000");
+  void isAnonymousStyleRegistration_Should_FollowTheStoredMark_AndNeverThePostcode() {
+    // ORISO-UserService#1050: finishing such a conversation may deactivate the account behind it.
+    var ordinary =
+        Session.builder()
+            .registrationType(Session.RegistrationType.REGISTERED)
+            .status(SessionStatus.NEW)
+            .postcode("00000")
+            .build();
+    var marked =
+        Session.builder()
+            .registrationType(Session.RegistrationType.REGISTERED)
+            .status(SessionStatus.NEW)
+            .postcode("10965")
+            .anonymousStyle(true)
+            .build();
 
-    assertThat(sessionService.isAnonymousStyleRegistration(session)).isTrue();
+    assertThat(sessionService.isAnonymousStyleRegistration(ordinary)).isFalse();
+    assertThat(sessionService.isAnonymousStyleRegistration(marked)).isTrue();
   }
 
   @Test
@@ -1554,6 +1567,7 @@ class SessionServiceTest {
     // ORISO-UserService#1697: stored registration facts decide, never the User-ID text.
     Session session = easyRandom.nextObject(Session.class);
     session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setAnonymousStyle(false);
     session.setPostcode("12345");
     session.getUser().setUsername("Anonymous-abc123");
 
@@ -1574,6 +1588,7 @@ class SessionServiceTest {
   void isAnonymousStyleRegistration_Should_ReturnFalse_When_NormalRegisteredSession() {
     Session session = easyRandom.nextObject(Session.class);
     session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setAnonymousStyle(false);
     session.setPostcode("12345");
     session.getUser().setUsername("regular-user");
 
