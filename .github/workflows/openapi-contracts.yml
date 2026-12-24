@@ -58,8 +58,8 @@ jobs:
       uses: actions/checkout@v6
       with:
         repository: OpenResilienceInitiative/ORISO-TenantService
-        # TenantService #429 adds opt-in multiple supervisors. Merge the provider first.
-        ref: ${{ github.event_name != 'push' && '6e59d6458f09001b4f85e3a44e65d50729f7df9f' || 'dev' }}
+        # TenantService #454 adds the guest account conversion switch. Merge the provider first.
+        ref: ${{ github.event_name != 'push' && '837a9a09cccb0d3ff1179481e0796db218b60027' || 'dev' }}
         path: .providers/tenant
         persist-credentials: false
 
