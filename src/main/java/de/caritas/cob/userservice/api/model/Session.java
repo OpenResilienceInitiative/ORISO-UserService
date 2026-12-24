@@ -210,6 +210,36 @@ public class Session implements TenantAware, SessionRoom {
   @Nullable
   private LocalDateTime teamReadOnlySince;
 
+  /**
+   * #1850: when the roster check of this direct room's department fan-out is due. Written with the
+   * room id, cleared once {@code AgencyEnquiryRevocations} has checked the fan-out against
+   * departures. Null for a room without a department fan-out, or one already checked.
+   */
+  @Column(name = "department_fanout_reconcile_due_at", columnDefinition = "datetime")
+  @Nullable
+  private LocalDateTime departmentFanOutReconcileDueAt;
+
+  /**
+   * #1850: moves on every write of the fan-out check, so the sweep completes a check only if
+   * nothing has written it since the sweep read it, even within the same second.
+   */
+  @Builder.Default
+  @Column(
+      name = "department_fanout_generation",
+      nullable = false,
+      columnDefinition = "bigint not null default 0")
+  private long departmentFanOutGeneration = 0L;
+
+  /**
+   * #1850: until when the request that created the direct room may still be joining the department.
+   * Written with the room id and cleared by the request once its own roster check has run; until
+   * then the sweep stages revocations but never completes the check. Null when no request fan-out
+   * is outstanding.
+   */
+  @Column(name = "department_fanout_request_pending_until", columnDefinition = "datetime")
+  @Nullable
+  private LocalDateTime departmentFanOutRequestPendingUntil;
+
   @Column(nullable = false, columnDefinition = "bit default false")
   private Boolean isConsultantDirectlySet;
 

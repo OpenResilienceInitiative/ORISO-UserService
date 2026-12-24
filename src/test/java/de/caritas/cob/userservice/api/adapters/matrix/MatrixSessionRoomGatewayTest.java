@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.adapters.matrix.config.MatrixConfig;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateRoomResponseDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixCreateUserResponseDTO;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -49,6 +50,31 @@ class MatrixSessionRoomGatewayTest {
         .thenReturn(java.util.Optional.empty());
 
     assertThat(gateway.isJoinedMember("!room:matrix", "@counsellor:matrix")).isFalse();
+  }
+
+  @Test
+  void findActiveMembers_shouldAnswerFromTheRoomState() {
+    when(matrixSynapseService.findActiveRoomMembers("!room:matrix"))
+        .thenReturn(Optional.of(Set.of("@counsellor:matrix")));
+
+    assertThat(gateway.findActiveMembers("!room:matrix")).contains(Set.of("@counsellor:matrix"));
+  }
+
+  /** #1850: an unknown roster stays unknown; the sweep must not read it as an empty room. */
+  @Test
+  void findActiveMembers_shouldKeepAnUnknownRosterUnknown() {
+    when(matrixSynapseService.findActiveRoomMembers("!room:matrix")).thenReturn(Optional.empty());
+
+    assertThat(gateway.findActiveMembers("!room:matrix")).isEmpty();
+  }
+
+  /** #1850: a room Matrix confirms empty or missing has a known, empty roster. */
+  @Test
+  void findActiveMembers_shouldKeepAKnownEmptyRosterKnown() {
+    when(matrixSynapseService.findActiveRoomMembers("!room:matrix"))
+        .thenReturn(Optional.of(Set.of()));
+
+    assertThat(gateway.findActiveMembers("!room:matrix")).contains(Set.of());
   }
 
   @Test
