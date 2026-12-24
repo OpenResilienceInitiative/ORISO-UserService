@@ -100,7 +100,18 @@ node scripts/contracts/sync-pseudonym-vocabulary.mjs <Frontend-checkout> --check
 ```
 
 When the reviewed Frontend generator changes, run the same command without
-`--check`, review both resulting resources, then run `GeneratedPseudonymsTest`.
+`--check`, review the resulting resources, then run `GeneratedPseudonymsTest`.
+
+Under the geometry and persons avatar sets (ORISO-Admin#1527,
+ORISO-Frontend#3104) the Frontend names an advice seeker colour + shape
+("Blauer Kreis 4821", `blau_kreis_4821`) or colour + given name ("Blau Mika
+4821", `blau_mika_4821`). The same command runs the Frontend's own builders
+(`src/utils/anonName/setNames.ts`) over every pair the Frontend can roll and
+writes `src/main/resources/identity/set-pseudonym-names.json`: the handle bases
+and the display names without their four digits. Colour + shape pairs that the
+Frontend never rolls because they read as a symbol (yellow star, pink triangle,
+red cross and others) are not in it. A Frontend checkout without
+`setNames.ts` leaves that file unchecked.
 This requires Node 24. Avatar generation and selection remain independent.
 
 ## Email OTP

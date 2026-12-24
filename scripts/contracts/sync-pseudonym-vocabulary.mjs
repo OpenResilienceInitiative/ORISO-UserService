@@ -67,6 +67,49 @@ const artifacts = {
     sha256: createHash('sha256').update([...bases].sort().join('\n') + '\n').digest('hex')
   }
 };
+// ORISO-Admin#1527 / ORISO-Frontend#3104: under the geometry and persons avatar sets an advice
+// seeker is named colour + shape ("Blauer Kreis 4821", blau_kreis_4821) or colour + given name
+// ("Blau Mika 4821", blau_mika_4821). Run the Frontend's own builders over every pair it can roll
+// and keep the handle bases and display names, so the server accepts exactly those.
+const setNamesPath = 'src/utils/anonName/setNames.ts';
+const setNamesTarget = 'src/main/resources/identity/set-pseudonym-names.json';
+if (fs.existsSync(path.join(root, setNamesPath))) {
+  const setSource = fs.readFileSync(path.join(root, setNamesPath), 'utf8');
+  const setRunnable = stripTypeScriptTypes(slugBlock + setSource.replace(/^import[^\n]*\n/gm, ''))
+    .replace(/export const /g, 'const ');
+  const sets = vm.runInNewContext(setRunnable + `
+({colours: GEOMETRY_COLOURS, figures: GEOMETRY_FIGURES, langs: LANGS, denied: DENIED_GEOMETRY_PAIRS,
+  geometry: geometryPseudonym, persons: personsPseudonym, isFigureWord});`, {
+    LANGUAGE_DATA: data,
+    pickIconColor: () => '#000000',
+    avatarFilesOfSet: () => [],
+    // Suffix 1000 for every roll, so the base is the handle minus "_1000".
+    crypto: {getRandomValues: values => values.fill(0)}
+  }, {timeout: 5000});
+  const setBases = new Set();
+  const setDisplayNames = new Set();
+  const keep = identity => {
+    const handle = convert(identity);
+    if (!handle.endsWith('_1000') || !identity.displayName.endsWith(' 1000'))
+      throw new Error('Frontend set-name suffix contract changed');
+    setBases.add(handle.slice(0, -5));
+    setDisplayNames.add(identity.displayName.slice(0, -5));
+  };
+  for (const lang of sets.langs) for (const colour of sets.colours) {
+    for (const figure of sets.figures)
+      if (!sets.denied.has(`${colour.key}+${figure.stem}`)) keep(sets.geometry(lang, colour, figure));
+    for (const name of (data[lang] ?? data.en).names)
+      if (!sets.isFigureWord(name)) keep(sets.persons(lang, colour, name));
+  }
+  artifacts[setNamesTarget] = {
+    source: `ORISO-Frontend/${setNamesPath}`,
+    handleBases: [...setBases].sort(),
+    displayNames: [...setDisplayNames].sort()
+  };
+} else {
+  // Until ORISO-Frontend#3104 is on dev the Frontend rolls animals only; keep the copy unchecked.
+  process.stdout.write(`No ${setNamesPath} in the Frontend checkout: set names not checked.\n`);
+}
 for (const [target, value] of Object.entries(artifacts)) {
   const result = JSON.stringify(value, null, 2) + '\n';
   if (process.argv.includes('--check')) {
