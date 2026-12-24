@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantAvailabilityDTO
 import de.caritas.cob.userservice.api.config.observability.LiveChatDiagnosticMetrics;
 import de.caritas.cob.userservice.api.config.observability.LiveChatDiagnosticMetrics.AvailabilityEndpoint;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicConsultantRoutingService;
+import de.caritas.cob.userservice.api.service.legal.LiveChatCentreGate;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -29,6 +30,7 @@ public class TopicConsultantAvailabilityController {
 
   private final @NonNull TopicConsultantRoutingService topicConsultantRoutingService;
   private final @NonNull LiveChatDiagnosticMetrics liveChatDiagnosticMetrics;
+  private final @NonNull LiveChatCentreGate liveChatCentreGate;
 
   @GetMapping("/conversations/anonymous/availability")
   public ResponseEntity<ConsultantAvailabilityDTO> getTopicConsultantAvailability(
@@ -36,7 +38,10 @@ public class TopicConsultantAvailabilityController {
 
     List<String> availableConsultantIds;
     try {
-      availableConsultantIds = topicConsultantRoutingService.findAvailableConsultantIds(topicId);
+      // Only counsellors who could actually accept count as available (ORISO-Frontend#3076).
+      availableConsultantIds =
+          liveChatCentreGate.counsellorsWhoMayAccept(
+              topicId, topicConsultantRoutingService.findAvailableConsultantIds(topicId));
     } catch (Exception ex) {
       // Still answered as "nobody", the endpoint's contract — but no longer silently (#1270). Only
       // the topic and the exception class are logged: no message, stack trace or user data (KDG).

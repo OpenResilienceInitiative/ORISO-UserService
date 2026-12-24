@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -21,6 +23,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.service.availability.ConsultantActivityRegistry;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicConsultantRoutingService;
+import de.caritas.cob.userservice.api.service.legal.LiveChatCentreGate;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -45,6 +48,7 @@ class TopicConsultantAvailabilityControllerTest {
 
   @Mock private TopicConsultantRoutingService topicConsultantRoutingService;
   @Mock private LiveChatDiagnosticMetrics liveChatDiagnosticMetrics;
+  @Mock private LiveChatCentreGate liveChatCentreGate;
 
   @InjectMocks private TopicConsultantAvailabilityController controller;
 
@@ -53,6 +57,9 @@ class TopicConsultantAvailabilityControllerTest {
 
   @BeforeEach
   void captureLog() {
+    lenient()
+        .when(liveChatCentreGate.counsellorsWhoMayAccept(any(), any()))
+        .thenAnswer(call -> call.getArgument(1));
     logger = (Logger) LoggerFactory.getLogger(TopicConsultantAvailabilityController.class);
     logAppender = new ListAppender<>();
     logAppender.start();
@@ -167,7 +174,8 @@ class TopicConsultantAvailabilityControllerTest {
             liveChatDiagnosticMetrics);
     ReflectionTestUtils.setField(routing, "activeWindowMs", 120_000L);
     var actualController =
-        new TopicConsultantAvailabilityController(routing, liveChatDiagnosticMetrics);
+        new TopicConsultantAvailabilityController(
+            routing, liveChatDiagnosticMetrics, liveChatCentreGate);
 
     var response = actualController.getTopicConsultantAvailability(TOPIC_ID, null);
 
