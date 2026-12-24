@@ -224,6 +224,12 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
+  /** The level of everybody without an entry of their own. */
+  public FakeSynapseHomeserver usersDefault(String roomId, int level) {
+    room(roomId).usersDefault = level;
+    return this;
+  }
+
   /** Seeds a user who is invited but has not joined, with a power level. */
   public FakeSynapseHomeserver invited(String roomId, String mxid, int power) {
     account(mxid);
@@ -712,6 +718,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     requireNotAbove(senderPower, room.eventsDefault, level(content, "events_default", 0));
     requireNotAbove(senderPower, room.stateDefault, level(content, "state_default", 50));
     requireNotAbove(senderPower, room.inviteLevel, level(content, "invite", INVITE_LEVEL));
+    requireNotAbove(senderPower, room.usersDefault, level(content, "users_default", 0));
     var types = new LinkedHashSet<>(events.keySet());
     types.addAll(room.events.keySet());
     types.forEach(type -> requireNotAbove(senderPower, room.events.get(type), events.get(type)));
@@ -722,6 +729,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     room.eventsDefault = level(content, "events_default", 0);
     room.stateDefault = level(content, "state_default", 50);
     room.inviteLevel = level(content, "invite", INVITE_LEVEL);
+    room.usersDefault = level(content, "users_default", 0);
   }
 
   private static int level(Map<String, Object> content, String key, int fallback) {

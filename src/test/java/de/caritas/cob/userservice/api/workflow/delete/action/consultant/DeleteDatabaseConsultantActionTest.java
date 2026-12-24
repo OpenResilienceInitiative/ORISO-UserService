@@ -398,6 +398,35 @@ public class DeleteDatabaseConsultantActionTest {
     verify(consultantRepository, never()).releaseUsernameOfDeletedConsultant(any(), any());
   }
 
+  /** With the chat server away, leaving the supervision rooms fails together with the account. */
+  @Test
+  public void execute_Should_LetTheMinuteRunCloseTheAccount_When_supervisionRoomsFailedToo() {
+    var consultant = consultantInHardDeletion("c-both-failed");
+    consultant.setMatrixUserId("@old:matrix.example");
+    consultant.setMatrixAccountClosed(true);
+    var matrixError =
+        DeletionWorkflowError.builder()
+            .deletionSourceType(CONSULTANT)
+            .deletionTargetType(
+                de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType.MATRIX)
+            .identifier("@old:matrix.example")
+            .build();
+    var roomError =
+        DeletionWorkflowError.builder()
+            .deletionSourceType(CONSULTANT)
+            .deletionTargetType(USER_CONTENT)
+            .identifier("!side:matrix.example")
+            .build();
+
+    this.deleteDatabaseConsultantAction.execute(
+        new ConsultantDeletionWorkflowDTO(
+            consultant, new ArrayList<>(List.of(matrixError, roomError))));
+
+    verify(consultantRepository).reopenMatrixAccountClosing("c-both-failed");
+    verify(consultantRepository, never()).releaseUsernameOfDeletedConsultant(any(), any());
+    verify(consultantRepository, never()).delete(any(Consultant.class));
+  }
+
   @Test
   public void execute_Should_KeepTheRowAndTheUsername_When_theMatrixAccountCouldNotBeDeactivated() {
     var consultant = consultantInHardDeletion("c-matrix-failed");

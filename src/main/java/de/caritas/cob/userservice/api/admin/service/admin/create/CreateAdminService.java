@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.admin.service.consultant.validation.UserAc
 import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.helper.UserHelper;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
@@ -22,6 +23,7 @@ import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
 import de.caritas.cob.userservice.api.port.out.IdentityClient;
 import de.caritas.cob.userservice.api.port.out.IdentityPasswordUpdater;
 import de.caritas.cob.userservice.api.port.out.identity.CreatedIdentity;
+import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.accountinvite.AccountInviteTargetRole;
 import de.caritas.cob.userservice.api.service.accountinvite.ExistingAccountSetupIssuer;
 import de.caritas.cob.userservice.api.service.contactperson.ContactEmail;
@@ -57,6 +59,7 @@ public class CreateAdminService {
       inactivityEnrollment;
   private final @NonNull AdminScope adminScope;
   private final @NonNull ExistingAccountSetupIssuer accountSetupIssuer;
+  private final @NonNull ConsultantService consultantService;
 
   public Admin createNewAgencyAdmin(CreateAdminDTO createAdminDTO) {
     setTenantId(createAdminDTO);
@@ -248,6 +251,12 @@ public class CreateAdminService {
 
   private String createUser(final CreateAdminDTO createAgencyAdminDTO) {
     final UserDTO userDto = buildValidatedUserDTO(createAgencyAdminDTO);
+    // The deleted counsellor's login may be gone while their chat account is not erased yet; an
+    // admin with this name would get that chat account in a support chat or as a counsellor.
+    if (consultantService.isUsernameHeldByDeletedConsultant(userDto.getUsername())) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.USERNAME_IN_DELETION, HttpStatus.CONFLICT);
+    }
 
     final CreatedIdentity response =
         identityClient.createUser(

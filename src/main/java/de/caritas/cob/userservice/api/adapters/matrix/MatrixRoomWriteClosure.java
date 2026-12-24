@@ -148,6 +148,16 @@ final class MatrixRoomWriteClosure {
               users.put(user, before);
             }
           });
+      if (level(previous.get(USERS_DEFAULT), 0) >= CLOSED) {
+        // These owners had no entry of their own; the closure gave them one with level 0.
+        users
+            .entrySet()
+            .removeIf(
+                entry ->
+                    !adminId.equals(entry.getKey())
+                        && !previousUsers.containsKey(entry.getKey())
+                        && level(entry.getValue(), 0) == 0);
+      }
       current.put(USERS, users);
       rooms.putPowerLevels(roomId, current, adminToken);
       // The marker goes while the admin may still write state; the admin's own level goes last.
@@ -249,6 +259,10 @@ final class MatrixRoomWriteClosure {
     events.replaceAll((type, value) -> level(value, 0) < CLOSED ? CLOSED : value);
     current.put(EVENTS, events);
     if (level(current.get(USERS_DEFAULT), 0) >= CLOSED) {
+      // The admin may hold the owner level only by this default and must keep it for the undo.
+      var users = map(current.get(USERS));
+      users.putIfAbsent(adminId, CLOSED);
+      current.put(USERS, users);
       current.put(USERS_DEFAULT, 0);
     }
     // A former owner who has left keeps the entry: nobody but the admin may bring them back.

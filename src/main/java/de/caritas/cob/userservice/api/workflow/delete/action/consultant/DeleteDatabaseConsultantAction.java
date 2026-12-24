@@ -77,14 +77,20 @@ public class DeleteDatabaseConsultantAction
   public void execute(ConsultantDeletionWorkflowDTO actionTarget) {
     releaseUsername(actionTarget);
 
+    var matrixAccountStillOpen =
+        wentThroughDeletionLifecycle(actionTarget.getConsultant())
+            && matrixAccountStillOpen(actionTarget);
+    if (matrixAccountStillOpen) {
+      // Before any other reason to keep the row: with the chat server down, leaving the supervision
+      // rooms fails too, and the minute run must still find the account.
+      consultantRepository.reopenMatrixAccountClosing(actionTarget.getConsultant().getId());
+    }
     if (UserContentCleanup.failed(actionTarget.getDeletionWorkflowErrors())) {
       log.warn("Keeping consultant account row: unencrypted user content could not be deleted");
       return;
     }
-    if (wentThroughDeletionLifecycle(actionTarget.getConsultant())
-        && matrixAccountStillOpen(actionTarget)) {
+    if (matrixAccountStillOpen) {
       log.warn("Keeping consultant account row: the Matrix account could not be closed");
-      consultantRepository.reopenMatrixAccountClosing(actionTarget.getConsultant().getId());
       return;
     }
 

@@ -70,6 +70,18 @@ class MatrixRoomWriteClosureTest {
     assertThat(homeserver.canSend(room, MEMBER, "m.sticker")).isTrue();
   }
 
+  @Test
+  void theUndoRestoresOwnersWhoOnlyHadTheDefaultLevel() {
+    homeserver.usersDefault(room, 100);
+    var before = homeserver.powerLevels(room);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+    assertThat(homeserver.canSend(room, MEMBER, "m.room.message")).isFalse();
+    assertThat(gateway.reopenRoomAfterDeletionUndo(room)).isTrue();
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
+  }
+
   /** A retry after a crash must not take the closed levels for the original ones. */
   @Test
   void closingTwiceStillRestoresTheOriginalLevels() {

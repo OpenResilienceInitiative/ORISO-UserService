@@ -72,6 +72,10 @@ class DueAdviceSeekerDeletionSchedulerIT {
   @Autowired private ChatRepository chats;
   @Autowired private PendingCircleDeletionPurgeService circlePurge;
   @Autowired private JdbcTemplate jdbc;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository supervisions;
+
   @Autowired private DeleteUserAccountService deletions;
   @Autowired private ConsultantHardDeleteClaimService claims;
 
@@ -208,6 +212,42 @@ class DueAdviceSeekerDeletionSchedulerIT {
 
     verify(matrixSynapseService).deactivateUser(matrixId);
     assertThat(consultants.findById(id).orElseThrow().isMatrixAccountClosed()).isTrue();
+  }
+
+  /** The supervision's rooms cannot be left either while Matrix is away. */
+  @Test
+  void anAccountOfASupervisorClosedEarlierIsErasedInTheMinuteRunAsWell() {
+    var matrixId = "@supervisor-2974:matrix.test";
+    var counsellor = aCounsellor(matrixId);
+    lifecycle.beginImmediateConsultantDeletion(counsellor, "admin", null);
+    counsellor.setMatrixAccountClosed(true);
+    consultants.save(counsellor);
+    var id = counsellor.getId();
+    var supervision =
+        supervisions.save(
+            de.caritas.cob.userservice.api.model.SessionSupervisor.builder()
+                .session(sessions.findById(sessionId).orElseThrow())
+                .supervisorConsultant(counsellor)
+                .addedByConsultant(counsellor)
+                .addedDate(LocalDateTime.now())
+                .isActive(true)
+                .matrixRoomId("!side-2974:matrix.test")
+                .build());
+    letTheWindowOfTheCounsellorPass(id);
+
+    try {
+      scheduler.deleteDue();
+      assertThat(consultants.findById(id).orElseThrow().isMatrixAccountClosed()).isFalse();
+
+      when(matrixSynapseService.deactivateUser(matrixId)).thenReturn(true);
+      clearInvocations(matrixSynapseService);
+      scheduler.deleteDue();
+
+      verify(matrixSynapseService).deactivateUser(matrixId);
+      assertThat(consultants.findById(id).orElseThrow().isMatrixAccountClosed()).isTrue();
+    } finally {
+      supervisions.deleteById(supervision.getId());
+    }
   }
 
   /** The other counsellor's own deletion can still be cancelled: they may come back. */
