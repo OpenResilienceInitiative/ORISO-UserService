@@ -1211,7 +1211,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   @Override
   public boolean updateUserDisplayName(String matrixUserId, String displayName) {
     try {
-      // Get admin token
       String adminToken = getAdminAccessToken();
       if (adminToken == null) {
         log.warn("Could not get admin token for Matrix display name update");
@@ -2965,13 +2964,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     }
   }
 
-  /**
-   * Gets messages from a Matrix room.
-   *
-   * @param roomId the room ID
-   * @param accessToken the access token
-   * @return the list of messages
-   */
   public java.util.List<java.util.Map<String, Object>> getRoomMessages(
       String roomId, String accessToken) {
     try {
@@ -3177,7 +3169,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       String message =
           nonce + "\0" + username + "\0" + password + "\0" + (admin ? "admin" : "notadmin");
 
-      // Get the registration shared secret
       String sharedSecret = matrixConfig.getRegistrationSharedSecret();
 
       // Create HMAC-SHA1 instance

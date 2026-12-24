@@ -754,8 +754,6 @@ public class AgencyInviteLinkService {
                     "No agency in the invite link tenant serves the configured consulting type and topic"));
   }
 
-  // ---------------------------------------------------------------------------------------------
-
   private void applyDefaults(CreateInviteLinkCommand cmd) {
     if (isBlank(cmd.getLinkKind())) cmd.setLinkKind(InviteLinkKind.EXTERNAL_INBOUND.name());
     if (isBlank(cmd.getChatType())) cmd.setChatType(InviteLinkChatType.LIVE_CHAT.name());

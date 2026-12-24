@@ -255,7 +255,7 @@ class MatrixEventListenerServiceTest {
     assertThat(acquired).isFalse();
   }
 
-  // ── classifyContent ────────────────────────────────────────────────────────
+  // classifyContent
 
   static Stream<Arguments> knownMsgTypes() {
     return Stream.of(
@@ -294,7 +294,7 @@ class MatrixEventListenerServiceTest {
     assertThat(invokeClassifyContent(newService(), "m.custom")).isEqualTo("OTHER");
   }
 
-  // ── extractThreadRootId ────────────────────────────────────────────────────
+  // extractThreadRootId
 
   @Test
   void extractThreadRootId_shouldReturnNull_whenContentIsNull() {
@@ -331,7 +331,7 @@ class MatrixEventListenerServiceTest {
     assertThat(invokeExtractThreadRootId(newService(), content)).isEqualTo("$root-event");
   }
 
-  // ── extractMessageBody ───────────────────────────────────────────────────────
+  // extractMessageBody
 
   @Test
   void extractMessageBody_shouldReturnBody_whenPresent() {
@@ -359,7 +359,7 @@ class MatrixEventListenerServiceTest {
     assertThat(invokeExtractMessageBody(newService(), null)).isNull();
   }
 
-  // ── buildPrivacyEnvelope ─────────────────────────────────────────────────────
+  // buildPrivacyEnvelope
 
   @Test
   void buildPrivacyEnvelope_shouldFlagAttachment_whenMsgtypeIsImage() {
@@ -433,7 +433,7 @@ class MatrixEventListenerServiceTest {
     assertThat(envelope.getRoomId()).isEqualTo("!room:matrix");
   }
 
-  // ── buildRecipientSet ────────────────────────────────────────────────────────
+  // buildRecipientSet
 
   private static Session sessionWithParticipants(User user, Consultant consultant) {
     var session = new Session();
@@ -489,7 +489,7 @@ class MatrixEventListenerServiceTest {
         .containsExactly("user-1");
   }
 
-  // ── registerRoom / unregisterRoom ───────────────────────────────────────────
+  // registerRoom / unregisterRoom
 
   @Test
   void registerRoom_shouldPopulateBothMaps_whenRoomIdValid() {
@@ -617,7 +617,7 @@ class MatrixEventListenerServiceTest {
     assertThat(roomToUsers).isEmpty();
   }
 
-  // ── safeContentLog ───────────────────────────────────────────────────────────
+  // safeContentLog
 
   @Test
   void safeContentLog_shouldNotThrow_whenEnvelopeIsNull() {
@@ -654,7 +654,7 @@ class MatrixEventListenerServiceTest {
                     && e.getFormattedMessage().contains("hasAttachment=true"));
   }
 
-  // ── bootstrapAdminToken (exception path) ────────────────────────────────────
+  // bootstrapAdminToken (exception path)
 
   @Test
   void bootstrapAdminToken_shouldRecoverAfterException_thenReturnToken() {
@@ -726,7 +726,7 @@ class MatrixEventListenerServiceTest {
     Thread.interrupted();
   }
 
-  // ── shutdown ───────────────────────────────────────────────────────────────
+  // shutdown
 
   @Test
   void shutdown_shouldStopExecutorWithoutThrowing() {
@@ -739,7 +739,7 @@ class MatrixEventListenerServiceTest {
     assertThat(executor.isShutdown()).isTrue();
   }
 
-  // ── resolveDomainUserIdFromMatrixUserId ────────────────────────────────────
+  // resolveDomainUserIdFromMatrixUserId
 
   @Test
   void resolveDomainUserIdFromMatrixUserId_shouldReturnNull_whenMatrixUserIdBlank() {
@@ -783,7 +783,7 @@ class MatrixEventListenerServiceTest {
     assertThat(invokeResolveDomainUserId(newService(), SENDER_MATRIX_ID)).isNull();
   }
 
-  // ── resolveSessionIdForRoom / getRecipientCandidatesForRoom ────────────────
+  // resolveSessionIdForRoom / getRecipientCandidatesForRoom
 
   @Test
   void resolveSessionIdForRoom_shouldReturnCachedValue_whenAlreadyRegistered() {
@@ -846,7 +846,7 @@ class MatrixEventListenerServiceTest {
     assertThat(invokeGetRecipientCandidatesForRoom(newService(), MATRIX_ROOM_ID)).isEmpty();
   }
 
-  // ── performMatrixSync ──────────────────────────────────────────────────────
+  // performMatrixSync
 
   @Test
   void performMatrixSync_shouldAppendSinceToken_whenSyncTokenPresent() {
@@ -1052,7 +1052,7 @@ class MatrixEventListenerServiceTest {
     assertThat(ReflectionTestUtils.getField(service, "syncToken")).isEqualTo("previous-batch");
   }
 
-  // ── tenant of each unit of work ───────────────────────────────────────────
+  // tenant of each unit of work
 
   @Test
   void syncCycle_Should_RunInTheTechnicalTenant_When_TheWorkerThreadCarriesAnotherOne() {
@@ -1156,7 +1156,7 @@ class MatrixEventListenerServiceTest {
     verify(emailSyncCursorStore, never()).write(anyString());
   }
 
-  // ── processMatrixSyncEvents ────────────────────────────────────────────────
+  // processMatrixSyncEvents
 
   @Test
   void processMatrixSyncEvents_shouldReturnEarly_whenSyncResultNull() {
@@ -1261,7 +1261,7 @@ class MatrixEventListenerServiceTest {
     org.mockito.Mockito.verifyNoInteractions(interactions);
   }
 
-  // ── Admin Statistik communication tracking ─────────────────────────────────
+  // Admin Statistik communication tracking
 
   @Test
   void adviceSeekerMessage_isCountedForTheMappedSession_andNotAsCounsellorMessage() {
@@ -1678,7 +1678,7 @@ class MatrixEventListenerServiceTest {
     verify(mobilePushNotificationService).triggerMobilePushNotification(List.of(ASKER_DOMAIN_ID));
   }
 
-  // ── processMatrixEvent (call events) ───────────────────────────────────────
+  // processMatrixEvent (call events)
 
   @Test
   void processMatrixEvent_shouldIgnoreUnknownEventTypes() {
@@ -1915,7 +1915,7 @@ class MatrixEventListenerServiceTest {
             });
   }
 
-  // ── processMatrixEvent (m.room.encrypted — E2EE rooms) ─────────────────────
+  // processMatrixEvent (m.room.encrypted — E2EE rooms)
 
   @Test
   void processMatrixEvent_shouldTreatEncryptedEventAsMessage_forE2eeRooms() {

@@ -138,7 +138,7 @@ class FinishAnonymousConversationFacadeTest {
         () -> this.finishAnonymousConversationFacade.finishConversation(1L));
   }
 
-  // --- an accepted Live Chat of another tenant (#774) ---------------------------------------
+  // an accepted Live Chat of another tenant (#774)
 
   /** Like the real tenant filter: the guest's session only shows in the technical tenant. */
   private void givenSessionOfAnotherTenant(Session session) {

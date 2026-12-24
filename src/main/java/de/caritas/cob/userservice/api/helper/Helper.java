@@ -10,7 +10,6 @@ import org.jsoup.nodes.Document.OutputSettings;
 import org.jsoup.safety.Safelist;
 import org.springframework.stereotype.Component;
 
-/** Helper class */
 @Component
 public class Helper {
 

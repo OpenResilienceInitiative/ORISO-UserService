@@ -2913,7 +2913,7 @@ class UserControllerAuthorizationIT {
     verifyNoMoreInteractions(requestedContactSheetService);
   }
 
-  // ── FE#1876 ─────────────────────────────────────────────────────────────
+  // FE#1876
 
   private static final String PATH_RECOMMEND_FURTHER_COUNSELLING =
       "/users/sessions/123/further-counselling-recommendation";

@@ -257,7 +257,7 @@ class UserAdminAgencyScopeIT {
             .getUser();
   }
 
-  // --- POST /useradmin/agency/{agencyId}/changetype ------------------------------
+  // POST /useradmin/agency/{agencyId}/changetype
 
   @Test
   @AsTenantAdmin
@@ -299,7 +299,7 @@ class UserAdminAgencyScopeIT {
     assertThat(isTeamConsultant(ownConsultant)).isTrue();
   }
 
-  // --- POST /useradmin/agencies/{agencyId}/casesharingstamp (#1797) ---------------
+  // POST /useradmin/agencies/{agencyId}/casesharingstamp (#1797)
 
   @Test
   @AsAgencyAdmin
@@ -325,7 +325,7 @@ class UserAdminAgencyScopeIT {
     assertStatus(result, 503);
   }
 
-  // --- GET /useradmin/agencies/{agencyId}/consultants ----------------------------
+  // GET /useradmin/agencies/{agencyId}/consultants
 
   @Test
   @AsTenantAdmin
@@ -374,7 +374,7 @@ class UserAdminAgencyScopeIT {
     assertThat(result.getResponse().getContentAsString()).contains(ownConsultant.getId());
   }
 
-  // --- DELETE /useradmin/consultants/{consultantId}/agencies/{agencyId} -----------
+  // DELETE /useradmin/consultants/{consultantId}/agencies/{agencyId}
 
   @Test
   @AsAgencyAdmin
@@ -436,7 +436,7 @@ class UserAdminAgencyScopeIT {
     assertThat(activeAgenciesOf(sharedConsultant)).containsOnly(OTHER_AGENCY_OF_OWN_TENANT);
   }
 
-  // --- orphaned relations: the agency is gone from AgencyService ------------------------
+  // orphaned relations: the agency is gone from AgencyService
 
   @Test
   @AsTenantAdmin
@@ -529,7 +529,7 @@ class UserAdminAgencyScopeIT {
         .isEmpty();
   }
 
-  // --- counsellor routes, agency admin vs. a counsellor of another agency ----------
+  // counsellor routes, agency admin vs. a counsellor of another agency
 
   @Test
   @AsAgencyAdmin
@@ -1238,7 +1238,7 @@ class UserAdminAgencyScopeIT {
     assertStatus(result, 403);
   }
 
-  // --- advice-seeker routes, agency admin vs. an asker of another agency -----------
+  // advice-seeker routes, agency admin vs. an asker of another agency
 
   @Test
   @AsAgencyAdmin
@@ -1316,7 +1316,7 @@ class UserAdminAgencyScopeIT {
     assertThat(pausedBy(ownAsker)).isEqualTo(callingAgencyAdmin.getId());
   }
 
-  // --- who counts as platform ---------------------------------------------------------------
+  // who counts as platform
 
   @Test
   @AsTenantAdmin
@@ -1367,7 +1367,7 @@ class UserAdminAgencyScopeIT {
     assertStatus(result, 200);
   }
 
-  // --- GET /useradmin/agencyadmins ---------------------------------------------------------------
+  // GET /useradmin/agencyadmins
 
   @Test
   @AsAgencyAdmin
@@ -1388,7 +1388,7 @@ class UserAdminAgencyScopeIT {
     assertStatus(result, 200);
   }
 
-  // --- POST /useradmin/agencyadmins --------------------------------------------------------------
+  // POST /useradmin/agencyadmins
 
   @Test
   @AsAgencyAdmin
@@ -1411,7 +1411,7 @@ class UserAdminAgencyScopeIT {
     assertStatus(result, 403);
   }
 
-  // --- /useradmin/invitelinks --------------------------------------------------------------------
+  // /useradmin/invitelinks
 
   @Test
   @AsAgencyAdmin
@@ -1599,7 +1599,7 @@ class UserAdminAgencyScopeIT {
     assertStatus(result, 200);
   }
 
-  // --- helpers ---------------------------------------------------------------------------------
+  // helpers
 
   private static void assertStatus(MvcResult result, int expected) {
     assertThat(result.getResponse().getStatus()).as("HTTP status").isEqualTo(expected);

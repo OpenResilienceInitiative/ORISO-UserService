@@ -603,7 +603,7 @@ public class SessionArchiveServiceTest {
     verify(session, times(1)).setStatus(SessionStatus.IN_PROGRESS);
   }
 
-  // ── FE#1876 S6: ending a same-topic duplicate ────────────────────────────
+  // FE#1876 S6: ending a same-topic duplicate
 
   private Session acceptedSession(long id, String askerId) {
     var asker = new User();
