@@ -394,6 +394,22 @@
       }
     },
     {
+      "id": "ended-group-invite-sweep",
+      "source": "src/main/java/de/caritas/cob/userservice/api/service/chat/EndedGroupInviteSweep.java",
+      "kind": "scheduler",
+      "owner": "sessions-group-chat",
+      "risk": "performance",
+      "components": [
+        "sweep"
+      ],
+      "decision": "Every replica may run it: it only deletes traces older than the retention period, so a concurrent or replayed run finds the same rows gone and changes nothing.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe"
+    },
+    {
       "id": "matrix-displayname-reconciliation",
       "source": "src/main/java/de/caritas/cob/userservice/api/service/consultant/MatrixDisplayNameReconciliationScheduler.java",
       "kind": "scheduler",
