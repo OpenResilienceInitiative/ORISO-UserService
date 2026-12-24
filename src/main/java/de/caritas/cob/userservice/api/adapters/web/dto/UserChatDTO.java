@@ -164,9 +164,12 @@ public class UserChatDTO {
    * Gesprächskreis (#1662): the guest account mode the counsellor saved for the invite link, as
    * stored, so the edit form round-trips it. It is not capped: what a guest actually gets is the
    * saved mode capped by what the platform and the Träger allow at entry, as the public invite
-   * context ({@code GroupInviteRegistration#publicGuestAccountMode}) and the registration report.
+   * context ({@code GroupInviteRegistration#publicInvite}) and the registration report.
    */
   @ApiModelProperty
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private de.caritas.cob.userservice.api.model.GuestAccountMode guestAccountMode;
+
+  /** A self-help group with no date still running or to come (#1484). */
+  @ApiModelProperty private boolean ended;
 }

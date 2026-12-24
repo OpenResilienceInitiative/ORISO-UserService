@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <!-- #1484: the invite link of an ended self-help group keeps saying "ended" for a while. No
+       foreign key: the chat row is usually gone. -->
+  <changeSet id="20261224-ended-group-invite-1484" author="oriso">
+    <createTable tableName="ended_group_invite">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="chat_id" type="BIGINT">
+        <constraints nullable="false"/>
+      </column>
+      <column name="agency_id" type="BIGINT">
+        <constraints nullable="false"/>
+      </column>
+      <column name="token_hash" type="VARCHAR(64)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="ended_at" type="DATETIME">
+        <constraints nullable="false"/>
+      </column>
+    </createTable>
+    <createIndex tableName="ended_group_invite" indexName="idx_ended_group_invite_chat">
+      <column name="chat_id"/>
+    </createIndex>
+    <createIndex tableName="ended_group_invite" indexName="idx_ended_group_invite_ended_at">
+      <column name="ended_at"/>
+    </createIndex>
+    <rollback>
+      <dropTable tableName="ended_group_invite"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

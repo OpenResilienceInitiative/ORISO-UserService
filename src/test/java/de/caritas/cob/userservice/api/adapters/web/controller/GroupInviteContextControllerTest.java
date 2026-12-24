@@ -4,6 +4,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import de.caritas.cob.userservice.api.adapters.web.controller.interceptor.ApiResponseEntityExceptionHandler;
@@ -32,8 +33,9 @@ class GroupInviteContextControllerTest {
 
   @Test
   void theContextNamesTheCappedModeAndNothingElse() throws Exception {
-    when(registration.publicGuestAccountMode(600L, 70L, "secret"))
-        .thenReturn(GuestAccountMode.GUEST_CHOOSES);
+    when(registration.publicInvite(600L, 70L, "secret"))
+        .thenReturn(
+            new GroupInviteRegistration.PublicInvite(false, GuestAccountMode.GUEST_CHOOSES));
 
     mvc.perform(
             get("/users/chat/600/invite-context")
@@ -43,13 +45,27 @@ class GroupInviteContextControllerTest {
         .andExpect(
             content()
                 .json(
-                    "{\"guestAccountMode\":\"GUEST_CHOOSES\"}",
+                    "{\"state\":\"OPEN\",\"guestAccountMode\":\"GUEST_CHOOSES\"}",
                     org.springframework.test.json.JsonCompareMode.STRICT));
   }
 
   @Test
+  void anEndedCircleSaysSoWithoutAMode() throws Exception {
+    when(registration.publicInvite(600L, 70L, "secret"))
+        .thenReturn(new GroupInviteRegistration.PublicInvite(true, null));
+
+    mvc.perform(
+            get("/users/chat/600/invite-context")
+                .param("agencyId", "70")
+                .header("X-Invite-Token", "secret"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("ENDED"))
+        .andExpect(jsonPath("$.guestAccountMode").value("PERMANENT"));
+  }
+
+  @Test
   void aWrongSecretIsRefusedLikeTheRegistration() throws Exception {
-    when(registration.publicGuestAccountMode(600L, 70L, "guessed"))
+    when(registration.publicInvite(600L, 70L, "guessed"))
         .thenThrow(
             new CustomValidationHttpStatusException(
                 HttpStatusExceptionReason.GROUP_INVITE_INVALID, HttpStatus.FORBIDDEN));
@@ -64,8 +80,9 @@ class GroupInviteContextControllerTest {
   /** ORISO-Frontend#1684: the secret travels in X-Invite-Token, not in the logged URL. */
   @Test
   void theSecretIsReadFromTheInviteTokenHeader() throws Exception {
-    when(registration.publicGuestAccountMode(600L, 70L, "secret"))
-        .thenReturn(GuestAccountMode.GUEST_CHOOSES);
+    when(registration.publicInvite(600L, 70L, "secret"))
+        .thenReturn(
+            new GroupInviteRegistration.PublicInvite(false, GuestAccountMode.GUEST_CHOOSES));
 
     mvc.perform(
             get("/users/chat/600/invite-context")
@@ -75,15 +92,15 @@ class GroupInviteContextControllerTest {
         .andExpect(
             content()
                 .json(
-                    "{\"guestAccountMode\":\"GUEST_CHOOSES\"}",
+                    "{\"state\":\"OPEN\",\"guestAccountMode\":\"GUEST_CHOOSES\"}",
                     org.springframework.test.json.JsonCompareMode.STRICT));
   }
 
   @Test
   void theHeaderSecretWinsOverTheQuerySecret() throws Exception {
-    when(registration.publicGuestAccountMode(600L, 70L, "secret"))
-        .thenReturn(GuestAccountMode.PERMANENT);
-    when(registration.publicGuestAccountMode(600L, 70L, "guessed"))
+    when(registration.publicInvite(600L, 70L, "secret"))
+        .thenReturn(new GroupInviteRegistration.PublicInvite(false, GuestAccountMode.PERMANENT));
+    when(registration.publicInvite(600L, 70L, "guessed"))
         .thenThrow(
             new CustomValidationHttpStatusException(
                 HttpStatusExceptionReason.GROUP_INVITE_INVALID, HttpStatus.FORBIDDEN));
@@ -104,8 +121,8 @@ class GroupInviteContextControllerTest {
 
   @Test
   void aBlankHeaderCountsAsAbsent() throws Exception {
-    when(registration.publicGuestAccountMode(600L, 70L, "secret"))
-        .thenReturn(GuestAccountMode.TEMPORARY);
+    when(registration.publicInvite(600L, 70L, "secret"))
+        .thenReturn(new GroupInviteRegistration.PublicInvite(false, GuestAccountMode.TEMPORARY));
 
     mvc.perform(
             get("/users/chat/600/invite-context")

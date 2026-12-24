@@ -683,7 +683,8 @@ class ChatMembersOnlyMariaDbIT {
         mock(CalendarRoomAccess.class),
         tokens,
         new ConsultantDisplayNameResolver(),
-        de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted());
+        de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
+        mock(de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService.class));
   }
 
   private ConsultantDataFacade nameFacade() {

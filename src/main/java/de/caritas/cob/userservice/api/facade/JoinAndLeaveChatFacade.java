@@ -48,6 +48,7 @@ public class JoinAndLeaveChatFacade {
   private final MatrixSynapseService matrixSynapseService;
   private final RecurringGroupStopCoordinator recurringStops;
   private final GroupWaitingRoomService groupWaitingRoom;
+  private final de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService seriesEnd;
   private final UserChatRepository userChatRepository;
 
   public void joinChat(Long chatId, AuthenticatedUser authenticatedUser) {
@@ -237,16 +238,24 @@ public class JoinAndLeaveChatFacade {
   }
 
   private void finishLastLeave(Chat chat) {
+    // A circle that took place, or whose dates are over, stays recognisable by its link (#1484).
+    boolean tookPlace = chat.isActive() || seriesEnd.isEnded(chat);
     if (chat.isRepetitive()) {
       if (chat.nextStart() != null) {
         var matrixRoomId = chatReCreator.recreateMessengerChat(chat);
         chatReCreator.updateAsNextChat(chat, matrixRoomId);
       } else {
         matrixChatShutdownService.shutdownRoom(chat);
+        if (tookPlace) {
+          seriesEnd.rememberEnded(chat);
+        }
         chat.setActive(false);
         chatService.saveChat(chat);
       }
     } else {
+      if (tookPlace) {
+        seriesEnd.rememberEnded(chat);
+      }
       chatService.deleteChat(chat);
       if (!chat.isMembersOnly()) {
         // A members-only room was purged strictly by deleteChat, in its transaction. A second purge

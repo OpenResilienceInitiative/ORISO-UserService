@@ -629,8 +629,8 @@ public class MatrixEventListenerService {
     }
 
     // Get users who should receive notification (exclude sender)
-    Set<String> userIds = getRecipientCandidatesForRoom(roomId);
-    if (userIds == null || userIds.isEmpty()) {
+    Set<String> userIds = withInvitationMembers(roomId, getRecipientCandidatesForRoom(roomId));
+    if (userIds.isEmpty()) {
       return false;
     }
 
@@ -888,6 +888,19 @@ public class MatrixEventListenerService {
     Set<String> recipients = buildRecipientSet(session);
     roomToSessionMap.put(roomId, session.getId());
     roomToUsersMap.put(roomId, recipients);
+    return recipients;
+  }
+
+  /**
+   * Owner and counsellor are cached per room; invitation members are added fresh each time (#1759),
+   * so nobody stays a recipient after being removed.
+   */
+  private Set<String> withInvitationMembers(String roomId, Set<String> cached) {
+    Long sessionId = roomToSessionMap.get(roomId);
+    Set<String> recipients = new HashSet<>(cached == null ? Set.of() : cached);
+    if (sessionId != null) {
+      recipients.addAll(sessionService.invitationMemberUserIds(sessionId));
+    }
     return recipients;
   }
 

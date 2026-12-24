@@ -75,6 +75,11 @@ public class EventNotificationService {
   private final @NonNull EventNotificationDeduplicationWriter deduplicationWriter;
   private final @NonNull MatrixFeedUpdateSignalService feedUpdateSignalService;
   private final @NonNull ConsultantDisplayNameResolver consultantDisplayNameResolver;
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository
+      directInvitationMembers;
+
   private final Map<String, ActiveViewState> activeViewByUserId = new ConcurrentHashMap<>();
   private final ObjectMapper paramsObjectMapper = new ObjectMapper();
   private volatile LongSupplier monotonicNanos = System::nanoTime;
@@ -930,21 +935,19 @@ public class EventNotificationService {
     String contentClass = envelope != null ? envelope.getContentClass() : null;
     String matrixEventId = envelope != null ? envelope.getMessageId() : null;
 
-    if (!supervisorMessage
-        && session.getUser() != null
-        && session.getUser().getUserId() != null
-        && !session.getUser().getUserId().equals(senderUserId)
-        && !shouldSuppressNotification(session.getUser().getUserId(), roomId, null)) {
-      createMessageEventDeduplicated(
-          "message.new",
-          matrixEventId,
-          session.getUser().getUserId(),
-          "New message",
-          text,
-          buildMessageParams(session, senderLabel, contentClass, "user", matrixEventId),
-          buildSessionActionPathForRecipient(session, session.getUser().getUserId(), null),
-          session.getId(),
-          session.getTenantId());
+    for (String asker : supervisorMessage ? List.<String>of() : askerRecipients(session)) {
+      if (!asker.equals(senderUserId) && !shouldSuppressNotification(asker, roomId, null)) {
+        createMessageEventDeduplicated(
+            "message.new",
+            matrixEventId,
+            asker,
+            "New message",
+            text,
+            buildMessageParams(session, senderLabel, contentClass, "user", matrixEventId),
+            buildSessionActionPathForRecipient(session, asker, null),
+            session.getId(),
+            session.getTenantId());
+      }
     }
 
     if (session.getConsultant() != null
@@ -1024,22 +1027,20 @@ public class EventNotificationService {
     String contentClass = envelope != null ? envelope.getContentClass() : null;
     String matrixEventId = envelope != null ? envelope.getMessageId() : null;
 
-    if (!supervisorMessage
-        && session.getUser() != null
-        && session.getUser().getUserId() != null
-        && !session.getUser().getUserId().equals(senderUserId)
-        && !shouldSuppressNotification(session.getUser().getUserId(), roomId, threadRootId)) {
-      createMessageEventDeduplicated(
-          "thread.reply.new",
-          matrixEventId,
-          session.getUser().getUserId(),
-          "New thread reply",
-          text,
-          buildThreadReplyParams(
-              session, senderLabel, contentClass, threadRootId, "user", matrixEventId),
-          buildSessionActionPathForRecipient(session, session.getUser().getUserId(), threadRootId),
-          session.getId(),
-          session.getTenantId());
+    for (String asker : supervisorMessage ? List.<String>of() : askerRecipients(session)) {
+      if (!asker.equals(senderUserId) && !shouldSuppressNotification(asker, roomId, threadRootId)) {
+        createMessageEventDeduplicated(
+            "thread.reply.new",
+            matrixEventId,
+            asker,
+            "New thread reply",
+            text,
+            buildThreadReplyParams(
+                session, senderLabel, contentClass, threadRootId, "user", matrixEventId),
+            buildSessionActionPathForRecipient(session, asker, threadRootId),
+            session.getId(),
+            session.getTenantId());
+      }
     }
 
     if (session.getConsultant() != null
@@ -1980,6 +1981,25 @@ public class EventNotificationService {
       return listPath;
     }
     return listPath + "/" + roomRef + "/" + session.getId();
+  }
+
+  /**
+   * The advice seeker side of a conversation: its owner and, after an appointment invitation, every
+   * confirmed member of the shared conversation (#1759).
+   */
+  private Set<String> askerRecipients(Session session) {
+    var recipients = new java.util.LinkedHashSet<String>();
+    if (session.getUser() != null && session.getUser().getUserId() != null) {
+      recipients.add(session.getUser().getUserId());
+    }
+    if (directInvitationMembers != null && session.getId() != null) {
+      directInvitationMembers.findBySessionIdAndRemovedAtIsNull(session.getId()).stream()
+          .filter(
+              de.caritas.cob.userservice.api.service.agencyinvitelink.DirectInvitationMemberships
+                  ::isMember)
+          .forEach(member -> recipients.add(member.getUserId()));
+    }
+    return recipients;
   }
 
   private String buildSessionActionPathForRecipient(

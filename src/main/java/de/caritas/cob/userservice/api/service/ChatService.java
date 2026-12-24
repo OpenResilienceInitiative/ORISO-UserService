@@ -43,6 +43,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 public class ChatService {
 
+  private final de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService seriesEnd;
   private final @NonNull ChatRepository chatRepository;
   private final @NonNull de.caritas.cob.userservice.api.service.matrixgroup
           .GroupMatrixLifecycleCleanup
@@ -186,6 +187,8 @@ public class ChatService {
     }
 
     int oldRepeatCount = appointmentEvents.seedBeforeEdit(chat);
+    // New dates open an ended series again (#1484).
+    seriesEnd.forget(chatId);
     Set<String> oldCounselorIds =
         groupChatParticipantRepository.findBySeriesId(chatId).stream()
             .map(member -> member.getConsultantId())

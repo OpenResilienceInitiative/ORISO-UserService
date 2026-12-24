@@ -73,6 +73,7 @@ class GroupChatInviteLinkE2EIT {
   @Autowired private ConsultantAgencyRepository consultantAgencyRepository;
   @Autowired private UserRepository userRepository;
   @Autowired private ChatRepository chatRepository;
+  @Autowired private de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService seriesEnd;
   @Autowired private ChatAgencyRepository chatAgencyRepository;
   @Autowired private UserChatRepository userChatRepository;
   @Autowired private GroupChatParticipantRepository participantRepository;
@@ -215,8 +216,9 @@ class GroupChatInviteLinkE2EIT {
                 .queryParam("agencyId", String.valueOf(GROUP_AGENCY))
                 .queryParam("inviteToken", inviteTokenOf(selfHelpGroup)))
         .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("OPEN"))
         .andExpect(jsonPath("$.guestAccountMode").value("GUEST_CHOOSES"))
-        .andExpect(jsonPath("$.length()").value(1));
+        .andExpect(jsonPath("$.length()").value(2));
 
     mockMvc
         .perform(
@@ -224,6 +226,34 @@ class GroupChatInviteLinkE2EIT {
                 .queryParam("agencyId", String.valueOf(GROUP_AGENCY))
                 .queryParam("inviteToken", "guessed"))
         .andExpect(status().isForbidden())
+        .andExpect(header().string("X-Reason", "GROUP_INVITE_INVALID"));
+  }
+
+  /** #1484: a finished group says so to the holder of its link and lets nobody in. */
+  @Test
+  @WithMockUser(authorities = AuthorityValue.USER_DEFAULT)
+  void theLinkOfADeletedOneOffGroupSaysItHasEnded() throws Exception {
+    var id = selfHelpGroup.getId();
+    var token = inviteTokenOf(selfHelpGroup);
+    seriesEnd.rememberEnded(chatRepository.findById(id).orElseThrow());
+    chatRepository.deleteById(id);
+    flushAndClear();
+    actingAsClient();
+
+    mockMvc
+        .perform(
+            get("/users/chat/" + id + "/invite-context")
+                .queryParam("agencyId", String.valueOf(GROUP_AGENCY))
+                .queryParam("inviteToken", token))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("ENDED"));
+    mockMvc
+        .perform(clientPut("/users/chat/" + id + "/assign").queryParam("inviteToken", token))
+        .andExpect(status().isConflict())
+        .andExpect(header().string("X-Reason", "GROUP_SERIES_ENDED"));
+    mockMvc
+        .perform(clientPut("/users/chat/" + id + "/assign").queryParam("inviteToken", "guessed"))
+        .andExpect(status().isNotFound())
         .andExpect(header().string("X-Reason", "GROUP_INVITE_INVALID"));
   }
 

@@ -46,6 +46,8 @@ public class GetChatFacadeTest {
 
   @Mock private ChatService chatService;
 
+  @Mock private de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService seriesEnd;
+
   @Mock private ChatPermissionVerifier chatPermissionVerifier;
 
   @Mock private AuthenticatedUser authenticatedUser;

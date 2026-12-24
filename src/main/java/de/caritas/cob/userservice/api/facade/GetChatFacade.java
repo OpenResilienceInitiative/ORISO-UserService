@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.helper.ChatPermissionVerifier;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.service.ChatService;
+import de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import lombok.NonNull;
@@ -28,6 +29,7 @@ public class GetChatFacade {
   private final @NonNull AuthenticatedUser authenticatedUser;
   private final @NonNull UserService userService;
   private final @NonNull GroupChatMembershipService groupChatMembershipService;
+  private final @NonNull GroupSeriesEndService seriesEnd;
 
   /**
    * Get chat info.
@@ -49,7 +51,8 @@ public class GetChatFacade {
         new ChatInfoResponseDTO()
             .id(chat.getId())
             .matrixRoomId(chat.getMatrixRoomId())
-            .active(isTrue(chat.isActive()));
+            .active(isTrue(chat.isActive()))
+            .ended(seriesEnd.isEnded(chat));
 
     if (isTrue(includeCallerBan)
         && chat.isActive()

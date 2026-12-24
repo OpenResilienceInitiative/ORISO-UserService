@@ -46,6 +46,8 @@ class JoinAndLeaveChatFacadeTest {
   @InjectMocks private JoinAndLeaveChatFacade facade;
 
   @Mock private ChatService chatService;
+
+  @Mock private de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService seriesEnd;
   @Mock private AuthenticatedUser authenticatedUser;
   @Mock private ChatPermissionVerifier chatPermissionVerifier;
   @Mock private ConsultantService consultantService;

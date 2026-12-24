@@ -52,7 +52,7 @@ class MatrixSyncControllerTest {
 
   @Test
   void registerRoomForSync_ShouldThrowForbiddenBeforeRegistering_WhenSessionAccessIsDenied() {
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenThrow(new ForbiddenException("No permission"));
 
     assertThrows(ForbiddenException.class, () -> controller.registerRoomForSync(SESSION_ID));
@@ -74,7 +74,7 @@ class MatrixSyncControllerTest {
 
   @Test
   void registerRoomForSync_ShouldRegisterRoom_WhenAuthorizedParticipant() {
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithMatrixRoom());
 
     var response = controller.registerRoomForSync(SESSION_ID);
@@ -86,7 +86,7 @@ class MatrixSyncControllerTest {
   @Test
   void registerRoomForSync_noMatrixRoom_returnsNotFoundWithErrorBody() {
     // Business reason: sessions without a Matrix room must not leak sync state to callers.
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithoutMatrixRoom());
 
     var response = controller.registerRoomForSync(SESSION_ID);
@@ -101,7 +101,7 @@ class MatrixSyncControllerTest {
   @Test
   void registerRoomForSync_withConsultant_registersTwoUserIds() {
     // Business reason: assigned consultants must receive live-event notifications alongside askers.
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithMatrixRoomAndConsultant());
     ArgumentCaptor<Set<String>> userIdsCaptor = ArgumentCaptor.forClass(Set.class);
 
@@ -117,7 +117,7 @@ class MatrixSyncControllerTest {
   @Test
   void registerRoomForSync_withoutConsultant_registersOneUserId() {
     // Business reason: unassigned sessions should only notify the asker, not a missing consultant.
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithMatrixRoom());
     ArgumentCaptor<Set<String>> userIdsCaptor = ArgumentCaptor.forClass(Set.class);
 
@@ -132,7 +132,7 @@ class MatrixSyncControllerTest {
   @Test
   void registerRoomForSync_happyPath_returnsSuccessResponseBody() {
     // Business reason: frontend needs room id and participant count to confirm sync registration.
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithMatrixRoom());
 
     var response = controller.registerRoomForSync(SESSION_ID);
@@ -148,7 +148,7 @@ class MatrixSyncControllerTest {
   @Test
   void registerRoomForSync_registerRoomThrows_returnsInternalServerError() {
     // Business reason: downstream listener failures must surface as 500, not crash the caller.
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithMatrixRoom());
     doThrow(new RuntimeException("listener down"))
         .when(matrixEventListenerService)
@@ -165,7 +165,7 @@ class MatrixSyncControllerTest {
   @Test
   void registerRoomForSync_sessionNotFound_propagatesNotFoundException() {
     // Business reason: missing sessions must reach the global handler as 404, not be swallowed.
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenThrow(new NotFoundException("Session not found"));
 
     assertThrows(NotFoundException.class, () -> controller.registerRoomForSync(SESSION_ID));
@@ -236,7 +236,7 @@ class MatrixSyncControllerTest {
   void registerRoomForSync_shouldEnsureAdminIsInRoom_soSyncLoopReceivesEvents() {
     // The listener /sync loop runs as the technical admin and only sees rooms the
     // admin has joined — registering must therefore also heal the admin membership.
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithMatrixRoom());
 
     controller.registerRoomForSync(SESSION_ID);
@@ -246,7 +246,7 @@ class MatrixSyncControllerTest {
 
   @Test
   void registerRoomForSync_shouldStillSucceed_whenEnsureAdminInRoomFails() {
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithMatrixRoom());
     when(matrixSynapseService.ensureAdminInRoom(MATRIX_ROOM_ID, "@seeker:matrix"))
         .thenThrow(new RuntimeException("matrix down"));
@@ -289,7 +289,8 @@ class MatrixSyncControllerTest {
     // US#1737: a rate-limited room creation left the enquiry without a room; opening it repairs.
     var enquiry = sessionWithoutMatrixRoom();
     enquiry.setStatus(Session.SessionStatus.NEW);
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(enquiry);
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
+        .thenReturn(enquiry);
     when(authenticatedUser.getUserId()).thenReturn(USER_ID);
     org.mockito.Mockito.doAnswer(
             invocation -> {
@@ -310,7 +311,8 @@ class MatrixSyncControllerTest {
   void registerRoomForSync_ShouldStillAnswerNotFound_WhenTheRepairCannotProvisionTheRoom() {
     var enquiry = sessionWithoutMatrixRoom();
     enquiry.setStatus(Session.SessionStatus.NEW);
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(enquiry);
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
+        .thenReturn(enquiry);
     when(authenticatedUser.getUserId()).thenReturn(USER_ID);
 
     var response = controller.registerRoomForSync(SESSION_ID);
@@ -324,7 +326,8 @@ class MatrixSyncControllerTest {
   void registerRoomForSync_ShouldNotProvisionARoom_ForSomeoneOtherThanTheAsker() {
     var enquiry = sessionWithoutMatrixRoom();
     enquiry.setStatus(Session.SessionStatus.NEW);
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(enquiry);
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
+        .thenReturn(enquiry);
     when(authenticatedUser.getUserId()).thenReturn(CONSULTANT_ID);
 
     var response = controller.registerRoomForSync(SESSION_ID);
@@ -337,7 +340,7 @@ class MatrixSyncControllerTest {
   void registerRoomForSync_ShouldNotProvisionARoom_ForAnAcceptedCase() {
     // Only an open enquiry gets the agency holding room; an accepted case keeps its own room.
     // The caller is the case's own advice seeker, so only the status check can refuse the repair.
-    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser))
+    when(sessionService.assertUserMayRegisterForNotifications(SESSION_ID, authenticatedUser))
         .thenReturn(sessionWithoutMatrixRoom());
     when(authenticatedUser.getUserId()).thenReturn(USER_ID);
 

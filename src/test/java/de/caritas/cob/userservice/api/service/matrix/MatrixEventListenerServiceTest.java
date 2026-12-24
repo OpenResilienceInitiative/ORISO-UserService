@@ -1185,6 +1185,47 @@ class MatrixEventListenerServiceTest {
   }
 
   @Test
+  void anInvitationMemberGetsTheSameNotificationAsTheOwner() {
+    var service = newServiceWithSyncExecutor();
+    service.registerRoom(10L, MATRIX_ROOM_ID, Set.of(ASKER_DOMAIN_ID, CONSULTANT_DOMAIN_ID));
+
+    when(sessionService.invitationMemberUserIds(10L)).thenReturn(List.of("second-person"));
+
+    var sender = consultantWithId(CONSULTANT_DOMAIN_ID);
+    when(userRepository.findByMatrixUserIdAndDeleteDateIsNull(CONSULTANT_MATRIX_ID))
+        .thenReturn(Optional.empty());
+    when(consultantRepository.findByMatrixUserIdAndDeleteDateIsNull(CONSULTANT_MATRIX_ID))
+        .thenReturn(Optional.of(sender));
+
+    var syncResult =
+        syncResultWithEvents(
+            MATRIX_ROOM_ID,
+            List.of(
+                messageEvent(CONSULTANT_MATRIX_ID, "m.text", "hello counsellor", "$evt-direct")));
+
+    invokeProcessMatrixSyncEvents(service, syncResult);
+
+    org.mockito.ArgumentCaptor<List<String>> recipients = org.mockito.ArgumentCaptor.captor();
+    verify(mobilePushNotificationService).triggerMobilePushNotification(recipients.capture());
+    assertThat(recipients.getValue()).containsExactlyInAnyOrder(ASKER_DOMAIN_ID, "second-person");
+    ArgumentCaptor<PrivacyEnvelope> envelopeCaptor = ArgumentCaptor.forClass(PrivacyEnvelope.class);
+    verify(eventNotificationService)
+        .createMessageNotificationFromRoom(
+            eq(MATRIX_ROOM_ID), eq(CONSULTANT_DOMAIN_ID), envelopeCaptor.capture());
+    assertThat(envelopeCaptor.getValue().getMessageId()).isEqualTo("$evt-direct");
+    verify(eventNotificationService, never())
+        .createThreadReplyNotificationFromRoom(
+            anyString(), any(), anyString(), any(PrivacyEnvelope.class));
+    verify(replyEmailService)
+        .onConsultantReply(MATRIX_ROOM_ID, "$evt-direct", CONSULTANT_MATRIX_ID);
+    // FE#1725 story 40: the service itself ignores rooms that are not internal groups.
+    verify(internalChatEmailService)
+        .onMatrixMessage(MATRIX_ROOM_ID, "$evt-direct", CONSULTANT_MATRIX_ID);
+    verify(consultantMessageStatService).recordMessageSent(CONSULTANT_DOMAIN_ID, 10L);
+    verify(communicationStatService, never()).recordAdviceSeekerMessage(any(), any());
+  }
+
+  @Test
   void processMatrixSyncEvents_shouldTriggerDirectMessageNotification_onRegisteredRoomMessage() {
     var service = newServiceWithSyncExecutor();
     service.registerRoom(10L, MATRIX_ROOM_ID, Set.of(ASKER_DOMAIN_ID, CONSULTANT_DOMAIN_ID));

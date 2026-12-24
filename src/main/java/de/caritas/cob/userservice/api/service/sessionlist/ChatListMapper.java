@@ -16,6 +16,7 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -35,6 +36,9 @@ final class ChatListMapper {
 
   /** Whether the owner's real name and username may go out with this chat (CrossTraegerNames). */
   private final Predicate<Chat> ownerNamed;
+
+  /** The self-help groups of this selection that have no date left (#1484). */
+  private final Set<Long> endedChatIds;
 
   UserSessionResponseDTO forUser(Chat chat) {
     return new UserSessionResponseDTO().chat(createUserChat(chat));
@@ -105,6 +109,7 @@ final class ChatListMapper {
     result.setModality(chat.getChatModality());
     result.setConversationType(chat.getConversationType());
     result.setTimezone(chat.getTimezone());
+    result.setEnded(endedChatIds.contains(chat.getId()));
     var profiles = chat.isMembersOnly() ? membersOnlyProfiles : localProfiles;
     result.setParticipants(
         participants.stream().map(p -> participantDto(chat, p, profiles)).toList());

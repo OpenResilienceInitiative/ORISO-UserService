@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.facade;
 
 import static de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason.GROUP_INVITE_INVALID;
+import static de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason.GROUP_SERIES_ENDED;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
@@ -16,6 +17,7 @@ import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatInviteTokens;
 import de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy;
+import de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.notification.GroupAppointmentSeriesEventProducer;
 import de.caritas.cob.userservice.api.service.user.UserService;
@@ -35,6 +37,7 @@ public class AssignChatFacade {
   private final GroupCounsellingDpaPolicy groupCounsellingDpaPolicy;
   private final GroupAppointmentSeriesEventProducer appointmentEvents;
   private final MembersOnlyChatAccess membersOnlyChatAccess;
+  private final GroupSeriesEndService seriesEnd;
 
   /**
    * Assign a chat to the authenticated user.
@@ -59,7 +62,14 @@ public class AssignChatFacade {
   public void assignChat(Long chatId, String inviteToken, AuthenticatedUser authenticatedUser) {
     // Each refusal of the link names GROUP_INVITE_INVALID with its old status, so the app can say
     // the link does not work (#1483). The Matrix-room-id path above is no invite link.
-    Chat chat = chatService.getChat(chatId).orElseThrow(() -> invalidInvite(HttpStatus.NOT_FOUND));
+    Chat chat =
+        chatService
+            .getChat(chatId)
+            .orElseThrow(
+                () ->
+                    seriesEnd.endedBehind(chatId, null, inviteToken)
+                        ? ended()
+                        : invalidInvite(HttpStatus.NOT_FOUND));
     if (ChatConverter.conversationTypeOf(chat) != ConversationType.SELF_HELP
         || !GroupChatInviteTokens.matches(chat.getInviteToken(), inviteToken)
         || membersOnlyChatAccess.concerns(chat)) {
@@ -72,6 +82,10 @@ public class AssignChatFacade {
     return new CustomValidationHttpStatusException(GROUP_INVITE_INVALID, status);
   }
 
+  private static CustomValidationHttpStatusException ended() {
+    return new CustomValidationHttpStatusException(GROUP_SERIES_ENDED, HttpStatus.CONFLICT);
+  }
+
   private void assignChat(Chat chat, AuthenticatedUser authenticatedUser) {
     // A members-only chat is a room of selected colleagues; no advice seeker is ever one of them.
     if (membersOnlyChatAccess.concerns(chat)) {
@@ -80,6 +94,9 @@ public class AssignChatFacade {
     User user = getUser(authenticatedUser);
     if (userChats.findByChatAndUser(chat, user).isPresent()) {
       throw new ConflictException("User is already assigned to chat");
+    }
+    if (seriesEnd.isEnded(chat)) {
+      throw ended();
     }
     groupCounsellingDpaPolicy.requireNewAdviceSeeker(chat, user.getMatrixUserId());
     chatService.saveUserChatRelation(UserChat.builder().user(user).chat(chat).build());
