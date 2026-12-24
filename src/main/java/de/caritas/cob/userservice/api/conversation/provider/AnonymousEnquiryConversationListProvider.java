@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionListResp
 import de.caritas.cob.userservice.api.conversation.model.ConversationListType;
 import de.caritas.cob.userservice.api.conversation.model.PageableListRequest;
 import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionEnricher;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
 import lombok.NonNull;
@@ -28,12 +29,15 @@ public class AnonymousEnquiryConversationListProvider implements ConversationLis
   private final @NonNull UserAccountService userAccountProvider;
   private final @NonNull EnquiryReader enquiries;
   private final @NonNull ConsultantSessionEnricher consultantSessionEnricher;
+  private final @NonNull LiveChatAcceptance acceptance;
 
   @Override
   public ConsultantSessionListResponseDTO buildConversations(PageableListRequest request) {
     var viewer = userAccountProvider.retrieveValidatedConsultant();
     var page = enquiries.anonymousPage(viewer, request);
     var sessions = page.getContent();
+
+    acceptance.markBlocked(sessions, viewer.getId());
 
     // A card can be accepted without optional metadata. Permission and queue checks are complete.
     try {

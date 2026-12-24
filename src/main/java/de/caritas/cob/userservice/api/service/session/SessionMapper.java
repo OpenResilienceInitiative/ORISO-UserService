@@ -365,7 +365,8 @@ public class SessionMapper {
             .session(consultantSessionResponse.getSession())
             .user(consultantSessionResponse.getUser())
             .chat(consultantSessionResponse.getChat())
-            .latestMessage(consultantSessionResponse.getLatestMessage());
+            .latestMessage(consultantSessionResponse.getLatestMessage())
+            .acceptBlockedReason(consultantSessionResponse.getAcceptBlockedReason());
 
     var sessionConsultant = consultantSessionResponse.getConsultant();
     if (sessionConsultant == null) {

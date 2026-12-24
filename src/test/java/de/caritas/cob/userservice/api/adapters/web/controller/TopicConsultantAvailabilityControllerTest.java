@@ -21,6 +21,7 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.service.availability.ConsultantActivityRegistry;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicConsultantRoutingService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -158,13 +159,15 @@ class TopicConsultantAvailabilityControllerTest {
     when(consultants.findAllByIdIn(List.of("c-1"))).thenReturn(List.of(consultant));
     var meters = new SimpleMeterRegistry();
     var registry = new ConsultantActivityRegistry(redis, meters, 120, "availability:");
+    var acceptance = mock(LiveChatAcceptance.class);
     var routing =
         new TopicConsultantRoutingService(
             topics,
             consultants,
             mock(MatrixSynapseService.class),
             registry,
-            liveChatDiagnosticMetrics);
+            liveChatDiagnosticMetrics,
+            acceptance);
     ReflectionTestUtils.setField(routing, "activeWindowMs", 120_000L);
     var actualController =
         new TopicConsultantAvailabilityController(routing, liveChatDiagnosticMetrics);

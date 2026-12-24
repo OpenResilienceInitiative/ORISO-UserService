@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.facade.assignsession;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -13,11 +14,13 @@ import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -38,6 +41,12 @@ class AnonymousEnquiryDepartmentResolverTest {
 
   @InjectMocks AnonymousEnquiryDepartmentResolver resolver;
   @Mock AgencyService agencyService;
+  @Mock NewCounsellingDpaPolicy dpaPolicy;
+
+  @BeforeEach
+  void allAgreementsAllowNewCounselling() {
+    lenient().when(dpaPolicy.allowsNewCounselling(any())).thenReturn(true);
+  }
 
   @Test
   void resolveAgencyId_Should_returnTheOnlyAgencyOfTheConsultantThatOffersTheTopic() {
@@ -141,6 +150,124 @@ class AnonymousEnquiryDepartmentResolverTest {
             e ->
                 assertThat(e.getCustomHttpHeaders().getFirst("X-Reason"))
                     .isEqualTo("CENTRE_LEGAL_TEXTS_MISSING"));
+  }
+
+  @Test
+  void resolveAgencyId_Should_refuse_When_theOnlyCentreForTheTopicIsInactive() {
+    // ORISO-Frontend#3138: an inactive centre takes no new counselling, not even without a centre.
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(
+            List.of(
+                agency(10L, SESSION_TENANT_ID, TOPIC_ID).offline(true),
+                agency(11L, SESSION_TENANT_ID, 7L)));
+
+    assertThatThrownBy(
+            () -> resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            e -> {
+              assertThat(e.getHttpStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+              assertThat(e.getCustomHttpHeaders().getFirst("X-Reason"))
+                  .isEqualTo("CENTRE_INACTIVE");
+            });
+  }
+
+  @Test
+  void resolveAgencyId_Should_skipACentreWhoseTraegerMayNotStartNewCounselling() {
+    // ORISO-Frontend#3138: another centre of the counsellor can take the chat.
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(agency(10L, SESSION_TENANT_ID, TOPIC_ID), agency(11L, 2L, TOPIC_ID)));
+    when(dpaPolicy.allowsNewCounselling(SESSION_TENANT_ID)).thenReturn(false);
+
+    assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .contains(11L);
+  }
+
+  @Test
+  void resolveAgencyId_Should_refuse_When_noTraegerOfTheCentresMayStartNewCounselling() {
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(agency(10L, SESSION_TENANT_ID, TOPIC_ID)));
+    when(dpaPolicy.allowsNewCounselling(SESSION_TENANT_ID)).thenReturn(false);
+
+    assertThatThrownBy(() -> resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L)))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            e ->
+                assertThat(e.getCustomHttpHeaders().getFirst("X-Reason"))
+                    .isEqualTo("DPA_NEW_COUNSELLING_NOT_ALLOWED"));
+  }
+
+  @Test
+  void resolveAgencyId_Should_preferACertainAgreement_over_anUnreadableOne() {
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(agency(10L, SESSION_TENANT_ID, TOPIC_ID), agency(11L, 2L, TOPIC_ID)));
+    when(dpaPolicy.allowsNewCounselling(SESSION_TENANT_ID)).thenReturn(null);
+
+    assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .contains(11L);
+  }
+
+  @Test
+  void resolveAgencyId_Should_failRetryably_When_theUnreadableCentreMightTakeTheChat() {
+    answers(agency(11L, SESSION_TENANT_ID, TOPIC_ID).offline(true), 10L, 11L);
+    unreadable(10L);
+
+    assertRetryable(consultantInAgencies(10L, 11L));
+  }
+
+  @Test
+  void resolveAgencyId_Should_failRetryably_When_theUnreadableCentreMightBeBlocked() {
+    // Without the unreadable centre the chat would be accepted without a department.
+    answers(agency(11L, SESSION_TENANT_ID, 7L), 10L, 11L);
+    unreadable(10L);
+
+    assertRetryable(consultantInAgencies(10L, 11L));
+  }
+
+  @Test
+  void resolveAgencyId_Should_bindAReleasedCentre_even_When_anotherIsUnreadable() {
+    answers(agency(11L, SESSION_TENANT_ID, TOPIC_ID), 10L, 11L);
+    unreadable(10L);
+
+    assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .contains(11L);
+  }
+
+  @Test
+  void resolveAgencyId_Should_ignoreACentreThatNoLongerExists() {
+    // An assignment left over from a deleted centre (#86) must not block every accept for good.
+    answers(agency(11L, SESSION_TENANT_ID, TOPIC_ID).offline(true), 10L, 11L);
+
+    assertThatThrownBy(
+            () -> resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            e ->
+                assertThat(e.getCustomHttpHeaders().getFirst("X-Reason"))
+                    .isEqualTo("CENTRE_INACTIVE"));
+  }
+
+  @Test
+  void resolveAgencyId_Should_returnEmpty_When_noCentreOfTheConsultantExistsAnyMore() {
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of());
+
+    assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L))).isEmpty();
+  }
+
+  private void answers(AgencyDTO centre, Long... askedIds) {
+    when(agencyService.getAgenciesWithoutCaching(List.of(askedIds))).thenReturn(List.of(centre));
+  }
+
+  private void unreadable(Long id) {
+    when(agencyService.getAgenciesWithoutCaching(List.of(id)))
+        .thenThrow(new IllegalStateException("policy not readable"));
+  }
+
+  private void assertRetryable(Consultant consultant) {
+    assertThatThrownBy(() -> resolver.resolveAgencyId(unboundSession(), consultant))
+        .isInstanceOfSatisfying(
+            ResponseStatusException.class,
+            e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY));
   }
 
   @Test
