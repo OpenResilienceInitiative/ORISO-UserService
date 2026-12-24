@@ -92,7 +92,6 @@ public class MatrixSyncController {
             "Ensuring Matrix admin membership in room {} failed: {}", matrixRoomId, e.getMessage());
       }
 
-      // Register room with MatrixEventListenerService
       matrixEventListenerService.registerRoom(sessionId, matrixRoomId, userIds);
 
       log.info(

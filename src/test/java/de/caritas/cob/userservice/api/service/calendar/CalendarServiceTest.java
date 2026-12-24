@@ -62,6 +62,7 @@ class CalendarServiceTest {
   @Mock de.caritas.cob.userservice.api.port.out.CalendarRosterRepository rosters;
   @Mock de.caritas.cob.userservice.api.port.out.ConsultantRepository people;
   @Mock CalendarChatReach chatReach;
+  @Mock CalendarConflictService conflicts;
   @Mock de.caritas.cob.userservice.api.port.out.CalendarRoomMembership membership;
   @Mock de.caritas.cob.userservice.api.port.out.UserRepository users;
 
@@ -87,7 +88,8 @@ class CalendarServiceTest {
                 membership,
                 users,
                 new de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver()),
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            conflicts);
   }
 
   @Test
@@ -216,7 +218,19 @@ class CalendarServiceTest {
         .doesNotContain("asker-name", "private note", "group topic", "BUSY");
     for (Map<String, Object> entry : parsed(json)) {
       assertThat(entry.keySet())
-          .isSubsetOf("id", "type", "start", "end", "ownerId", "kind", "movable");
+          .isSubsetOf(
+              "id",
+              "type",
+              "start",
+              "end",
+              "ownerId",
+              "kind",
+              "movable",
+              "status",
+              "allowedActions");
+      // #1000: a colleague learns that the time is taken, and may do nothing with it.
+      assertThat(entry.get("status")).isIn("CONFIRMED", "BLOCKED");
+      assertThat((java.util.List<?>) entry.get("allowedActions")).isEmpty();
     }
   }
 

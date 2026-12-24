@@ -160,7 +160,7 @@ class AdminDashboardStandIT {
         .thenReturn(List.of(AdminAgency.builder().agencyId(AGENCY).build()));
   }
 
-  /* ---------- the fixed stand ---------- */
+  /* the fixed stand */
 
   @Test
   void everyAdminRole_Should_SeeTheSameStand_WhenANewCaseAppearsInBetween() throws Exception {
@@ -280,7 +280,7 @@ class AdminDashboardStandIT {
     mvc.perform(get(DASHBOARD).with(tenantAdmin())).andExpect(status().is5xxServerError());
   }
 
-  /* ---------- no way around the stand ---------- */
+  /* no way around the stand */
 
   @Test
   void aDirectApiCall_Should_NotBypassTheStand() throws Exception {
@@ -330,7 +330,7 @@ class AdminDashboardStandIT {
         .andExpect(status().isForbidden());
   }
 
-  /* ---------- full German days ---------- */
+  /* full German days */
 
   @Test
   void aDailyStand_Should_EndWithYesterdayInGermany() throws Exception {
@@ -437,7 +437,7 @@ class AdminDashboardStandIT {
     verify(statistics, never()).countHourlyNewSessionsByAgency(anyLong(), any(), any());
   }
 
-  /* ---------- the value "live" ---------- */
+  /* the value "live" */
 
   @Test
   void live_Should_BehaveExactlyAsBefore() throws Exception {
@@ -456,7 +456,7 @@ class AdminDashboardStandIT {
     verify(statistics, times(2)).countConsultantsForTenant(TENANT);
   }
 
-  /* ---------- one field per role ---------- */
+  /* one field per role */
 
   @Test
   void eachRole_Should_FollowItsOwnField() throws Exception {
@@ -482,7 +482,7 @@ class AdminDashboardStandIT {
     assertThat(stands.findAll()).hasSize(1);
   }
 
-  /* ---------- changing the setting ---------- */
+  /* changing the setting */
 
   @Test
   void switchingToLive_Should_ApplyAtOnce() throws Exception {
@@ -539,7 +539,7 @@ class AdminDashboardStandIT {
     saveSetting("platformSnapshotInterval", "HOURLY").andExpect(status().isBadRequest());
   }
 
-  /* ---------- thresholds on the stored stand ---------- */
+  /* thresholds on the stored stand */
 
   @Test
   void aStoredStand_Should_HoldNoNumbersBelowTheThreshold() throws Exception {
@@ -604,7 +604,7 @@ class AdminDashboardStandIT {
     assertThat(JsonPath.<List<Boolean>>read(body, "$.targets[*].suppressed")).containsOnly(true);
   }
 
-  /* ---------- several instances ---------- */
+  /* several instances */
 
   @Test
   void theScheduler_Should_CalculateEveryStandOnce_ForEveryRoleAndTenant() throws Exception {
@@ -789,7 +789,7 @@ class AdminDashboardStandIT {
     assertThat(stands.findAll()).hasSize(1);
   }
 
-  /* ---------- helpers ---------- */
+  /* helpers */
 
   /**
    * An instance starts on Wednesday's stand and only writes it after another one stored Thursday's.

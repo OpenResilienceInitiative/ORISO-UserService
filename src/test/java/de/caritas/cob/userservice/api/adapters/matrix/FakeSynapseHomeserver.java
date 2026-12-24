@@ -67,6 +67,10 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private final Set<String> accounts = new LinkedHashSet<>();
   private final Map<String, String> displayNames = new HashMap<>();
   private final Set<String> deactivatedAccounts = new LinkedHashSet<>();
+  private final Set<String> erasedAccounts = new LinkedHashSet<>();
+  private final Set<String> lockedAccounts = new LinkedHashSet<>();
+  private boolean erasedStatusUnreported;
+  private int adminUserUpdates;
   private boolean userLookupsFail;
   private final Map<String, Room> rooms = new LinkedHashMap<>();
   private final MatrixConfig config = new MatrixConfig();
@@ -98,7 +102,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     accounts.add(adminMxid());
   }
 
-  // ── wiring ────────────────────────────────────────────────────────────────
+  // wiring
 
   /** The production gateway, talking to this homeserver. */
   public MatrixSynapseService gateway() {
@@ -109,6 +113,11 @@ public final class FakeSynapseHomeserver extends RestTemplate {
         config, this, this, roomClient, mock(MatrixMediaClient.class), redactor);
   }
 
+  /** The Matrix configuration the gateway is built with. */
+  public MatrixConfig config() {
+    return config;
+  }
+
   public static String adminMxid() {
     return "@" + ADMIN_LOCALPART + ":" + SERVER_NAME;
   }
@@ -117,7 +126,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return "@" + localpart + ":" + SERVER_NAME;
   }
 
-  // ── seeding the world ─────────────────────────────────────────────────────
+  // seeding the world
 
   public FakeSynapseHomeserver account(String mxid) {
     accounts.add(mxid);
@@ -172,7 +181,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
-  // ── what a test asserts on ────────────────────────────────────────────────
+  // what a test asserts on
 
   public boolean isMember(String roomId, String mxid) {
     return room(roomId).joined.contains(mxid);
@@ -210,11 +219,24 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
-  /** Deactivates an account the way {@code /_synapse/admin/v1/deactivate} with erase does. */
+  /**
+   * Deactivates an account the way {@code /_synapse/admin/v1/deactivate} with erase does: the
+   * profile is cleared and the account is marked erased.
+   */
   public FakeSynapseHomeserver deactivated(String mxid) {
     accounts.add(mxid);
     deactivatedAccounts.add(mxid);
+    erasedAccounts.add(mxid);
     displayNames.remove(mxid);
+    return this;
+  }
+
+  /**
+   * The admin user lookup leaves out the {@code erased} field, as a Synapse that does not report it
+   * would.
+   */
+  public FakeSynapseHomeserver erasedStatusUnreported() {
+    erasedStatusUnreported = true;
     return this;
   }
 
@@ -238,6 +260,15 @@ public final class FakeSynapseHomeserver extends RestTemplate {
 
   public boolean isDeactivated(String mxid) {
     return deactivatedAccounts.contains(mxid);
+  }
+
+  public boolean isErased(String mxid) {
+    return erasedAccounts.contains(mxid);
+  }
+
+  /** How often the admin user resource was written ({@code PUT /_synapse/admin/v2/users/...}). */
+  public int adminUserUpdates() {
+    return adminUserUpdates;
   }
 
   /** Every membership leave (own or kick) is answered with 500. */
@@ -274,7 +305,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return Set.copyOf(room(roomId).joined);
   }
 
-  // ── RestTemplate surface used by the gateway ──────────────────────────────
+  // RestTemplate surface used by the gateway
 
   @Override
   @SuppressWarnings("unchecked")
@@ -312,7 +343,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     handle(HttpMethod.PUT, url, request, Map.class);
   }
 
-  // ── the homeserver ────────────────────────────────────────────────────────
+  // the homeserver
 
   private ResponseEntity<?> handle(
       HttpMethod method, URI url, Object request, Class<?> responseType) {
@@ -363,6 +394,19 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     // /_synapse/admin/v2/users/{userId}
     if (path.size() == 5 && path.get(2).equals("v2") && path.get(3).equals("users")) {
       return adminUser(method, path.get(4), json(body));
+    }
+    // /_synapse/admin/v1/deactivate/{userId}: erase clears the profile and marks the account erased
+    if (method == HttpMethod.POST && path.size() == 5 && path.get(3).equals("deactivate")) {
+      String mxid = path.get(4);
+      if (!accounts.contains(mxid)) {
+        throw error(HttpStatus.NOT_FOUND, "M_NOT_FOUND", "User not found");
+      }
+      deactivatedAccounts.add(mxid);
+      if (Boolean.TRUE.equals(json(body).get("erase"))) {
+        erasedAccounts.add(mxid);
+        displayNames.remove(mxid);
+      }
+      return ResponseEntity.ok("{\"id_server_unbind_result\":\"success\"}");
     }
     // /_synapse/admin/v1/rooms/{room}/members
     if (method == HttpMethod.GET && path.get(3).equals("rooms") && path.get(5).equals("members")) {
@@ -431,9 +475,22 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       user.put("name", mxid);
       user.put("displayname", displayNames.get(mxid));
       user.put("deactivated", deactivatedAccounts.contains(mxid));
+      // Neither deactivating nor reactivating touches the lock, as in Synapse.
+      user.put("locked", lockedAccounts.contains(mxid));
+      if (!erasedStatusUnreported) {
+        user.put("erased", erasedAccounts.contains(mxid));
+      }
       return ResponseEntity.ok(user);
     }
     if (method == HttpMethod.PUT) {
+      adminUserUpdates++;
+      if (body.containsKey("locked")) {
+        if (Boolean.TRUE.equals(body.get("locked"))) {
+          lockedAccounts.add(mxid);
+        } else {
+          lockedAccounts.remove(mxid);
+        }
+      }
       accounts.add(mxid);
       if (Boolean.FALSE.equals(body.get("deactivated"))
           && deactivatedAccounts.contains(mxid)
@@ -451,7 +508,10 @@ public final class FakeSynapseHomeserver extends RestTemplate {
         if (Boolean.TRUE.equals(body.get("deactivated"))) {
           deactivatedAccounts.add(mxid);
         } else {
+          // Synapse clears the erased flag when it reactivates an account, so the erased person's
+          // messages would show under their name again.
           deactivatedAccounts.remove(mxid);
+          erasedAccounts.remove(mxid);
         }
       }
       return ResponseEntity.ok(Map.of());
@@ -625,7 +685,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return content;
   }
 
-  // ── helpers ───────────────────────────────────────────────────────────────
+  // helpers
 
   private void requireMayInvite(Room room, String inviter) {
     requireJoined(room, inviter);

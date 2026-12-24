@@ -14,7 +14,14 @@ public final class MariaDbNamedLock {
       statement.setString(1, name);
       statement.setInt(2, waitSeconds);
       try (var result = statement.executeQuery()) {
-        return result.next() && result.getInt(1) == 1;
+        if (!result.next()) {
+          throw new SQLException("Database returned no named lock result");
+        }
+        int status = result.getInt(1);
+        if (result.wasNull() || (status != 0 && status != 1)) {
+          throw new SQLException("Database failed to acquire a named lock");
+        }
+        return status == 1;
       }
     }
   }

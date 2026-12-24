@@ -692,13 +692,6 @@ public class SessionSupervisorFacade {
     }
   }
 
-  /**
-   * Remove a supervisor from a session.
-   *
-   * @param sessionId the session ID
-   * @param supervisorId the supervisor ID to remove
-   * @param removedByConsultant the consultant removing the supervisor
-   */
   @Transactional
   public void removeSupervisor(Long sessionId, Long supervisorId, Consultant removedByConsultant) {
     // Get session
@@ -1386,12 +1379,6 @@ public class SessionSupervisorFacade {
         .anyMatch(ca -> ca.getAgencyId().equals(session.getAgencyId()));
   }
 
-  /**
-   * Get consultant from AuthenticatedUser.
-   *
-   * @param authenticatedUser the authenticated user
-   * @return the consultant
-   */
   private Consultant getConsultantFromAuthenticatedUser(
       de.caritas.cob.userservice.api.helper.AuthenticatedUser authenticatedUser) {
     return userAccountService.retrieveValidatedConsultant();

@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.delete.action.asker;
 
 import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType.ASKER;
 import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType.DATABASE;
+import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType.MATRIX;
 import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType.USER_CONTENT;
 import static java.util.Collections.emptyList;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -9,6 +10,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -26,6 +28,7 @@ import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.port.out.UserMobileTokenRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.service.IdentityTombstoneService;
 import java.util.ArrayList;
@@ -184,5 +187,64 @@ public class DeleteDatabaseAskerActionTest {
     verify(this.userRepository, never()).delete(any());
     verify(this.identityTombstoneService, never()).recordDeletedUser(any());
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+  }
+
+  @Test
+  void execute_Should_keepUserRowAndMarkItForRetry_When_matrixAccountIsStillActive() {
+    var user = userWithMatrixAccount();
+    var workflowDTO = workflowWithMatrixError(user, user.getMatrixUserId());
+
+    this.deleteDatabaseAskerAction.execute(workflowDTO);
+
+    verify(this.userRepository, never()).delete(any());
+    verify(this.identityTombstoneService, never()).recordDeletedUser(any());
+    verify(this.userRepository)
+        .markUnfinishedHardDelete(
+            eq("user id"), any(), eq(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE));
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+  }
+
+  @Test
+  void execute_Should_reportWorkflowError_When_keptUserCannotBeMarkedForRetry() {
+    var user = userWithMatrixAccount();
+    var workflowDTO = workflowWithMatrixError(user, user.getMatrixUserId());
+    doThrow(new RuntimeException())
+        .when(this.userRepository)
+        .markUnfinishedHardDelete(any(), any(), any());
+
+    this.deleteDatabaseAskerAction.execute(workflowDTO);
+
+    verify(this.userRepository, never()).delete(any());
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(2));
+  }
+
+  @Test
+  void execute_Should_deleteUserRow_When_onlyAMatrixRoomCouldNotBePurged() {
+    var user = userWithMatrixAccount();
+
+    this.deleteDatabaseAskerAction.execute(workflowWithMatrixError(user, "!room:matrix.example"));
+
+    verify(this.userRepository).delete(user);
+    verify(this.userRepository, never()).markUnfinishedHardDelete(any(), any(), any());
+  }
+
+  private static User userWithMatrixAccount() {
+    var user = new User();
+    user.setUserId("user id");
+    user.setMatrixUserId("@asker:matrix.example");
+    return user;
+  }
+
+  private static AskerDeletionWorkflowDTO workflowWithMatrixError(User user, String identifier) {
+    return new AskerDeletionWorkflowDTO(
+        user,
+        new ArrayList<>(
+            List.of(
+                DeletionWorkflowError.builder()
+                    .deletionSourceType(ASKER)
+                    .deletionTargetType(MATRIX)
+                    .identifier(identifier)
+                    .reason("Unable to delete Matrix user account")
+                    .build())));
   }
 }

@@ -14,9 +14,11 @@ import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixInviteUserRespon
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixLoginRequestDTO;
 import de.caritas.cob.userservice.api.adapters.matrix.dto.MatrixPasswordUpdateRequestDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixAccountNotReactivatedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixBrowserLoginRateLimitedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateRoomException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException;
+import de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixInviteUserException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinRateLimitedException;
 import de.caritas.cob.userservice.api.exception.matrix.MatrixJoinTemporarilyUnavailableException;
@@ -362,6 +364,58 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     return matrixUserId;
   }
 
+  @Override
+  public boolean isHeldByErasedAccount(String localpart) {
+    if (localpart == null || localpart.isBlank()) {
+      return false;
+    }
+    // Both forms the name is registered under: as typed (creation, registration) and escaped by
+    // the session-room gateway (lazy provisioning).
+    var forms = new java.util.LinkedHashSet<String>();
+    forms.add(localpart.toLowerCase(java.util.Locale.ROOT));
+    forms.add(
+        MatrixSessionRoomGateway.encodeLocalpart(localpart).toLowerCase(java.util.Locale.ROOT));
+    return forms.stream()
+        .map(form -> "@" + form + ":" + matrixConfig.getServerName())
+        .anyMatch(
+            id ->
+                readAdminUser(id)
+                    .map(account -> isErased(account) || isLocked(account))
+                    .orElse(false));
+  }
+
+  /**
+   * True only when the homeserver confirms an active account under this id: not deactivated, and
+   * not a lookup that failed. Unlike a login-as-user probe, which Synapse answers for a deactivated
+   * account too.
+   */
+  public boolean isUsableAccount(String matrixUserId) {
+    if (matrixUserId == null || matrixUserId.isBlank()) {
+      return false;
+    }
+    return readAdminUser(matrixUserId)
+        .map(account -> Boolean.FALSE.equals(account.get("deactivated")) && !isLocked(account))
+        .orElse(false);
+  }
+
+  @Override
+  public boolean deactivateWithoutErasure(String matrixUserId) {
+    return deactivateUser(matrixUserId, false);
+  }
+
+  /**
+   * The deletion of a direct-link account locks it, and Synapse keeps the lock through
+   * deactivation. So a locked account that is not erased still holds that person's kept messages.
+   */
+  private static boolean isLocked(java.util.Map<String, Object> adminUser) {
+    return Boolean.TRUE.equals(adminUser.get("locked"));
+  }
+
+  /** Synapse marks an account erased when it was deactivated with {@code erase: true}. */
+  private static boolean isErased(java.util.Map<String, Object> adminUser) {
+    return Boolean.TRUE.equals(adminUser.get("erased"));
+  }
+
   /**
    * The Synapse admin view of one user, or empty when the homeserver does not have it or the lookup
    * failed. Never throws: empty means "no usable account", which is safe for both cases.
@@ -443,11 +497,17 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   }
 
   /**
-   * Brings a deactivated account back under the given password and display name. Deactivation with
-   * erase clears the profile, and an account deactivated without erase keeps whatever name it was
-   * registered under, possibly the real name of an earlier provisioning (ORISO-UserService#1203).
-   * So the display name is part of the reactivation request itself: when it cannot be set, the
-   * account stays deactivated and is not handed out.
+   * Brings a deactivated account back under the given password and display name. An account
+   * deactivated without erase keeps whatever name it was registered under, possibly the real name
+   * of an earlier provisioning (ORISO-UserService#1203). So the display name is part of the
+   * reactivation request itself: when it cannot be set, the account stays deactivated and is not
+   * handed out.
+   *
+   * <p>Only an account Synapse confirms as not erased is reactivated (Frank's decision of 21 Dec
+   * 2026). Synapse clears the erased flag when it reactivates an account, so the earlier person's
+   * messages would show under their name again. An erased account answers {@link
+   * MatrixErasedAccountException}: the localpart is taken, and the caller handles it as it handles
+   * any taken name. An erased status the homeserver does not report fails closed as well.
    */
   private ResponseEntity<MatrixCreateUserResponseDTO> reactivateDeletedUser(
       String username, String password, String displayName) throws MatrixCreateUserException {
@@ -456,7 +516,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     try {
       String adminToken = getAdminAccessToken();
       if (adminToken == null) {
-        throw new MatrixCreateUserException(
+        throw new MatrixAccountNotReactivatedException(
             "Could not reactivate Matrix user without an admin token");
       }
 
@@ -469,10 +529,38 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       var existingUser =
           restTemplate.exchange(
               userUri, org.springframework.http.HttpMethod.GET, adminRequest, java.util.Map.class);
+      // Checked before "already active": a deletion that keeps the messages locks the account
+      // first and may still have to deactivate it.
+      if (existingUser.getBody() != null && isLocked(existingUser.getBody())) {
+        log.warn(
+            "Matrix user ({}) is locked; it is not reactivated and its localpart stays taken",
+            redactor.pseudonym(username));
+        throw new MatrixErasedAccountException(
+            String.format(
+                "Matrix user (%s) is locked and is not reactivated", redactor.pseudonym(username)));
+      }
       if (existingUser.getBody() == null
           || !Boolean.TRUE.equals(existingUser.getBody().get("deactivated"))) {
         throw new MatrixCreateUserException(
             String.format("Matrix user (%s) is already active", redactor.pseudonym(username)));
+      }
+      Object erased = existingUser.getBody().get("erased");
+      if (Boolean.TRUE.equals(erased)) {
+        log.warn(
+            "Matrix user ({}) was erased; it is not reactivated and its localpart stays taken",
+            redactor.pseudonym(username));
+        throw new MatrixErasedAccountException(
+            String.format(
+                "Matrix user (%s) was erased and is not reactivated",
+                redactor.pseudonym(username)));
+      }
+      if (!Boolean.FALSE.equals(erased)) {
+        // Fail closed: without the flag an erased account cannot be told from a kept one.
+        throw new MatrixAccountNotReactivatedException(
+            String.format(
+                "Matrix user (%s) is not reactivated: the homeserver did not report whether it was"
+                    + " erased",
+                redactor.pseudonym(username)));
       }
 
       // One request, so the account never comes back under its old profile: Synapse applies the
@@ -509,7 +597,9 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           "Matrix Error: Could not reactivate deleted user ({}). Reason: {}",
           redactor.pseudonym(username),
           redactor.scrub(exception.toString()));
-      throw new MatrixCreateUserException(
+      // Whether the lookup or the update failed, the account was not shown to be active and usable:
+      // a caller must not bind it through another route.
+      throw new MatrixAccountNotReactivatedException(
           String.format(
               "Could not reactivate deleted Matrix user (%s)", redactor.pseudonym(username)));
     }
@@ -1121,7 +1211,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   @Override
   public boolean updateUserDisplayName(String matrixUserId, String displayName) {
     try {
-      // Get admin token
       String adminToken = getAdminAccessToken();
       if (adminToken == null) {
         log.warn("Could not get admin token for Matrix display name update");
@@ -2796,13 +2885,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     }
   }
 
-  /**
-   * Gets messages from a Matrix room.
-   *
-   * @param roomId the room ID
-   * @param accessToken the access token
-   * @return the list of messages
-   */
   public java.util.List<java.util.Map<String, Object>> getRoomMessages(
       String roomId, String accessToken) {
     try {
@@ -3008,7 +3090,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       String message =
           nonce + "\0" + username + "\0" + password + "\0" + (admin ? "admin" : "notadmin");
 
-      // Get the registration shared secret
       String sharedSecret = matrixConfig.getRegistrationSharedSecret();
 
       // Create HMAC-SHA1 instance

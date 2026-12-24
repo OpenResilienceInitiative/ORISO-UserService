@@ -20,9 +20,11 @@ import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.facade.InternalSubsetChatFacade;
 import de.caritas.cob.userservice.api.facade.InternalSubsetChatFacade.OpenedRoom;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.CalendarAutoAcceptRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarColleagueAppointmentRepository;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.calendar.CalendarPolicy;
 import de.caritas.cob.userservice.api.service.calendar.CalendarPolicyResolver;
@@ -86,6 +88,7 @@ class CalendarGroupAppointmentControllerIT {
   @Autowired private de.caritas.cob.userservice.api.port.out.SessionRepository sessions;
   @Autowired private de.caritas.cob.userservice.api.port.out.UserChatRepository userChats;
   @Autowired private de.caritas.cob.userservice.api.port.out.ChatRepository chats;
+  @Autowired private ChatAgencyRepository chatAgencies;
 
   @Autowired private de.caritas.cob.userservice.api.service.calendar.CalendarRoomAccess roomAccess;
 
@@ -274,6 +277,23 @@ class CalendarGroupAppointmentControllerIT {
     mockMvc.perform(join(route, false)).andExpect(status().isForbidden());
     try {
       mockMvc.perform(join(route, true)).andExpect(status().isOk());
+      var chatId = groups.findById(id).orElseThrow().getChatId();
+      Tenants.in(
+          TENANT,
+          () -> {
+            var links = chatAgencies.findByChat_Id(chatId);
+            assertThat(links).extracting(ChatAgency::getAgencyId).containsExactly(AGENCY);
+            chatAgencies.deleteAll(links);
+          });
+      // Reopening a room created before the fix restores its agency exactly once.
+      mockMvc.perform(join(route, true)).andExpect(status().isOk());
+      mockMvc.perform(join(route, true)).andExpect(status().isOk());
+      Tenants.in(
+          TENANT,
+          () ->
+              assertThat(chatAgencies.findByChat_Id(chatId))
+                  .extracting(ChatAgency::getAgencyId)
+                  .containsExactly(AGENCY));
       Tenants.actAs(caller, alice.getUserId(), TENANT, UserRole.USER);
       mockMvc.perform(join(route, true)).andExpect(status().isNotFound());
       mockMvc.perform(csrf(post(route + "/accept"))).andExpect(status().isOk());
