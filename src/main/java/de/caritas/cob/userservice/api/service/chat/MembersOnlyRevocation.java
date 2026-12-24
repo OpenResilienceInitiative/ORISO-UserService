@@ -214,8 +214,26 @@ public class MembersOnlyRevocation {
         retire(chat);
         continue;
       }
-      membershipService.removeParticipantFromRoom(chat, leaving.getMatrixUserId());
+      if (!anotherParticipantUsesTheMatrixAccountOf(leaving, chat)) {
+        membershipService.removeParticipantFromRoom(chat, leaving.getMatrixUserId());
+      }
     }
+  }
+
+  /** Two accounts can share a Matrix id: the one who stays would leave the room as well. */
+  private boolean anotherParticipantUsesTheMatrixAccountOf(Consultant leaving, Chat chat) {
+    var matrixUserId = leaving.getMatrixUserId();
+    if (StringUtils.isBlank(matrixUserId)) {
+      return false;
+    }
+    return TenantContext.supplyAcrossTenants(
+        () ->
+            participantRepository.findBySeriesId(chat.getId()).stream()
+                .map(GroupChatParticipant::getConsultantId)
+                .filter(id -> !leaving.getId().equals(id))
+                .map(consultantRepository::findByIdAndDeleteDateIsNull)
+                .flatMap(Optional::stream)
+                .anyMatch(other -> matrixUserId.equals(other.getMatrixUserId())));
   }
 
   /**

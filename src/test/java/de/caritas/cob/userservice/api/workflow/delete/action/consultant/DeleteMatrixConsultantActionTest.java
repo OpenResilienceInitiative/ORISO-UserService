@@ -161,10 +161,8 @@ public class DeleteMatrixConsultantActionTest {
   @Test
   public void execute_Should_notDeactivateMatrixUser_When_anActiveConsultantNowHoldsIt() {
     Consultant consultant = consultantWithMatrixUserId();
-    Consultant successor = new Consultant();
-    successor.setId("successor-id");
-    when(consultantRepository.findAllByMatrixUserIdAndDeleteDateIsNull(MATRIX_USER_ID))
-        .thenReturn(List.of(successor, successor));
+    when(consultantRepository.isMatrixAccountUsedByAnother(MATRIX_USER_ID, CONSULTANT_ID))
+        .thenReturn(true);
     ConsultantDeletionWorkflowDTO workflowDTO =
         new ConsultantDeletionWorkflowDTO(consultant, emptyList());
 
@@ -177,8 +175,7 @@ public class DeleteMatrixConsultantActionTest {
   /** ORISO-Frontend#2974: an advice seeker who is not deleted uses the same Matrix account. */
   @Test
   public void execute_Should_notDeactivateMatrixUser_When_anAdviceSeekerUsesItToo() {
-    when(userRepository.existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(
-            MATRIX_USER_ID, CONSULTANT_ID))
+    when(userRepository.isMatrixAccountUsedByAnother(MATRIX_USER_ID, CONSULTANT_ID))
         .thenReturn(true);
     ConsultantDeletionWorkflowDTO workflowDTO =
         new ConsultantDeletionWorkflowDTO(consultantWithMatrixUserId(), emptyList());

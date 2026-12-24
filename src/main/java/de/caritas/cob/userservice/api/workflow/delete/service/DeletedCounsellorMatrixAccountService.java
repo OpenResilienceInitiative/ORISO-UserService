@@ -99,7 +99,17 @@ public class DeletedCounsellorMatrixAccountService {
           consultantId);
       return;
     }
-    if (!matrixUserClient.deactivateWithoutErasure(consultant.getMatrixUserId())) {
+    // The final deletion has already run and removed the login, so the name could be registered
+    // again. An erased account is never reactivated for the next person; one that is only closed
+    // would be.
+    var finalDeletionRan =
+        consultant.getDeletionLifecycleState()
+            == DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE;
+    var closed =
+        finalDeletionRan
+            ? matrixUserClient.deactivateUser(consultant.getMatrixUserId())
+            : matrixUserClient.deactivateWithoutErasure(consultant.getMatrixUserId());
+    if (!closed) {
       throw new IllegalStateException("The homeserver did not confirm the deactivation");
     }
     consultant.setMatrixAccountClosed(true);

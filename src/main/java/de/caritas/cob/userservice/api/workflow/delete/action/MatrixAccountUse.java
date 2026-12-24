@@ -11,7 +11,8 @@ public class MatrixAccountUse {
 
   /**
    * The Matrix id is not unique, and the other person may be a counsellor or an advice seeker of
-   * any Träger. Closing the account would lock out somebody who is not deleted (#1489, #1973).
+   * any Träger. Closing the account would lock out somebody who is not deleted, or whose deletion
+   * can still be cancelled (#1489, #1973).
    */
   public static boolean isUsedByAnotherPerson(
       ConsultantRepository consultants, UserRepository users, String matrixUserId, String ownId) {
@@ -20,8 +21,7 @@ public class MatrixAccountUse {
     }
     return TenantContext.supplyAcrossTenants(
         () ->
-            consultants.findAllByMatrixUserIdAndDeleteDateIsNull(matrixUserId).stream()
-                    .anyMatch(other -> !other.getId().equals(ownId))
-                || users.existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(matrixUserId, ownId));
+            consultants.isMatrixAccountUsedByAnother(matrixUserId, ownId)
+                || users.isMatrixAccountUsedByAnother(matrixUserId, ownId));
   }
 }

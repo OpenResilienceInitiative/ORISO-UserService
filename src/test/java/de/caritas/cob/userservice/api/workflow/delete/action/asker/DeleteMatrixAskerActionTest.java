@@ -17,7 +17,6 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
-import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
@@ -144,8 +143,7 @@ public class DeleteMatrixAskerActionTest {
   @Test
   void execute_Should_leaveTheMatrixAccountAlone_When_anotherUserHoldsItNow() {
     var workflowDTO = new AskerDeletionWorkflowDTO(deletedUser(), new ArrayList<>());
-    when(userRepository.existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(
-            MATRIX_USER_ID, "deleted-user"))
+    when(userRepository.isMatrixAccountUsedByAnother(MATRIX_USER_ID, "deleted-user"))
         .thenReturn(true);
 
     deleteMatrixAskerAction.execute(workflowDTO);
@@ -157,8 +155,8 @@ public class DeleteMatrixAskerActionTest {
   @Test
   void execute_Should_leaveTheMatrixAccountAlone_When_aCounsellorHoldsItNow() {
     var workflowDTO = new AskerDeletionWorkflowDTO(deletedUser(), new ArrayList<>());
-    when(consultantRepository.findAllByMatrixUserIdAndDeleteDateIsNull(MATRIX_USER_ID))
-        .thenReturn(List.of(consultantWithId("someone-else")));
+    when(consultantRepository.isMatrixAccountUsedByAnother(MATRIX_USER_ID, "deleted-user"))
+        .thenReturn(true);
 
     deleteMatrixAskerAction.execute(workflowDTO);
 
@@ -168,8 +166,6 @@ public class DeleteMatrixAskerActionTest {
 
   @Test
   void execute_Should_deactivateMatrixUser_When_theCounsellorIsTheSamePerson() {
-    when(consultantRepository.findAllByMatrixUserIdAndDeleteDateIsNull(MATRIX_USER_ID))
-        .thenReturn(List.of(consultantWithId("deleted-user")));
     when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
 
     deleteMatrixAskerAction.execute(new AskerDeletionWorkflowDTO(deletedUser(), new ArrayList<>()));
@@ -182,11 +178,5 @@ public class DeleteMatrixAskerActionTest {
     user.setUserId("deleted-user");
     user.setMatrixUserId(MATRIX_USER_ID);
     return user;
-  }
-
-  private static Consultant consultantWithId(String id) {
-    var consultant = new Consultant();
-    consultant.setId(id);
-    return consultant;
   }
 }

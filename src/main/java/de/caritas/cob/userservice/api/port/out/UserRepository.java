@@ -25,6 +25,21 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
 
   Optional<User> findByMatrixUserIdAndDeleteDateIsNull(String matrixUserId);
 
+  /** Like the query of the same name for counsellors, for advice seekers. */
+  @Query(
+      """
+      SELECT COUNT(asker) > 0 FROM User asker
+       WHERE asker.matrixUserId = :matrixUserId AND asker.userId <> :ownId
+         AND (asker.deleteDate IS NULL
+                   OR (asker.deletionLifecycleState IN (
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.PENDING_DELETION,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.READ_ONLY_SAFEGUARD,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.REACTIVATION_IN_PROGRESS,
+                     de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState.REACTIVATION_REPAIR_REQUIRED)))
+      """)
+  boolean isMatrixAccountUsedByAnother(
+      @Param("matrixUserId") String matrixUserId, @Param("ownId") String ownId);
+
   /** Whether another user who is not deleted holds this Matrix account (#1973). */
   boolean existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(String matrixUserId, String userId);
 

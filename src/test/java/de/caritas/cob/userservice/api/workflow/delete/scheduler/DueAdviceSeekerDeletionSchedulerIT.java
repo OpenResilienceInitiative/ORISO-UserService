@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -169,16 +170,65 @@ class DueAdviceSeekerDeletionSchedulerIT {
     assertThat(kept.getDeletionLifecycleState())
         .isEqualTo(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
 
-    when(matrixSynapseService.deactivateWithoutErasure(matrixId)).thenReturn(true);
+    var localName = matrixId.substring(1, matrixId.indexOf(':'));
+    assertThat(consultants.isMatrixNameHeldByDeletedConsultant(localName.toUpperCase())).isTrue();
+    assertThat(consultants.isMatrixNameHeldByDeletedConsultant("somebody-else")).isFalse();
+    when(matrixSynapseService.deactivateUser(matrixId)).thenReturn(true);
+    clearInvocations(matrixSynapseService);
     scheduler.deleteDue();
 
+    // Erased, not only closed: the login is gone and the name could be registered again.
+    verify(matrixSynapseService).deactivateUser(matrixId);
+    verify(matrixSynapseService, never()).deactivateWithoutErasure(matrixId);
     assertThat(consultants.findById(id).orElseThrow().isMatrixAccountClosed()).isTrue();
 
-    when(matrixSynapseService.deactivateUser(matrixId)).thenReturn(true);
     // What the nightly run does with this one account.
     claims.claim(id).ifPresent(deletions::performConsultantDeletion);
 
     assertThat(consultants.findById(id)).isEmpty();
+  }
+
+  /** Closed in time, but Matrix is away when the final deletion wants to erase the account. */
+  @Test
+  void anAccountClosedEarlierIsErasedInTheMinuteRunWhenTheFinalDeletionCouldNot() {
+    var matrixId = "@closed-early-2974:matrix.test";
+    var counsellor = aCounsellor(matrixId);
+    lifecycle.beginImmediateConsultantDeletion(counsellor, "admin", null);
+    counsellor.setMatrixAccountClosed(true);
+    consultants.save(counsellor);
+    var id = counsellor.getId();
+    letTheWindowOfTheCounsellorPass(id);
+
+    scheduler.deleteDue();
+    assertThat(consultants.findById(id).orElseThrow().isMatrixAccountClosed()).isFalse();
+
+    when(matrixSynapseService.deactivateUser(matrixId)).thenReturn(true);
+    clearInvocations(matrixSynapseService);
+    scheduler.deleteDue();
+
+    verify(matrixSynapseService).deactivateUser(matrixId);
+    assertThat(consultants.findById(id).orElseThrow().isMatrixAccountClosed()).isTrue();
+  }
+
+  /** The other counsellor's own deletion can still be cancelled: they may come back. */
+  @Test
+  void aMatrixAccountOfACounsellorWhoCanStillComeBackStaysOpen() {
+    var matrixId = "@cancellable-2974:matrix.test";
+    var leaving = aCounsellor(matrixId);
+    var undecided = aCounsellor(matrixId);
+    lifecycle.beginConsultantDeletion(undecided, "admin");
+    consultants.save(undecided);
+    lifecycle.beginImmediateConsultantDeletion(leaving, "admin", null);
+    consultants.save(leaving);
+
+    scheduler.deleteDue();
+
+    assertThat(consultants.isMatrixAccountUsedByAnother(matrixId, leaving.getId())).isTrue();
+    // Somebody deleted at once cannot come back.
+    assertThat(consultants.isMatrixAccountUsedByAnother(matrixId, undecided.getId())).isFalse();
+    assertThat(users.isMatrixAccountUsedByAnother(matrixId, leaving.getId())).isFalse();
+    verify(matrixSynapseService, never()).deactivateWithoutErasure(matrixId);
+    verify(matrixSynapseService, never()).deactivateUser(matrixId);
   }
 
   /** The final deletion must not erase the account of an advice seeker who is still here. */

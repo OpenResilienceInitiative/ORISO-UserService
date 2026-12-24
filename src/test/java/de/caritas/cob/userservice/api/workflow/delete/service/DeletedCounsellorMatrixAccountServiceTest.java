@@ -76,14 +76,18 @@ class DeletedCounsellorMatrixAccountServiceTest {
     verify(consultantRepository, never()).save(any());
   }
 
-  /** The homeserver was away during the final deletion, too. */
+  /**
+   * The homeserver was away during the final deletion, too. The login is gone by now: an account
+   * that is only closed would be reactivated for the next person who registers the name.
+   */
   @Test
-  void close_triesAgainAfterAFinalDeletionThatCouldNotFinish() {
+  void close_erasesAfterAFinalDeletionThatCouldNotFinish() {
     consultant.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
-    when(matrixUserClient.deactivateWithoutErasure(MATRIX_ID)).thenReturn(true);
+    when(matrixUserClient.deactivateUser(MATRIX_ID)).thenReturn(true);
 
     service.close("c-1");
 
+    verify(matrixUserClient, never()).deactivateWithoutErasure(MATRIX_ID);
     assertThat(consultant.isMatrixAccountClosed()).isTrue();
   }
 
@@ -116,10 +120,7 @@ class DeletedCounsellorMatrixAccountServiceTest {
   /** The Matrix id is not unique: closing it would lock out somebody who is not deleted. */
   @Test
   void close_leavesAnAccountOpenThatAnotherCounsellorUses() {
-    var other = new Consultant();
-    other.setId("c-2");
-    when(consultantRepository.findAllByMatrixUserIdAndDeleteDateIsNull(MATRIX_ID))
-        .thenReturn(List.of(other));
+    when(consultantRepository.isMatrixAccountUsedByAnother(MATRIX_ID, "c-1")).thenReturn(true);
 
     service.close("c-1");
 
@@ -129,8 +130,7 @@ class DeletedCounsellorMatrixAccountServiceTest {
 
   @Test
   void close_leavesAnAccountOpenThatAnAdviceSeekerUses() {
-    when(userRepository.existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(MATRIX_ID, "c-1"))
-        .thenReturn(true);
+    when(userRepository.isMatrixAccountUsedByAnother(MATRIX_ID, "c-1")).thenReturn(true);
 
     service.close("c-1");
 

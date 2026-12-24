@@ -1257,6 +1257,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    * @param matrixUserId the full Matrix user ID (e.g., @username:domain)
    * @return true if successful, false otherwise
    */
+  @Override
   public boolean deactivateUser(String matrixUserId) {
     return deactivateUser(matrixUserId, true);
   }

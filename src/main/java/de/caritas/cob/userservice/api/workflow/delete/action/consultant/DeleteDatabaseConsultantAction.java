@@ -84,6 +84,7 @@ public class DeleteDatabaseConsultantAction
     if (wentThroughDeletionLifecycle(actionTarget.getConsultant())
         && matrixAccountStillOpen(actionTarget)) {
       log.warn("Keeping consultant account row: the Matrix account could not be closed");
+      consultantRepository.reopenMatrixAccountClosing(actionTarget.getConsultant().getId());
       return;
     }
 

@@ -366,6 +366,26 @@ class MembersOnlyRevocationTest {
     verifyNoInteractions(shutdown);
   }
 
+  /** Taking the shared Matrix account out of the room would lock out the new owner. */
+  @Test
+  void aNewOwnerWithTheSameMatrixAccountStaysInTheRoom() {
+    var deleted = consultant("owner");
+    deleted.setMatrixUserId("@shared:oriso");
+    creator.setMatrixUserId("@shared:oriso");
+    var held = stored(1L, "owner", ParticipantRole.OWNER);
+    var older = stored(2L, "creator", ParticipantRole.PARTICIPANT);
+    when(participants.findByConsultantId("owner")).thenReturn(List.of(held));
+    when(participants.findBySeriesId(5L)).thenReturn(List.of(held, older));
+    when(chats.findById(5L)).thenReturn(Optional.of(chat));
+    when(consultants.findByIdAndDeleteDateIsNull("creator")).thenReturn(Optional.of(creator));
+
+    revocation.revokeAllAccessOf(deleted);
+
+    assertThat(older.getRole()).isEqualTo(ParticipantRole.OWNER);
+    verify(participants).delete(held);
+    verify(membership, never()).removeParticipantFromRoom(any(), any());
+  }
+
   /** ORISO-Frontend#2974: the admin decided to delete it with the account. */
   @Test
   void aChatThatIsDeletedWithTheAccountGetsNoNewOwner() {
