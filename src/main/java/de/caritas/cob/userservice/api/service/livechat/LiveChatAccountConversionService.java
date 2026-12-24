@@ -34,7 +34,10 @@ public class LiveChatAccountConversionService {
 
   /** No password was claimed yet. A started or finished conversion is never cut off. */
   private static boolean notStarted(LiveChatAccountClaimService.Status status) {
-    return "ELIGIBLE".equals(status.state()) || "ANONYMOUS_FINISHED".equals(status.state());
+    // FINISH_PENDING counts: a request can wait on the finish's locks and claim right after it.
+    return "ELIGIBLE".equals(status.state())
+        || "FINISH_PENDING".equals(status.state())
+        || "ANONYMOUS_FINISHED".equals(status.state());
   }
 
   /** Fails closed, but keeps the status readable: sign-out clean-up depends on it. */

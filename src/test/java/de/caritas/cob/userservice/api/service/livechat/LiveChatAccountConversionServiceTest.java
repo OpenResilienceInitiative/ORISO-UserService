@@ -84,7 +84,7 @@ class LiveChatAccountConversionServiceTest {
 
   @Test
   void switchedOffRefusesANewConversionBeforeClaimOrIdentityAction() {
-    for (var state : new String[] {"ELIGIBLE", "ANONYMOUS_FINISHED"}) {
+    for (var state : new String[] {"ELIGIBLE", "FINISH_PENDING", "ANONYMOUS_FINISHED"}) {
       stored(state);
       assertThatThrownBy(() -> service.convert("guest-id", "intent", "chosen-password-123"))
           .isInstanceOf(
