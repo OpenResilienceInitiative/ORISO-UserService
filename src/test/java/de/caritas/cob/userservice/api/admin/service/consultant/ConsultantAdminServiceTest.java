@@ -27,7 +27,6 @@ import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
@@ -73,7 +72,9 @@ public class ConsultantAdminServiceTest {
 
   @Mock private CaseHandoverRequestRepository caseHandoverRequestRepository;
 
-  @Mock private SessionSupervisorRepository sessionSupervisorRepository;
+  @Mock
+  private de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge
+      supervisionRoomPurge;
 
   @Mock private AuthenticatedUser authenticatedUser;
 
@@ -351,18 +352,20 @@ public class ConsultantAdminServiceTest {
     when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any(List.class)))
         .thenReturn(List.of(session))
         .thenReturn(List.of());
+    when(supervisionRoomPurge.purgeForSession(eq(session), any())).thenReturn(true);
 
     consultantAdminService.markConsultantForDeletion("c-1", true);
 
     var deletionOrder =
         inOrder(
             caseHandoverRequestRepository,
-            sessionSupervisorRepository,
+            supervisionRoomPurge,
             callIdentityErasure,
             sessionRepository,
             lifecycleEventPublisher);
+    // #1117: supervision first; until it is done the session is not touched.
+    deletionOrder.verify(supervisionRoomPurge).purgeForSession(eq(session), any());
     deletionOrder.verify(caseHandoverRequestRepository).deleteAllBySessionId(session.getId());
-    deletionOrder.verify(sessionSupervisorRepository).deleteAllBySessionId(session.getId());
     deletionOrder.verify(callIdentityErasure).eraseSessionCalls(List.of(77L));
     deletionOrder.verify(sessionRepository).delete(session);
     deletionOrder
@@ -392,8 +395,36 @@ public class ConsultantAdminServiceTest {
     verify(membersOnlyRevocation).keepCaseOnDeletionOf(session, consultant);
     verify(sessionRepository, org.mockito.Mockito.never()).delete(session);
     verify(lifecycleEventPublisher, org.mockito.Mockito.never()).sessionDeleted(any());
-    verify(sessionSupervisorRepository, org.mockito.Mockito.never())
-        .deleteAllBySessionId(session.getId());
+    verify(supervisionRoomPurge, org.mockito.Mockito.never()).purgeForSession(any(), any());
+  }
+
+  /**
+   * #1117: the supervision side room goes with the session. A session whose side room Synapse has
+   * not finished purging is kept (with its supervision), as Matrix changes cannot be rolled back;
+   * the other sessions are deleted and the counsellor is marked as usual.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void markConsultantForDeletion_Should_KeepASession_When_ItsSupervisionRoomIsNotPurgedYet() {
+    var consultant = new Consultant();
+    consultant.setId("c-1");
+    var first = new de.caritas.cob.userservice.api.model.Session();
+    first.setId(76L);
+    var kept = new de.caritas.cob.userservice.api.model.Session();
+    kept.setId(77L);
+    when(pictureStore.lockActiveConsultant("c-1")).thenReturn(consultant);
+    when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any(List.class)))
+        .thenReturn(List.of(first, kept))
+        .thenReturn(List.of());
+    when(supervisionRoomPurge.purgeForSession(eq(first), any())).thenReturn(true);
+    when(supervisionRoomPurge.purgeForSession(eq(kept), any())).thenReturn(false);
+
+    consultantAdminService.markConsultantForDeletion("c-1", true);
+
+    verify(sessionRepository).delete(first);
+    verify(sessionRepository, never()).delete(kept);
+    verify(caseHandoverRequestRepository, never()).deleteAllBySessionId(77L);
+    verify(deletionLifecycleService).beginConsultantDeletion(any(), any());
   }
 
   @Test

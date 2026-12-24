@@ -9,6 +9,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
@@ -19,7 +20,6 @@ import de.caritas.cob.userservice.api.port.out.MatrixCallObservationEndRepositor
 import de.caritas.cob.userservice.api.port.out.MatrixCallObservationRepository;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
@@ -27,6 +27,7 @@ import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
+import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -56,13 +57,15 @@ class DeleteSessionCallObservationsTransactionTest {
   private final LifecycleEventPublisher lifecycleEventPublisher =
       mock(LifecycleEventPublisher.class);
   private final IllegalStateException failure = new IllegalStateException("db");
+  // #1117: the supervision step runs first; done here, so the deletion reaches the observations.
+  private final SupervisionRoomPurge supervisionRoomPurge = mock(SupervisionRoomPurge.class);
 
   private final DeleteSingleRoomAndSessionAction action =
       new DeleteSingleRoomAndSessionAction(
           sessionRepository,
           mock(SessionDataRepository.class),
           mock(CaseHandoverRequestRepository.class),
-          mock(SessionSupervisorRepository.class),
+          supervisionRoomPurge,
           mock(SessionTopicRepository.class),
           mock(TeamDiscussionRepository.class),
           mock(TeamDiscussionPurgeService.class),
@@ -74,7 +77,6 @@ class DeleteSessionCallObservationsTransactionTest {
               mock(UserRepository.class),
               mock(ConsultantRepository.class),
               transactions),
-          mock(de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.class),
           lifecycleEventPublisher);
 
   private final Session session = new EasyRandom().nextObject(Session.class);
@@ -83,6 +85,7 @@ class DeleteSessionCallObservationsTransactionTest {
 
   @BeforeEach
   void failTheObservationDeleteLikeAJoinedTransactionalCall() {
+    when(supervisionRoomPurge.purgeForSession(any(), any())).thenReturn(true);
     // A failing participant marks the joined transaction rollback-only, as the proxy of
     // CallIdentityErasure#eraseSessionCalls and of the repository does.
     doAnswer(

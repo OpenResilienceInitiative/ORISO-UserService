@@ -430,6 +430,70 @@ class MatrixSynapseServiceTest {
         .isEqualTo(MatrixSynapseService.RoomPurgeOutcome.FAILED);
   }
 
+  private static final URI ROOM_DELETE_STATUS_URI =
+      URI.create(
+          "https://matrix.example.com/_synapse/admin/v2/rooms/%21room%3Amatrix.example.com/delete_status");
+
+  /**
+   * #1117: the v2 room delete only queues the purge. Its status tells when the room is really gone;
+   * a finished task wins over a later one still running. Current Synapse (task scheduler) reports
+   * scheduled/active, older releases shutting_down/purging.
+   */
+  @Test
+  void roomDeletionStatusShouldTellRunningCompleteAndFailed() {
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            eq(ROOM_DELETE_STATUS_URI), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenReturn(ResponseEntity.ok(Map.of("results", List.of(Map.of("status", "scheduled")))))
+        .thenReturn(ResponseEntity.ok(Map.of("results", List.of(Map.of("status", "active")))))
+        .thenReturn(ResponseEntity.ok(Map.of("results", List.of(Map.of("status", "purging")))))
+        .thenReturn(
+            ResponseEntity.ok(Map.of("results", List.of(Map.of("status", "shutting_down")))))
+        .thenReturn(
+            ResponseEntity.ok(
+                Map.of(
+                    "results", List.of(Map.of("status", "purging"), Map.of("status", "complete")))))
+        .thenReturn(ResponseEntity.ok(Map.of("results", List.of(Map.of("status", "failed")))));
+    var service = matrixSynapseService();
+
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.RUNNING);
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.RUNNING);
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.RUNNING);
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.RUNNING);
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.COMPLETE);
+    assertThat(service.roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.FAILED);
+  }
+
+  /** Synapse answers 404 when it holds no delete task for the room (none, or forgotten). */
+  @Test
+  void roomDeletionStatusShouldReportNoTaskOnNotFound() {
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            eq(ROOM_DELETE_STATUS_URI), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(
+            HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", null, null, null));
+
+    assertThat(matrixSynapseService().roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.NO_TASK);
+  }
+
+  @Test
+  void roomDeletionStatusShouldReportUnknownWhenSynapseCannotBeRead() {
+    stubAdminLogin();
+    when(restTemplate.exchange(
+            eq(ROOM_DELETE_STATUS_URI), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+        .thenThrow(new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE));
+
+    assertThat(matrixSynapseService().roomDeletionStatus(MATRIX_ROOM_ID))
+        .isEqualTo(MatrixSynapseService.RoomDeletionStatus.UNKNOWN);
+  }
+
   @Test
   void isRoomConfirmedGoneShouldBeTrueOnlyWhenSynapseReturnsNotFound() {
     stubAdminLogin();

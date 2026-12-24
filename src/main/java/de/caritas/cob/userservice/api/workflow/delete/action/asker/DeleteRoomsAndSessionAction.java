@@ -2,20 +2,17 @@ package de.caritas.cob.userservice.api.workflow.delete.action.asker;
 
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 import static de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType.ASKER;
-import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
-import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.Session;
-import de.caritas.cob.userservice.api.model.SessionSupervisor;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.SessionDataRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
-import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
 import java.util.List;
 import lombok.NonNull;
@@ -30,12 +27,11 @@ abstract class DeleteRoomsAndSessionAction {
   protected final @NonNull SessionRepository sessionRepository;
   protected final @NonNull SessionDataRepository sessionDataRepository;
   protected final @NonNull CaseHandoverRequestRepository caseHandoverRequestRepository;
-  protected final @NonNull SessionSupervisorRepository sessionSupervisorRepository;
+  protected final @NonNull SupervisionRoomPurge supervisionRoomPurge;
   protected final @NonNull SessionTopicRepository sessionTopicRepository;
   protected final @NonNull TeamDiscussionRepository teamDiscussionRepository;
   protected final @NonNull TeamDiscussionPurgeService teamDiscussionPurgeService;
   protected final @NonNull CallIdentityErasure callIdentityErasure;
-  protected final @NonNull MatrixSynapseService matrixSynapseService;
 
   void deleteSessionData(Session session, List<DeletionWorkflowError> workflowErrors) {
     try {
@@ -71,26 +67,15 @@ abstract class DeleteRoomsAndSessionAction {
   }
 
   /**
-   * ADR-049: a supervision room quotes the chat, so it goes with the session. Rows of removed
-   * supervisors count too. The rows are the only record of the rooms: they, and the session, stay
-   * until every room is gone.
+   * Deletes the session's supervision with it, side room included (#1117): the room is purged on
+   * Synapse first, the rows go only once the purge is complete.
    *
-   * @return whether the rooms are gone; otherwise the session must stay for the next run
+   * @return false while a side room is not purged yet or the rows could not be deleted; the session
+   *     must then be kept, whatever the caller's policy for other child steps
    */
   boolean deleteSessionSupervisors(Session session, List<DeletionWorkflowError> workflowErrors) {
-    if (!purgeSupervisionRooms(session)) {
-      workflowErrors.add(
-          DeletionWorkflowError.builder()
-              .deletionSourceType(ASKER)
-              .deletionTargetType(DeletionTargetType.USER_CONTENT)
-              .identifier(String.valueOf(session.getId()))
-              .reason("Unable to purge supervision Matrix room for session")
-              .timestamp(nowInUtc())
-              .build());
-      return false;
-    }
     try {
-      this.sessionSupervisorRepository.deleteAllBySessionId(session.getId());
+      return this.supervisionRoomPurge.purgeForSession(session, workflowErrors);
     } catch (Exception e) {
       log.error("UserService delete workflow error: ", e);
       workflowErrors.add(
@@ -101,33 +86,6 @@ abstract class DeleteRoomsAndSessionAction {
               .reason("Unable to delete supervisors for session")
               .timestamp(nowInUtc())
               .build());
-    }
-    return true;
-  }
-
-  private boolean purgeSupervisionRooms(Session session) {
-    try {
-      return this.sessionSupervisorRepository.findBySessionId(session.getId()).stream()
-          .map(SessionSupervisor::getMatrixRoomId)
-          // Rows older than ADR-008 name the client room, which the caller decides about.
-          .filter(roomId -> isNotBlank(roomId) && !roomId.equals(session.getMatrixRoomId()))
-          .distinct()
-          // Every room is tried: one that cannot be purged must not keep the others readable.
-          .map(this::purgeSupervisionRoom)
-          .toList()
-          .stream()
-          .allMatch(Boolean::booleanValue);
-    } catch (RuntimeException e) {
-      log.error("UserService delete workflow error: ", e);
-      return false;
-    }
-  }
-
-  private boolean purgeSupervisionRoom(String roomId) {
-    try {
-      return this.matrixSynapseService.purgeRoom(roomId);
-    } catch (RuntimeException e) {
-      log.error("UserService delete workflow error: ", e);
       return false;
     }
   }
@@ -232,7 +190,8 @@ abstract class DeleteRoomsAndSessionAction {
 
   /**
    * @param keepSessionOnChildFailure when true, a failed child step leaves the session row in
-   *     place, so a later run can retry the cleanup
+   *     place, so a later run can retry the cleanup. A supervision that is not deleted yet always
+   *     keeps the session row.
    * @return whether the session row was deleted
    */
   boolean performSessionDeletion(
@@ -241,13 +200,17 @@ abstract class DeleteRoomsAndSessionAction {
       boolean keepSessionOnChildFailure) {
 
     int errorsBefore = workflowErrors.size();
+    // #1117: first, as the step most likely to need a retry (Synapse still purging a side room).
+    // Until it is done nothing else of the session is touched, and the session row is never
+    // deleted while supervision rows, the only pointer to a side room, are kept.
+    if (!deleteSessionSupervisors(session, workflowErrors)) {
+      return false;
+    }
     deleteSessionData(session, workflowErrors);
-    boolean supervisionGone = deleteSessionSupervisors(session, workflowErrors);
     deleteSessionTopics(session, workflowErrors);
     deleteCaseHandoverRequests(session, workflowErrors);
     deleteTeamDiscussion(session, workflowErrors);
-    if (!supervisionGone
-        || !deleteCallObservations(session, workflowErrors)
+    if (!deleteCallObservations(session, workflowErrors)
         || (keepSessionOnChildFailure && workflowErrors.size() > errorsBefore)) {
       return false;
     }
