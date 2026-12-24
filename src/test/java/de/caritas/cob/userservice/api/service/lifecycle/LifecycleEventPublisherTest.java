@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -31,9 +32,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.AmqpConnectException;
-import org.springframework.amqp.core.AmqpTemplate;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
+import org.springframework.amqp.rabbit.core.RabbitOperations;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -44,7 +46,10 @@ class LifecycleEventPublisherTest {
   private static final String EXCHANGE = "oriso.lifecycle";
   private static final String ASKER_ID = "8d3c3c2e-4a8e-4b8a-9f43-6c0a0c7d1f10";
 
-  @Mock private AmqpTemplate amqpTemplate;
+  private static final SessionInteraction APPOINTMENT =
+      SessionInteraction.appointment(3L, 16L, 4L, "consultant-1", "appointment-1");
+
+  @Mock private RabbitOperations amqpTemplate;
 
   private final ObjectMapper objectMapper = new ObjectMapper();
   private LifecycleEventPublisher publisher;
@@ -162,6 +167,87 @@ class LifecycleEventPublisherTest {
     assertThat(payload.get("agencyId").asLong()).isEqualTo(4L);
     assertThat(payload.get("consultantId").asText()).isEqualTo("consultant-1");
     assertThat(payload.get("interactionType").asText()).isEqualTo("video_call");
+  }
+
+  /**
+   * Appointment times are stored encrypted (ADR-042 §4) and stay out of the event by design (Frank,
+   * 19 Dec 2026): the add-on reads them through the appointment API, which checks its permission.
+   */
+  @Test
+  void anAppointmentInteractionCarriesIdsOnlyAndNoTime() throws Exception {
+    publisher.sessionInteraction(
+        SessionInteraction.appointment(
+            3L, 16L, 4L, "consultant-1", "0b6f2a9e-7c1d-4e8a-9f3b-2d5c6e7f8a90"));
+
+    var payload = payloadOf(sent("session.interaction"));
+    assertThat(fieldNames(payload))
+        .containsExactly(
+            "id",
+            "type",
+            "tenantId",
+            "sessionId",
+            "agencyId",
+            "consultantId",
+            "interactionType",
+            "appointmentId");
+    assertThat(payload.get("interactionType").asText()).isEqualTo("appointment");
+    assertThat(payload.get("appointmentId").asText())
+        .isEqualTo("0b6f2a9e-7c1d-4e8a-9f3b-2d5c6e7f8a90");
+    assertThat(payload.has("occurredAt")).isFalse();
+    assertThat(payload.has("durationMinutes")).isFalse();
+    assertThat(payload.has("appointmentKind")).isFalse();
+  }
+
+  @Test
+  void anInteractionIsDeliveredOnlyOnceTheBrokerConfirmedIt() throws Exception {
+    brokerAnswers(new CorrelationData.Confirm(true, null));
+
+    assertThat(publisher.deliverSessionInteraction("event-1", APPOINTMENT)).isTrue();
+
+    var message = ArgumentCaptor.forClass(Message.class);
+    verify(amqpTemplate)
+        .send(
+            eq(EXCHANGE), eq("session.interaction"), message.capture(), any(CorrelationData.class));
+    assertThat(message.getValue().getMessageProperties().getMessageId()).isEqualTo("event-1");
+    assertThat(payloadOf(message.getValue()).get("id").asText()).isEqualTo("event-1");
+    assertThat(payloadOf(message.getValue()).has("occurredAt")).isFalse();
+  }
+
+  @Test
+  void aRefusedInteractionIsReportedAndLogged() {
+    brokerAnswers(new CorrelationData.Confirm(false, "no exchange"));
+
+    assertThat(publisher.deliverSessionInteraction("event-1", APPOINTMENT)).isFalse();
+
+    assertThat(logs.list).singleElement().matches(e -> e.getFormattedMessage().contains("event-1"));
+  }
+
+  @Test
+  void anInteractionIsNotDeliveredWhenTheBrokerIsDown() {
+    doThrow(new AmqpConnectException(new RuntimeException("broker down")))
+        .when(amqpTemplate)
+        .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
+
+    assertThat(publisher.deliverSessionInteraction("event-1", APPOINTMENT)).isFalse();
+  }
+
+  @Test
+  void anInteractionIsNotDeliveredWhenDisabled() {
+    ReflectionTestUtils.setField(publisher, "lifecycleEventsEnabled", false);
+
+    assertThat(publisher.deliverSessionInteraction("event-1", APPOINTMENT)).isFalse();
+
+    verifyNoInteractions(amqpTemplate);
+  }
+
+  private void brokerAnswers(CorrelationData.Confirm confirm) {
+    doAnswer(
+            call -> {
+              call.<CorrelationData>getArgument(3).getFuture().complete(confirm);
+              return null;
+            })
+        .when(amqpTemplate)
+        .send(anyString(), anyString(), any(Message.class), any(CorrelationData.class));
   }
 
   @Test
