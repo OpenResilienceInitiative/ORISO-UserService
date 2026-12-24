@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.service.ConsultantAgencyService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicConsultantRoutingService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import java.util.List;
@@ -43,6 +44,7 @@ class AnonymousConversationCreatorServiceTest {
   @Mock private ConsultantAgencyService consultantAgencyService;
   @Mock private EventNotificationService eventNotificationService;
   @Mock private TopicConsultantRoutingService topicConsultantRoutingService;
+  @Mock private LiveChatAcceptance liveChatAcceptance;
 
   private final EasyRandom easyRandom = new EasyRandom();
 
@@ -62,6 +64,8 @@ class AnonymousConversationCreatorServiceTest {
         .thenReturn(List.of("consultant-id"));
     when(consultantAgencyService.getConsultantAgenciesByConsultantIds(List.of("consultant-id")))
         .thenReturn(List.of());
+    when(liveChatAcceptance.withoutBlocked(List.of("consultant-id"), 11L))
+        .thenReturn(List.of("consultant-id"));
 
     var created = service.createAnonymousConversation(USER_DTO_SUCHT, USER);
 
@@ -71,6 +75,24 @@ class AnonymousConversationCreatorServiceTest {
     verify(sessionService).saveSession(session);
     verify(eventNotificationService)
         .createWaitingRoomClientJoinedNotifications(session, List.of("consultant-id"));
+  }
+
+  @Test
+  void callsNobodyWhoCouldNotAcceptTheChat() {
+    // ORISO-Frontend#3138
+    var session = easyRandom.nextObject(Session.class);
+    session.setMainTopicId(11L);
+    when(sessionService.initializeSession(any(), any(), anyBoolean(), any(), any()))
+        .thenReturn(session);
+    when(topicConsultantRoutingService.findEligibleConsultantIds(11L))
+        .thenReturn(List.of("blocked", "free"));
+    when(liveChatAcceptance.withoutBlocked(List.of("blocked", "free"), 11L))
+        .thenReturn(List.of("free"));
+
+    service.createAnonymousConversation(USER_DTO_SUCHT, USER);
+
+    verify(eventNotificationService)
+        .createWaitingRoomClientJoinedNotifications(session, List.of("free"));
   }
 
   @Test
@@ -89,6 +111,8 @@ class AnonymousConversationCreatorServiceTest {
         .thenReturn(List.of("consultant-id"));
     when(consultantAgencyService.getConsultantAgenciesByConsultantIds(List.of("consultant-id")))
         .thenReturn(List.of());
+    when(liveChatAcceptance.withoutBlocked(List.of("consultant-id"), 11L))
+        .thenReturn(List.of("consultant-id"));
     doThrow(new IllegalStateException("notification database unavailable"))
         .when(eventNotificationService)
         .createWaitingRoomClientJoinedNotifications(session, List.of("consultant-id"));

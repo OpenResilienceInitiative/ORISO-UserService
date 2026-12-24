@@ -200,6 +200,11 @@ public enum HttpStatusExceptionReason {
    */
   CENTRE_LEGAL_TEXTS_MISSING,
   /**
+   * ORISO-Frontend#3138: every centre through which the counsellor could accept this live chat is
+   * switched inactive, so it takes no new counselling.
+   */
+  CENTRE_INACTIVE,
+  /**
    * ORISO-Helm#99: the ALTCHA solution for a live-chat entry or registration is missing, wrong,
    * expired or already used. Nothing was created; the client may retry with a fresh challenge.
    */

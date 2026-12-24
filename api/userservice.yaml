@@ -4816,6 +4816,21 @@ components:
           allOf:
             - $ref: '#/components/schemas/LiveChatQueuePresenceDTO'
           x-field-extra-annotation: "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)"
+        acceptBlockedReason:
+          allOf:
+            - $ref: '#/components/schemas/LiveChatAcceptBlockedReasonDTO'
+          x-field-extra-annotation: "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)"
+
+    LiveChatAcceptBlockedReasonDTO:
+      description: >-
+        Live-chat queue entries only: why the reading counsellor cannot accept this request now;
+        absent when they can, or when it cannot be told. Accepting anyway is refused with 403 and
+        the same value as X-Reason. CENTRE_LEGAL_TEXTS_MISSING: their centre has not published its
+        legal texts for the topic. CENTRE_INACTIVE: their centre is switched inactive.
+        DPA_NEW_COUNSELLING_NOT_ALLOWED: the data processing agreement of the organisation is
+        missing. A client shows an unknown value as a general block.
+      type: string
+      enum: [CENTRE_LEGAL_TEXTS_MISSING, CENTRE_INACTIVE, DPA_NEW_COUNSELLING_NOT_ALLOWED]
 
     LiveChatQueuePresenceDTO:
       description: >-
@@ -4875,6 +4890,10 @@ components:
           $ref: '#/components/schemas/AgencyDTO'
         latestMessage:
           $ref: '#/components/schemas/Date'
+        acceptBlockedReason:
+          allOf:
+            - $ref: '#/components/schemas/LiveChatAcceptBlockedReasonDTO'
+          x-field-extra-annotation: "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)"
 
     GroupSessionConsultantDTO:
       type: object

@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.service.ConsultantAgencyService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicConsultantRoutingService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import java.util.List;
@@ -32,6 +33,7 @@ public class AnonymousConversationCreatorService {
   private final @NonNull ConsultantAgencyService consultantAgencyService;
   private final @NonNull EventNotificationService eventNotificationService;
   private final @NonNull TopicConsultantRoutingService topicConsultantRoutingService;
+  private final @NonNull LiveChatAcceptance liveChatAcceptance;
 
   /**
    * Creates the waiting session of a live-chat guest. Its Matrix room is provisioned by the
@@ -98,6 +100,9 @@ public class AnonymousConversationCreatorService {
               .map(agency -> agency.getConsultant().getId())
               .collect(Collectors.toList());
     }
+
+    // ORISO-Frontend#3138: nobody is called to a chat they may not accept.
+    consultantIds = liveChatAcceptance.withoutBlocked(consultantIds, session.getMainTopicId());
 
     // WP-06 Slice 3: persist a `waiting_room.client.joined` timeline card for the eligible
     // consultants. Best-effort — must never break anonymous-conversation creation.

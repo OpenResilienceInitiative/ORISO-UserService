@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.SessionSupervisionMarkerService;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionReader.View;
@@ -36,6 +37,7 @@ public class ConsultantSessionListService {
   private final @NonNull ConsultantSessionEnricher consultantSessionEnricher;
   private final @NonNull ConsultantChatEnricher consultantChatEnricher;
   private final @NonNull SessionSupervisionMarkerService supervisionMarkerService;
+  private final @NonNull LiveChatAcceptance liveChatAcceptance;
 
   /**
    * @param consultant {@link Consultant}
@@ -80,7 +82,10 @@ public class ConsultantSessionListService {
       retrieveAnonymousLiveChatEnquiriesForConsultantBySessionIds(
           Consultant consultant, List<Long> sessionIds) {
     var uniqueSessionIds = new HashSet<>(sessionIds);
-    return sessionService.getVisibleAnonymousLiveChatEnquiriesByIds(consultant, uniqueSessionIds);
+    var enquiries =
+        sessionService.getVisibleAnonymousLiveChatEnquiriesByIds(consultant, uniqueSessionIds);
+    liveChatAcceptance.markBlocked(enquiries, consultant.getId());
+    return enquiries;
   }
 
   /**

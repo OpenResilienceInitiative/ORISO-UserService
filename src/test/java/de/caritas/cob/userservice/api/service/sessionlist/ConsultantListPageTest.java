@@ -23,6 +23,7 @@ import de.caritas.cob.userservice.api.model.ConsultantSessionCandidate;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.ChatListRow;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.SessionSupervisionMarkerService;
 import de.caritas.cob.userservice.api.service.session.SessionTopicEnrichmentService;
@@ -63,7 +64,8 @@ class ConsultantListPageTest {
           reader,
           new ConsultantSessionEnricher(enrichment, new SimpleMeterRegistry()),
           mock(ConsultantChatEnricher.class),
-          markers);
+          markers,
+          mock(LiveChatAcceptance.class));
   private final SessionListFacade facade =
       new SessionListFacade(mock(UserSessionListService.class), lists);
 

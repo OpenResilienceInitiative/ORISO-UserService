@@ -4,12 +4,15 @@ import static java.util.Objects.isNull;
 import static java.util.Objects.nonNull;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.LiveChatAcceptBlockedReasonDTO;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
-import java.util.Comparator;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptanceRule;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -40,9 +43,10 @@ public class AnonymousEnquiryDepartmentResolver {
    * Returns the agency to bind to the given unbound anonymous session, or empty when the session is
    * already bound, has no main topic, or none of the consultant's agencies offers that topic —
    * acceptance then succeeds without a department and the client shows an explicit non-blocking
-   * warning. Throws a {@code 502} {@link ResponseStatusException} when the agency lookup itself
-   * fails, so a transient outage leaves the enquiry retryable instead of accepted without its
-   * department.
+   * warning. Refuses with {@code 403} when every centre that could take the chat is blocked ({@link
+   * LiveChatAcceptanceRule}). Throws a {@code 502} {@link ResponseStatusException} when the agency
+   * lookup itself fails, so a transient outage leaves the enquiry retryable instead of accepted
+   * without its department.
    */
   public Optional<Long> resolveAgencyId(Session session, Consultant consultant) {
     if (nonNull(session.getAgencyId())) {
@@ -82,37 +86,17 @@ public class AnonymousEnquiryDepartmentResolver {
           "Counselling centre lookup is temporarily unavailable; accept the enquiry again");
     }
 
-    /* Several of the counsellor's agencies may offer the topic. The choice must be deterministic so
-    the same accept always yields the same consent text: prefer an agency in the session's own
-    tenant (its legal texts belong to the platform the help-seeker came through), then the lowest
-    id (the oldest, stable pairing). */
-    List<AgencyDTO> serving =
-        isNull(agencies)
-            ? List.of()
-            : agencies.stream()
-                .filter(Objects::nonNull)
-                .filter(agency -> nonNull(agency.getId()))
-                // An offline centre takes no new cases (as ConsultantAgencyService's online
-                // agencies): binding one would show its legal text for a conversation it will
-                // never hold.
-                .filter(agency -> !Boolean.TRUE.equals(agency.getOffline()))
-                .filter(agency -> offersTopic(agency, topicId))
-                .toList();
-    Optional<Long> agencyId =
-        serving.stream()
-            .filter(agency -> !CentreLegalTextsPolicy.isBlocked(agency, topicId))
-            .min(
-                Comparator.comparing(
-                        (AgencyDTO agency) ->
-                            !Objects.equals(agency.getTenantId(), session.getTenantId()))
-                    .thenComparing(AgencyDTO::getId))
-            .map(AgencyDTO::getId);
-    if (agencyId.isEmpty() && !serving.isEmpty()) {
-      // ORISO-Frontend#3068: only blocked centres could serve this chat. Accepting it without a
-      // department would start counselling without the centre's legal texts.
-      throw CentreLegalTextsPolicy.refusal();
+    var rule = LiveChatAcceptanceRule.of(agencies, topicId, session.getTenantId());
+    if (rule.blocked() != null) {
+      // Only blocked centres could serve this chat (ORISO-Frontend#3068, #3138). Accepting it
+      // without a department would start counselling the centre may not take.
+      throw rule.blocked() == LiveChatAcceptBlockedReasonDTO.CENTRE_LEGAL_TEXTS_MISSING
+          ? CentreLegalTextsPolicy.refusal()
+          : new CustomValidationHttpStatusException(
+              HttpStatusExceptionReason.CENTRE_INACTIVE, HttpStatus.FORBIDDEN);
     }
 
+    Optional<Long> agencyId = rule.open().stream().findFirst().map(AgencyDTO::getId);
     if (agencyId.isEmpty()) {
       log.warn(
           "No agency of the accepting consultant offers topic {}, anonymous session {} stays"
@@ -135,9 +119,5 @@ public class AnonymousEnquiryDepartmentResolver {
         .distinct()
         .sorted()
         .toList();
-  }
-
-  private static boolean offersTopic(AgencyDTO agency, Long topicId) {
-    return nonNull(agency.getTopicIds()) && agency.getTopicIds().contains(topicId);
   }
 }

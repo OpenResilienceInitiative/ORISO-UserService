@@ -144,6 +144,26 @@ class AnonymousEnquiryDepartmentResolverTest {
   }
 
   @Test
+  void resolveAgencyId_Should_refuse_When_theOnlyCentreForTheTopicIsInactive() {
+    // ORISO-Frontend#3138: an inactive centre takes no new counselling, not even without a centre.
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(
+            List.of(
+                agency(10L, SESSION_TENANT_ID, TOPIC_ID).offline(true),
+                agency(11L, SESSION_TENANT_ID, 7L)));
+
+    assertThatThrownBy(
+            () -> resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            e -> {
+              assertThat(e.getHttpStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+              assertThat(e.getCustomHttpHeaders().getFirst("X-Reason"))
+                  .isEqualTo("CENTRE_INACTIVE");
+            });
+  }
+
+  @Test
   void resolveAgencyId_Should_failRetryably_When_agencyServiceIsUnavailable() {
     // An outage is not "no department": answering empty would let the accept persist the enquiry
     // IN_PROGRESS without one, and the in-progress check then blocks every retry for good.

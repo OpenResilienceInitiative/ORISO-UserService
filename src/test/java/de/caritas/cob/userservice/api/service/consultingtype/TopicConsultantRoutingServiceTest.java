@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.consultingtype;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.AdditionalAnswers.returnsFirstArg;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.never;
@@ -15,6 +16,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.service.availability.ConsultantActivityRegistry;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.Collections;
 import java.util.List;
@@ -40,12 +42,14 @@ class TopicConsultantRoutingServiceTest {
   @Mock private MatrixSynapseService matrixSynapseService;
   @Mock private ConsultantActivityRegistry consultantActivityRegistry;
   @Mock private LiveChatDiagnosticMetrics diagnosticMetrics;
+  @Mock private LiveChatAcceptance acceptance;
 
   @InjectMocks private TopicConsultantRoutingService service;
 
   @BeforeEach
   void setUp() {
     ReflectionTestUtils.setField(service, "activeWindowMs", 120_000L);
+    when(acceptance.withoutBlocked(any(), any())).then(returnsFirstArg());
   }
 
   // helpers
@@ -117,6 +121,33 @@ class TopicConsultantRoutingServiceTest {
     assertThat(result).isEmpty();
     verify(diagnosticMetrics)
         .recordRouting(RoutingStage.AVAILABILITY, RoutingOutcome.AVAILABILITY_EXPIRED, 0);
+  }
+
+  @Test
+  void findAvailableConsultantIds_Should_LeaveOutActiveConsultantsWhoMayNotAccept() {
+    // ORISO-Frontend#3138
+    when(consultantTopicRepository.findConsultantIdsByTopicId(1L)).thenReturn(List.of("c1", "c2"));
+    when(consultantRepository.findAllByIdIn(List.of("c1", "c2")))
+        .thenReturn(List.of(consultant("c1", false), consultant("c2", false)));
+    when(consultantActivityRegistry.filterActiveOrThrow(List.of("c1", "c2"), 120_000L))
+        .thenReturn(Set.of("c1", "c2"));
+    when(acceptance.withoutBlocked(any(), any())).thenReturn(List.of("c2"));
+
+    assertThat(service.findAvailableConsultantIds(1L)).containsExactly("c2");
+  }
+
+  @Test
+  void findAvailableConsultantIds_Should_ReportNobody_When_NoActiveConsultantMayAccept() {
+    when(consultantTopicRepository.findConsultantIdsByTopicId(1L)).thenReturn(List.of("c1"));
+    when(consultantRepository.findAllByIdIn(List.of("c1")))
+        .thenReturn(List.of(consultant("c1", false)));
+    when(consultantActivityRegistry.filterActiveOrThrow(List.of("c1"), 120_000L))
+        .thenReturn(Set.of("c1"));
+    when(acceptance.withoutBlocked(any(), any())).thenReturn(List.of());
+
+    assertThat(service.findAvailableConsultantIds(1L)).isEmpty();
+    verify(diagnosticMetrics)
+        .recordRouting(RoutingStage.AVAILABILITY, RoutingOutcome.ACCEPTANCE_BLOCKED, 0);
   }
 
   @Test
