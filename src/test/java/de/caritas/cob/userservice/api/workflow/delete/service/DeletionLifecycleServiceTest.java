@@ -869,6 +869,22 @@ class DeletionLifecycleServiceTest {
     service.pauseConsultantDeletion(null, "reason", 2, "admin");
   }
 
+  /** ORISO-Frontend#2974, ADR-049 D10: a deletion at once has no window to pause. */
+  @Test
+  void pauseConsultantDeletion_Should_refuseAndKeepState_When_theAccountWasDeletedAtOnce() {
+    Consultant consultant = newConsultant();
+    service.beginImmediateConsultantDeletion(
+        consultant, "admin", LocalDateTime.now(ZoneOffset.UTC).plusDays(5));
+    LocalDateTime dueAt = consultant.getDeletionReadOnlyUntil();
+
+    assertThatThrownBy(() -> service.pauseConsultantDeletion(consultant, "reason", 3, "admin-2"))
+        .isInstanceOf(ConflictException.class);
+
+    assertThat(consultant.getDeletionPausedUntil()).isNull();
+    assertThat(consultant.getDeletionPauseReason()).isNull();
+    assertThat(consultant.getDeletionReadOnlyUntil()).isEqualTo(dueAt);
+  }
+
   @Test
   void pauseConsultantDeletion_Should_throw_When_reasonNull() {
     Consultant consultant = newConsultant();

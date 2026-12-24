@@ -89,6 +89,28 @@ class DueAdviceSeekerDeletionSchedulerTest {
     verify(claims).release(LEASE);
   }
 
+  @Test
+  void deleteDue_renewsForCounsellorsWhatTheAdviceSeekersLeft() {
+    var second = leaseUntil(1);
+    var third = leaseUntil(2);
+    givenTheLease();
+    when(claims.renew(LEASE, CLAIM_DURATION)).thenReturn(Optional.of(second));
+    when(claims.renew(second, CLAIM_DURATION)).thenReturn(Optional.of(third));
+    duringTheRun(stillOwned -> assertThat(stillOwned.getAsBoolean()).isTrue());
+    doAnswer(
+            call -> {
+              assertThat(call.<BooleanSupplier>getArgument(0).getAsBoolean()).isTrue();
+              return null;
+            })
+        .when(deleteUserAccountService)
+        .deleteDueConsultants(any());
+
+    scheduler.deleteDue();
+
+    verify(claims).renew(second, CLAIM_DURATION);
+    verify(claims).release(third);
+  }
+
   /**
    * The nightly run recovers interrupted claims as soon as this lease is free. With one lease for
    * the whole run, an account started just before its end would still be in deletion then.

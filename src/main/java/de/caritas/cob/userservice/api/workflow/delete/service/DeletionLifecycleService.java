@@ -230,10 +230,18 @@ public class DeletionLifecycleService {
     }
   }
 
+  /**
+   * Keeps a deletion in its window from being carried out for some months. A deletion at once has
+   * no window (ADR-049 D10): its circles are handed over or gone, so there is nothing left to
+   * pause.
+   */
   public void pauseConsultantDeletion(
       Consultant consultant, String reason, Integer requestedMonths, String pausedBy) {
     if (consultant == null) {
       return;
+    }
+    if (consultant.isDeletionImmediate()) {
+      throw new ConflictException("Consultant was deleted at once; there is nothing to pause");
     }
     ensurePauseReason(reason);
     int months = normalizedPauseMonths(requestedMonths);

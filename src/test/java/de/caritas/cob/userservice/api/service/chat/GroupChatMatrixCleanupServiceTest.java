@@ -180,14 +180,26 @@ class GroupChatMatrixCleanupServiceTest {
   @Test
   void aNewcomerWhoNeverJoined_joinsToGiveTheLevelBack() {
     givenARaise(Action.REMOVE_MEMBER, 0, null);
-    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenReturn(false, true);
+    var joined = new java.util.concurrent.atomic.AtomicBoolean();
+    when(matrix.lowerOwnPowerLevel("!new:matrix", MEMBER, 0)).thenAnswer(call -> joined.get());
     when(matrix.loginAsUserAccessToken(MEMBER)).thenReturn("token");
-    when(matrix.joinRoom("!new:matrix", "token")).thenReturn(true);
+    when(matrix.joinRoom("!new:matrix", "token"))
+        .thenAnswer(
+            call -> {
+              joined.set(true);
+              return true;
+            });
     when(membership.removeMemberFromRoomAndConfirm("!new:matrix", MEMBER)).thenReturn(true);
 
     service.retry(1L);
 
-    verify(tasks).delete(task);
+    var order = inOrder(matrix, membership, tasks);
+    order.verify(matrix).lowerOwnPowerLevel("!new:matrix", MEMBER, 0);
+    order.verify(matrix).loginAsUserAccessToken(MEMBER);
+    order.verify(matrix).joinRoom("!new:matrix", "token");
+    order.verify(matrix).lowerOwnPowerLevel("!new:matrix", MEMBER, 0);
+    order.verify(membership).removeMemberFromRoomAndConfirm("!new:matrix", MEMBER);
+    order.verify(tasks).delete(task);
   }
 
   @Test

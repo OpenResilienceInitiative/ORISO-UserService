@@ -649,33 +649,33 @@ public class SupervisorAddedEmailNotificationService {
     return switch (OrisoEmailRenderer.Tone.of(languageCode)) {
       case DE_FORMAL, DE_INFORMAL ->
           teamChat
-              ? "Sie leiten ab sofort einen internen Teamchat. Das Konto der bisherigen Leitung"
+              ? "Sie leiten ab sofort einen internen Gruppenchat. Das Konto der bisherigen Leitung"
                   + " wurde gelöscht."
               : "Sie leiten ab sofort einen Gesprächskreis mit allen seinen Terminen. Das Konto der"
                   + " bisherigen Leitung wurde gelöscht.";
       case EN ->
           teamChat
-              ? "You now lead an internal team chat. The account of the previous lead was deleted."
+              ? "You now lead an internal group chat. The account of the previous lead was deleted."
               : "You now lead a conversation circle with all its dates. The account of the previous"
                   + " lead was deleted.";
       case FR ->
           teamChat
-              ? "Vous dirigez désormais une discussion d'équipe interne. Le compte de la personne"
+              ? "Vous dirigez désormais une discussion de groupe interne. Le compte de la personne"
                   + " qui la dirigeait a été supprimé."
               : "Vous animez désormais un cercle de discussion avec toutes ses dates. Le compte de"
                   + " la personne qui l'animait a été supprimé.";
       case RU ->
           teamChat
-              ? "Теперь вы ведёте внутренний чат команды. Учётная запись прежнего ведущего удалена."
-              : "Теперь вы ведёте группу общения со всеми её встречами. Учётная запись прежнего"
+              ? "Теперь вы ведёте внутренний групповой чат. Учётная запись прежнего ведущего удалена."
+              : "Теперь вы ведёте круг общения со всеми его встречами. Учётная запись прежнего"
                   + " ведущего удалена.";
       case TI ->
           teamChat
-              ? "ካብ ሕጂ ንደሓር ውሽጣዊ ቻት ጋንታ ትመርሑ ኣለኹም። ኣካውንት ናይቲ ዝነበረ መራሒ ተደምሲሱ።"
-              : "ካብ ሕጂ ንደሓር ዓንኬል ዝርርብ ምስ ኩሉ ቆጸራታቱ ትመርሑ ኣለኹም። ኣካውንት ናይቲ ዝነበረ መራሒ ተደምሲሱ።";
+              ? "ካብ ሕጂ ንደሓር ውሽጣዊ ቻት ጉጅለ ትመርሑ ኣለኹም። ኣካውንት ናይቲ ዝነበረ መራሒ ተደምሲሱ።"
+              : "ካብ ሕጂ ንደሓር ክቢ ዝርርብ ምስ ኩሉ ቆጸራታቱ ትመርሑ ኣለኹም። ኣካውንት ናይቲ ዝነበረ መራሒ ተደምሲሱ።";
       case TR ->
           teamChat
-              ? "Artık bir dahili ekip sohbetini siz yönetiyorsunuz. Önceki yöneticinin hesabı"
+              ? "Artık bir dahili grup sohbetini siz yönetiyorsunuz. Önceki yöneticinin hesabı"
                   + " silindi."
               : "Artık tüm tarihleriyle birlikte bir sohbet çemberini siz yönetiyorsunuz. Önceki"
                   + " yöneticinin hesabı silindi.";

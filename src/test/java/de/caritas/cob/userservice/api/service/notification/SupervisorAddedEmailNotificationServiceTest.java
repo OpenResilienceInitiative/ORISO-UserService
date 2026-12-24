@@ -1256,13 +1256,13 @@ class SupervisorAddedEmailNotificationServiceTest {
   /** ORISO-Frontend#2974: an advertised language must not fall back to another one. */
   @ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
-    "de,true,Teamchat",
+    "de,true,Gruppenchat",
     "de,false,Gesprächskreis",
-    "en,true,team chat",
+    "en,true,group chat",
     "en,false,conversation circle",
     "fr,false,cercle de discussion",
-    "ru,false,группу общения",
-    "ti,false,ዓንኬል",
+    "ru,false,круг общения",
+    "ti,false,ክቢ",
     "tr,false,sohbet çemberini"
   })
   void takeoverMailTellsTheNewOwner_withTheLinkOfTheirOwnTenant(
@@ -1270,7 +1270,9 @@ class SupervisorAddedEmailNotificationServiceTest {
     ReflectionTestUtils.setField(service, "multitenancyEnabled", true);
     var route = routeSettings();
     when(emailRoutes.resolve(3L)).thenReturn(Optional.of(route));
-    when(tenantTemplateSupplier.getTenantBaseUrl(any())).thenReturn("https://own.example.org");
+    var ownTenant = new RestrictedTenantDTO().id(3L);
+    when(tenantPolicies.getRestrictedTenantDataFresh(3L)).thenReturn(ownTenant);
+    when(tenantTemplateSupplier.getTenantBaseUrl(ownTenant)).thenReturn("https://own.example.org");
     var newOwner = topicDuplicateCounsellor();
     newOwner.setLanguageCode(LanguageCode.valueOf(language));
 
@@ -1285,7 +1287,6 @@ class SupervisorAddedEmailNotificationServiceTest {
             eq("old@example.org"),
             mail.capture());
     assertThat(mail.getValue().text()).contains(expected).contains("https://own.example.org");
-    verify(tenantPolicies).getRestrictedTenantDataFresh(3L);
   }
 
   @Test

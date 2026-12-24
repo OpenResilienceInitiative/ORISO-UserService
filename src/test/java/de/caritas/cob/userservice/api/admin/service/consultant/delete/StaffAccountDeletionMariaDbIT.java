@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -477,6 +478,7 @@ class StaffAccountDeletionMariaDbIT {
 
     rooms.retryPendingCleanup();
     assertThat(sideRoomTasks()).isEmpty();
+    verify(matrix, times(2)).purgeRoomOrConfirmGone(SIDE_ROOM);
 
     transactions.executeWithoutResult(ignored -> rooms.purgeAfterCommit(2974L, SIDE_ROOM));
     assertThat(sideRoomTasks()).isEmpty();
@@ -644,6 +646,7 @@ class StaffAccountDeletionMariaDbIT {
     Long access = handover(sessionId, A, null, AccessType.CO_ACCESS, Status.GRANTED);
     Long pending = handover(sessionId, A, null, null, Status.PENDING);
     Long previous = handover(sessionId, B, A, AccessType.TAKEOVER, Status.GRANTED);
+    Long unrelated = handover(sessionId, B, C, AccessType.TAKEOVER, Status.PENDING);
 
     var workflow =
         new ConsultantDeletionWorkflowDTO(consultants.findById(A).orElseThrow(), new ArrayList<>());
@@ -661,8 +664,13 @@ class StaffAccountDeletionMariaDbIT {
     assertThat(statusOf(takenOver)).isEqualTo(Status.GRANTED);
     assertThat(statusOf(access)).isEqualTo(Status.EXPIRED);
     assertThat(statusOf(pending)).isEqualTo(Status.WITHDRAWN);
+    var untouched = handovers.findById(unrelated).orElseThrow();
+    assertThat(untouched.getStatus()).isEqualTo(Status.PENDING);
+    assertThat(untouched.getRequesterConsultant().getId()).isEqualTo(B);
+    assertThat(untouched.getInitiatorConsultant().getId()).isEqualTo(B);
+    assertThat(untouched.getPreviousConsultant().getId()).isEqualTo(C);
     var log = log();
-    assertThat(log.getTotal()).isEqualTo(4);
+    assertThat(log.getTotal()).isEqualTo(5);
     assertThat(log.getData())
         .filteredOn(entry -> entry.getRequestId().equals(takenOver))
         .singleElement()

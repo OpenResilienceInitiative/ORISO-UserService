@@ -72,6 +72,39 @@ class DetachCaseHandoverRequestsFromConsultantActionTest {
   }
 
   @ParameterizedTest
+  @EnumSource(
+      value = Status.class,
+      names = {"PENDING", "PENDING_RECIPIENT_ACCEPTANCE", "PENDING_CLIENT_CONSENT"})
+  void whatTheyAskedForIsWithdrawn(Status pending) {
+    var record = record(pending, AccessType.TAKEOVER, LEAVING, "colleague", "colleague");
+    when(requests.findByRequesterConsultantId(LEAVING)).thenReturn(List.of(record));
+
+    run();
+
+    assertThat(record.getStatus()).isEqualTo(Status.WITHDRAWN);
+    assertThat(record.getResolvedAt()).isNotNull();
+    assertThat(record.getRequesterConsultant()).isNull();
+    assertThat(record.getDeletedRequesterId()).isEqualTo(LEAVING);
+    assertThat(record.getPreviousConsultant().getId()).isEqualTo("colleague");
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = Status.class,
+      names = {"PENDING", "PENDING_RECIPIENT_ACCEPTANCE", "PENDING_CLIENT_CONSENT"})
+  void whatTheyStartedForOthersIsWithdrawn(Status pending) {
+    var record = record(pending, AccessType.TAKEOVER, "colleague", "colleague", LEAVING);
+    when(requests.findByInitiatorConsultantId(LEAVING)).thenReturn(List.of(record));
+
+    run();
+
+    assertThat(record.getStatus()).isEqualTo(Status.WITHDRAWN);
+    assertThat(record.getResolvedAt()).isNotNull();
+    assertThat(record.getInitiatorConsultant()).isNull();
+    assertThat(record.getRequesterConsultant().getId()).isEqualTo("colleague");
+  }
+
+  @ParameterizedTest
   @CsvSource({
     "GRANTED, CO_ACCESS, EXPIRED",
     "GRANTED_PENDING_CLIENT_OPTOUT, TAKEOVER, EXPIRED",
