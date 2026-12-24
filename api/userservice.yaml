@@ -2960,6 +2960,10 @@ paths:
               schema:
                 type: string
                 example: MEMBERS_ONLY_CHAT_STOP_REQUIRED
+        503:
+          description: >-
+            SERVICE UNAVAILABLE - a consultant's deletion failed in part; the session was kept and
+            may be deleted again
         500:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
       security:

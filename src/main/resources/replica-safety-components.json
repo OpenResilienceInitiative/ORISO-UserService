@@ -1654,7 +1654,7 @@
       "components": [
         "purgeDue"
       ],
-      "decision": "A shared lease serializes runs and each chat is purged only while the lease is held. The purge re-reads the session with a row lock and skips it unless it is still pending, archived and due, so an undo and a purge never both win; the Matrix room is purged first and a failed step keeps the session for the next run. Deleted self-help circles are purged in the same run and in the same way: re-read under the owner and chat locks, all their Matrix rooms purged inside the transaction, and kept for the next run when a room cannot be purged.",
+      "decision": "A shared lease serializes runs and each chat is purged only while the lease is held. The purge re-reads the session with a row lock and skips it unless it is still pending, archived and due, so an undo and a purge never both win; the Matrix room is purged first and a failed step keeps the session for the next run. Deleted self-help circles are purged in the same run and in the same way: re-read under the owner and chat locks, all their Matrix rooms purged inside the transaction, and kept for the next run when a room cannot be purged. Each replica remembers which due chats it could not delete, only to try them last; losing that after a restart changes the order of one run, never what is deleted.",
       "signals": [
         "userservice.scheduler.executions",
         "userservice.scheduler.duration"
