@@ -77,8 +77,7 @@ public class ReminderDispatch {
         || start.equals(r.getMailStart())) return null;
     var recipient = recipient(r, tenant);
     if (recipient == null) return null;
-    var prepared =
-        mail.prepare(r, tenant, recipient.consultant(), recipient.path(), recipient.title());
+    var prepared = mail.prepare(r, tenant, recipient.consultant(), recipient.path());
     return prepared == null ? null : new Claim(start, key, prepared.address());
   }
 
@@ -246,7 +245,7 @@ public class ReminderDispatch {
     if (claim.address() != null) {
       if (!r.isEmail() || !claim.key().equals(r.getMailClaim())) return null;
       var target = mailTarget(r, recipient);
-      var fresh = mail.prepare(r, tenant, consultant, path, title);
+      var fresh = mail.prepare(r, tenant, consultant, path);
       if (fresh != null && claim.address().equals(fresh.address()) && start.isAfter(Instant.now()))
         return new Handoff(mail.prepareHandoff(tenant, fresh), target);
       return null;

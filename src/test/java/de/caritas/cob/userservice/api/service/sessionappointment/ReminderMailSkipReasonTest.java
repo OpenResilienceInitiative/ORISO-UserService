@@ -9,6 +9,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
@@ -17,6 +18,9 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.IdentityClientConfig;
+import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer;
+import de.caritas.cob.userservice.api.service.email.TenantEmailBrandValues;
+import de.caritas.cob.userservice.api.service.email.layout.EmailBrandingResolver;
 import de.caritas.cob.userservice.api.service.emailsupplier.TenantTemplateSupplier;
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailDelivery;
 import de.caritas.cob.userservice.api.service.notification.TenantSystemEmailRouteService;
@@ -43,8 +47,18 @@ class ReminderMailSkipReasonTest {
   private final TenantSystemEmailRouteService routes = mock(TenantSystemEmailRouteService.class);
   private final IdentityClientConfig identity = mock(IdentityClientConfig.class);
   private final TenantTemplateSupplier urls = mock(TenantTemplateSupplier.class);
+  private final EmailBrandingResolver branding = mock(EmailBrandingResolver.class);
+  private final TenantEmailBrandValues brandValues = mock(TenantEmailBrandValues.class);
   private final ReminderMail mail =
-      new ReminderMail(tenants, routes, mock(TenantSystemEmailDelivery.class), urls, identity);
+      new ReminderMail(
+          tenants,
+          routes,
+          mock(TenantSystemEmailDelivery.class),
+          urls,
+          identity,
+          branding,
+          brandValues,
+          new OrisoEmailRenderer());
 
   private final ListAppender<ILoggingEvent> events = new ListAppender<>();
   private final Logger logger = (Logger) LoggerFactory.getLogger(ReminderMail.class);
@@ -70,6 +84,7 @@ class ReminderMailSkipReasonTest {
                     TenantSystemEmailRouteService.Mode.PLATFORM, null)));
     when(tenants.getRestrictedTenantDataFresh(TENANT))
         .thenReturn(new RestrictedTenantDTO().id(TENANT).settings(new Settings()));
+    givenBrand();
 
     consultant = new Consultant();
     consultant.setEmail(ADDRESS);
@@ -92,13 +107,33 @@ class ReminderMailSkipReasonTest {
     reminder.setAppointment(appointment);
   }
 
+  private void givenBrand() {
+    var values = new java.util.LinkedHashMap<String, String>();
+    values.put("orgName", "Testtraeger");
+    values.put("orgAddress", "Teststrasse 1");
+    values.put("contactLine", "kontakt@example.org");
+    values.put("operatorName", "Testtraeger");
+    values.put("platformName", "Testberatung");
+    values.put("primaryColor", "#0f3b8f");
+    values.put("accentColor", "#0f3b8f");
+    values.put("logoCell", "");
+    values.put("logoUrl", "https://tenant.example.org/logo.png");
+    values.put("logoHeaderClass", "");
+    values.put("logoWordmarkClass", "");
+    values.put("privacyUrl", "https://tenant.example.org/datenschutz");
+    values.put("imprintUrl", "https://tenant.example.org/impressum");
+    when(brandValues.values(
+            org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong()))
+        .thenReturn(values);
+  }
+
   @AfterEach
   void tearDown() {
     logger.detachAppender(events);
   }
 
   private ReminderMail.Prepared prepare(boolean forConsultant) {
-    return mail.prepare(reminder, TENANT, forConsultant, "/sessions/x", "Appointment reminder");
+    return mail.prepare(reminder, TENANT, forConsultant, "/sessions/x");
   }
 
   private List<String> lines() {
@@ -189,6 +224,41 @@ class ReminderMailSkipReasonTest {
         .hasSize(2)
         .anyMatch(l -> l.contains("reason=TENANT_NOTIFICATION_EMAILS_OFF"))
         .anyMatch(l -> l.contains("reason=NOTIFICATIONS_OFF"));
+  }
+
+  @Test
+  void reminderCarriesTheSharedMailDesignWithFooterLinks() {
+    var content = prepare(false).content();
+
+    assertThat(content.subject()).isEqualTo("Erinnerung an deinen Termin");
+    assertThat(content.html()).contains("<table").contains("https://tenant.example.org/sessions/x");
+    assertThat(content.text())
+        .contains("https://tenant.example.org/sessions/x")
+        .contains("https://tenant.example.org/impressum")
+        .contains("https://tenant.example.org/datenschutz")
+        .contains(
+            "https://tenant.example.org/profile/einstellungen/email"
+                + "?mail=selbsthilfe-termin-erinnerung-teilnahme")
+        .doesNotContain("{{");
+  }
+
+  @Test
+  void counsellorReminderLinksToTheCounsellorSwitch() {
+    consultant.setLanguageCode(LanguageCode.en);
+    consultant.setLanguageFormal(true);
+
+    var content = prepare(true).content();
+
+    assertThat(content.text())
+        .contains("?mail=selbsthilfe-termin-erinnerung-beratung")
+        .doesNotContain("{{");
+  }
+
+  @Test
+  void languageWithoutTemplatesStillGetsTheGermanReminder() {
+    asker.setLanguageCode(LanguageCode.es);
+
+    assertThat(prepare(false).content().subject()).isEqualTo("Erinnerung an deinen Termin");
   }
 
   @Test
