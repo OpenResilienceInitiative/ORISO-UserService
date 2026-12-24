@@ -229,6 +229,36 @@ class SessionServiceAccessTest {
         sessionService.assertUserHasAccess(SESSION_ID, consultantUser(UNASSIGNED_CONSULTANT_ID)));
   }
 
+  // #1759: a later person may register the room for message notifications, and only that.
+  @Test
+  void assertUserMayRegisterForNotifications_ShouldAdmitAConfirmedInvitationMember() {
+    var session = sessionOwnedBy(OWNER_ID);
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(session));
+    when(directInvitationMembers.findByUserIdAndSessionIdIn(
+            OTHER_USER_ID, java.util.List.of(SESSION_ID)))
+        .thenReturn(java.util.List.of(memberRow(null, null)));
+
+    assertEquals(
+        session,
+        sessionService.assertUserMayRegisterForNotifications(SESSION_ID, user(OTHER_USER_ID)));
+    assertThrows(
+        ForbiddenException.class,
+        () -> sessionService.assertUserHasAccess(SESSION_ID, user(OTHER_USER_ID)));
+  }
+
+  @Test
+  void assertUserMayRegisterForNotifications_ShouldRefuseARemovedMember() {
+    when(sessionRepository.findById(SESSION_ID)).thenReturn(Optional.of(sessionOwnedBy(OWNER_ID)));
+    when(directInvitationMembers.findByUserIdAndSessionIdIn(
+            OTHER_USER_ID, java.util.List.of(SESSION_ID)))
+        .thenReturn(java.util.List.of(memberRow(java.time.LocalDateTime.now(), null)));
+
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            sessionService.assertUserMayRegisterForNotifications(SESSION_ID, user(OTHER_USER_ID)));
+  }
+
   // #1747: the second and every later person of an appointment invitation is a member, not the
   // owner. Before the fix the asker lookups refused them ("Asker … not allowed to access session").
   @Test

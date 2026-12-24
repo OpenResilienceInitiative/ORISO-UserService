@@ -42,12 +42,14 @@ public class MatrixSyncController {
   @PostMapping("/register/{sessionId}")
   public ResponseEntity<?> registerRoomForSync(@PathVariable Long sessionId) {
 
-    // Authorize the authenticated caller against the session (asker owns it / consultant is
-    // assigned) BEFORE doing anything. Kept outside the try/catch so the ForbiddenException /
+    // Authorize the authenticated caller against the session (asker owns it or is an invitation
+    // member / consultant is assigned) BEFORE doing anything. Kept outside the try/catch so the
+    // ForbiddenException /
     // NotFoundException propagate to the global exception handler (403/404) instead of being
     // swallowed into a 500. Closes the unauthenticated IDOR that leaked room ids + participant
     // counts and allowed anonymous state changes.
-    var session = sessionService.assertUserHasAccess(sessionId, authenticatedUser);
+    var session =
+        sessionService.assertUserMayRegisterForNotifications(sessionId, authenticatedUser);
 
     try {
       log.info("📡 Registering Matrix room for session {}", sessionId);

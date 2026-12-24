@@ -41,6 +41,9 @@ public interface DirectInvitationMemberRepository
           + " AND m.removedAt IS NULL AND m.revokeDueAt IS NULL AND m.joinAttempt IS NULL")
   List<Long> findMemberSessionIdsByUserId(@Param("userId") String userId);
 
+  /** Everybody with a row in a conversation who has not been removed; filter by member state. */
+  List<DirectInvitationMember> findBySessionIdAndRemovedAtIsNull(Long sessionId);
+
   /** A person's invitation rows in the given conversations, read once per request (#1747). */
   List<DirectInvitationMember> findByUserIdAndSessionIdIn(
       String userId, java.util.Collection<Long> sessionIds);

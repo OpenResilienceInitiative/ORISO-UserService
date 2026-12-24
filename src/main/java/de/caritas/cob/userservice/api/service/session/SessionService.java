@@ -137,6 +137,46 @@ public class SessionService {
     return session;
   }
 
+  /**
+   * Who may register a conversation's room for message notifications: whoever has access, plus a
+   * confirmed member of the shared conversation of an appointment invitation (#1759). Registering
+   * changes nothing in the conversation; unregistering keeps {@link #assertUserHasAccess}.
+   */
+  public Session assertUserMayRegisterForNotifications(
+      Long sessionId, AuthenticatedUser authenticatedUser) {
+    try {
+      return assertUserHasAccess(sessionId, authenticatedUser);
+    } catch (ForbiddenException refused) {
+      var roles = Optional.ofNullable(authenticatedUser.getRoles()).orElse(emptySet());
+      var userId = authenticatedUser.getUserId();
+      if (roles.contains(UserRole.USER.getValue())
+          && userId != null
+          && directInvitationMembers
+              .findByUserIdAndSessionIdIn(userId, java.util.List.of(sessionId))
+              .stream()
+              .anyMatch(
+                  de.caritas.cob.userservice.api.service.agencyinvitelink
+                          .DirectInvitationMemberships
+                      ::isMember)) {
+        return getSession(sessionId).orElseThrow(() -> refused);
+      }
+      throw refused;
+    }
+  }
+
+  /**
+   * The confirmed invitation members of a conversation, who share its message notifications
+   * (#1759). Read on every message, so a removed person drops out at once.
+   */
+  public List<String> invitationMemberUserIds(Long sessionId) {
+    return directInvitationMembers.findBySessionIdAndRemovedAtIsNull(sessionId).stream()
+        .filter(
+            de.caritas.cob.userservice.api.service.agencyinvitelink.DirectInvitationMemberships
+                ::isMember)
+        .map(de.caritas.cob.userservice.api.model.DirectInvitationMember::getUserId)
+        .toList();
+  }
+
   /** Session-data edits by an asker also support the anonymous live-chat owner. */
   public Session assertAskerHasAccess(Long sessionId, AuthenticatedUser authenticatedUser) {
     Session session =
