@@ -69,10 +69,16 @@ public class MessageEventCurrentAccessService {
     }
   }
 
-  /** An advice seeker writes in their own conversation, whichever Träger it belongs to. */
-  private static boolean isOwnConversation(
+  /**
+   * An advice seeker writes in their own conversation, whichever Träger it belongs to
+   * (ORISO-Frontend#3066). Only a platform with several Träger has such conversations; a row
+   * without a Träger names none and grants nothing here.
+   */
+  private boolean isOwnConversation(
       de.caritas.cob.userservice.api.model.Session session, AuthenticatedUser caller) {
-    return !caller.isConsultant()
+    return multitenancyEnabled
+        && session.getTenantId() != null
+        && !caller.isConsultant()
         && caller.getUserId() != null
         && session.getUser() != null
         && caller.getUserId().equals(session.getUser().getUserId());

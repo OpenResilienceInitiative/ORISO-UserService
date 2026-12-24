@@ -330,6 +330,39 @@ class AdditionalRequestAtAnotherTenantIT {
     assertThat(feed.body()).contains("\"id\":" + notice.getId());
   }
 
+  @Test
+  void onlyTheOwnerAnnouncesAMessageInTheOtherTenantsConversation() throws Exception {
+    requestAtOtherTenant();
+    var counsellor = fixtures.consultant(OTHER, OTHER_AGENCY);
+    Tenants.acrossAll(
+        () -> {
+          var session = sessions.findById(createdSessionId).orElseThrow();
+          session.setMatrixRoomId(ROOM);
+          session.setConsultant(counsellor);
+          session.setStatus(SessionStatus.IN_PROGRESS);
+          sessions.save(session);
+        });
+
+    assertThat(announce("$owner")).as("the counsellor is notified").isEqualTo(1);
+
+    var counsellorOfTheFirstTenant = fixtures.consultant(HOME, HOME_AGENCY);
+    signInAs(counsellorOfTheFirstTenant);
+    assertThat(announce("$first-tenant")).isZero();
+    var stranger = fixtures.adviceSeeker(HOME);
+    signIn(stranger.getUserId(), stranger.getUsername(), HOME, "user");
+    assertThat(announce("$stranger")).isZero();
+  }
+
+  /** How many people the caller's message in the other tenant's room notifies. */
+  private long announce(String eventId) throws Exception {
+    long before = Tenants.acrossAll(() -> notifications.count());
+    send(
+        "POST",
+        "/users/event-notifications/message-events",
+        "{\"roomId\":\"" + ROOM + "\",\"matrixEventId\":\"" + eventId + "\"}");
+    return Tenants.acrossAll(() -> notifications.count()) - before;
+  }
+
   private void requestAtOtherTenant() throws Exception {
     signIn(asker.getUserId(), asker.getUsername(), HOME, "user");
     createdSessionId = created(send("POST", "/users/askers/session/new", request(OTHER_AGENCY)));

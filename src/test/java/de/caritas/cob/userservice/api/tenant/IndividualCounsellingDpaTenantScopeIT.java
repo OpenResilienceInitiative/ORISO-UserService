@@ -152,7 +152,7 @@ class IndividualCounsellingDpaTenantScopeIT {
       throws Exception {
     var ownerReads = new java.util.concurrent.atomic.AtomicInteger();
     var result = preflightAtAnotherTenant(true, ownerReads);
-    assertEquals(200, result.statusCode(), result.body());
+    assertEquals(204, result.statusCode(), result.body());
     assertTrue(ownerReads.get() > 0);
   }
 
