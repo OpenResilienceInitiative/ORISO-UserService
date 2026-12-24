@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -13,6 +14,7 @@ import static org.springframework.test.util.ReflectionTestUtils.setField;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeleteUserAccountService;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeletedCounsellorMatrixAccountService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService.ClaimLease;
 import java.time.Duration;
@@ -36,6 +38,7 @@ class DueAdviceSeekerDeletionSchedulerTest {
   private static final ClaimLease LEASE = leaseUntil(0);
 
   @Mock DeleteUserAccountService deleteUserAccountService;
+  @Mock DeletedCounsellorMatrixAccountService matrixAccounts;
   @Mock TenantContextProvider tenantContextProvider;
   @Mock ScheduledTaskClaimService claims;
   @InjectMocks DueAdviceSeekerDeletionScheduler scheduler;
@@ -68,6 +71,18 @@ class DueAdviceSeekerDeletionSchedulerTest {
     verify(deleteUserAccountService).deleteDueAdviceSeekers(any());
     verify(claims).release(LEASE);
     assertThat(TenantContext.getCurrentTenant()).isNull();
+  }
+
+  /** Until that has worked, a deleted counsellor may still read in Matrix. */
+  @Test
+  void deleteDue_closesTheMatrixAccountsLeftOpenBeforeAnythingElse() {
+    givenTheLease();
+
+    scheduler.deleteDue();
+
+    var order = inOrder(matrixAccounts, deleteUserAccountService);
+    order.verify(matrixAccounts).closeOpenAccounts(any());
+    order.verify(deleteUserAccountService).deleteDueAdviceSeekers(any());
   }
 
   /** An admin deletes a counsellor's account at once, not the night after. */

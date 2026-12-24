@@ -18,6 +18,7 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
 import de.caritas.cob.userservice.api.service.notification.CircleTakeoverNotificationService;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeletedCounsellorMatrixAccountService;
 import java.util.List;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,7 @@ class ConsultantDeletionFacadeTest {
   @Mock private ConsultantAdminService consultantAdminService;
   @Mock private DeleteCircleFacade deleteCircleFacade;
   @Mock private CircleTakeoverNotificationService takeoverNotifications;
+  @Mock private DeletedCounsellorMatrixAccountService matrixAccounts;
   @InjectMocks private ConsultantDeletionFacade facade;
 
   @Test
@@ -50,10 +52,25 @@ class ConsultantDeletionFacadeTest {
 
     facade.deleteNow("c-1", false, RULE, List.of());
 
-    var order = inOrder(consultantAdminService, deleteCircleFacade, takeoverNotifications);
+    var order =
+        inOrder(consultantAdminService, matrixAccounts, deleteCircleFacade, takeoverNotifications);
     order.verify(consultantAdminService).deleteConsultantNow("c-1", false, RULE, List.of());
+    // A circle in the archive can keep the row for weeks, but not the access to the rooms.
+    order.verify(matrixAccounts).close("c-1");
     order.verify(deleteCircleFacade).publishCancelled(deleted, "c-1");
     order.verify(takeoverNotifications).notifyNewOwner(handedOver, "c-1");
+  }
+
+  /** Matrix is not rolled back with the database. */
+  @Test
+  void theMatrixAccountStays_whenTheDeletionFails() {
+    when(consultantAdminService.deleteConsultantNow("c-1", false, RULE, List.of()))
+        .thenThrow(new IllegalStateException("rolled back"));
+
+    Assertions.assertThatThrownBy(() -> facade.deleteNow("c-1", false, RULE, List.of()))
+        .isInstanceOf(IllegalStateException.class);
+
+    verifyNoInteractions(matrixAccounts);
   }
 
   @Test

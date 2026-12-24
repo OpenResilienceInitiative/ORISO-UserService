@@ -117,6 +117,20 @@ public interface ConsultantRepository
       @Param("readOnlyState") DeletionLifecycleState readOnlyState,
       @Param("now") LocalDateTime now);
 
+  /** Accounts deleted at once that can still read in Matrix, whenever their row goes. */
+  @Query(
+      """
+      SELECT consultant.id FROM Consultant consultant
+       WHERE consultant.deleteDate IS NOT NULL
+         AND consultant.deletionImmediate = TRUE
+         AND consultant.matrixAccountClosed = FALSE
+         AND consultant.matrixUserId IS NOT NULL
+         AND consultant.deletionLifecycleState = :readOnlyState
+       ORDER BY consultant.deleteDate
+      """)
+  List<String> findIdsDeletedAtOnceWithOpenMatrixAccount(
+      @Param("readOnlyState") DeletionLifecycleState readOnlyState);
+
   /**
    * Ends every standing supervision that points at {@code supervisorId} (#1419): a counsellor who
    * moves to another Träger must not stay attached, read-only, to the cases their former colleagues

@@ -302,6 +302,11 @@ public class Consultant implements TenantAware, NotificationsAware {
   @Column(name = "deletion_immediate", nullable = false)
   private boolean deletionImmediate;
 
+  /** The Matrix account of an account deleted at once is out of every room already. */
+  @org.hibernate.annotations.ColumnDefault("false")
+  @Column(name = "matrix_account_closed", nullable = false)
+  private boolean matrixAccountClosed;
+
   @Column(name = "encourage_2fa", nullable = false, columnDefinition = "bit default true")
   private Boolean encourage2fa;
 

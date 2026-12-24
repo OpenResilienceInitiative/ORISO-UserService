@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantContextProvider;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeleteUserAccountService;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeletedCounsellorMatrixAccountService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
@@ -28,6 +29,7 @@ public class DueAdviceSeekerDeletionScheduler {
   static final String TASK_NAME = "due-advice-seeker-deletion";
 
   private final @NonNull DeleteUserAccountService deleteUserAccountService;
+  private final @NonNull DeletedCounsellorMatrixAccountService matrixAccounts;
   private final @NonNull TenantContextProvider tenantContextProvider;
   private final @NonNull ScheduledTaskClaimService claims;
 
@@ -52,6 +54,8 @@ public class DueAdviceSeekerDeletionScheduler {
             renewed.ifPresent(lease::set);
             return renewed.isPresent();
           };
+      // First: until this has worked, a deleted counsellor may still read in Matrix.
+      matrixAccounts.closeOpenAccounts(runStillOwned);
       deleteUserAccountService.deleteDueAdviceSeekers(runStillOwned);
       deleteUserAccountService.deleteDueConsultants(runStillOwned);
     } finally {

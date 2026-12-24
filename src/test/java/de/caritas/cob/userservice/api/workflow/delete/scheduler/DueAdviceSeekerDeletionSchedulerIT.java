@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -11,17 +12,23 @@ import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.CaseHandoverConsentMode;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConsultantStatus;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.DeletionSetting;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
+import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.DeletionSettingRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
+import de.caritas.cob.userservice.api.workflow.delete.service.PendingCircleDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.delete.service.WorkflowErrorMailService;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -34,6 +41,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
@@ -57,6 +65,9 @@ class DueAdviceSeekerDeletionSchedulerIT {
   @Autowired private SessionRepository sessions;
   @Autowired private ConsultantRepository consultants;
   @Autowired private CaseHandoverRequestRepository handovers;
+  @Autowired private ChatRepository chats;
+  @Autowired private PendingCircleDeletionPurgeService circlePurge;
+  @Autowired private JdbcTemplate jdbc;
 
   @MockitoBean private KeycloakService keycloakService;
   @MockitoBean private MatrixSynapseService matrixSynapseService;
@@ -74,6 +85,100 @@ class DueAdviceSeekerDeletionSchedulerIT {
     otherSeeker = anAdviceSeeker();
     otherSessionId = aChatOf(otherSeeker, "!other:matrix.test");
     sessionId = aChatOf(seeker, ROOM);
+  }
+
+  /**
+   * A circle deleted earlier keeps the counsellor's row until its promised date. Until then the
+   * person is out of every room, and the circle goes without their Matrix account.
+   */
+  @Test
+  void aCounsellorDeletedAtOnceIsOutOfMatrix_whileACircleInTheArchiveKeepsTheRow() {
+    var matrixId = "@leaving-2974:matrix.test";
+    var circleRoom = "!archived-circle:matrix.test";
+    var counsellor = aCounsellor(matrixId);
+    var circle = anArchivedCircleOf(counsellor, circleRoom);
+    lifecycle.beginImmediateConsultantDeletion(counsellor, "admin", circle.getDeletionDueAt());
+    consultants.save(counsellor);
+    var id = counsellor.getId();
+    when(matrixSynapseService.deactivateWithoutErasure(matrixId)).thenReturn(false, true);
+
+    scheduler.deleteDue();
+    assertThat(consultants.findById(id).orElseThrow().isMatrixAccountClosed()).isFalse();
+    scheduler.deleteDue();
+    scheduler.deleteDue();
+
+    assertThat(consultants.findById(id).orElseThrow().isMatrixAccountClosed()).isTrue();
+    assertThat(chats.findById(circle.getId())).isPresent();
+    verify(matrixSynapseService, times(2)).deactivateWithoutErasure(matrixId);
+    verify(matrixSynapseService, never()).deactivateUser(matrixId);
+
+    dueNow(id, circle.getId());
+    when(matrixSynapseService.purgeRoomOrConfirmGone(circleRoom))
+        .thenReturn(MatrixSynapseService.RoomPurgeOutcome.PURGED);
+    when(matrixSynapseService.deactivateUser(matrixId)).thenReturn(true);
+    assertThat(circlePurge.purge(circle.getId())).isTrue();
+    assertThat(chats.findById(circle.getId())).isEmpty();
+
+    scheduler.deleteDue();
+
+    assertThat(consultants.findById(id)).isEmpty();
+    verify(matrixSynapseService).deactivateUser(matrixId);
+  }
+
+  private Consultant aCounsellor(String matrixId) {
+    var id = UUID.randomUUID().toString();
+    return consultants.save(
+        Consultant.builder()
+            .id(id)
+            .matrixUserId(matrixId)
+            .username(id)
+            .firstName("Leaving")
+            .lastName("Counsellor")
+            .email(id + "@example.invalid")
+            .encourage2fa(true)
+            .magicLinkLoginEnabled(false)
+            .notifyEnquiriesRepeating(true)
+            .notifyNewChatMessageFromAdviceSeeker(true)
+            .walkThroughEnabled(true)
+            .languageCode(LanguageCode.de)
+            .tenantId(1L)
+            .status(ConsultantStatus.IN_DELETION)
+            .createDate(LocalDateTime.now())
+            .updateDate(LocalDateTime.now())
+            .build());
+  }
+
+  private Chat anArchivedCircleOf(Consultant owner, String room) {
+    var now = LocalDateTime.now(ZoneOffset.UTC);
+    var circle =
+        chats.save(
+            Chat.builder()
+                .topic("Archived circle")
+                .consultingTypeId(1)
+                .initialStartDate(now)
+                .startDate(now)
+                .duration(60)
+                .conversationType(ConversationType.SELF_HELP)
+                .chatOwner(owner)
+                .matrixRoomId(room)
+                .createDate(now)
+                .updateDate(now)
+                .build());
+    dueAt(circle.getId(), now.plusDays(30));
+    return chats.findById(circle.getId()).orElseThrow();
+  }
+
+  /** The entity never writes this column. */
+  private void dueAt(Long circleId, LocalDateTime date) {
+    jdbc.update("UPDATE chat SET deletion_due_at = ? WHERE id = ?", date, circleId);
+  }
+
+  private void dueNow(String consultantId, Long circleId) {
+    var past = LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1);
+    var counsellor = consultants.findById(consultantId).orElseThrow();
+    counsellor.setDeletionReadOnlyUntil(past);
+    consultants.save(counsellor);
+    dueAt(circleId, past);
   }
 
   private User anAdviceSeeker() {

@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.facade.DeleteCircleFacade;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule;
 import de.caritas.cob.userservice.api.service.notification.CircleTakeoverNotificationService;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeletedCounsellorMatrixAccountService;
 import java.util.List;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +28,7 @@ public class ConsultantDeletionFacade {
   private final @NonNull ConsultantAdminService consultantAdminService;
   private final @NonNull DeleteCircleFacade deleteCircleFacade;
   private final @NonNull CircleTakeoverNotificationService takeoverNotifications;
+  private final @NonNull DeletedCounsellorMatrixAccountService matrixAccounts;
 
   /** What the dialog has to say and ask before the account is deleted. */
   public Preview preview(String consultantId) {
@@ -50,6 +52,8 @@ public class ConsultantDeletionFacade {
     var outcome =
         consultantAdminService.deleteConsultantNow(
             consultantId, forceDeleteSessions, shownRule, circleDecisions);
+    // First, and only now: Matrix is not rolled back with the database.
+    matrixAccounts.close(consultantId);
     outcome
         .deletedCircles()
         .forEach(circle -> deleteCircleFacade.publishCancelled(circle, consultantId));
