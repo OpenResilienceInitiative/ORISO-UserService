@@ -25,6 +25,7 @@ import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
+import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
 import de.caritas.cob.userservice.api.service.matrixrtc.CallParticipantEviction;
 import java.time.Clock;
@@ -67,6 +68,7 @@ class CalendarGroupRoomsTest {
   @Mock GroupChatMatrixCleanupService cleanup;
   @Mock CalendarRoomAccess access;
   @Mock GroupChatMembershipService membership;
+  @Mock CallIdentityErasure callIdentityErasure;
 
   private CalendarGroupRooms rooms;
   private CalendarGroupAppointment running;
@@ -89,7 +91,8 @@ class CalendarGroupRoomsTest {
             cleanup,
             Clock.fixed(NOW, ZoneOffset.UTC),
             access,
-            membership);
+            membership,
+            callIdentityErasure);
     running = new CalendarGroupAppointment();
     running.setId(ID);
     running.setTenantId(1L);
