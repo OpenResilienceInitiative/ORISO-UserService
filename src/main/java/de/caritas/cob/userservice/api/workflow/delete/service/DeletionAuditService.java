@@ -166,6 +166,9 @@ public class DeletionAuditService {
     if (roles != null && roles.contains(UserRole.TECHNICAL.getValue())) {
       return "TECHNICAL";
     }
+    if (roles != null && roles.contains(UserRole.USER.getValue())) {
+      return "ADVICE_SEEKER";
+    }
     return "UNKNOWN";
   }
 }

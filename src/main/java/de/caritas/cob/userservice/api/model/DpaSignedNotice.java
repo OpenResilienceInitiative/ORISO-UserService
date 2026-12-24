@@ -49,6 +49,11 @@ public class DpaSignedNotice {
     SIGNER
   }
 
+  public enum AdminHeldReason {
+    /** The administrator's address changed before the mail could go out. */
+    RECIPIENT_CHANGED
+  }
+
   @Enumerated(EnumType.STRING)
   @Column(name = "notice_role", nullable = false, length = 16)
   @Builder.Default
@@ -89,6 +94,18 @@ public class DpaSignedNotice {
   /** Non-null only while the verified ADMIN claim has not begun its mail handoff. */
   @Column(name = "admin_next_attempt_at")
   private LocalDateTime adminNextAttemptAt;
+
+  /**
+   * When the running ADMIN handoff started (UTC). A row with neither a next attempt nor a sent date
+   * is held, unless this lies only moments back: then the mail is on its way right now.
+   */
+  @Column(name = "admin_handoff_at")
+  private LocalDateTime adminHandoffAt;
+
+  /** Why an unsent ADMIN claim left automatic recovery; null means its delivery is unclear. */
+  @Enumerated(EnumType.STRING)
+  @Column(name = "admin_held_reason", length = 32)
+  private AdminHeldReason adminHeldReason;
 
   @Column(name = "create_date", nullable = false, columnDefinition = "datetime")
   private LocalDateTime createDate;

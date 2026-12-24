@@ -99,6 +99,13 @@ public enum HttpStatusExceptionReason {
   INTERNAL_CHAT_NOT_INVITABLE,
   /** The session of a members-only chat ends with its chat; stop the chat instead. */
   MEMBERS_ONLY_CHAT_STOP_REQUIRED,
+  /**
+   * The advice seeker deleted this chat: it waits read-only in the archive and only the advice
+   * seeker can take it back out (ADR-049 D3).
+   */
+  SESSION_DELETION_PENDING,
+  /** The advice seeker's account is deleted: the chat stays read-only and cannot be restored. */
+  ACCOUNT_DELETED,
   /** The case owner changed after the case handover request or offer was created. */
   CASE_OWNER_CHANGED,
   /** A moderator banned the caller from this group chat; joining again is refused. */
@@ -187,6 +194,16 @@ public enum HttpStatusExceptionReason {
    * address. Changing or removing the address needs DELETE /users/2fa first.
    */
   EMAIL_SECOND_FACTOR_ACTIVE,
+  /**
+   * ORISO-Frontend#3068: the counselling centre has not published its own privacy policy, imprint
+   * and consent text, so it takes no new counselling. Counselling that already began continues.
+   */
+  CENTRE_LEGAL_TEXTS_MISSING,
+  /**
+   * ORISO-Helm#99: the ALTCHA solution for a live-chat entry or registration is missing, wrong,
+   * expired or already used. Nothing was created; the client may retry with a fresh challenge.
+   */
+  BOT_CHECK_FAILED,
   /**
    * US#1029: an invitation's data-protection notice cannot name a controller because neither a
    * sender organisation nor the platform operator is entered in the Admin (Dokument-Stammdaten).

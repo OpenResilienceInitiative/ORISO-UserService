@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
 import java.time.LocalDateTime;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -39,34 +40,47 @@ public class RecurringGroupStopCoordinator {
   }
 
   public void stop(Chat observed, Consultant consultant, LocalDateTime staleCutoff) {
-    stop(observed, consultant, staleCutoff, null);
+    stop(observed, consultant, staleCutoff, null, null);
   }
 
   public void stopAfterLastLeave(Chat observed, String leavingMatrixUserId) {
-    stop(observed, null, null, leavingMatrixUserId);
+    stop(observed, null, null, leavingMatrixUserId, null);
+  }
+
+  /** Lock the binding before the conversation. Finalize both in the same transaction. */
+  public void stopWithCall(Chat observed, Consultant consultant, Supplier<Runnable> lockCall) {
+    stop(observed, consultant, null, null, Objects.requireNonNull(lockCall));
   }
 
   private void stop(
-      Chat observed, Consultant consultant, LocalDateTime staleCutoff, String lastLeaver) {
+      Chat observed,
+      Consultant consultant,
+      LocalDateTime staleCutoff,
+      String lastLeaver,
+      Supplier<Runnable> lockCall) {
     var tx = new TransactionTemplate(transactions);
     tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     var prepared =
-        tx.execute(
-            status -> {
-              cleanup.lockOwner(observed.getChatOwner());
-              var locked =
-                  chats
-                      .findByIdForUpdate(observed.getId())
-                      .orElseThrow(() -> new ConflictException("Group no longer exists"));
-              validate(observed, locked, consultant, staleCutoff);
-              if (lastLeaver != null && members.hasRemainingHumanMembers(locked, lastLeaver))
-                return null;
-              reCreator.prepareLockedNextRoom(locked);
-              return snapshot(locked);
-            });
+        lockCall != null && !applies(observed)
+            ? snapshot(observed)
+            : tx.execute(
+                status -> {
+                  if (lockCall != null) lockCall.get();
+                  cleanup.lockOwner(observed.getChatOwner());
+                  var locked =
+                      chats
+                          .findByIdForUpdate(observed.getId())
+                          .orElseThrow(() -> new ConflictException("Group no longer exists"));
+                  validate(observed, locked, consultant, staleCutoff);
+                  if (lastLeaver != null && members.hasRemainingHumanMembers(locked, lastLeaver))
+                    return null;
+                  reCreator.prepareLockedNextRoom(locked);
+                  return snapshot(locked);
+                });
     if (prepared == null) return;
     tx.executeWithoutResult(
         status -> {
+          Runnable finish = lockCall == null ? null : lockCall.get();
           cleanup.lockOwner(observed.getChatOwner());
           var locked =
               chats
@@ -74,7 +88,13 @@ public class RecurringGroupStopCoordinator {
                   .orElseThrow(() -> new ConflictException("Group no longer exists"));
           if (!Objects.equals(prepared, snapshot(locked)))
             throw new ConflictException("Group changed before stopping");
-          validate(observed, locked, consultant, staleCutoff);
+          if (finish != null) {
+            if (!locked.isActive()) throw new ConflictException("Inactive circle");
+            permissions.requireCanModerate(locked, consultant);
+            finish.run();
+          } else {
+            validate(observed, locked, consultant, staleCutoff);
+          }
           if (lastLeaver != null && members.hasRemainingHumanMembers(locked, lastLeaver)) return;
           actions
               .buildContainerForType(Chat.class)

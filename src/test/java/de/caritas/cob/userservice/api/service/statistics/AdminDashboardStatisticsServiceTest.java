@@ -344,7 +344,7 @@ class AdminDashboardStatisticsServiceTest {
     assertThat(belowThresholdAgency.monthlyTopTopics()).isEmpty();
   }
 
-  /* ---------- UserService#1560: no subtraction, no exact count ---------- */
+  /* UserService#1560: no subtraction, no exact count */
 
   @Test
   void buildDashboard_Should_NotReturnTheCounsellorCount_OfASuppressedRow() {
@@ -1024,7 +1024,7 @@ class AdminDashboardStatisticsServiceTest {
     return from.getAllValues().stream().map(value -> YearMonth.from(value).toString()).toList();
   }
 
-  /* ---------- communication counts (Admin Statistik cards) ---------- */
+  /* communication counts (Admin Statistik cards) */
 
   private static AdminStatisticsRepository.KindCountProjection kindCount(
       Long groupId, String kind, long total) {

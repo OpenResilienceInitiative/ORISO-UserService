@@ -137,7 +137,8 @@ public class SessionAppointmentService {
    * Schedules an appointment, once: a create that names the time of an appointment the conversation
    * already has scheduled returns that appointment. A save whose answer got lost on the way is
    * pressed again, and the second press must not put the same appointment into the calendar twice.
-   * A kind sent with the repeat is taken over, as a move would.
+   * A kind sent with the repeat is taken over, as a move would. A new appointment without a kind is
+   * refused.
    *
    * <p>The conversation's row is locked first, so two creates of one conversation run one after
    * another. READ_COMMITTED, as for {@link #book}: the conversation is read before the lock, and at
@@ -158,6 +159,11 @@ public class SessionAppointmentService {
       var scheduled = existing.get(0);
       applyKind(scheduled, time);
       return toDto(scheduled);
+    }
+    // ORISO-UserService#1000 (ADR-032): every 1:1 appointment says how it takes place. Only a
+    // new one is refused; the repeat of a stored one above keeps its kind.
+    if (time.getKind() == null) {
+      throw new BadRequestException("An appointment names how it takes place (kind).");
     }
     var appointment = new SessionAppointment();
     appointment.setSession(session);

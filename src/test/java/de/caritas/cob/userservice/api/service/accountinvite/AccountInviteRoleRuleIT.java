@@ -117,7 +117,7 @@ class AccountInviteRoleRuleIT {
     accountInviteRepository.deleteAll();
   }
 
-  // --- platform admin: everything ---------------------------------------------------------------
+  // platform admin: everything
 
   @Test
   void platformAdmin_May_InviteEveryRoleIntoAnyTenant() {
@@ -128,7 +128,7 @@ class AccountInviteRoleRuleIT {
     assertThat(service.createInvite(counsellor(FOREIGN_AGENCY)).getId()).isNotNull();
   }
 
-  // --- Träger admin: TENANT_ADMIN, AGENCY_ADMIN, COUNSELLOR in the own Träger -------------------
+  // Träger admin: TENANT_ADMIN, AGENCY_ADMIN, COUNSELLOR in the own Träger
 
   @Test
   void tenantAdmin_May_InviteTenantAdminsAgencyAdminsAndCounsellorsIntoTheOwnTenant() {
@@ -159,7 +159,7 @@ class AccountInviteRoleRuleIT {
         .isInstanceOf(ForbiddenException.class);
   }
 
-  // --- agency admin: COUNSELLOR into the own agencies -------------------------------------------
+  // agency admin: COUNSELLOR into the own agencies
 
   @Test
   void agencyAdmin_May_InviteACounsellorIntoItsOwnAgency() {
@@ -248,7 +248,7 @@ class AccountInviteRoleRuleIT {
         .isInstanceOf(BadRequestException.class);
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private void actAsTenantAdmin() {
     Tenants.actAs(

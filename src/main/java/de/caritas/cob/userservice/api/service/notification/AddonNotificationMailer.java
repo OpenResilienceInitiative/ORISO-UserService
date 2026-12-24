@@ -148,7 +148,10 @@ public class AddonNotificationMailer {
                 List.of(
                     new TemplateDataDTO().key("tenantId").value(tenantId.toString()),
                     new TemplateDataDTO().key("recipientTenantId").value(tenantId.toString()),
-                    new TemplateDataDTO().key("url").value(baseUrl))));
+                    new TemplateDataDTO().key("url").value(baseUrl),
+                    new TemplateDataDTO()
+                        .key("recipientRole")
+                        .value(recipient.adviceSeeker() ? "asker" : "consultant"))));
   }
 
   private static LanguageCode installedLanguage(com.neovisionaries.i18n.LanguageCode code) {

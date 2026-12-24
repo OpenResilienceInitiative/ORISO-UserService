@@ -46,6 +46,7 @@ class InviteRetentionServiceIT {
   @Autowired private InviteRetentionService retention;
   @Autowired private AccountInviteRepository invites;
   @Autowired private InviteEmailDeliveryRepository deliveries;
+  @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
 
   @AfterEach
   void cleanUp() {
@@ -112,6 +113,25 @@ class InviteRetentionServiceIT {
     assertThat(invites.findById(revokedRecently.getId())).isPresent();
   }
 
+  /** The invite mail promises deletion 90 days after the invitation expired (#1029). */
+  @Test
+  void anAdminDeletionMark_Should_NotRestartTheRetentionOfAnExpiredInvite() {
+    AccountInvite expired = settled(AccountInviteStatus.EXPIRED, daysAgo(100));
+    new org.springframework.transaction.support.TransactionTemplate(transactions)
+        .executeWithoutResult(
+            status ->
+                assertThat(
+                        invites.markForDeletion(
+                            expired.getId(),
+                            java.util.List.of(AccountInviteStatus.EXPIRED),
+                            "admin",
+                            daysAgo(1)))
+                    .isEqualTo(1));
+
+    assertThat(retention.purge()).isEqualTo(1);
+    assertThat(invites.findById(expired.getId())).isEmpty();
+  }
+
   @Test
   void aBacklogLargerThanOneBatch_Should_BePurgedInOneRun() {
     for (int i = 0; i < 120; i++) {
@@ -122,7 +142,7 @@ class InviteRetentionServiceIT {
     assertThat(invites.count()).isZero();
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private AccountInvite revoked(LocalDateTime when) {
     return invites.save(row(AccountInviteStatus.REVOKED, when).revokedAt(when).build());

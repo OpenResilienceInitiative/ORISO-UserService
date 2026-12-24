@@ -57,6 +57,8 @@ class JoinAndLeaveChatFacadeTest {
 
   @Mock private RecurringGroupStopCoordinator recurringStops;
 
+  @Mock private de.caritas.cob.userservice.api.port.out.UserChatRepository userChats;
+
   @Mock
   private de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService matrixSynapseService;
 
@@ -311,6 +313,48 @@ class JoinAndLeaveChatFacadeTest {
     verify(groupChatMembershipService).addMemberToRoom(chat, MATRIX_USER_ID);
     verify(groupWaitingRoom, never())
         .isAdmitted(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+  }
+
+  // ORISO-Frontend#3068: a blocked centre's group takes nobody new; its members keep access.
+  @Test
+  void joinChatShouldRefuseNewAdviceSeekerOfABlockedCentresGroup() {
+    Chat chat = groupOfABlockedCentre();
+    asAdviceSeekerNotYetInRoom();
+
+    var refusal =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> facade.joinChat(CHAT_ID, authenticatedUser));
+
+    assertEquals("CENTRE_LEGAL_TEXTS_MISSING", refusal.getCustomHttpHeaders().getFirst("X-Reason"));
+    verify(groupChatMembershipService, never()).addMemberToRoom(chat, MATRIX_USER_ID);
+  }
+
+  @Test
+  void joinChatShouldLetAnEnrolledAdviceSeekerIntoABlockedCentresGroup() {
+    Chat chat = groupOfABlockedCentre();
+    asAdviceSeekerNotYetInRoom();
+    when(userChats.findByChatAndUser(
+            org.mockito.ArgumentMatchers.eq(chat), org.mockito.ArgumentMatchers.any()))
+        .thenReturn(Optional.of(mock(de.caritas.cob.userservice.api.model.UserChat.class)));
+    when(groupChatMembershipService.addMemberToRoom(chat, MATRIX_USER_ID)).thenReturn(true);
+
+    facade.joinChat(CHAT_ID, authenticatedUser);
+
+    verify(groupChatMembershipService).addMemberToRoom(chat, MATRIX_USER_ID);
+  }
+
+  private Chat groupOfABlockedCentre() {
+    Chat chat = selfHelpCircle(Chat.ChatModality.TEXT);
+    org.springframework.test.util.ReflectionTestUtils.setField(
+        facade,
+        "groupCounsellingDpaPolicy",
+        de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture
+            .groupPolicyOfBlockedCentre());
+    var owner = new Consultant();
+    owner.setTenantId(41L);
+    org.mockito.Mockito.lenient().when(chat.getChatOwner()).thenReturn(owner);
+    return chat;
   }
 
   private Chat selfHelpCircle(Chat.ChatModality modality) {

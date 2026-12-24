@@ -218,6 +218,54 @@ class GrantConsultantIdentityServiceTest {
     verify(identityRoleUpdater, never()).ensureRoles(anyString(), any());
   }
 
+  /**
+   * Frank's decision (21 Dec 2026): the chat account behind this username was erased and is never
+   * reactivated. The admin cannot take another username, so the grant is refused like a taken name
+   * rather than reporting a counsellor that can never chat.
+   */
+  @Test
+  void refuseWithUsernameNotAvailable_When_anErasedChatAccountHoldsTheUsername() throws Exception {
+    var admin = validAdmin();
+    when(adminRepository.findById(ADMIN_ID)).thenReturn(Optional.of(admin));
+    when(consultantRepository.findByIdAndDeleteDateIsNull(ADMIN_ID)).thenReturn(Optional.empty());
+    when(consultantRepository.findByUsernameAndDeleteDateIsNull(anyString()))
+        .thenReturn(Optional.empty());
+    when(matrixSynapseService.isHeldByErasedAccount(admin.getUsername())).thenReturn(true);
+
+    var ex =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> grantConsultantIdentityService.grantConsultantIdentityToAdmin(ADMIN_ID, dto));
+
+    assertThat(ex.getCustomHttpHeaders().get("X-Reason").get(0), is("USERNAME_NOT_AVAILABLE"));
+    verify(identityRoleUpdater, never()).ensureRoles(anyString(), any());
+    verify(matrixSynapseService, never()).createUserId(anyString(), anyString(), anyString());
+    verify(consultantService, never()).saveConsultant(any());
+  }
+
+  @Test
+  void undoTheRolesAndRefuse_When_theChatAccountTurnsOutErasedAtProvisioning() throws Exception {
+    // The pre-check could not tell (lookup failed); reactivation found the account erased.
+    when(adminRepository.findById(ADMIN_ID)).thenReturn(Optional.of(validAdmin()));
+    when(consultantRepository.findByIdAndDeleteDateIsNull(ADMIN_ID)).thenReturn(Optional.empty());
+    when(consultantRepository.findByUsernameAndDeleteDateIsNull(anyString()))
+        .thenReturn(Optional.empty());
+    when(userHelper.getRandomPassword()).thenReturn("pw");
+    when(matrixSynapseService.createUserId(anyString(), anyString(), anyString()))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
+                "erased"));
+
+    var ex =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> grantConsultantIdentityService.grantConsultantIdentityToAdmin(ADMIN_ID, dto));
+
+    assertThat(ex.getCustomHttpHeaders().get("X-Reason").get(0), is("USERNAME_NOT_AVAILABLE"));
+    verify(identityClient).removeRoleIfPresent(ADMIN_ID, CONSULTANT.getValue());
+    verify(consultantService, never()).saveConsultant(any());
+  }
+
   @Test
   void assignConsultantRole_And_persistConsultant_When_validAdmin() throws Exception {
     when(adminRepository.findById(ADMIN_ID)).thenReturn(Optional.of(validAdmin()));
@@ -372,10 +420,8 @@ class GrantConsultantIdentityServiceTest {
         .ensureRoles(ADMIN_ID, Set.of(CONSULTANT.getValue(), GROUP_CHAT_CONSULTANT.getValue()));
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1200: granting a consultant identity must not publish the admin's real name.
   // This class's javadoc says it "mirrors CreateConsultantSaga" — it mirrored the defect too.
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionMatrixWithTheUsername_And_neverTheRealName() throws Exception {

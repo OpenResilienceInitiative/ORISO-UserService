@@ -464,12 +464,10 @@ public class ConsultantUpdateServiceTest {
         .updateProfile(anyString(), any(IdentityProfileUpdate.class));
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1201: the counselor.renamed timeline entry is pushed to the ADVICE SEEKER,
   // so it must carry no real name at all -- neither the old one nor the new one. And what the
   // advice seeker is told about is the name THEY see, so the trigger is a change of the published
   // pseudonym, not of the counsellor's real name.
-  // ---------------------------------------------------------------------------
 
   @Test
   public void
@@ -585,10 +583,8 @@ public class ConsultantUpdateServiceTest {
         .updateProfile(anyString(), any(IdentityProfileUpdate.class));
   }
 
-  // ---------------------------------------------------------------------------
   // OBP 2.1 #119 / ORISO-UserService#1533: the rename is also announced IN the chats, with the
   // published names (old and new) the advice seeker sees -- never the real name.
-  // ---------------------------------------------------------------------------
 
   @Test
   public void updateConsultant_Should_postTheRenameNoticeIntoTheChats_When_ThePseudonymChanges() {

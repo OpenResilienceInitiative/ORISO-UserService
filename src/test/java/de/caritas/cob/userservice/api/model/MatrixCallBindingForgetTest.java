@@ -44,6 +44,37 @@ class MatrixCallBindingForgetTest {
   }
 
   @Test
+  void forgetCapsAStaleModeratorDeadlineAtTheRemainingPresence() {
+    var binding = binding(KEPT);
+    binding.recordModeratorPresenceEnd(10_000L);
+
+    binding.forget(GONE);
+
+    assertThat(binding.getModeratorDeadline()).isEqualTo(100L + 60_000L);
+  }
+
+  @Test
+  void forgetOfTheLastDeviceDropsTheModeratorDeadline() {
+    var binding = binding(KEPT);
+    binding.recordModeratorPresenceEnd(10_000L);
+
+    binding.forget(GONE);
+    binding.forget(KEPT);
+
+    assertThat(binding.getModeratorDeadline()).isNull();
+  }
+
+  @Test
+  void aLostBatchCapsTheModeratorDeadlineAtTheLoss() {
+    var binding = binding(KEPT);
+    binding.recordModeratorPresenceEnd(10_000L);
+
+    binding.losePresence(50L);
+
+    assertThat(binding.getModeratorDeadline()).isEqualTo(50L + 60_000L);
+  }
+
+  @Test
   void forgetReplacesTheCallerByAPlaceholderThatIsNoMatrixId() {
     var binding = binding(GONE);
 

@@ -94,6 +94,13 @@ public class DirectLinkTemporaryAccountCleanup {
       return expiryPolicy.isDue(snapshot, user.getCreateDate(), facts, now);
     }
     var sessions = sessionRepository.findByUser(user);
+    // ADR-049: a chat the guest deleted can be undone until its date, so the account stays. A call
+    // account keeps its hard lifetime.
+    if (snapshot != null
+        && !snapshot.isCall()
+        && sessions.stream().anyMatch(Session::isDeletionPending)) {
+      return false;
+    }
     var facts = factsOf(sessions);
     if (!expiryPolicy.isDue(snapshot, user.getCreateDate(), facts, now)) {
       return false;
@@ -241,6 +248,8 @@ public class DirectLinkTemporaryAccountCleanup {
           .toList();
     }
     return sessionRepository.findByUser(user).stream()
+        // A chat waiting for its deletion may be closed for writing; its purge removes the room.
+        .filter(session -> !session.isDeletionPending())
         .map(Session::getMatrixRoomId)
         .filter(Objects::nonNull)
         .filter(room -> !room.isBlank())
@@ -280,7 +289,10 @@ public class DirectLinkTemporaryAccountCleanup {
   private ConversationFacts factsOf(List<Session> sessions) {
     var closed =
         !sessions.isEmpty()
-            && sessions.stream().allMatch(session -> CLOSED.contains(session.getStatus()));
+            && sessions.stream()
+                .allMatch(
+                    session ->
+                        CLOSED.contains(session.getStatus()) && !session.isDeletionPending());
     var lastActivity =
         sessions.stream()
             .flatMap(

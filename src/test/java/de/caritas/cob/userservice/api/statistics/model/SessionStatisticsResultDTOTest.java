@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test;
 
 class SessionStatisticsResultDTOTest {
 
-  // ─── Fluent setters ───────────────────────────────────────────────────────
+  // Fluent setters
 
   @Test
   void fluentSetters_Should_ReturnSameInstance() {
@@ -66,7 +66,7 @@ class SessionStatisticsResultDTOTest {
     assertThat(dto.getCreateDate()).isEqualTo("2026-01-02");
   }
 
-  // ─── equals ───────────────────────────────────────────────────────────────
+  // equals
 
   @Test
   void equals_Should_BeReflexive() {
@@ -158,7 +158,7 @@ class SessionStatisticsResultDTOTest {
     assertThat(new SessionStatisticsResultDTO()).isEqualTo(new SessionStatisticsResultDTO());
   }
 
-  // ─── hashCode ─────────────────────────────────────────────────────────────
+  // hashCode
 
   @Test
   void hashCode_Should_BeConsistent() {
@@ -171,7 +171,7 @@ class SessionStatisticsResultDTOTest {
     assertThat(buildFull().hashCode()).isEqualTo(buildFull().hashCode());
   }
 
-  // ─── toString ─────────────────────────────────────────────────────────────
+  // toString
 
   @Test
   void toString_Should_ContainAllFieldValues() {
@@ -192,7 +192,7 @@ class SessionStatisticsResultDTOTest {
     assertThat(result).contains("null");
   }
 
-  // ─── helpers ──────────────────────────────────────────────────────────────
+  // helpers
 
   private SessionStatisticsResultDTO buildFull() {
     return new SessionStatisticsResultDTO()

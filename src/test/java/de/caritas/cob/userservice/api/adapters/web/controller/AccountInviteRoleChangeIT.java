@@ -138,7 +138,7 @@ class AccountInviteRoleChangeIT {
     fixtures.removeAll();
   }
 
-  // --- a pending invite changes its role --------------------------------------------------------
+  // a pending invite changes its role
 
   @Test
   void changeRole_Should_MakeACounsellorInviteAnAgencyAdminInvite_When_InScope() throws Exception {
@@ -277,7 +277,7 @@ class AccountInviteRoleChangeIT {
         .andExpect(status().isOk());
   }
 
-  // --- an account gains a role ------------------------------------------------------------------
+  // an account gains a role
 
   @Test
   void addRole_Should_MakeTheCounsellorAgencyAdmin_WithTheKeycloakRolesAndTheAgencyRelation()
@@ -387,7 +387,7 @@ class AccountInviteRoleChangeIT {
     assertThat(agencyIdsOfAdmin(counsellor.getId())).isEmpty();
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private ResultActions changeRole(AccountInvite invite, String body) throws Exception {
     return changeRole(invite.getId(), body);

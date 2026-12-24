@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- ORISO-UserService#1000 (ADR-032): the table of the cal.com-era appointment feature
+       (changesets 0020 and 0043). Its controller, entity and client were removed in
+       November 2026; nothing reads or writes it. The 1:1 appointments of today live in
+       session_appointment. Dropping it removes whatever rows the old feature left behind:
+       it cannot be rolled back to the data, only to the empty table. -->
+  <changeSet id="20261221-drop-legacy-appointment-1000" author="oriso">
+    <preConditions onFail="MARK_RAN"><tableExists tableName="appointment"/></preConditions>
+    <dropTable tableName="appointment"/>
+    <rollback>
+      <createTable tableName="appointment">
+        <column name="id" type="CHAR(36)"><constraints primaryKey="true" nullable="false"/></column>
+        <column name="booking_id" type="INT"/>
+        <column name="datetime" type="TIMESTAMP"><constraints nullable="false"/></column>
+        <column name="description" type="VARCHAR(300)"/>
+        <column name="status" type="VARCHAR(7)"><constraints nullable="false"/></column>
+        <column name="consultant_id" type="VARCHAR(36)"><constraints nullable="false"/></column>
+      </createTable>
+      <addForeignKeyConstraint baseTableName="appointment" baseColumnNames="consultant_id"
+        referencedTableName="consultant" referencedColumnNames="consultant_id"
+        constraintName="appointment_consultant_constraint" onDelete="CASCADE" onUpdate="CASCADE"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>
