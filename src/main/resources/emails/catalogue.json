@@ -1360,9 +1360,10 @@
         "{{logoWordmarkClass}}",
         "{{inviteExpiresAt}}",
         "{{setupUrl}}",
+        "{{dataControllerName}}",
         "{{offeringName}}",
-        "{{operatorName}}",
         "{{privacyUrl}}",
+        "{{operatorName}}",
         "{{imprintUrl}}"
       ],
       "tones": {
@@ -1722,6 +1723,7 @@
         "{{logoWordmarkClass}}",
         "{{bodyHtml}}",
         "{{ctaBlock}}",
+        "{{dataNoticeBlock}}",
         "{{assuranceBlock}}",
         "{{offeringName}}",
         "{{operatorName}}",

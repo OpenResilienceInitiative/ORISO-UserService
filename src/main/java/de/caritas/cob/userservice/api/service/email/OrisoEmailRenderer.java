@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -262,14 +263,17 @@ public class OrisoEmailRenderer {
 
   private RenderedEmail renderResolved(
       String templateId, Tone tone, Map<String, String> values, Map<String, String> fragments) {
-    values = withDerivedBrandColours(withOccasionOnUnsubscribeLink(templateId, values));
+    values =
+        withDataController(
+            withDerivedBrandColours(withOccasionOnUnsubscribeLink(templateId, values)));
+    requireDataControllerIfNoticeShown(templateId, tone, values);
     String html =
         substitute(
             withoutBlankSenderLines(
                 withoutBlankContactRows(
                     templateId,
                     withBrandColourRoles(
-                        withConditionalBlocks(read(templateId, tone, "html"), values, true)),
+                        withConditionalBlocks(read(templateId, tone, "html"), tone, values, true)),
                     values,
                     true),
                 values,
@@ -281,7 +285,7 @@ public class OrisoEmailRenderer {
             withoutBlankSenderLines(
                 withoutBlankContactRows(
                     templateId,
-                    withConditionalBlocks(read(templateId, tone, "txt"), values, false),
+                    withConditionalBlocks(read(templateId, tone, "txt"), tone, values, false),
                     values,
                     false),
                 values,
@@ -318,6 +322,61 @@ public class OrisoEmailRenderer {
     Map<String, String> decorated = new LinkedHashMap<>(values);
     decorated.put("unsubscribeUrl", link + (link.contains("?") ? "&" : "?") + "mail=" + templateId);
     return decorated;
+  }
+
+  /**
+   * Value key a sender sets to {@code "true"} when the mail is an invitation: only then is the
+   * {@code {{dataNoticeBlock}}} slot of the invite frame filled with the Art. 14 GDPR / § 16 KDG
+   * notice (US#1029). The same frame also carries plain notices that must not get it.
+   */
+  public static final String INVITATION_NOTICE = "invitationNotice";
+
+  /**
+   * The legal entities the notice may name as controller, in order (US#1029): the mail's sender
+   * organisation, else the platform operator. Never a brand or product name.
+   */
+  private static final List<String> DATA_CONTROLLER_SOURCES = List.of("orgName", "operatorName");
+
+  /**
+   * Who the invitation's data-protection notice names as the controller (US#1029); see {@link
+   * #DATA_CONTROLLER_SOURCES}. A caller that knows better passes {@code dataControllerName} itself.
+   */
+  private static Map<String, String> withDataController(Map<String, String> values) {
+    if (isNotBlank(values.get("dataControllerName"))) {
+      return values;
+    }
+    for (String source : DATA_CONTROLLER_SOURCES) {
+      if (isNotBlank(values.get(source))) {
+        Map<String, String> derived = new LinkedHashMap<>(values);
+        derived.put("dataControllerName", values.get(source));
+        return derived;
+      }
+    }
+    return values;
+  }
+
+  /**
+   * Refuses to render a notice that names no controller: an Art. 14 notice without one is the gap
+   * US#1029 closes, so a sender organisation or operator must be entered in the Admin first, the
+   * same fail-closed rule as for a missing privacy URL.
+   */
+  private void requireDataControllerIfNoticeShown(
+      String templateId, Tone tone, Map<String, String> values) {
+    if (isNotBlank(values.get("dataControllerName"))) {
+      return;
+    }
+    String html = read(templateId, tone, "html");
+    boolean noticeShown =
+        html.contains("{{dataControllerName}}")
+            || (html.contains("{{dataNoticeBlock}}")
+                && "true".equals(values.get(INVITATION_NOTICE)));
+    if (noticeShown) {
+      throw new DataControllerMissingException(
+          "The data-protection notice of "
+              + templateId
+              + " names no controller: enter the sender organisation or the platform operator in"
+              + " the Admin (Dokument-Stammdaten) before sending invitations");
+    }
   }
 
   /**
@@ -449,7 +508,8 @@ public class OrisoEmailRenderer {
    * Runs before {@link #substitute}, so the placeholders inside the expanded markup are filled —
    * and escaped — like any other.
    */
-  private String withConditionalBlocks(String template, Map<String, String> values, boolean html) {
+  private String withConditionalBlocks(
+      String template, Tone tone, Map<String, String> values, boolean html) {
     boolean hasAction = isNotBlank(values.get("actionUrl"));
     double ratio = logoRatio(values);
     boolean wide = isNotBlank(values.get("logoUrl")) && ratio > 3;
@@ -470,7 +530,15 @@ public class OrisoEmailRenderer {
         .replace("{{ctaBlock}}", hasAction ? (html ? CTA_BLOCK_HTML : CTA_BLOCK_TEXT) : "")
         .replace(
             "{{assuranceBlock}}",
-            hasAction ? (html ? ASSURANCE_BLOCK_HTML : ASSURANCE_BLOCK_TEXT) : "");
+            hasAction ? (html ? ASSURANCE_BLOCK_HTML : ASSURANCE_BLOCK_TEXT) : "")
+        // US#1029: the Art. 14 GDPR / § 16 KDG notice belongs to an invitation only, which the
+        // sender states explicitly; a plain notice in the same frame ("contract signed") gets
+        // nothing. Its placeholders are filled and escaped by the substitution that follows.
+        .replace(
+            "{{dataNoticeBlock}}",
+            template.contains("{{dataNoticeBlock}}") && "true".equals(values.get(INVITATION_NOTICE))
+                ? fragment("data-notice." + tone.directory() + "." + (html ? "html" : "txt"))
+                : "");
   }
 
   private static double logoRatio(Map<String, String> values) {

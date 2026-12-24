@@ -203,5 +203,10 @@ public enum HttpStatusExceptionReason {
    * ORISO-Helm#99: the ALTCHA solution for a live-chat entry or registration is missing, wrong,
    * expired or already used. Nothing was created; the client may retry with a fresh challenge.
    */
-  BOT_CHECK_FAILED
+  BOT_CHECK_FAILED,
+  /**
+   * US#1029: an invitation's data-protection notice cannot name a controller because neither a
+   * sender organisation nor the platform operator is entered in the Admin (Dokument-Stammdaten).
+   */
+  DATA_CONTROLLER_NOT_ENTERED
 }

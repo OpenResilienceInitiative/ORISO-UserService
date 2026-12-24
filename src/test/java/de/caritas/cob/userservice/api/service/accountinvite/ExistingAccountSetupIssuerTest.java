@@ -203,6 +203,43 @@ class ExistingAccountSetupIssuerTest {
     verify(renderer).render(eq("konto-einrichten"), eq(OrisoEmailRenderer.Tone.EN), any());
   }
 
+  /**
+   * US#1029: konto-einrichten carries the data-protection notice. Without a sender organisation or
+   * operator entered, the account stays and its setup row is a named DRAFT the operator can resend
+   * once the master data is entered; the Admin gets 409 DATA_CONTROLLER_NOT_ENTERED, not a 500.
+   */
+  @Test
+  void missingDataControllerIsAConflictTheOperatorCanResolve_notAPreparationFault() {
+    readyToSend();
+    when(invites.findByActiveSetupIdentityKey("admin-11")).thenReturn(Optional.empty());
+    when(initialPasswords.encode("initial-secret")).thenReturn("salted-verifier");
+    doThrow(
+            new de.caritas.cob.userservice.api.service.email.DataControllerMissingException(
+                "names no controller"))
+        .when(renderer)
+        .render(eq("konto-einrichten"), eq(OrisoEmailRenderer.Tone.DE_FORMAL), any());
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                issuer.issueAfterCreation(
+                    AccountInviteTargetRole.TENANT_ADMIN, "admin-11", "initial-secret"))
+        .isInstanceOfSatisfying(
+            ConflictException.class,
+            conflict ->
+                assertThat(conflict.getReason())
+                    .contains(
+                        de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                            .HttpStatusExceptionReason.DATA_CONTROLLER_NOT_ENTERED));
+
+    assertThat(savedInvite().getStatus()).isEqualTo(AccountInviteStatus.DRAFT);
+    assertThat(savedInvite().getProvisioningFailureReason())
+        .isEqualTo("DATA_CONTROLLER_NOT_ENTERED");
+    var delivery = ArgumentCaptor.forClass(InviteEmailDelivery.class);
+    verify(deliveries).saveAndFlush(delivery.capture());
+    assertThat(delivery.getValue().getFailureReason()).isEqualTo("DATA_CONTROLLER_NOT_ENTERED");
+    verify(mail, never()).sendRendered(any(), any(), any());
+  }
+
   @AfterEach
   void clearRequest() {
     RequestContextHolder.resetRequestAttributes();
@@ -241,12 +278,15 @@ class ExistingAccountSetupIssuerTest {
     var resolved = new EmailBranding("Product", null, "#124078", null, null);
     when(branding.resolve(42L)).thenReturn(resolved);
     when(brandValues.values(resolved, 42L)).thenReturn(new HashMap<>());
-    when(renderer.render(eq("konto-einrichten"), eq(tone), any()))
+    lenient()
+        .when(renderer.render(eq("konto-einrichten"), eq(tone), any()))
         .thenReturn(new OrisoEmailRenderer.RenderedEmail("Setup", "<p>Setup</p>", "Setup"));
-    when(mail.sendRendered(
-            eq("admin@example.org"),
-            any(),
-            eq(InviteMailOrigin.of(42L, TenantSystemEmailDelivery.Purpose.ACCOUNT_INVITE))))
+    lenient()
+        .when(
+            mail.sendRendered(
+                eq("admin@example.org"),
+                any(),
+                eq(InviteMailOrigin.of(42L, TenantSystemEmailDelivery.Purpose.ACCOUNT_INVITE))))
         .thenReturn(new InviteMailSendReceipt("admin@example.org", Instant.now()));
   }
 
