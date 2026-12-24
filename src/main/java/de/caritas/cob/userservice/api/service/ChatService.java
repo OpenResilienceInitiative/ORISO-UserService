@@ -39,7 +39,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Chat service class */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -87,12 +86,6 @@ public class ChatService {
     return chatAgencyRepository.save(chatAgency);
   }
 
-  /**
-   * Saves a {@link UserChat} relation
-   *
-   * @param userChat {@link UserChat}
-   * @return saved {@link UserChat}
-   */
   public UserChat saveUserChatRelation(UserChat userChat) {
 
     if (userChatRepository.findByChatAndUser(userChat.getChat(), userChat.getUser()).isEmpty()) {
@@ -133,11 +126,6 @@ public class ChatService {
     return chatRepository.findByMatrixRoomId(matrixRoomId);
   }
 
-  /**
-   * Delete a {@link Chat}
-   *
-   * @param chat the {@link Chat}
-   */
   @Transactional
   public void deleteChat(Chat chat) {
     deleteChatRecords(chat);

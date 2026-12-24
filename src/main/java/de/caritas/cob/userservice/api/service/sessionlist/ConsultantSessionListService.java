@@ -55,12 +55,6 @@ public class ConsultantSessionListService {
     return result;
   }
 
-  /**
-   * @param consultant {@link Consultant}
-   * @param sessionIds session IDs
-   * @param roles roles of the consultant
-   * @return List of {@link ConsultantSessionResponseDTO}
-   */
   public List<ConsultantSessionResponseDTO> retrieveSessionsForConsultantAndSessionIds(
       Consultant consultant, List<Long> sessionIds, Set<String> roles) {
     var uniqueSessionIds = new HashSet<>(sessionIds);

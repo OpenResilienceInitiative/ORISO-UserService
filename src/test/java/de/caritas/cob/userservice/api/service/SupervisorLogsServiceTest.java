@@ -52,7 +52,7 @@ class SupervisorLogsServiceTest {
     TenantContext.clear();
   }
 
-  // ─── Happy path ───────────────────────────────────────────────────────────
+  // Happy path
 
   @Test
   void listSupervisorLogs_Should_ReturnResult_When_CalledWithValidParams() {
@@ -90,7 +90,7 @@ class SupervisorLogsServiceTest {
     assertThat(result.getTotal()).isZero();
   }
 
-  // ─── Pagination clamping ──────────────────────────────────────────────────
+  // Pagination clamping
 
   @Test
   void listSupervisorLogs_Should_ClampPerPageToMax200_When_LargeValueGiven() {
@@ -119,7 +119,7 @@ class SupervisorLogsServiceTest {
     assertThat(result.getPage()).isEqualTo(1);
   }
 
-  // ─── resolveEffectiveTenantId — JWT paths ─────────────────────────────────
+  // resolveEffectiveTenantId — JWT paths
 
   @Test
   void listSupervisorLogs_Should_ReturnPagedResult_When_MultiplePages() {
@@ -131,9 +131,9 @@ class SupervisorLogsServiceTest {
     assertThat(result.getTotal()).isEqualTo(100L);
   }
 
-  // ─── tenantId bound into SQL params ───────────────────────────────────────
+  // tenantId bound into SQL params
 
-  // ─── agency scope (Beratungsstellen-Admins) ───────────────────────────────
+  // agency scope (Beratungsstellen-Admins)
 
   @Test
   void listSupervisorLogs_Should_FilterByAgency_When_AdminIsAgencyScoped() {
@@ -183,9 +183,9 @@ class SupervisorLogsServiceTest {
     verifyNoInteractions(namedParameterJdbcTemplate);
   }
 
-  // ─── helpers ──────────────────────────────────────────────────────────────
+  // helpers
 
-  // ─── ORISO-Frontend#2494 *6: a swap is one REPLACED row ───────────────────
+  // ORISO-Frontend#2494 *6: a swap is one REPLACED row
 
   @Test
   void listSupervisorLogs_Should_listASwapOnce_withThePreviousSupervisorAndWhoRemoved() {

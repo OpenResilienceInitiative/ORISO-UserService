@@ -69,9 +69,7 @@ public class AgencyInviteLinkController {
     }
   }
 
-  // ---------------------------------------------------------------------------------------------
   // POST /useradmin/invitelinks — create a new topic-based invite link.
-  // ---------------------------------------------------------------------------------------------
   @PreAuthorize(
       "hasAnyAuthority('AUTHORIZATION_TENANT_ADMIN', 'AUTHORIZATION_USER_ADMIN',"
           + " 'AUTHORIZATION_RESTRICTED_AGENCY_ADMIN')")
@@ -93,13 +91,11 @@ public class AgencyInviteLinkController {
     return new ResponseEntity<>(toResponse(link, new HashMap<>()), HttpStatus.CREATED);
   }
 
-  // ---------------------------------------------------------------------------------------------
   // GET /useradmin/invitelinks — list for the caller's tenant.
   //
   // Dual-format response for backward compatibility:
   //   No page/size params  → flat JSON array   (old frontend)
   //   page or size present → paginated object  (new frontend)
-  // ---------------------------------------------------------------------------------------------
   @PreAuthorize(
       "hasAnyAuthority('AUTHORIZATION_TENANT_ADMIN', 'AUTHORIZATION_USER_ADMIN',"
           + " 'AUTHORIZATION_RESTRICTED_AGENCY_ADMIN')")
@@ -138,9 +134,7 @@ public class AgencyInviteLinkController {
     return ResponseEntity.ok(body);
   }
 
-  // ---------------------------------------------------------------------------------------------
   // POST /useradmin/invitelinks/{linkId}/deactivate — switch a link off (status DISABLED).
-  // ---------------------------------------------------------------------------------------------
   @PreAuthorize(
       "hasAnyAuthority('AUTHORIZATION_TENANT_ADMIN', 'AUTHORIZATION_USER_ADMIN',"
           + " 'AUTHORIZATION_RESTRICTED_AGENCY_ADMIN')")
@@ -150,9 +144,7 @@ public class AgencyInviteLinkController {
     return ResponseEntity.ok(toResponse(link, new HashMap<>()));
   }
 
-  // ---------------------------------------------------------------------------------------------
   // POST /useradmin/invitelinks/{linkId}/reactivate — switch a disabled external link back on.
-  // ---------------------------------------------------------------------------------------------
   @PreAuthorize(
       "hasAnyAuthority('AUTHORIZATION_TENANT_ADMIN', 'AUTHORIZATION_USER_ADMIN',"
           + " 'AUTHORIZATION_RESTRICTED_AGENCY_ADMIN')")
@@ -162,9 +154,7 @@ public class AgencyInviteLinkController {
     return ResponseEntity.ok(toResponse(link, new HashMap<>()));
   }
 
-  // ---------------------------------------------------------------------------------------------
   // DELETE /useradmin/invitelinks/{linkId} — hard-delete an external link of any status.
-  // ---------------------------------------------------------------------------------------------
   @PreAuthorize(
       "hasAnyAuthority('AUTHORIZATION_TENANT_ADMIN', 'AUTHORIZATION_USER_ADMIN',"
           + " 'AUTHORIZATION_RESTRICTED_AGENCY_ADMIN')")
@@ -181,10 +171,8 @@ public class AgencyInviteLinkController {
     return ResponseEntity.ok(agencyInviteLinkService.getPublicContext(token));
   }
 
-  // ---------------------------------------------------------------------------------------------
   // POST /users/invitelinks/{token}/redeem — public. Returns a Live Chat session or
   // registration routing metadata. Successful redemption keeps the link active.
-  // ---------------------------------------------------------------------------------------------
   // The body carries the handle a Live Chat guest rolled; it becomes the login. It stays optional
   // at the HTTP level because registration links need none, but a Live Chat redeem without it is
   // refused with 400: the server never rolls a name and never falls back to anon_N (ADR-041,
@@ -221,9 +209,7 @@ public class AgencyInviteLinkController {
     return ResponseEntity.ok(response);
   }
 
-  // ---------------------------------------------------------------------------------------------
   // DTOs
-  // ---------------------------------------------------------------------------------------------
 
   public static class CreateInviteLinkRequestDTO {
     private Long agencyId;

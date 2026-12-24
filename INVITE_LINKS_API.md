@@ -200,6 +200,7 @@ guide registration. A call share link is handled by the separate call entry flow
 |---|---|
 | 400 | link inactive / expired / missing required routing metadata / Live Chat without a rolled `username` |
 | 400 + `X-Reason: PASSWORD_NOT_VALID` | Live Chat `password` shorter than 16 or longer than 128 characters, blank, or refused by the identity provider's password policy (that account is rolled back) |
+| 403 | Live Chat: nobody may accept a chat on this topic. No organisation that serves it may take new counselling (`X-Reason: DPA_NEW_COUNSELLING_NOT_ALLOWED`), or every centre lacks its legal texts (`CENTRE_LEGAL_TEXTS_MISSING`). The agreement of the link's own organisation does not count |
 | 404 | token doesn't exist |
 | 410 | paused live-chat link (`INVITE_LINK_PAUSED`), switched-off direct link (`DIRECT_LINK_INACTIVE`), or expired or replaced scheduled direct link (`DIRECT_LINK_EXPIRED`) |
 

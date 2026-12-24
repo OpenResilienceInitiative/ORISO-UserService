@@ -6784,12 +6784,10 @@ class CaseHandoverServiceTest {
     assertThrows(ForbiddenException.class, () -> caseHandoverService.listEligibleRecipients(123L));
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1200: the in-chat handover message is a persisted m.text event in the advice
   // seeker's OWN room. Its name field stays (the client renders it) — its value must never be the
   // counsellor's real name. The old getFullName() fallback fired exactly when the public display
   // name was blank, i.e. for the population pseudonymity protects.
-  // ---------------------------------------------------------------------------
 
   @ParameterizedTest
   @ValueSource(strings = {"", "   "})
@@ -7767,7 +7765,7 @@ class CaseHandoverServiceTest {
     when(caseHandoverPolicyCacheService.getEffective(7L)).thenReturn(policies);
   }
 
-  // ── #1422: takeover when the previous owner has left the Matrix room ───────
+  // #1422: takeover when the previous owner has left the Matrix room
   //
   // These tests put a Synapse that remembers membership behind the real Matrix gateway, so a join
   // only succeeds when Synapse would let it (invite-only rooms) - never "always true".

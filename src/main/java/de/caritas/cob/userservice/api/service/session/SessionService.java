@@ -95,11 +95,6 @@ public class SessionService {
           .LiveChatRetentionPeriod
       liveChatRetentionPeriod;
 
-  /**
-   * Returns the sessions for a user
-   *
-   * @return the sessions
-   */
   public List<Session> getSessionsForUser(User user) {
     return sessionRepository.findByUser(user);
   }
@@ -174,12 +169,6 @@ public class SessionService {
         .filter(session -> membersOnlyChatAccess.admits(session, consultant));
   }
 
-  /**
-   * Returns the sessions for the given user and consultingType.
-   *
-   * @param user {@link User}
-   * @return list of {@link Session}
-   */
   public List<Session> getSessionsForUserByConsultingTypeId(User user, int consultingTypeId) {
     return sessionRepository.findByUserAndConsultingTypeId(user, consultingTypeId);
   }
@@ -532,11 +521,6 @@ public class SessionService {
         consultant.getAvatarId());
   }
 
-  /**
-   * Delete a {@link Session}
-   *
-   * @param session the {@link Session}
-   */
   public void deleteSession(Session session) {
     sessionRepository.delete(session);
   }
