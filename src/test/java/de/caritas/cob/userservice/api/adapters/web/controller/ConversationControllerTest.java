@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -32,6 +33,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.port.in.Messaging;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicConsultantRoutingService;
+import de.caritas.cob.userservice.api.service.legal.LiveChatCentreGate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +59,7 @@ class ConversationControllerTest {
   @Mock private Messaging messenger;
   @Mock private TopicConsultantRoutingService topicConsultantRoutingService;
   @Mock private AuthenticatedUser authenticatedUser;
+  @Mock private LiveChatCentreGate liveChatCentreGate;
   @Mock private LiveChatDiagnosticMetrics liveChatDiagnosticMetrics;
 
   private ConversationController controller;
@@ -65,6 +68,9 @@ class ConversationControllerTest {
 
   @BeforeEach
   void setUp() {
+    lenient()
+        .when(liveChatCentreGate.counsellorsWhoMayAccept(any(), any(), any()))
+        .thenAnswer(call -> call.getArgument(2));
     controller =
         new ConversationController(
             conversationListResolver,
@@ -73,6 +79,7 @@ class ConversationControllerTest {
             mapper,
             messenger,
             topicConsultantRoutingService,
+            liveChatCentreGate,
             authenticatedUser,
             liveChatDiagnosticMetrics,
             enquiries);

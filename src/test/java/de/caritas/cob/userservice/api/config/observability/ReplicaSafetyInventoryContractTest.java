@@ -37,6 +37,7 @@ class ReplicaSafetyInventoryContractTest {
           "tenant-admin-cache",
           "topics-cache",
           "operator-dpa-content-cache",
+          "live-chat-availability-cache",
           "platform-operator-organisation-cache",
           "traeger-organisation-cache",
           "account-invite-reservation-release-scheduler",
