@@ -6,6 +6,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
+import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
@@ -14,7 +15,6 @@ import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.collections4.CollectionUtils;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,9 +30,7 @@ public class AnonymousUserDeletionCandidates {
 
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
-
-  @Value("${user.anonymous.deleteworkflow.periodMinutes}")
-  private int deletionPeriodMinutes;
+  private final @NonNull LiveChatRetentionPeriod retentionPeriod;
 
   /**
    * Returns the ids of the users this workflow may delete.
@@ -54,7 +52,7 @@ public class AnonymousUserDeletionCandidates {
 
   /** Sessions whose last status change is older than this are due. */
   public LocalDateTime deletionCutoff() {
-    return LocalDateTime.now().minusMinutes(deletionPeriodMinutes);
+    return LocalDateTime.now().minusMinutes(retentionPeriod.minutes());
   }
 
   /** The users due at {@code deletionTime}; the claim re-checks them under locks. */

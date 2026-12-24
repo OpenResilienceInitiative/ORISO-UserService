@@ -914,7 +914,7 @@ class MatrixSynapseServiceTest {
             eq(HttpMethod.GET),
             any(HttpEntity.class),
             eq(Map.class)))
-        .thenReturn(ResponseEntity.ok(Map.of("deactivated", true)));
+        .thenReturn(ResponseEntity.ok(Map.of("deactivated", true, "erased", false)));
     var updateCaptor = ArgumentCaptor.forClass(HttpEntity.class);
     when(restTemplate.exchange(
             eq(
@@ -1062,7 +1062,8 @@ class MatrixSynapseServiceTest {
         .when(
             restTemplate.exchange(
                 eq(adminUser), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
-        .thenReturn(ResponseEntity.ok(Map.of("deactivated", true)));
+        // Eligible for reactivation, so an accidentally enabled reactivation would reach the PUT.
+        .thenReturn(ResponseEntity.ok(Map.of("deactivated", true, "erased", false)));
     lenient()
         .when(
             restTemplate.exchange(
@@ -2661,11 +2662,9 @@ class MatrixSynapseServiceTest {
     assertThat(matrixSynapseService().loginUserViaAdmin("@alice:example.org")).isNull();
   }
 
-  // -------------------------------------------------------------------------
   // ensureAdminInRoom — the /sync listener only sees rooms the admin joined,
   // so session rooms must have the technical admin as a member for message
   // notifications to work at all.
-  // -------------------------------------------------------------------------
 
   private MatrixSynapseService ensureAdminServiceSpy() {
     matrixConfig.setAdminUsername("matrixadm");

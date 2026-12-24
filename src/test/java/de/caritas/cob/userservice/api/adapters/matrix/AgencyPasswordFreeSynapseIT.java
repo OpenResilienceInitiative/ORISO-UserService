@@ -213,7 +213,7 @@ class AgencyPasswordFreeSynapseIT {
               transport,
               new MatrixRoomClient(
                   config, transport, mock(LiveChatDiagnosticMetrics.class), redactor),
-              new MatrixMediaClient(config, transport),
+              new MatrixMediaClient(config, transport, mock(MatrixUploadIntake.class)),
               redactor);
       gateway = new MatrixSessionRoomGateway(matrix, config);
     }
@@ -437,9 +437,14 @@ class AgencyPasswordFreeSynapseIT {
     when(sessionRepository.findOwnerMatrixUserIdById(session.getId()))
         .thenAnswer(
             call -> Optional.ofNullable(session.getConsultant()).map(c -> c.getMatrixUserId()));
+    when(sessionRepository.findByIdForUpdate(session.getId())).thenReturn(Optional.of(session));
     var readOnly =
         new de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService(
-            new MatrixTeamSessionRoomAccess(matrix), consultants, supervisors, sessionRepository);
+            new MatrixTeamSessionRoomAccess(matrix),
+            consultants,
+            supervisors,
+            sessionRepository,
+            new de.caritas.cob.userservice.api.service.SessionOwnerLock(sessionRepository));
     var facade =
         new AssignEnquiryFacade(
             sessions,
@@ -501,6 +506,19 @@ class AgencyPasswordFreeSynapseIT {
         .containsKey("event_id");
     // Repeating is harmless.
     assertThat(readOnly.enforce(session)).isTrue();
+
+    // Reclaim with the cover as the only privileged counsellor. The supervisor must keep
+    // their own posting level while the former reader regains the ability to reply.
+    var cover = new de.caritas.cob.userservice.api.model.SessionSupervisor();
+    cover.setSupervisorConsultant(colleague);
+    when(supervisors.findBySessionIdAndIsActiveTrue(session.getId())).thenReturn(List.of(cover));
+    session.setTeamReadOnlySince(java.time.LocalDateTime.now());
+    session.setConsultant(consultant);
+    readOnly.reenforceAfterCommitIfMarked(session.getId());
+    assertThat(matrix.sendMessage(room, "returning owner writes", ownerToken))
+        .containsKey("event_id");
+    assertThat(matrix.sendMessage(room, "supervisor writes", colleagueToken))
+        .containsKey("event_id");
   }
 
   @Test

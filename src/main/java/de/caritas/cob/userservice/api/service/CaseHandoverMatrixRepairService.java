@@ -692,25 +692,18 @@ public class CaseHandoverMatrixRepairService {
         .stream()
         .filter(
             request ->
-                request.getAccessType() == CaseHandoverRequest.AccessType.CO_ACCESS
-                    || (request.getAccessType() == null
-                        && CaseHandoverReasonCodes.ADVICE_REQUESTED.equals(
-                            CaseHandoverReasonCodes.canonical(request.getReasonCode()))))
+                CaseHandoverTransitions.effectiveAccessType(request)
+                    == CaseHandoverRequest.AccessType.CO_ACCESS)
         .filter(
             request ->
-                request.getStatus() == CaseHandoverRequest.Status.GRANTED
-                    || request.getStatus()
-                        == CaseHandoverRequest.Status.GRANTED_PENDING_CLIENT_OPTOUT
+                CaseHandoverTransitions.hasGrantedAccess(request.getStatus())
                     || request.getStatus() == CaseHandoverRequest.Status.EXPIRED
                     || (request.getStatus() == CaseHandoverRequest.Status.CLIENT_CONSENT_DECLINED
                         && (request.getExpiresAt() != null
                             || request.getMatrixMembershipAdded() != null)))
         .anyMatch(
             request ->
-                ((request.getStatus() == CaseHandoverRequest.Status.GRANTED
-                            || request.getStatus()
-                                == CaseHandoverRequest.Status.GRANTED_PENDING_CLIENT_OPTOUT)
-                        && (request.getExpiresAt() == null || request.getExpiresAt().isAfter(now)))
+                CaseHandoverTransitions.hasUnexpiredGrant(request, now)
                     || (task.getAttemptOperationId() != null
                         && task.getAttemptOperationId().equals(request.getOperationId()))
                     || atOrAfter(request.getCreatedAt(), task.getCreateDate())
@@ -727,12 +720,7 @@ public class CaseHandoverMatrixRepairService {
         .findBySessionIdAndRequesterConsultantIdOrderByCreatedAtDesc(
             task.getSessionId(), task.getRequesterConsultantId())
         .stream()
-        .anyMatch(
-            request ->
-                (request.getStatus() == CaseHandoverRequest.Status.GRANTED
-                        || request.getStatus()
-                            == CaseHandoverRequest.Status.GRANTED_PENDING_CLIENT_OPTOUT)
-                    && (request.getExpiresAt() == null || request.getExpiresAt().isAfter(now)));
+        .anyMatch(request -> CaseHandoverTransitions.hasUnexpiredGrant(request, now));
   }
 
   /**

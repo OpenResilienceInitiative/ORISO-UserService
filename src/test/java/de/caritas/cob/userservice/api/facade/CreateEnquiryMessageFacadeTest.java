@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.facade;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.same;
@@ -25,6 +26,7 @@ import de.caritas.cob.userservice.api.service.notification.EventNotificationServ
 import de.caritas.cob.userservice.api.service.session.AgencyPreAssignmentRoomService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -65,29 +67,34 @@ class CreateEnquiryMessageFacadeTest {
   private Session session;
   private EnquiryData enquiryData;
 
+  private CreateEnquiryMessageFacade createFacade(
+      de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy dpaPolicy) {
+    return new CreateEnquiryMessageFacade(
+        sessionService,
+        dpaPolicy,
+        matrixSynapseService,
+        emailNotificationFacade,
+        consultantAgencyService,
+        topicConsultantRoutingService,
+        eventNotificationService,
+        agencyPreAssignmentRoomService,
+        erstantwortPayloadBuilder,
+        matrixSessionSystemMessageService,
+        new de.caritas.cob.userservice.api.service.erstantwort.ErstantwortTenantTextResolver(
+            org.mockito.Mockito.mock(
+                de.caritas.cob.userservice.api.service.erstantwort.TenantErstantwortContentClient
+                    .class)),
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.erstantwort.ErstantwortPlatformTextService
+                .class),
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.erstantwort.JourneyFirstReplyBuilder.class));
+  }
+
   @BeforeEach
   void setUp() {
     facade =
-        new CreateEnquiryMessageFacade(
-            sessionService,
-            de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.policy(),
-            matrixSynapseService,
-            emailNotificationFacade,
-            consultantAgencyService,
-            topicConsultantRoutingService,
-            eventNotificationService,
-            agencyPreAssignmentRoomService,
-            erstantwortPayloadBuilder,
-            matrixSessionSystemMessageService,
-            new de.caritas.cob.userservice.api.service.erstantwort.ErstantwortTenantTextResolver(
-                org.mockito.Mockito.mock(
-                    de.caritas.cob.userservice.api.service.erstantwort
-                        .TenantErstantwortContentClient.class)),
-            org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.service.erstantwort.ErstantwortPlatformTextService
-                    .class),
-            org.mockito.Mockito.mock(
-                de.caritas.cob.userservice.api.service.erstantwort.JourneyFirstReplyBuilder.class));
+        createFacade(de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.policy());
     user = new User();
     user.setUserId(USER_ID);
     user.setMatrixUserId(MATRIX_USER_ID);
@@ -125,6 +132,91 @@ class CreateEnquiryMessageFacadeTest {
     verify(emailNotificationFacade).sendNewEnquiryEmailNotification(same(finalized), any());
     verify(agencyPreAssignmentRoomService, never()).ensureHoldingRoom(session, user);
     verify(matrixSynapseService, never()).sendMessage(MATRIX_ROOM_ID, MESSAGE, MATRIX_TOKEN);
+  }
+
+  // ORISO-Frontend#3068: a first enquiry not sent yet is still new counselling, so at a partly
+  // blocked centre its topic must be one the centre serves and has released.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource(
+      nullValues = "none",
+      value = {"NEW,none", "NEW,1", "NEW,4", "INITIAL,none", "INITIAL,4"})
+  void refusesUnsentEnquiryAtPartlyBlockedCentreWithoutAReleasedServedTopic(
+      de.caritas.cob.userservice.api.model.Session.SessionStatus status, Long topicId) {
+    givenSession(status, topicId);
+
+    assertThatThrownBy(
+            () -> facadeWithCentre(List.of(4L), true).checkEnquiryPermission(SESSION_ID, user))
+        .satisfies(refusal -> assertReason(refusal, "CENTRE_LEGAL_TEXTS_MISSING"));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource(
+      nullValues = "none",
+      value = {"NEW,3,true", "NEW,none,false", "IN_PROGRESS,none,true", "IN_PROGRESS,4,true"})
+  void allowsEnquiryForReleasedTopicReleasedCentreOrBegunCounselling(
+      de.caritas.cob.userservice.api.model.Session.SessionStatus status,
+      Long topicId,
+      boolean partlyBlocked) {
+    givenSession(status, topicId);
+
+    assertThatCode(
+            () ->
+                facadeWithCentre(partlyBlocked ? List.of(4L) : List.of(), true)
+                    .checkEnquiryPermission(SESSION_ID, user))
+        .doesNotThrowAnyException();
+  }
+
+  @Test
+  void stillRefusesUnsentEnquiryWhenTheAvvDoes() {
+    givenSession(de.caritas.cob.userservice.api.model.Session.SessionStatus.NEW, 3L);
+
+    assertThatThrownBy(
+            () -> facadeWithCentre(List.of(4L), false).checkEnquiryPermission(SESSION_ID, user))
+        .satisfies(refusal -> assertReason(refusal, "DPA_NEW_COUNSELLING_NOT_ALLOWED"));
+  }
+
+  private void givenSession(
+      de.caritas.cob.userservice.api.model.Session.SessionStatus status, Long topicId) {
+    session.setStatus(status);
+    session.setMainTopicId(topicId);
+    givenExistingSession();
+  }
+
+  private static void assertReason(Throwable refusal, String reason) {
+    assertThat(
+            ((de.caritas.cob.userservice.api.exception.httpresponses
+                        .CustomValidationHttpStatusException)
+                    refusal)
+                .getCustomHttpHeaders()
+                .getFirst("X-Reason"))
+        .isEqualTo(reason);
+  }
+
+  /** The centre serves topics 3 and 4; the real counselling policy reads it and the AVV. */
+  private CreateEnquiryMessageFacade facadeWithCentre(
+      List<Long> blockedTopicIds, boolean avvSigned) {
+    var agencies =
+        org.mockito.Mockito.mock(de.caritas.cob.userservice.api.service.agency.AgencyService.class);
+    org.mockito.Mockito.lenient()
+        .when(agencies.getAgencyWithoutCaching(AGENCY_ID))
+        .thenReturn(
+            new de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO()
+                .id(AGENCY_ID)
+                .tenantId(41L)
+                .topicIds(List.of(3L, 4L))
+                .legallyBlockedTopicIds(blockedTopicIds));
+    var owner =
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.dpa.TenantDpaGateReadClient.class);
+    org.mockito.Mockito.lenient()
+        .when(owner.read(41L))
+        .thenReturn(
+            new de.caritas.cob.userservice.tenantservice.generated.web.model.DpaGateStatusDTO()
+                .dpaPublished(true)
+                .dpaSigned(avvSigned));
+    return createFacade(
+        new de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy(
+            owner, agencies, null));
   }
 
   @Test

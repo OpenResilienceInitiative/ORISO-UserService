@@ -262,7 +262,7 @@ class MoveThenTakeoverMatrixMariaDbIT {
     assertThat(homeserver.powerOf(room, COLLEAGUE_MXID)).isEqualTo(100);
   }
 
-  // ── world building ────────────────────────────────────────────────────────
+  // world building
 
   /**
    * An accepted case owned by the previous counsellor, with the Matrix room as ORISO provisions it:
@@ -379,6 +379,7 @@ class MoveThenTakeoverMatrixMariaDbIT {
         mock(AgencyService.class),
         mock(AdminScope.class),
         mock(MembersOnlyChatAccess.class),
+        de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
         org.mockito.Mockito.mock(
             de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class),
         org.mockito.Mockito.mock(

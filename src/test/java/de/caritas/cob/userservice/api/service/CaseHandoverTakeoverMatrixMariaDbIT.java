@@ -80,6 +80,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
 @Import({
   SessionOwnershipService.class,
+  de.caritas.cob.userservice.api.service.SessionOwnerLock.class,
   de.caritas.cob.userservice.api.service.matrix.InquiryAcceptanceNoticeStore.class,
   ConsultantDisplayNameResolver.class,
   EventNotificationService.class,
@@ -109,6 +110,41 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
 
   @Autowired private SessionOwnershipService ownershipService;
   @Autowired private SessionRepository sessionRepository;
+
+  @Autowired private de.caritas.cob.userservice.api.service.SessionOwnerLock ownerWrites;
+
+  @Autowired private javax.sql.DataSource dataSource;
+
+  @Test
+  void ownerWriteHoldsTheSessionRowUntilTheRoomOperationCompletes() throws java.sql.SQLException {
+    var id = givenAcceptedCase(false);
+    var snapshot = readSession(id);
+    try (var connection = dataSource.getConnection();
+        var competing =
+            connection.prepareStatement("SELECT id FROM session WHERE id = ? FOR UPDATE NOWAIT")) {
+      connection.setAutoCommit(false);
+      competing.setLong(1, id);
+      try {
+        assertThat(
+                ownerWrites.runIfCurrent(
+                    snapshot,
+                    () -> {
+                      org.assertj.core.api.Assertions.assertThatThrownBy(competing::executeQuery)
+                          .isInstanceOf(java.sql.SQLException.class)
+                          .extracting(error -> ((java.sql.SQLException) error).getErrorCode())
+                          .isEqualTo(1205);
+                      return true;
+                    }))
+            .isTrue();
+        try (var rows = competing.executeQuery()) {
+          assertThat(rows.next()).isTrue();
+        }
+      } finally {
+        connection.rollback();
+      }
+    }
+  }
+
   @Autowired private ConsultantRepository consultantRepository;
   @Autowired private UserRepository userRepository;
   @Autowired private CaseHandoverRequestRepository caseHandoverRequestRepository;
@@ -507,7 +543,7 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
     verify(repairService, never()).enqueueRemoval(any(), any(), any(), any(), any());
   }
 
-  // ── world building ────────────────────────────────────────────────────────
+  // world building
 
   /**
    * An accepted case owned by the previous counsellor, with the Matrix room as ORISO provisions it:
@@ -635,6 +671,7 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
         mock(AgencyService.class),
         mock(AdminScope.class),
         mock(MembersOnlyChatAccess.class),
+        de.caritas.cob.userservice.api.service.chat.CrossTraegerNamesFixture.unrestricted(),
         org.mockito.Mockito.mock(
             de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class),
         org.mockito.Mockito.mock(
@@ -649,7 +686,8 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
             homeserver.gateway()),
         consultantRepository,
         sessionSupervisorRepository,
-        sessionRepository);
+        sessionRepository,
+        ownerWrites);
   }
 
   /**

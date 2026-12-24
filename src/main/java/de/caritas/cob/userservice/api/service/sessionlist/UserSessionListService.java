@@ -1,12 +1,13 @@
 package de.caritas.cob.userservice.api.service.sessionlist;
 
+import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.toUtcTimestamp;
+
 import de.caritas.cob.userservice.api.adapters.web.dto.UserChatDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserSessionResponseDTO;
 import de.caritas.cob.userservice.api.service.matrix.MatrixRoomMembershipProvider;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.SessionTopicEnrichmentService;
 import io.micrometer.core.instrument.MeterRegistry;
-import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
@@ -140,7 +141,7 @@ public class UserSessionListService {
               chat.getMatrixRoomId() != null && joinedRoomIds.contains(chat.getMatrixRoomId()));
           chat.setMessagesRead(true);
           if (sessionResponse.getLatestMessage() == null && chat.getStartDateWithTime() != null) {
-            sessionResponse.setLatestMessage(Timestamp.valueOf(chat.getStartDateWithTime()));
+            sessionResponse.setLatestMessage(toUtcTimestamp(chat.getStartDateWithTime()));
           }
         });
     return chats;

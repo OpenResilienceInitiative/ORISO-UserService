@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.furthercounselling.TopicDuplicateService;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
@@ -25,8 +26,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Service for archive functionality. */
 @Service
@@ -42,12 +45,10 @@ public class SessionArchiveService {
   private final @NonNull TopicDuplicateService topicDuplicateService;
   private final @NonNull FinishAnonymousConversationFacade finishAnonymousConversationFacade;
   private final @NonNull LiveChatAccountClaimService liveChatAccountClaims;
+  private final @NonNull PendingSessionDeletionService pendingSessionDeletionService;
+  private final @NonNull UserRepository userRepository;
+  private final @NonNull PlatformTransactionManager transactionManager;
 
-  /**
-   * Archive a session.
-   *
-   * @param sessionId the session id
-   */
   public void archiveSession(Long sessionId) {
     inReachOfCaller(
         sessionId,
@@ -215,26 +216,36 @@ public class SessionArchiveService {
 
   /**
    * Reopens an appointment conversation the expiry archived, when its counsellor sends a new link
-   * (ORISO-Frontend#2252). Only an archived conversation changes.
+   * (ORISO-Frontend#2252). Only an archived conversation changes. Both callers (renewing the link,
+   * switching it on again) leave the conversation in the archive, silently, where a person's
+   * restore is refused: so the link still renews, but the chat does not come back.
    */
   public void reopenBySystem(Session session) {
+    // ADR-049 D3: a chat the advice seeker deleted comes back only through the advice seeker.
+    if (session.isDeletionPending()) {
+      return;
+    }
     if (session.getStatus() != SessionStatus.IN_ARCHIVE) {
+      return;
+    }
+    // As in a person's restore: once the advice seeker's account is deleted, nothing brings any
+    // of their chats back (ACCOUNT_DELETED there). Read on the locked row (review on #1936): an
+    // account deletion that commits first is seen, and one that comes later waits for this.
+    if (isAdviceSeekersAccountDeletedLocked(session)) {
       return;
     }
     session.setStatus(SessionStatus.IN_PROGRESS);
     sessionRepository.save(session);
   }
 
-  /**
-   * Dearchive a session.
-   *
-   * @param sessionId the session id
-   */
   public void dearchiveSession(Long sessionId) {
     inReachOfCaller(
         sessionId,
         () -> {
           Session session = retrieveSession(sessionId);
+          if (refusesOrUndoesTheAdviceSeekersDeletion(session)) {
+            return;
+          }
           if (LiveChatRetention.isEndedLiveChat(session)) {
             // Ended already, which is where a restored Live Chat goes: nothing to do.
             checkPermission(session);
@@ -252,9 +263,67 @@ public class SessionArchiveService {
                 sessionId, session.getUser().getUserId(), this::checkPermission);
             return;
           }
-          changeSessionStatus(
-              sessionId, SessionStatus.IN_PROGRESS, sessionArchiveValidator::isValidForDearchiving);
+          // Review on #1936: the advice seeker's row is locked for the restore, so an account
+          // deletion committed since the first read refuses it, and a later one waits for it.
+          new TransactionTemplate(transactionManager)
+              .executeWithoutResult(
+                  status -> {
+                    if (isAdviceSeekersAccountDeletedLocked(session)) {
+                      checkPermission(session);
+                      throw new CustomValidationHttpStatusException(
+                          HttpStatusExceptionReason.ACCOUNT_DELETED, HttpStatus.CONFLICT);
+                    }
+                    changeSessionStatus(
+                        sessionId,
+                        SessionStatus.IN_PROGRESS,
+                        sessionArchiveValidator::isValidForDearchiving);
+                  });
         });
+  }
+
+  /**
+   * Whether the advice seeker's account is deleted, read on their locked row (the latest committed
+   * state). Must run in a transaction; it takes the user row before any session row, as every path
+   * does. A chat without an advice seeker has no account to delete; a row that is gone counts as
+   * deleted.
+   */
+  private boolean isAdviceSeekersAccountDeletedLocked(Session session) {
+    if (session.getUser() == null) {
+      return false;
+    }
+    return userRepository
+        .lockFresh(session.getUser().getUserId())
+        .map(seeker -> seeker.getDeleteDate() != null)
+        .orElse(true);
+  }
+
+  /**
+   * ORISO-Frontend#2974, ADR-049 D3. A chat the advice seeker deleted comes back only through the
+   * advice seeker, during the read window: for them "restore" is the undo. The counsellor reads it
+   * but cannot restore it. Once the advice seeker's account is deleted, nobody can restore any of
+   * their chats: they stay read-only until they are gone.
+   *
+   * @return true when the request was handled here (undone)
+   */
+  private boolean refusesOrUndoesTheAdviceSeekersDeletion(Session session) {
+    var caller = authenticatedUser.getUserId();
+    // Account deletion first: it outranks a pending chat deletion, so everyone gets the same
+    // reason.
+    if (session.getUser() != null && session.getUser().getDeleteDate() != null) {
+      checkPermission(session);
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.ACCOUNT_DELETED, HttpStatus.CONFLICT);
+    }
+    if (session.isDeletionPending()) {
+      if (session.isAdvised(caller)) {
+        pendingSessionDeletionService.undoByAdviceSeeker(session, caller);
+        return true;
+      }
+      checkPermission(session);
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
+    return false;
   }
 
   private void changeSessionStatus(
@@ -262,6 +331,11 @@ public class SessionArchiveService {
 
     Session session = retrieveSession(sessionId);
     checkPermission(session);
+    // ADR-049 D3, read again here: the advice seeker may have deleted it since the first read.
+    if (session.isDeletionPending()) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
     // The technical session of a members-only chat lives and ends with the chat: archiving it, or
     // bringing it back, under a chat that stays open is refused. Whoever is no participant was
     // already refused with 403 above.

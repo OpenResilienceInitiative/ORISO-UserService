@@ -31,6 +31,7 @@ import de.caritas.cob.userservice.api.admin.service.consultant.create.agencyrela
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
+import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -336,11 +337,20 @@ public class ConsultantAdminFacade {
   }
 
   /**
-   * Marks the {@link ConsultantAgency} as deleted.
+   * Stamps a centre's cases that have no case sharing model yet with the setting that still
+   * applies, right before AgencyService changes that setting (#1797).
    *
-   * @param consultantId the consultant id
-   * @param agencyId the agency id
+   * @param agencyId the id of the agency whose setting changes
    */
+  public void stampCaseSharingBeforeSettingChange(Long agencyId) {
+    adminScope.assertMay(Target.agencies(List.of(agencyId)));
+    var agency = agencyService.getAgency(agencyId);
+    if (agency == null) {
+      throw new NotFoundException("Agency %s not found", agencyId);
+    }
+    caseSharingTypeChangeStamper.stampBeforeSettingChange(agencyId, agency.getTenantId());
+  }
+
   public void markConsultantAgencyForDeletion(String consultantId, Long agencyId) {
     adminScope.assertMay(Target.counsellor(consultantId));
     adminScope.assertMay(Target.removedAgencies(List.of(agencyId)));
@@ -357,11 +367,6 @@ public class ConsultantAdminFacade {
     consultantAgencyAdminService.markConsultantAgenciesForDeletion(consultantId, agencyIds);
   }
 
-  /**
-   * Marks the {@link Consultant} as deleted.
-   *
-   * @param consultantId the consultant id
-   */
   public void markConsultantForDeletion(String consultantId, Boolean forceDeleteSessions) {
     adminScope.assertMay(Target.counsellor(consultantId));
     this.consultantAdminService.markConsultantForDeletion(consultantId, forceDeleteSessions);

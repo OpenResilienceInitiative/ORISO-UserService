@@ -181,7 +181,7 @@ class UserAdminIdScopeIT {
     otherAgencyAdmin = fixtures.admin(OWN_TENANT, AdminType.AGENCY, OTHER_AGENCY_OF_OWN_TENANT);
   }
 
-  // --- PUT /useradmin/tenantadmins/{adminId} -------------------------------------------------
+  // PUT /useradmin/tenantadmins/{adminId}
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.TENANT_ADMIN})
@@ -212,7 +212,7 @@ class UserAdminIdScopeIT {
         .andExpect(status().isOk());
   }
 
-  // --- PUT/DELETE /useradmin/agencyadmins/{adminId} (#1407) ----------------------------------
+  // PUT/DELETE /useradmin/agencyadmins/{adminId} (#1407)
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.USER_ADMIN})
@@ -323,7 +323,7 @@ class UserAdminIdScopeIT {
     assertThat(emailOf(ownAgencyAdmin)).isEqualTo("changed@synthetic.oriso.test");
   }
 
-  // --- PUT /useradmin/accounts/{id}/status, POST .../setup-link (admin accounts) -------------
+  // PUT /useradmin/accounts/{id}/status, POST .../setup-link (admin accounts)
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.USER_ADMIN})
@@ -385,7 +385,7 @@ class UserAdminIdScopeIT {
         .andExpect(status().isForbidden());
   }
 
-  // --- POST/PUT/DELETE /useradmin/agencyadmins/{adminId}/agencies ------------------------------
+  // POST/PUT/DELETE /useradmin/agencyadmins/{adminId}/agencies
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.USER_ADMIN})
@@ -510,7 +510,7 @@ class UserAdminIdScopeIT {
     assertThat(agenciesOf(foreignTenantAgencyAdmin)).isEmpty();
   }
 
-  // --- GET /useradmin/agencyadmins/{adminId}/agencies ---------------------------------------
+  // GET /useradmin/agencyadmins/{adminId}/agencies
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.USER_ADMIN})
@@ -543,7 +543,7 @@ class UserAdminIdScopeIT {
         .andExpect(status().isForbidden());
   }
 
-  // --- GET /useradmin/users/{userId}/identities --------------------------------------------
+  // GET /useradmin/users/{userId}/identities
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.USER_ADMIN})
@@ -567,7 +567,7 @@ class UserAdminIdScopeIT {
         .andExpect(jsonPath("$.hasConsultantIdentity").value(false));
   }
 
-  // --- helpers ---------------------------------------------------------------------------------
+  // helpers
 
   private ResultActions addAgency(Admin target, long agencyId) throws Exception {
     return mockMvc.perform(
@@ -591,7 +591,7 @@ class UserAdminIdScopeIT {
         withCsrf(delete("/useradmin/agencyadmins/" + target.getId() + "/agencies/" + agencyId)));
   }
 
-  // --- #1263 B3: the Träger/Beratungsstelle search filter only narrows the caller's reach ------
+  // #1263 B3: the Träger/Beratungsstelle search filter only narrows the caller's reach
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.TENANT_ADMIN})
