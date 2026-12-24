@@ -137,6 +137,9 @@ public class LifecycleEventPublisher {
    * Sends an interaction now and waits until the broker confirmed it. Call it outside a
    * transaction: it blocks for as long as the broker takes to answer.
    *
+   * <p>An event no add-on subscribed to is confirmed as well and dropped by the broker. That is
+   * intended: an installation without such an add-on must not collect events for ever.
+   *
    * @param eventId the id of the event; the same on every attempt, so a consumer can tell a repeat
    * @param interaction the ids of the interaction
    * @return {@code false} when the event was not confirmed and has to be sent again. The broker may

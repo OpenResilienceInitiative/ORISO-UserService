@@ -84,6 +84,20 @@ class LifecycleEventDeliveryRabbitIT {
         });
   }
 
+  /** Without a subscribed add-on nobody is owed the event, so it must not be repeated for ever. */
+  @Test
+  void anEventNobodySubscribedTo_Should_CountAsDelivered() {
+    service.run(
+        context -> {
+          var admin = new RabbitAdmin(context.getBean(RabbitTemplate.class));
+          admin.declareExchange(new TopicExchange("oriso.unbound"));
+          var publisher = publisher(context);
+          ReflectionTestUtils.setField(publisher, "exchangeName", "oriso.unbound");
+
+          assertThat(publisher.deliverSessionInteraction("event-4", APPOINTMENT)).isTrue();
+        });
+  }
+
   @Test
   void anUnreachableBroker_Should_NotCountAsDelivered() {
     service

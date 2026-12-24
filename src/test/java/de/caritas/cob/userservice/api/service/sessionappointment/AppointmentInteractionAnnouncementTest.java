@@ -182,6 +182,24 @@ class AppointmentInteractionAnnouncementTest {
   }
 
   @Test
+  void aSlowRecording_Should_NotShortenTheReservation() {
+    var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
+    stored.put(appointment.getId(), appointment);
+    when(appointments.findUnannouncedScheduled(anyCollection(), any(Pageable.class)))
+        .thenAnswer(
+            reading -> {
+              Thread.sleep(50);
+              return List.of(appointment);
+            });
+
+    announcement.announceEnded(NOW);
+
+    assertThat(appointment.getInteractionRetryAt())
+        .isAfterOrEqualTo(
+            NOW.plus(AppointmentInteractionAnnouncement.RETRY_AFTER).plus(Duration.ofMillis(50)));
+  }
+
+  @Test
   void anAppointmentMovedWhileItsEventIsSent_Should_StayOpenForItsNewEnd() {
     var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
     candidates(appointment);

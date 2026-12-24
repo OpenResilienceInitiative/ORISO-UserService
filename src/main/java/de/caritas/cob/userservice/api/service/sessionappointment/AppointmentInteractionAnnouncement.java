@@ -62,7 +62,7 @@ public class AppointmentInteractionAnnouncement {
 
   /**
    * No new send starts later than this in a run. A send ends well within the rest of {@link
-   * #RETRY_AFTER}, so its reservation, counted from the start of the run, outlives it.
+   * #RETRY_AFTER}, so its reservation outlives it.
    */
   private static final Duration SENDING_TIME = Duration.ofMinutes(2);
 
@@ -95,8 +95,9 @@ public class AppointmentInteractionAnnouncement {
   public int announceEnded(Instant now) {
     // As stored: the marks are compared in the database.
     var at = now.truncatedTo(ChronoUnit.MICROS);
+    var runStarted = System.nanoTime();
     recordEnded(at);
-    return sendOwed(at);
+    return sendOwed(at, runStarted);
   }
 
   private void recordEnded(Instant now) {
@@ -150,14 +151,14 @@ public class AppointmentInteractionAnnouncement {
     }
   }
 
-  private int sendOwed(Instant now) {
+  private int sendOwed(Instant now, long runStarted) {
     var started = System.nanoTime();
     int announced = 0;
     for (var id : appointments.findIdsOwingInteraction(now, PageRequest.of(0, BATCH_SIZE))) {
       if (System.nanoTime() - started > SENDING_TIME.toNanos()) {
         break;
       }
-      var event = transaction.execute(status -> reserve(id, now));
+      var event = transaction.execute(status -> reserve(id, now, runStarted));
       if (event == null) {
         continue;
       }
@@ -176,7 +177,7 @@ public class AppointmentInteractionAnnouncement {
   private record OwedEvent(String id, SessionInteraction interaction) {}
 
   /** Reserves the event for this replica and builds it from the locked row; null if not to send. */
-  private OwedEvent reserve(UUID id, Instant now) {
+  private OwedEvent reserve(UUID id, Instant now, long runStarted) {
     var locked = appointments.lockAllByIdForUpdate(List.of(id));
     if (locked.isEmpty()) {
       return null;
@@ -187,9 +188,13 @@ public class AppointmentInteractionAnnouncement {
       return null;
     }
     var event = new OwedEvent(eventId, interactionOf(appointment));
-    return appointments.reserveInteraction(id, eventId, now, now.plus(RETRY_AFTER)) == 1
-        ? event
-        : null;
+    // From this moment, not from the start of the run: recording a long backlog may have taken
+    // longer than the reservation lasts.
+    var until =
+        now.plusNanos(System.nanoTime() - runStarted)
+            .plus(RETRY_AFTER)
+            .truncatedTo(ChronoUnit.MICROS);
+    return appointments.reserveInteraction(id, eventId, now, until) == 1 ? event : null;
   }
 
   private static boolean isUnannouncedScheduled(SessionAppointment appointment) {
