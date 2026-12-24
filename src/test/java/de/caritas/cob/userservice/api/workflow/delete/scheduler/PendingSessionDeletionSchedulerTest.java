@@ -122,24 +122,36 @@ class PendingSessionDeletionSchedulerTest {
 
   /** ORISO-Frontend#2730: chats and deleted circles leave the archive in the same run. */
   @Test
-  void purgeDue_purgesDueChatsAndThenDueCircles() {
+  void purgeDue_purgesDueCirclesAndChats() {
     when(circlePurgeService.dueCircleIds()).thenReturn(List.of(42L));
 
     runWith(1L);
 
     var order = inOrder(purgeService, circlePurgeService);
-    order.verify(purgeService).purge(1L);
     order.verify(circlePurgeService).purge(42L);
+    order.verify(purgeService).purge(1L);
     assertThat(TenantContext.getCurrentTenant()).isNull();
   }
 
+  /** Failing chats alone use up the lease of every run; the circle still gets its turn. */
   @Test
-  void purgeDue_leavesTheCircles_whenTheLeaseIsLostBeforeThem() {
-    triesWithinTheLease = 1;
+  void purgeDue_neverLetsAChatBacklogHoldUpACircle() {
+    failing = Set.of(1L, 2L);
+    circlesTakeTheirTurn(1);
+    assertThat(runWith(1L, 2L)).containsExactly(1L);
 
-    runWith(1L, 2L);
+    circlesTakeTheirTurn(1, 42L);
+    assertThat(runWith(1L, 2L)).containsExactly(42L);
+  }
 
-    verifyNoInteractions(circlePurgeService);
+  /** And the other way round: failing circles and chats take turns. */
+  @Test
+  void purgeDue_neverLetsASlowCircleHoldUpAChat() {
+    failing = Set.of(1L);
+    circlesTakeTheirTurn(1, 42L);
+    assertThat(runWith(1L)).containsExactly(42L);
+    assertThat(runWith(1L)).containsExactly(1L);
+    assertThat(runWith(1L)).containsExactly(42L);
   }
 
   /** One slow circle uses up the whole lease in every run; the next one still gets its turn. */

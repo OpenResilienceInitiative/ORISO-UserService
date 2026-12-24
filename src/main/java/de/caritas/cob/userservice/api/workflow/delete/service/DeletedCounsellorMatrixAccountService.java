@@ -1,7 +1,10 @@
 package de.caritas.cob.userservice.api.workflow.delete.service;
 
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixUserClient;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import java.util.function.BooleanSupplier;
 import lombok.extern.slf4j.Slf4j;
@@ -24,14 +27,17 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class DeletedCounsellorMatrixAccountService {
 
   private final ConsultantRepository consultantRepository;
+  private final UserRepository userRepository;
   private final MatrixUserClient matrixUserClient;
   private final TransactionTemplate ownTransaction;
 
   public DeletedCounsellorMatrixAccountService(
       ConsultantRepository consultantRepository,
+      UserRepository userRepository,
       MatrixUserClient matrixUserClient,
       PlatformTransactionManager transactionManager) {
     this.consultantRepository = consultantRepository;
+    this.userRepository = userRepository;
     this.matrixUserClient = matrixUserClient;
     this.ownTransaction = new TransactionTemplate(transactionManager);
     this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -78,10 +84,28 @@ public class DeletedCounsellorMatrixAccountService {
         || consultant.getMatrixUserId().isBlank()) {
       return;
     }
+    if (isUsedBySomebodyElse(consultant)) {
+      // Like the final deletion (#1489): closing it would lock out a person who is not deleted.
+      log.warn(
+          "The Matrix account of deleted counsellor {} stays open: another account uses it too",
+          consultantId);
+      return;
+    }
     if (!matrixUserClient.deactivateWithoutErasure(consultant.getMatrixUserId())) {
       throw new IllegalStateException("The homeserver did not confirm the deactivation");
     }
     consultant.setMatrixAccountClosed(true);
     consultantRepository.save(consultant);
+  }
+
+  /** The Matrix id is not unique, and the other person may belong to another Träger. */
+  private boolean isUsedBySomebodyElse(Consultant consultant) {
+    var matrixUserId = consultant.getMatrixUserId();
+    return TenantContext.supplyAcrossTenants(
+        () ->
+            consultantRepository.findAllByMatrixUserIdAndDeleteDateIsNull(matrixUserId).stream()
+                    .anyMatch(other -> !other.getId().equals(consultant.getId()))
+                || userRepository.existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(
+                    matrixUserId, consultant.getId()));
   }
 }

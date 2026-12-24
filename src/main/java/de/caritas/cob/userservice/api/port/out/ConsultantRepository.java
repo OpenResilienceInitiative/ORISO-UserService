@@ -117,7 +117,10 @@ public interface ConsultantRepository
       @Param("readOnlyState") DeletionLifecycleState readOnlyState,
       @Param("now") LocalDateTime now);
 
-  /** Accounts deleted at once that can still read in Matrix, whenever their row goes. */
+  /**
+   * Accounts deleted at once that can still read in Matrix, whenever their row goes. One that
+   * somebody else uses as well waits until that person is gone, too.
+   */
   @Query(
       """
       SELECT consultant.id FROM Consultant consultant
@@ -126,6 +129,12 @@ public interface ConsultantRepository
          AND consultant.matrixAccountClosed = FALSE
          AND consultant.matrixUserId IS NOT NULL
          AND consultant.deletionLifecycleState = :readOnlyState
+         AND NOT EXISTS (
+             SELECT other.id FROM Consultant other
+              WHERE other.matrixUserId = consultant.matrixUserId AND other.deleteDate IS NULL)
+         AND NOT EXISTS (
+             SELECT asker.userId FROM User asker
+              WHERE asker.matrixUserId = consultant.matrixUserId AND asker.deleteDate IS NULL)
        ORDER BY consultant.deleteDate
       """)
   List<String> findIdsDeletedAtOnceWithOpenMatrixAccount(

@@ -392,12 +392,12 @@ public class ConsultantAdminService {
    * The chat with the advice seeker and the side rooms of its supervisions. A technical session
    * names the room of a group chat, which goes with that chat.
    */
-  private Stream<String> roomsToPurge(Session session) {
+  private Stream<String> roomsToPurge(Session session, List<SessionSupervisor> supervisions) {
     var clientRoom =
         GroupChatSystemAccounts.isTechnicalSession(session) ? null : session.getMatrixRoomId();
     return Stream.concat(
             Stream.ofNullable(clientRoom),
-            sessionSupervisorRepository.findBySessionId(session.getId()).stream()
+            supervisions.stream()
                 .map(SessionSupervisor::getMatrixRoomId)
                 // Rows older than ADR-008 name the client room.
                 .filter(room -> room != null && !room.equals(session.getMatrixRoomId())))
@@ -406,28 +406,37 @@ public class ConsultantAdminService {
   }
 
   private void deleteSessionsInProgressOrArchived(Consultant consultant) {
-    sessionRepository
-        .findByConsultantAndStatusIn(consultant, Lists.newArrayList(IN_PROGRESS, IN_ARCHIVE))
-        .forEach(
-            session -> {
-              // The case of a members-only chat lives with the chat: it goes to a remaining
-              // participant, or is retired, never deleted under a chat that still exists.
-              if (membersOnlyChatAccess.concerns(session)
-                  && membersOnlyRevocation.keepCaseOnDeletionOf(session, consultant)) {
-                return;
-              }
-              var deletedSession = DeletedSession.of(session);
-              caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
-              // The rows go with this transaction, and a purged room does not come back.
-              roomsToPurge(session)
-                  .forEach(room -> roomCleanupService.purgeAfterCommit(session.getId(), room));
-              sessionSupervisorRepository.deleteAllBySessionId(session.getId());
-              // #1627: call observations have no foreign key on the session; its call bindings
-              // go with the session row (ON DELETE CASCADE).
-              callIdentityErasure.eraseSessionCalls(java.util.List.of(session.getId()));
-              sessionRepository.delete(session);
-              // Sent after this transaction commits, like the asker deletion paths (ADR-034).
-              lifecycleEventPublisher.sessionDeleted(deletedSession);
-            });
+    var sessions =
+        sessionRepository.findByConsultantAndStatusIn(
+            consultant, Lists.newArrayList(IN_PROGRESS, IN_ARCHIVE));
+    // Read before the first case goes: each deletion detaches the rows still loaded.
+    var supervisions =
+        sessions.isEmpty()
+            ? Map.<Long, List<SessionSupervisor>>of()
+            : sessionSupervisorRepository
+                .findBySessionIdIn(sessions.stream().map(Session::getId).toList())
+                .stream()
+                .collect(Collectors.groupingBy(row -> row.getSession().getId()));
+    sessions.forEach(
+        session -> {
+          // The case of a members-only chat lives with the chat: it goes to a remaining
+          // participant, or is retired, never deleted under a chat that still exists.
+          if (membersOnlyChatAccess.concerns(session)
+              && membersOnlyRevocation.keepCaseOnDeletionOf(session, consultant)) {
+            return;
+          }
+          var deletedSession = DeletedSession.of(session);
+          caseHandoverRequestRepository.deleteAllBySessionId(session.getId());
+          // The rows go with this transaction, and a purged room does not come back.
+          roomsToPurge(session, supervisions.getOrDefault(session.getId(), List.of()))
+              .forEach(room -> roomCleanupService.purgeAfterCommit(session.getId(), room));
+          sessionSupervisorRepository.deleteAllBySessionId(session.getId());
+          // #1627: call observations have no foreign key on the session; its call bindings
+          // go with the session row (ON DELETE CASCADE).
+          callIdentityErasure.eraseSessionCalls(java.util.List.of(session.getId()));
+          sessionRepository.delete(session);
+          // Sent after this transaction commits, like the asker deletion paths (ADR-034).
+          lifecycleEventPublisher.sessionDeleted(deletedSession);
+        });
   }
 }

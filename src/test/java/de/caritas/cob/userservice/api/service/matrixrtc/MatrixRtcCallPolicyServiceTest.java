@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.matrixrtc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -322,6 +323,28 @@ class MatrixRtcCallPolicyServiceTest {
             org.mockito.ArgumentMatchers.argThat(
                 rooms -> rooms != null && rooms.contains(deletedCircleRoom))))
         .thenReturn(java.util.Set.of(deletedCircleRoom));
+
+    assertThat(service.resolve(ROOM_ID, MATRIX_USER_ID))
+        .isEqualTo(new CallMediaPolicy(false, false));
+  }
+
+  /** Only the side room itself is being deleted; nothing else would refuse the call. */
+  @Test
+  void supervisionRoomBeingDeletedAllowsNoCall_whateverTheRoomOfItsCase() {
+    var supervision = mock(SessionSupervisor.class);
+    var session = mock(Session.class);
+    lenient().when(session.getTenantId()).thenReturn(TENANT_ID);
+    when(session.getMatrixRoomId()).thenReturn("!case:test");
+    when(supervision.getSession()).thenReturn(session);
+    when(sessionSupervisorRepository.findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc(ROOM_ID))
+        .thenReturn(Optional.of(supervision));
+    lenient()
+        .when(tenantService.getRestrictedTenantDataFresh(TENANT_ID))
+        .thenReturn(tenant(enabledSettings().featureVideoCallsSupervisionChatsEnabled(true)));
+    when(chatRepository.findDeletionPendingRoomIds(
+            org.mockito.ArgumentMatchers.argThat(
+                rooms -> rooms != null && rooms.contains(ROOM_ID))))
+        .thenReturn(java.util.Set.of(ROOM_ID));
 
     assertThat(service.resolve(ROOM_ID, MATRIX_USER_ID))
         .isEqualTo(new CallMediaPolicy(false, false));

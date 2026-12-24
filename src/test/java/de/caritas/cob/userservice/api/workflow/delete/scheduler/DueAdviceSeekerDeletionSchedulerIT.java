@@ -125,6 +125,27 @@ class DueAdviceSeekerDeletionSchedulerIT {
     verify(matrixSynapseService).deactivateUser(matrixId);
   }
 
+  /**
+   * The Matrix id is not unique: whoever else uses the account keeps it as long as they are here.
+   */
+  @Test
+  void aMatrixAccountThatAnotherCounsellorUsesStaysOpenUntilTheyAreGoneToo() {
+    var matrixId = "@shared-2974:matrix.test";
+    var leaving = aCounsellor(matrixId);
+    var staying = aCounsellor(matrixId);
+    var circle = anArchivedCircleOf(leaving, "!shared-circle:matrix.test");
+    lifecycle.beginImmediateConsultantDeletion(leaving, "admin", circle.getDeletionDueAt());
+    consultants.save(leaving);
+    when(matrixSynapseService.deactivateWithoutErasure(matrixId)).thenReturn(true);
+
+    scheduler.deleteDue();
+    verify(matrixSynapseService, never()).deactivateWithoutErasure(matrixId);
+
+    consultants.deleteById(staying.getId());
+    scheduler.deleteDue();
+    verify(matrixSynapseService).deactivateWithoutErasure(matrixId);
+  }
+
   private Consultant aCounsellor(String matrixId) {
     var id = UUID.randomUUID().toString();
     return consultants.save(

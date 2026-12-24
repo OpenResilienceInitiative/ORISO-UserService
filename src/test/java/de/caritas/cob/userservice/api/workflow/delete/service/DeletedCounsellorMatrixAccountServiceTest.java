@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MatrixUserClient;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -35,6 +36,7 @@ class DeletedCounsellorMatrixAccountServiceTest {
   private static final String MATRIX_ID = "@c-1:matrix.test";
 
   @Mock private ConsultantRepository consultantRepository;
+  @Mock private UserRepository userRepository;
   @Mock private MatrixUserClient matrixUserClient;
   @Mock private PlatformTransactionManager transactionManager;
   @InjectMocks private DeletedCounsellorMatrixAccountService service;
@@ -96,6 +98,31 @@ class DeletedCounsellorMatrixAccountServiceTest {
             account.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_IN_PROGRESS),
         account ->
             account.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE));
+  }
+
+  /** The Matrix id is not unique: closing it would lock out somebody who is not deleted. */
+  @Test
+  void close_leavesAnAccountOpenThatAnotherCounsellorUses() {
+    var other = new Consultant();
+    other.setId("c-2");
+    when(consultantRepository.findAllByMatrixUserIdAndDeleteDateIsNull(MATRIX_ID))
+        .thenReturn(List.of(other));
+
+    service.close("c-1");
+
+    verifyNoInteractions(matrixUserClient);
+    assertThat(consultant.isMatrixAccountClosed()).isFalse();
+  }
+
+  @Test
+  void close_leavesAnAccountOpenThatAnAdviceSeekerUses() {
+    when(userRepository.existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(MATRIX_ID, "c-1"))
+        .thenReturn(true);
+
+    service.close("c-1");
+
+    verifyNoInteractions(matrixUserClient);
+    assertThat(consultant.isMatrixAccountClosed()).isFalse();
   }
 
   @Test

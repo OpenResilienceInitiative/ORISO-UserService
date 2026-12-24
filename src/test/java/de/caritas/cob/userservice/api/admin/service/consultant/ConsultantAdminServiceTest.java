@@ -694,13 +694,14 @@ public class ConsultantAdminServiceTest {
     when(pictureStore.lockActiveConsultant("c-1")).thenReturn(consultant);
     when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any()))
         .thenReturn(List.of(session));
-    when(sessionSupervisorRepository.findBySessionId(77L))
+    when(sessionSupervisorRepository.findBySessionIdIn(List.of(77L)))
         .thenReturn(
             java.util.Arrays.stream(rooms)
                 .map(
                     room -> {
                       var row = new de.caritas.cob.userservice.api.model.SessionSupervisor();
                       row.setMatrixRoomId(room);
+                      row.setSession(session);
                       return row;
                     })
                 .toList());

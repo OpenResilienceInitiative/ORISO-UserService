@@ -66,6 +66,9 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
    */
   List<SessionSupervisor> findBySessionId(Long sessionId);
 
+  /** The same for several cases in one query. */
+  List<SessionSupervisor> findBySessionIdIn(Collection<Long> sessionIds);
+
   /**
    * Find all sessions supervised by a consultant.
    *
