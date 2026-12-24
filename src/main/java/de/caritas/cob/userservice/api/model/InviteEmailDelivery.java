@@ -47,11 +47,15 @@ public class InviteEmailDelivery {
   @Column(name = "template_kind", nullable = false, length = 32)
   private InviteEmailTemplateKind templateKind;
 
-  @Column(name = "subject_snapshot", nullable = false)
+  /**
+   * Subject and body as sent. Both are emptied ({@code null}) once the mail-text retention period
+   * has passed (UserService#1026); status, template and failure data stay until the row goes.
+   */
+  @Column(name = "subject_snapshot")
   private String subjectSnapshot;
 
   @Lob
-  @Column(name = "body_snapshot", nullable = false, columnDefinition = "LONGTEXT")
+  @Column(name = "body_snapshot", columnDefinition = "LONGTEXT")
   private String bodySnapshot;
 
   @Column(name = "recipient_snapshot", nullable = false)
