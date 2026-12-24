@@ -7,10 +7,11 @@ import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.SessionInteraction;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -26,29 +27,44 @@ import org.springframework.transaction.support.TransactionTemplate;
  * candidates are the scheduled appointments not yet announced, read page by page in id order and
  * opened on load, and whether one has ended is checked in memory, as the statistics do (#1880).
  *
- * <p>Each appointment is locked, checked again on the current row and claimed by a conditional
- * update of {@code interactionAnnouncedAt}; the event is sent after that commit, so a claim
- * announces it once, across replicas and restarts. Moving an appointment clears the mark, so it is
- * announced once it has ended at its new time. Appointments that ended before the lookback are
- * never announced, so the first run after a deploy sends no history; they are marked passed over,
- * so they are not read again. One run announces at most {@link #BATCH_SIZE}, oldest end first; the
- * rest follow in the next run.
+ * <p>No event is lost (Frank, 24 Dec 2026). A run first records on the locked row that the
+ * appointment owes its event ({@code interactionEventId}), then sends the owed ones and sets {@code
+ * interactionAnnouncedAt} only once the broker confirmed. A replica reserves each event before it
+ * sends it, by moving {@code interactionRetryAt} ahead with a conditional update; if it fails or
+ * dies, the event is due again after {@link #RETRY_AFTER}, however long the outage lasts. Delivery
+ * is at least once: only a confirmation that got lost makes a repeat, with the same event id.
+ *
+ * <p>Moving an appointment clears these marks, so it is announced once it has ended at its new
+ * time. Appointments that had ended before the lookback when a run first saw them are never
+ * announced, so the first run after a deploy sends no history; they are marked passed over, so they
+ * are not read again. One run sends at most {@link #BATCH_SIZE}, the longest waiting first, and
+ * stops at the first failure; the rest follow in the next run.
  *
  * <p>The event carries ids only (tenant, conversation, agency, counsellor, appointment), no start,
  * end, duration or kind: those are stored encrypted (ADR-042 §4) and stay out of the event by
  * design (Frank, 19 Dec 2026). The add-on reads them through the conversation's appointment API;
  * see {@link SessionInteraction} for what a consumer has to expect.
  */
+@Slf4j
 @Service
 public class AppointmentInteractionAnnouncement {
 
   public static final String APPOINTMENT = SessionInteraction.APPOINTMENT;
 
-  /** Appointments announced per run, oldest end first. */
+  /** Events sent per run. */
   static final int BATCH_SIZE = 500;
 
   /** Candidates read per page. */
   static final int PAGE_SIZE = 500;
+
+  /** A failed or abandoned send is due again after this; below the job's interval of 5 minutes. */
+  static final Duration RETRY_AFTER = Duration.ofMinutes(4);
+
+  /**
+   * No new send starts later than this in a run. A send ends well within the rest of {@link
+   * #RETRY_AFTER}, so its reservation, counted from the start of the run, outlives it.
+   */
+  private static final Duration SENDING_TIME = Duration.ofMinutes(2);
 
   private static final List<ConversationType> GROUP_TYPES =
       List.of(ConversationType.INTERNAL_GROUP, ConversationType.SELF_HELP);
@@ -72,10 +88,18 @@ public class AppointmentInteractionAnnouncement {
     this.transaction = new TransactionTemplate(transactionManager);
   }
 
-  /** Announces the appointments that ended by {@code now}; returns how many. */
+  /**
+   * Records the appointments that ended by {@code now} and sends the owed events, those of earlier
+   * runs included; returns how many the broker confirmed.
+   */
   public int announceEnded(Instant now) {
-    var from = now.minus(lookback);
-    var ended = new ArrayList<SessionAppointment>();
+    // As stored: the marks are compared in the database.
+    var at = now.truncatedTo(ChronoUnit.MICROS);
+    recordEnded(at);
+    return sendOwed(at);
+  }
+
+  private void recordEnded(Instant now) {
     var page = PageRequest.of(0, pageSize);
     UUID after = null;
     while (true) {
@@ -84,80 +108,88 @@ public class AppointmentInteractionAnnouncement {
               ? appointments.findUnannouncedScheduled(GROUP_TYPES, page)
               : appointments.findUnannouncedScheduledAfter(after, GROUP_TYPES, page);
       if (candidates.isEmpty()) {
-        break;
+        return;
       }
       after = candidates.getLast().getId();
-      var passedOver = new ArrayList<UUID>();
-      for (var candidate : candidates) {
-        var end = candidate.getEndTime();
-        if (end == null || end.isAfter(now)) {
-          continue;
-        }
-        if (end.isAfter(from)) {
-          ended.add(candidate);
-        } else {
-          passedOver.add(candidate.getId());
-        }
-      }
-      if (!passedOver.isEmpty()) {
-        transaction.executeWithoutResult(status -> markPassedOver(passedOver, from, now));
+      var ended =
+          candidates.stream().filter(a -> hasEnded(a, now)).map(SessionAppointment::getId).toList();
+      if (!ended.isEmpty()) {
+        transaction.executeWithoutResult(status -> recordOwed(ended, now));
       }
       if (candidates.size() < pageSize) {
+        return;
+      }
+    }
+  }
+
+  /**
+   * Locks the rows and checks them again, so one moved since the page was read is neither recorded
+   * nor passed over on stale times. A replica that waited for the lock finds them recorded.
+   */
+  private void recordOwed(List<UUID> ids, Instant now) {
+    var from = now.minus(lookback);
+    var owed = new ArrayList<UUID>();
+    var passedOver = new ArrayList<UUID>();
+    for (var appointment : appointments.lockAllByIdForUpdate(ids)) {
+      if (!isUnannouncedScheduled(appointment)
+          || appointment.getInteractionEventId() != null
+          || !hasEnded(appointment, now)) {
+        continue;
+      }
+      if (!appointment.getEndTime().isAfter(from)) {
+        passedOver.add(appointment.getId());
+      } else if (hasCounsellor(appointment)) {
+        owed.add(appointment.getId());
+      }
+    }
+    for (var id : owed) {
+      appointments.markInteractionOwed(id, UUID.randomUUID().toString(), now);
+    }
+    if (!passedOver.isEmpty()) {
+      appointments.markInteractionPassedOver(passedOver, now);
+    }
+  }
+
+  private int sendOwed(Instant now) {
+    var started = System.nanoTime();
+    int announced = 0;
+    for (var id : appointments.findIdsOwingInteraction(now, PageRequest.of(0, BATCH_SIZE))) {
+      if (System.nanoTime() - started > SENDING_TIME.toNanos()) {
         break;
       }
-    }
-    var batch =
-        ended.stream()
-            .sorted(
-                Comparator.comparing(SessionAppointment::getEndTime)
-                    .thenComparing(SessionAppointment::getId))
-            .limit(BATCH_SIZE)
-            .toList();
-    if (batch.isEmpty()) {
-      return 0;
-    }
-    var announced = transaction.execute(status -> claimAndAnnounce(batch, from, now));
-    return announced == null ? 0 : announced;
-  }
-
-  /**
-   * Locks the rows and checks them again: one moved since the page was read is left alone, so it is
-   * not passed over on stale times.
-   */
-  private void markPassedOver(List<UUID> ids, Instant from, Instant now) {
-    var still =
-        appointments.lockAllByIdForUpdate(ids).stream()
-            .filter(a -> isUnannouncedScheduled(a) && !a.getEndTime().isAfter(from))
-            .map(SessionAppointment::getId)
-            .toList();
-    if (!still.isEmpty()) {
-      appointments.markInteractionPassedOver(still, now);
-    }
-  }
-
-  /**
-   * Locks the batch and checks each row again, so an appointment moved since the page was read is
-   * not announced on its old times; the event is built from the locked row. A replica that waited
-   * for the lock finds the row claimed and skips it.
-   */
-  private int claimAndAnnounce(List<SessionAppointment> batch, Instant from, Instant now) {
-    var locked =
-        appointments
-            .lockAllByIdForUpdate(batch.stream().map(SessionAppointment::getId).toList())
-            .stream()
-            .filter(a -> isUnannouncedScheduled(a) && endedIn(a, from, now) && hasCounsellor(a))
-            .sorted(
-                Comparator.comparing(SessionAppointment::getEndTime)
-                    .thenComparing(SessionAppointment::getId))
-            .toList();
-    int announced = 0;
-    for (var appointment : locked) {
-      if (appointments.claimInteractionAnnouncement(appointment.getId(), now) == 1) {
-        publisher.sessionInteraction(interactionOf(appointment));
-        announced++;
+      var event = transaction.execute(status -> reserve(id, now));
+      if (event == null) {
+        continue;
       }
+      // Outside the transaction: a slow broker must not hold the row's lock.
+      if (!publisher.deliverSessionInteraction(event.id(), event.interaction())) {
+        log.warn("Appointment events could not be sent, the rest follows in a later run");
+        break;
+      }
+      transaction.executeWithoutResult(
+          status -> appointments.markInteractionAnnounced(id, event.id(), now));
+      announced++;
     }
     return announced;
+  }
+
+  private record OwedEvent(String id, SessionInteraction interaction) {}
+
+  /** Reserves the event for this replica and builds it from the locked row; null if not to send. */
+  private OwedEvent reserve(UUID id, Instant now) {
+    var locked = appointments.lockAllByIdForUpdate(List.of(id));
+    if (locked.isEmpty()) {
+      return null;
+    }
+    var appointment = locked.getFirst();
+    var eventId = appointment.getInteractionEventId();
+    if (eventId == null || !isUnannouncedScheduled(appointment) || !hasCounsellor(appointment)) {
+      return null;
+    }
+    var event = new OwedEvent(eventId, interactionOf(appointment));
+    return appointments.reserveInteraction(id, eventId, now, now.plus(RETRY_AFTER)) == 1
+        ? event
+        : null;
   }
 
   private static boolean isUnannouncedScheduled(SessionAppointment appointment) {
@@ -173,9 +205,8 @@ public class AppointmentInteractionAnnouncement {
     return appointment.getSession() != null && appointment.getSession().getConsultant() != null;
   }
 
-  private static boolean endedIn(SessionAppointment appointment, Instant from, Instant now) {
-    var end = appointment.getEndTime();
-    return end.isAfter(from) && !end.isAfter(now);
+  private static boolean hasEnded(SessionAppointment appointment, Instant now) {
+    return appointment.getEndTime() != null && !appointment.getEndTime().isAfter(now);
   }
 
   private static SessionInteraction interactionOf(SessionAppointment appointment) {

@@ -3,7 +3,7 @@
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
   <!-- ORISO-UserService#1837: when an ended appointment was announced as a session.interaction
-       lifecycle event. Set in the transaction that claims it, so it is announced once. -->
+       lifecycle event, that is when the broker confirmed it. -->
   <changeSet id="20261202-session-appointment-interaction-announced-1837" author="oriso">
     <preConditions onFail="MARK_RAN">
       <not>
@@ -34,6 +34,23 @@
     <rollback>
       <dropIndex tableName="session_appointment"
         indexName="idx_session_appointment_interaction_announced"/>
+    </rollback>
+  </changeSet>
+  <!-- The event an ended appointment owes, recorded before it is sent, and when it may be sent
+       (again): a send the broker does not confirm is retried with the same event id. -->
+  <changeSet id="20261224-session-appointment-interaction-retry-1837" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not>
+        <columnExists tableName="session_appointment" columnName="interaction_event_id"/>
+      </not>
+    </preConditions>
+    <addColumn tableName="session_appointment">
+      <column name="interaction_event_id" type="VARCHAR(36)"/>
+      <column name="interaction_retry_at" type="DATETIME(6)"/>
+    </addColumn>
+    <rollback>
+      <dropColumn tableName="session_appointment" columnName="interaction_retry_at"/>
+      <dropColumn tableName="session_appointment" columnName="interaction_event_id"/>
     </rollback>
   </changeSet>
 </databaseChangeLog>

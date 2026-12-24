@@ -1,17 +1,23 @@
 package de.caritas.cob.userservice.api.service.lifecycle;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.model.Session;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.amqp.core.AmqpTemplate;
+import org.springframework.amqp.AmqpException;
+import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
+import org.springframework.amqp.rabbit.core.RabbitOperations;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -25,7 +31,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * <p>Delivery is best effort on purpose: the core deletion is the priority. A publishing failure is
  * logged at ERROR with the event id and type and never fails or rolls back the deletion. The price
  * is that an add-on may miss an event (broker down, missing permission) and keep orphaned data
- * until it reconciles on its own, e.g. through {@code GET /users/addon-context} answering 404.
+ * until it reconciles on its own, e.g. through {@code GET /users/addon-context} answering 404. The
+ * one exception is the interaction of an ended appointment: it is sent by {@link
+ * #deliverSessionInteraction}, which tells its caller whether the broker took it, so that caller
+ * can send it again.
  *
  * <p>Inside a transaction the event is sent only after the commit, so a deletion that is rolled
  * back never announces itself. Payloads carry ids only, never personal data.
@@ -44,7 +53,10 @@ public class LifecycleEventPublisher {
 
   private static final Long LEGACY_TENANT = 1L;
 
-  private final @NonNull AmqpTemplate amqpTemplate;
+  /** How long {@link #deliverSessionInteraction} waits for the broker's confirmation. */
+  private static final long CONFIRM_TIMEOUT_SECONDS = 10;
+
+  private final @NonNull RabbitOperations rabbit;
   private final ObjectMapper objectMapper = new ObjectMapper();
 
   @Value("${lifecycle.events.enabled:true}")
@@ -114,6 +126,59 @@ public class LifecycleEventPublisher {
    * @param interaction the ids of the interaction
    */
   public void sessionInteraction(SessionInteraction interaction) {
+    publish(
+        SESSION_INTERACTION,
+        interaction.tenantId(),
+        interaction.occurredAt(),
+        fieldsOf(interaction));
+  }
+
+  /**
+   * Sends an interaction now and waits until the broker confirmed it. Call it outside a
+   * transaction: it blocks for as long as the broker takes to answer.
+   *
+   * @param eventId the id of the event; the same on every attempt, so a consumer can tell a repeat
+   * @param interaction the ids of the interaction
+   * @return {@code false} when the event was not confirmed and has to be sent again. The broker may
+   *     have taken it all the same (a lost confirmation), so delivery is at least once.
+   */
+  public boolean deliverSessionInteraction(String eventId, SessionInteraction interaction) {
+    if (!lifecycleEventsEnabled) {
+      return false;
+    }
+    try {
+      var correlation = new CorrelationData(eventId);
+      rabbit.send(
+          exchangeName,
+          SESSION_INTERACTION,
+          message(
+              eventId,
+              SESSION_INTERACTION,
+              body(
+                  eventId,
+                  SESSION_INTERACTION,
+                  interaction.tenantId(),
+                  interaction.occurredAt(),
+                  fieldsOf(interaction))),
+          correlation);
+      var confirm = correlation.getFuture().get(CONFIRM_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      if (confirm.ack()) {
+        return true;
+      }
+      logFailure(
+          eventId, SESSION_INTERACTION, new AmqpException("Not confirmed: " + confirm.reason()));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      logFailure(eventId, SESSION_INTERACTION, e);
+    } catch (TimeoutException e) {
+      logFailure(eventId, SESSION_INTERACTION, new AmqpException("No confirmation in time", e));
+    } catch (Exception e) {
+      logFailure(eventId, SESSION_INTERACTION, e);
+    }
+    return false;
+  }
+
+  private static Map<String, Object> fieldsOf(SessionInteraction interaction) {
     var fields = new LinkedHashMap<String, Object>();
     fields.put("sessionId", interaction.sessionId());
     fields.put("agencyId", interaction.agencyId());
@@ -122,7 +187,7 @@ public class LifecycleEventPublisher {
     if (interaction.appointmentId() != null) {
       fields.put("appointmentId", interaction.appointmentId());
     }
-    publish(SESSION_INTERACTION, interaction.tenantId(), interaction.occurredAt(), fields);
+    return fields;
   }
 
   /**
@@ -135,9 +200,10 @@ public class LifecycleEventPublisher {
    * field as optional for {@code interactionType=appointment}. The add-on reads the time through
    * the appointment API of the conversation ({@code GET /users/sessions/{sessionId}/appointments},
    * open to the conversation's counsellor and asker only). An appointment moved after it ended is
-   * announced again with the same ids, so a consumer keys its entry by {@code appointmentId} and
-   * reads the time anew each time. The delivery time still tells a subscriber roughly when the
-   * appointment ended (the job runs every few minutes).
+   * announced again with the same ids and a new event id, so a consumer keys its entry by {@code
+   * appointmentId} and reads the time anew each time. A repeat after a lost confirmation has the
+   * same event id. The delivery time still tells a subscriber roughly when the appointment ended
+   * (the job runs every few minutes).
    */
   public record SessionInteraction(
       Long tenantId,
@@ -178,15 +244,7 @@ public class LifecycleEventPublisher {
     }
     var id = UUID.randomUUID().toString();
     try {
-      var payload = new LinkedHashMap<String, Object>();
-      payload.put("id", id);
-      payload.put("type", type);
-      if (occurredAt != null) {
-        payload.put("occurredAt", occurredAt.toString());
-      }
-      payload.put("tenantId", tenantId == null ? LEGACY_TENANT : tenantId);
-      payload.putAll(fields);
-      var body = objectMapper.writeValueAsBytes(payload);
+      var body = body(id, type, tenantId, occurredAt, fields);
       if (TransactionSynchronizationManager.isSynchronizationActive()) {
         TransactionSynchronizationManager.registerSynchronization(
             new TransactionSynchronization() {
@@ -203,17 +261,32 @@ public class LifecycleEventPublisher {
     }
   }
 
+  private byte[] body(
+      String id, String type, Long tenantId, Instant occurredAt, Map<String, Object> fields)
+      throws JsonProcessingException {
+    var payload = new LinkedHashMap<String, Object>();
+    payload.put("id", id);
+    payload.put("type", type);
+    if (occurredAt != null) {
+      payload.put("occurredAt", occurredAt.toString());
+    }
+    payload.put("tenantId", tenantId == null ? LEGACY_TENANT : tenantId);
+    payload.putAll(fields);
+    return objectMapper.writeValueAsBytes(payload);
+  }
+
+  private static Message message(String id, String type, byte[] body) {
+    return MessageBuilder.withBody(body)
+        .setContentType(MessageProperties.CONTENT_TYPE_JSON)
+        .setContentEncoding("UTF-8")
+        .setMessageId(id)
+        .setType(type)
+        .build();
+  }
+
   private void send(String id, String type, byte[] body) {
     try {
-      amqpTemplate.send(
-          exchangeName,
-          type,
-          MessageBuilder.withBody(body)
-              .setContentType(MessageProperties.CONTENT_TYPE_JSON)
-              .setContentEncoding("UTF-8")
-              .setMessageId(id)
-              .setType(type)
-              .build());
+      rabbit.send(exchangeName, type, message(id, type, body));
     } catch (Exception e) {
       logFailure(id, type, e);
     }

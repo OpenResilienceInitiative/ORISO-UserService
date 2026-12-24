@@ -1,8 +1,12 @@
 package de.caritas.cob.userservice.api.service.sessionappointment;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -136,6 +140,7 @@ class AppointmentInteractionAnnouncementMariaDbIT {
 
   @BeforeEach
   void setUp() {
+    when(publisher.deliverSessionInteraction(anyString(), any())).thenReturn(true);
     transaction = new TransactionTemplate(transactionManager);
     counsellor = transaction.execute(status -> consultants.save(consultant()));
   }
@@ -231,13 +236,12 @@ class AppointmentInteractionAnnouncementMariaDbIT {
 
     assertThat(announcement.announceEnded(now)).isEqualTo(3);
 
-    // Oldest end first, also across pages.
     assertThat(announcedOf(List.of(own)))
         .extracting(SessionInteraction::appointmentId)
-        .containsExactly(
-            ended.get(2).getId().toString(),
+        .containsExactlyInAnyOrder(
+            ended.get(0).getId().toString(),
             ended.get(1).getId().toString(),
-            ended.get(0).getId().toString());
+            ended.get(2).getId().toString());
   }
 
   @Test
@@ -263,6 +267,51 @@ class AppointmentInteractionAnnouncementMariaDbIT {
     assertThat(announcedOf(List.of(own)))
         .extracting(SessionInteraction::appointmentId)
         .containsExactly(appointment.getId().toString());
+  }
+
+  @Test
+  void anEventTheBrokerRefused_Should_BeSentAgainWithTheSameIdAfterALongOutage() {
+    var own = session(counsellor, ConversationType.AGENCY_COUNSELLING);
+    var appointment = appointment(own, Status.SCHEDULED, now.minus(Duration.ofMinutes(5)));
+    when(publisher.deliverSessionInteraction(anyString(), any())).thenReturn(false);
+    announcement.announceEnded(now);
+    var owed = appointments.findById(appointment.getId()).orElseThrow();
+    assertThat(owed.getInteractionAnnouncedAt()).isNull();
+    assertThat(owed.getInteractionEventId()).isNotNull();
+
+    // Reserved until the retry is due, then sent again, also past the lookback.
+    announcement.announceEnded(now.plusSeconds(60));
+    assertThat(announcedOf(List.of(own))).hasSize(1);
+    when(publisher.deliverSessionInteraction(anyString(), any())).thenReturn(true);
+    var later = now.plus(Duration.ofDays(3));
+    announcement.announceEnded(later);
+    announcement.announceEnded(later.plus(Duration.ofMinutes(5)));
+
+    assertThat(announcedOf(List.of(own))).hasSize(2);
+    var ids = ArgumentCaptor.forClass(String.class);
+    verify(publisher, times(2)).deliverSessionInteraction(ids.capture(), any());
+    assertThat(ids.getAllValues()).containsOnly(owed.getInteractionEventId());
+    assertThat(appointments.findById(appointment.getId()))
+        .map(SessionAppointment::getInteractionAnnouncedAt)
+        .contains(later);
+  }
+
+  @Test
+  void anAppointmentMovedWhileOwingItsEvent_Should_BeAnnouncedForItsNewEndOnly() {
+    var own = session(counsellor, ConversationType.AGENCY_COUNSELLING);
+    var appointment = appointment(own, Status.SCHEDULED, now.minus(Duration.ofMinutes(5)));
+    when(publisher.deliverSessionInteraction(anyString(), any())).thenReturn(false);
+    announcement.announceEnded(now);
+    when(publisher.deliverSessionInteraction(anyString(), any())).thenReturn(true);
+    var newEnd = now.plus(Duration.ofHours(2));
+    transaction.executeWithoutResult(
+        status -> appointments.findById(appointment.getId()).orElseThrow().setEndTime(newEnd));
+
+    announcement.announceEnded(now.plus(Duration.ofHours(1)));
+    assertThat(announcedOf(List.of(own))).hasSize(1);
+
+    announcement.announceEnded(newEnd);
+    assertThat(announcedOf(List.of(own))).hasSize(2);
   }
 
   @Test
@@ -301,7 +350,7 @@ class AppointmentInteractionAnnouncementMariaDbIT {
 
   private List<SessionInteraction> announcedOf(List<Session> ofSessions) {
     var captor = ArgumentCaptor.forClass(SessionInteraction.class);
-    verify(publisher, atLeast(0)).sessionInteraction(captor.capture());
+    verify(publisher, atLeast(0)).deliverSessionInteraction(anyString(), captor.capture());
     var ids = ofSessions.stream().map(Session::getId).toList();
     return captor.getAllValues().stream()
         .filter(interaction -> ids.contains(interaction.sessionId()))

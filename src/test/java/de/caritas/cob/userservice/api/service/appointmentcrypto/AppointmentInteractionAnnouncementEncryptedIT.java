@@ -2,6 +2,8 @@ package de.caritas.cob.userservice.api.service.appointmentcrypto;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -18,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -64,6 +67,11 @@ class AppointmentInteractionAnnouncementEncryptedIT {
   @Autowired private AppointmentInteractionAnnouncement announcement;
   @MockitoBean private LifecycleEventPublisher publisher;
 
+  @BeforeEach
+  void theBrokerConfirms() {
+    lenient().when(publisher.deliverSessionInteraction(anyString(), any())).thenReturn(true);
+  }
+
   @Test
   void anEndedAppointment_Should_BeAnnouncedOnceByItsDecryptedEnd() {
     var ended = appointment(NOW.minus(Duration.ofMinutes(5)));
@@ -77,7 +85,7 @@ class AppointmentInteractionAnnouncementEncryptedIT {
     assertThat(announcement.announceEnded(NOW.plusSeconds(1))).isZero();
 
     var interaction = ArgumentCaptor.forClass(SessionInteraction.class);
-    verify(publisher).sessionInteraction(interaction.capture());
+    verify(publisher).deliverSessionInteraction(anyString(), interaction.capture());
     assertThat(interaction.getValue().appointmentId()).isEqualTo(ended.toString());
     // The decrypted times never leave the service in the event (ADR-042 §4).
     assertThat(interaction.getValue().occurredAt()).isNull();
@@ -94,7 +102,7 @@ class AppointmentInteractionAnnouncementEncryptedIT {
 
     assertThat(announcement.announceEnded(NOW)).isZero();
 
-    verify(publisher, never()).sessionInteraction(any());
+    verify(publisher, never()).deliverSessionInteraction(any(), any());
   }
 
   private UUID appointment(Instant end) {

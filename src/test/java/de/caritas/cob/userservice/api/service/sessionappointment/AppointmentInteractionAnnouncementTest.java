@@ -4,10 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -23,7 +24,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,9 +55,10 @@ class AppointmentInteractionAnnouncementTest {
   @Mock private PlatformTransactionManager transactionManager;
   private AppointmentInteractionAnnouncement announcement;
 
-  /** What the rows look like when they are locked again; by default as read. */
-  private final java.util.Map<UUID, SessionAppointment> stored = new java.util.HashMap<>();
+  /** The rows as stored, so as locked again; by default as read. */
+  private final Map<UUID, SessionAppointment> stored = new LinkedHashMap<>();
 
+  /** The marks behave as the conditional updates do; the ITs prove the queries themselves. */
   @BeforeEach
   void setUp() {
     announcement =
@@ -62,8 +68,134 @@ class AppointmentInteractionAnnouncementTest {
         .thenAnswer(
             call -> {
               Collection<UUID> ids = call.getArgument(0);
-              return ids.stream().map(stored::get).filter(java.util.Objects::nonNull).toList();
+              return ids.stream().map(stored::get).filter(Objects::nonNull).toList();
             });
+    lenient()
+        .when(appointments.markInteractionOwed(any(), anyString(), any()))
+        .thenAnswer(
+            call -> {
+              var row = stored.get(call.<UUID>getArgument(0));
+              row.setInteractionEventId(call.getArgument(1));
+              row.setInteractionRetryAt(call.getArgument(2));
+              return 1;
+            });
+    lenient()
+        .when(appointments.findIdsOwingInteraction(any(), any(Pageable.class)))
+        .thenAnswer(
+            call ->
+                stored.values().stream()
+                    .filter(row -> isOwedAt(row, call.getArgument(0)))
+                    .sorted(Comparator.comparing(SessionAppointment::getInteractionRetryAt))
+                    .limit(call.<Pageable>getArgument(1).getPageSize())
+                    .map(SessionAppointment::getId)
+                    .toList());
+    lenient()
+        .when(appointments.reserveInteraction(any(), anyString(), any(), any()))
+        .thenAnswer(
+            call -> {
+              var row = stored.get(call.<UUID>getArgument(0));
+              if (!isOwedAt(row, call.getArgument(2))) {
+                return 0;
+              }
+              row.setInteractionRetryAt(call.getArgument(3));
+              return 1;
+            });
+    lenient()
+        .when(appointments.markInteractionAnnounced(any(), anyString(), any()))
+        .thenAnswer(
+            call -> {
+              var row = stored.get(call.<UUID>getArgument(0));
+              if (!call.getArgument(1).equals(row.getInteractionEventId())) {
+                return 0;
+              }
+              row.setInteractionAnnouncedAt(call.getArgument(2));
+              return 1;
+            });
+    lenient().when(publisher.deliverSessionInteraction(anyString(), any())).thenReturn(true);
+  }
+
+  private static boolean isOwedAt(SessionAppointment row, Instant now) {
+    return row.getInteractionAnnouncedAt() == null
+        && row.getInteractionEventId() != null
+        && !row.getInteractionRetryAt().isAfter(now);
+  }
+
+  @Test
+  void anUnconfirmedEvent_Should_StayOwedAndBeSentAgainWithTheSameId() {
+    var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
+    candidates(appointment);
+    when(publisher.deliverSessionInteraction(anyString(), any())).thenReturn(false, true);
+
+    assertThat(announcement.announceEnded(NOW)).isZero();
+    assertThat(appointment.getInteractionAnnouncedAt()).isNull();
+
+    var next = NOW.plus(Duration.ofMinutes(5));
+    assertThat(announcement.announceEnded(next)).isOne();
+    assertThat(appointment.getInteractionAnnouncedAt()).isEqualTo(next);
+    var ids = ArgumentCaptor.forClass(String.class);
+    verify(publisher, times(2)).deliverSessionInteraction(ids.capture(), any());
+    assertThat(ids.getAllValues()).hasSize(2).containsOnly(appointment.getInteractionEventId());
+  }
+
+  @Test
+  void anOwedEvent_Should_BeSentHoweverLongTheOutageLasted() {
+    var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
+    candidates(appointment);
+    when(publisher.deliverSessionInteraction(anyString(), any())).thenReturn(false, true);
+    announcement.announceEnded(NOW);
+
+    assertThat(announcement.announceEnded(NOW.plus(Duration.ofDays(5)))).isOne();
+
+    verify(appointments, never()).markInteractionPassedOver(anyList(), any());
+  }
+
+  @Test
+  void aFailedSend_Should_EndTheRunButKeepEveryAppointmentOwed() {
+    var first = endedAt(NOW.minus(Duration.ofMinutes(10)));
+    var second = endedAt(NOW.minus(Duration.ofMinutes(5)));
+    candidates(first, second);
+    when(publisher.deliverSessionInteraction(anyString(), any())).thenReturn(false);
+
+    assertThat(announcement.announceEnded(NOW)).isZero();
+
+    verify(publisher).deliverSessionInteraction(anyString(), any());
+    assertThat(List.of(first, second))
+        .allSatisfy(row -> assertThat(row.getInteractionEventId()).isNotNull());
+    // The one that failed goes last next time, so it cannot hold up the others.
+    assertThat(second.getInteractionRetryAt()).isBefore(first.getInteractionRetryAt());
+  }
+
+  @Test
+  void anEventReservedByAnotherReplica_Should_NotBeSentMeanwhile() {
+    var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
+    candidates(appointment);
+    when(publisher.deliverSessionInteraction(anyString(), any()))
+        .thenAnswer(
+            sending -> {
+              assertThat(announcement.announceEnded(NOW.plusSeconds(30))).isZero();
+              return true;
+            });
+
+    assertThat(announcement.announceEnded(NOW)).isOne();
+
+    verify(publisher).deliverSessionInteraction(anyString(), any());
+  }
+
+  @Test
+  void anAppointmentMovedWhileItsEventIsSent_Should_StayOpenForItsNewEnd() {
+    var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
+    candidates(appointment);
+    when(publisher.deliverSessionInteraction(anyString(), any()))
+        .thenAnswer(
+            sending -> {
+              appointment.setEndTime(NOW.plus(Duration.ofDays(1)));
+              return true;
+            });
+
+    announcement.announceEnded(NOW);
+
+    assertThat(appointment.getInteractionAnnouncedAt()).isNull();
+    assertThat(appointment.getInteractionEventId()).isNull();
   }
 
   @Test
@@ -76,8 +208,8 @@ class AppointmentInteractionAnnouncementTest {
 
     assertThat(announcement.announceEnded(NOW)).isZero();
 
-    verify(appointments, never()).claimInteractionAnnouncement(any(), any());
-    verify(publisher, never()).sessionInteraction(any());
+    verify(appointments, never()).markInteractionOwed(any(), any(), any());
+    verify(publisher, never()).deliverSessionInteraction(any(), any());
   }
 
   @Test
@@ -89,11 +221,10 @@ class AppointmentInteractionAnnouncementTest {
     nowWithout.setId(orphaned.getId());
     nowWithout.getSession().setConsultant(null);
     stored.put(orphaned.getId(), nowWithout);
-    when(appointments.claimInteractionAnnouncement(other.getId(), NOW)).thenReturn(1);
 
     assertThat(announcement.announceEnded(NOW)).isOne();
 
-    verify(appointments, never()).claimInteractionAnnouncement(orphaned.getId(), NOW);
+    verify(appointments, never()).markInteractionOwed(eq(orphaned.getId()), any(), any());
   }
 
   @Test
@@ -117,12 +248,11 @@ class AppointmentInteractionAnnouncementTest {
     changed.setId(appointment.getId());
     changed.getSession().getConsultant().setId("counsellor-2");
     stored.put(appointment.getId(), changed);
-    when(appointments.claimInteractionAnnouncement(appointment.getId(), NOW)).thenReturn(1);
 
     announcement.announceEnded(NOW);
 
     var interaction = ArgumentCaptor.forClass(SessionInteraction.class);
-    verify(publisher).sessionInteraction(interaction.capture());
+    verify(publisher).deliverSessionInteraction(anyString(), interaction.capture());
     assertThat(interaction.getValue().consultantId()).isEqualTo("counsellor-2");
   }
 
@@ -139,6 +269,18 @@ class AppointmentInteractionAnnouncementTest {
   }
 
   @Test
+  void aChangedEnd_Should_ClearTheOwedEvent() {
+    var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
+    appointment.setInteractionEventId("event-1");
+    appointment.setInteractionRetryAt(NOW);
+
+    appointment.setEndTime(NOW.plus(Duration.ofDays(1)));
+
+    assertThat(appointment.getInteractionEventId()).isNull();
+    assertThat(appointment.getInteractionRetryAt()).isNull();
+  }
+
+  @Test
   void aChangedStart_Should_ClearTheAnnouncementMark() {
     var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
     appointment.setInteractionAnnouncedAt(NOW);
@@ -152,12 +294,11 @@ class AppointmentInteractionAnnouncementTest {
   void aClaimedAppointment_Should_BeAnnouncedForTheCounsellorByIdsOnly() {
     var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
     candidates(appointment);
-    when(appointments.claimInteractionAnnouncement(appointment.getId(), NOW)).thenReturn(1);
 
     assertThat(announcement.announceEnded(NOW)).isOne();
 
     var interaction = ArgumentCaptor.forClass(SessionInteraction.class);
-    verify(publisher).sessionInteraction(interaction.capture());
+    verify(publisher).deliverSessionInteraction(anyString(), interaction.capture());
     assertThat(interaction.getValue())
         .isEqualTo(
             SessionInteraction.appointment(
@@ -171,14 +312,13 @@ class AppointmentInteractionAnnouncementTest {
     var future = endedAt(NOW.plus(Duration.ofMinutes(5)));
     var endingNow = endedAt(NOW);
     candidates(future, endingNow);
-    when(appointments.claimInteractionAnnouncement(endingNow.getId(), NOW)).thenReturn(1);
 
     assertThat(announcement.announceEnded(NOW)).isOne();
 
-    verify(appointments, never()).claimInteractionAnnouncement(future.getId(), NOW);
+    verify(appointments, never()).markInteractionOwed(eq(future.getId()), any(), any());
     verify(appointments, never()).markInteractionPassedOver(anyList(), any());
     var interaction = ArgumentCaptor.forClass(SessionInteraction.class);
-    verify(publisher).sessionInteraction(interaction.capture());
+    verify(publisher).deliverSessionInteraction(anyString(), interaction.capture());
     assertThat(interaction.getValue().appointmentId()).isEqualTo(endingNow.getId().toString());
   }
 
@@ -191,33 +331,8 @@ class AppointmentInteractionAnnouncementTest {
     assertThat(announcement.announceEnded(NOW)).isZero();
 
     verify(appointments).markInteractionPassedOver(List.of(old.getId(), atTheEdge.getId()), NOW);
-    verify(appointments, never()).claimInteractionAnnouncement(any(), any());
-    verify(publisher, never()).sessionInteraction(any());
-  }
-
-  @Test
-  void anAppointmentClaimedElsewhere_Should_NotBeAnnouncedAgain() {
-    var appointment = endedAt(NOW.minus(Duration.ofMinutes(5)));
-    candidates(appointment);
-    when(appointments.claimInteractionAnnouncement(appointment.getId(), NOW)).thenReturn(0);
-
-    assertThat(announcement.announceEnded(NOW)).isZero();
-
-    verify(publisher, never()).sessionInteraction(any());
-  }
-
-  @Test
-  void endedAppointments_Should_BeAnnouncedOldestEndFirst() {
-    var later = endedAt(NOW.minus(Duration.ofMinutes(5)));
-    var earlier = endedAt(NOW.minus(Duration.ofMinutes(50)));
-    candidates(later, earlier);
-    when(appointments.claimInteractionAnnouncement(any(), eq(NOW))).thenReturn(1);
-
-    assertThat(announcement.announceEnded(NOW)).isEqualTo(2);
-
-    var order = inOrder(appointments);
-    order.verify(appointments).claimInteractionAnnouncement(earlier.getId(), NOW);
-    order.verify(appointments).claimInteractionAnnouncement(later.getId(), NOW);
+    verify(appointments, never()).markInteractionOwed(any(), any(), any());
+    verify(publisher, never()).deliverSessionInteraction(any(), any());
   }
 
   @Test
@@ -233,13 +348,12 @@ class AppointmentInteractionAnnouncementTest {
             eq(firstPage.getLast().getId()), anyCollection(), any(Pageable.class)))
         .thenReturn(List.of(onTheSecondPage));
     stored.put(onTheSecondPage.getId(), onTheSecondPage);
-    when(appointments.claimInteractionAnnouncement(onTheSecondPage.getId(), NOW)).thenReturn(1);
 
     assertThat(announcement.announceEnded(NOW)).isOne();
   }
 
   @Test
-  void oneRun_Should_AnnounceAtMostOneBatchAndLeaveTheNewestForTheNext() {
+  void oneRun_Should_AnnounceAtMostOneBatchAndTheRestInTheNext() {
     var ended = new ArrayList<SessionAppointment>();
     for (int i = 0; i <= AppointmentInteractionAnnouncement.BATCH_SIZE; i++) {
       ended.add(endedAt(NOW.minus(Duration.ofMinutes(5)).minusSeconds(i)));
@@ -249,12 +363,11 @@ class AppointmentInteractionAnnouncementTest {
     ended.forEach(row -> stored.put(row.getId(), row));
     when(appointments.findUnannouncedScheduledAfter(any(), anyCollection(), any(Pageable.class)))
         .thenReturn(List.of());
-    when(appointments.claimInteractionAnnouncement(any(), eq(NOW))).thenReturn(1);
 
     assertThat(announcement.announceEnded(NOW))
         .isEqualTo(AppointmentInteractionAnnouncement.BATCH_SIZE);
 
-    verify(appointments, never()).claimInteractionAnnouncement(ended.getFirst().getId(), NOW);
+    assertThat(announcement.announceEnded(NOW.plusSeconds(1))).isOne();
   }
 
   @Test

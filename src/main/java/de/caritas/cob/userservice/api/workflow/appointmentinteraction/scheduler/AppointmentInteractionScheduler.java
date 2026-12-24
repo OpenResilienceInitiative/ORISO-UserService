@@ -18,8 +18,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * ORISO-UserService#1837: announces the appointments that have ended every few minutes. One replica
- * runs at a time, and each appointment is claimed on its own row, so none is announced twice.
+ * ORISO-UserService#1837: announces the appointments that have ended every few minutes and sends
+ * again what the broker did not confirm before. One replica runs at a time, and each event is
+ * reserved on its appointment's row, so no two replicas send the same one at once.
  */
 @Component
 @Profile("!testing")
@@ -37,9 +38,7 @@ public class AppointmentInteractionScheduler {
   @Value("${appointment.interaction-announcement.enabled:true}")
   private Boolean enabled;
 
-  /**
-   * Without lifecycle events nothing would be sent, so no appointment may be marked as announced.
-   */
+  /** Without lifecycle events nothing would be sent, so the appointments are left alone. */
   @Value("${lifecycle.events.enabled:true}")
   private Boolean lifecycleEventsEnabled;
 

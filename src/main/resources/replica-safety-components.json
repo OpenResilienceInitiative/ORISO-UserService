@@ -698,7 +698,7 @@
       "components": [
         "announceEndedAppointments"
       ],
-      "decision": "One replica runs each pass through ScheduledTaskClaimService; every appointment is claimed by a conditional UPDATE of interaction_announced_at in the transaction that queues its session.interaction event for after the commit, so a repeated or concurrent run announces no appointment twice.",
+      "decision": "One replica runs each pass through ScheduledTaskClaimService; every owed session.interaction event is recorded on its appointment before it is sent and reserved by a conditional UPDATE of interaction_retry_at, and interaction_announced_at is set only after the broker confirmed it. An unconfirmed event is sent again with the same id (at least once); concurrent runs never send the same event at the same time.",
       "signals": [
         "userservice.scheduler.executions",
         "userservice.scheduler.duration"
