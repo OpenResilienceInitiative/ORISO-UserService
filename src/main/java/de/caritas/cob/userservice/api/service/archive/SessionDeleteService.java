@@ -102,7 +102,7 @@ public class SessionDeleteService {
     var deleted =
         executeDeletion(
             session,
-            false,
+            true,
             errors,
             () -> {
               // Only once the session is really going: a retry must not tell the room twice.
@@ -113,16 +113,15 @@ public class SessionDeleteService {
                 afterCommit(() -> deactivateIdentity(user));
               }
             });
-    if (!deleted) {
-      // #1117: e.g. a supervision side room Synapse has not finished purging. The session stays
-      // (this transaction rolls back) and the user can try again. A side room already purged is
-      // found gone on the retry. The identity, the placeholder and the room's "left" message
-      // only follow a deletion that went through.
+    if (!deleted || !errors.isEmpty()) {
+      // A failure never answers 2xx (docs/api-error-contract.md), e.g. #1117: a supervision side
+      // room Synapse has not finished purging. The exception rolls the database back, so the chat
+      // stays whole and the counsellor can delete it again; a Matrix room already purged is found
+      // gone then. The identity, the placeholder and the room's "left" message only follow a
+      // deletion that went through.
       throw new ServiceUnavailableException(
-          "Session " + sessionId + " could not be deleted completely yet, please try again.");
-    }
-    if (!errors.isEmpty()) {
-      log.warn("Deleting session {} had {} failed cleanup step(s)", sessionId, errors.size());
+          String.format(
+              "Session %s was not deleted: %d cleanup step(s) failed", sessionId, errors.size()));
     }
   }
 
@@ -179,8 +178,8 @@ public class SessionDeleteService {
    * action and, once the read window has passed, for a chat the advice seeker deleted ({@code
    * PendingSessionDeletionPurgeService}). Needs the caller's transaction.
    *
-   * @param keepSessionOnChildFailure true for the purge: a failed cleanup step keeps the row, so
-   *     the next run tries again
+   * @param keepSessionOnChildFailure a failed cleanup step keeps the row, so the next run or the
+   *     counsellor's next click tries again
    * @param errors receives the failed cleanup steps
    * @param onDeleted runs once the session row is gone, while the session is still loaded
    * @return whether the session row is gone

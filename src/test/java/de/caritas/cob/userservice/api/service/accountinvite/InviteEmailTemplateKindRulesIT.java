@@ -94,7 +94,7 @@ class InviteEmailTemplateKindRulesIT {
     templateRepository.deleteAll();
   }
 
-  // --- Beratungsstellen admin -------------------------------------------------------------
+  // Beratungsstellen admin
 
   @Test
   void agencyAdmin_Should_CreateCounsellorInvite_But_NotTraegerInviteOrDpaForward() {
@@ -150,7 +150,7 @@ class InviteEmailTemplateKindRulesIT {
         .isEqualTo("Edited");
   }
 
-  // --- Träger admin -----------------------------------------------------------------------
+  // Träger admin
 
   @Test
   void traegerAdmin_Should_CreateCounsellorAndTraegerInvites_But_NotDpaForward() {
@@ -240,7 +240,7 @@ class InviteEmailTemplateKindRulesIT {
         .isInstanceOf(ForbiddenException.class);
   }
 
-  // --- Platform admin ---------------------------------------------------------------------
+  // Platform admin
 
   @Test
   void platformAdmin_Should_CreateListAndUseEveryKind() {
@@ -257,7 +257,7 @@ class InviteEmailTemplateKindRulesIT {
         .contains(platformDpa.getId());
   }
 
-  // --- helpers ---------------------------------------------------------------------------------
+  // helpers
 
   private InviteEmailTemplate stored(Long tenantId, InviteEmailTemplateKind kind, String name) {
     LocalDateTime now = LocalDateTime.now();

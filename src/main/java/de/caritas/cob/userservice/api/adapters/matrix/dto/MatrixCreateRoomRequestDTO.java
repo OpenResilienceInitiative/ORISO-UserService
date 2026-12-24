@@ -7,7 +7,6 @@ import java.util.Map;
 import lombok.Getter;
 import lombok.Setter;
 
-/** DTO for Matrix room creation request. */
 @Getter
 @Setter
 public class MatrixCreateRoomRequestDTO {

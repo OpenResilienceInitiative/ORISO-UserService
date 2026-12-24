@@ -220,11 +220,9 @@ class EventNotificationControllerTest {
     verifyNoInteractions(feedbackMessageEmailService, eventNotificationService);
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1201: the client posts the sender's name in the request body. The server must
   // not repeat it to a third party -- it knows who the sender is (senderUserId comes from the
   // authenticated principal, not from the body) and resolves the name itself.
-  // ---------------------------------------------------------------------------
 
   @Test
   void createMessageEventNotification_Should_NotLetTheClientNameTheSenderToTheAdviceSeeker() {
@@ -658,12 +656,10 @@ class EventNotificationControllerTest {
     verify(eventNotificationService, never()).markAllAsRead(any());
   }
 
-  // ---------------------------------------------------------------------------
   // ORISO-Frontend#1824 slice S6: controller + real EventNotificationService (repositories
   // mocked). The writable Timeline preview never PATCHes /active-view, so these prove from the
   // HTTP entry points that an active view is honoured only for its own room, and that without
   // any PATCH every message event becomes a Timeline entry.
-  // ---------------------------------------------------------------------------
 
   private static final String S6_ROOM_A = "!room-a:matrix.example";
   private static final String S6_ROOM_B = "!room-b:matrix.example";

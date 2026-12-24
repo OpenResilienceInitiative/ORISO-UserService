@@ -194,30 +194,6 @@ class SessionDeleteServiceTest {
     org.mockito.Mockito.verifyNoInteractions(matrixSessionSystemMessageService);
   }
 
-  /** A recorded workflow error on a session that did go is no reason to answer 503. */
-  @Test
-  void deleteSession_Should_notFailAsUnavailable_When_aWorkflowErrorWasRecordedButTheSessionWent() {
-    var sessionId = givenAPresentSession(false);
-    var delete = givenActionRegistryDeletesSession();
-    org.mockito.Mockito.doAnswer(
-            invocation -> {
-              SessionDeletionWorkflowDTO dto = invocation.getArgument(0);
-              dto.setSessionDeleted(true);
-              dto.getDeletionWorkflowErrors()
-                  .add(
-                      de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
-                          .builder()
-                          .reason("Room cleanup failed")
-                          .build());
-              return null;
-            })
-        .when(delete)
-        .executeActions(any(SessionDeletionWorkflowDTO.class));
-
-    org.junit.jupiter.api.Assertions.assertDoesNotThrow(
-        () -> sessionDeleteService.deleteSession(sessionId));
-  }
-
   @Test
   void deleteSessionAndInactiveUser_Should_ReturnOK_When_SessionIdIsKnown() {
     var sessionId = givenAPresentSession(false);
@@ -229,6 +205,52 @@ class SessionDeleteServiceTest {
     verify(actionContainer).executeActions(any(SessionDeletionWorkflowDTO.class));
     verify(actionsRegistry).buildContainerForType(SessionDeletionWorkflowDTO.class);
     verifyNoMoreInteractions(actionsRegistry);
+  }
+
+  /** The row could not be deleted: the guest still has a chat, so their account stays active. */
+  @Test
+  void deleteSession_Should_notDeactivateTheAccount_When_theSessionRowCouldNotBeDeleted() {
+    var sessionId = givenAPresentSession(true);
+    @SuppressWarnings("unchecked")
+    var container = (ActionContainer<SessionDeletionWorkflowDTO>) mock(ActionContainer.class);
+    when(container.addActionToExecute(DeleteSingleRoomAndSessionAction.class))
+        .thenReturn(container);
+    when(actionsRegistry.buildContainerForType(SessionDeletionWorkflowDTO.class))
+        .thenReturn(container);
+    org.mockito.Mockito.doAnswer(
+            call -> {
+              SessionDeletionWorkflowDTO dto = call.getArgument(0);
+              dto.getDeletionWorkflowErrors()
+                  .add(
+                      de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
+                          .builder()
+                          .reason("Unable to delete session")
+                          .build());
+              return null;
+            })
+        .when(container)
+        .executeActions(any(SessionDeletionWorkflowDTO.class));
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
+
+    verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+  }
+
+  /** A failed step keeps the chat, so the counsellor can try again and nothing is left behind. */
+  @Test
+  void deleteSession_Should_askToKeepTheChat_When_aCleanupStepFails() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    verify(delete)
+        .executeActions(
+            org.mockito.ArgumentMatchers.argThat(
+                SessionDeletionWorkflowDTO::isKeepSessionOnChildFailure));
   }
 
   @Test

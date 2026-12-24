@@ -95,7 +95,6 @@ public class ConsultantAgencyServiceTest {
     verify(consultantAgencyRepository, times(1)).save(Mockito.any());
   }
 
-  /** Method: findConsultantsByAgencyId */
   @Test
   public void findConsultantsByAgencyId_Should_ReturnListOfConsultantAgency_WhenAgencyFound() {
 
@@ -145,7 +144,6 @@ public class ConsultantAgencyServiceTest {
         .existsByConsultantIdAndAgencyIdAndDeleteDateIsNull(Mockito.any(), Mockito.any());
   }
 
-  /** Method: getConsultantsOfAgency */
   @Test
   public void
       getConsultantsOfAgency_Should_ThrowInternalServerErrorException_WhenDatabaseAgencyIsNull() {

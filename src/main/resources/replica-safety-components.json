@@ -664,6 +664,32 @@
       }
     },
     {
+      "id": "calendar-conflict-sweep-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/calendarconflict/scheduler/CalendarConflictSweepScheduler.java",
+      "kind": "scheduler",
+      "owner": "appointments",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "settleConflicts"
+      ],
+      "decision": "One replica runs each sweep through ScheduledTaskClaimService; each conflict is settled under a lock on its row and only while OPEN, so a repeated run finds it closed, cancels nothing and sends no second notice.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "safe",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": [
+              "taskClaimService.tryClaim(TASK_NAME, Duration.ofMinutes(4))"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "inactive-account-notification-scheduler",
       "source": "src/main/java/de/caritas/cob/userservice/api/workflow/inactiveaccountnotification/scheduler/InactiveAccountNotificationScheduler.java",
       "kind": "scheduler",
@@ -1600,7 +1626,7 @@
       "components": [
         "purgeDue"
       ],
-      "decision": "A shared lease serializes runs and each chat is purged only while the lease is held. The purge re-reads the session with a row lock and skips it unless it is still pending, archived and due, so an undo and a purge never both win; the Matrix room is purged first and a failed step keeps the session for the next run.",
+      "decision": "A shared lease serializes runs and each chat is purged only while the lease is held. The purge re-reads the session with a row lock and skips it unless it is still pending, archived and due, so an undo and a purge never both win; the Matrix room is purged first and a failed step keeps the session for the next run. Each replica remembers which due chats it could not delete, only to try them last; losing that after a restart changes the order of one run, never what is deleted.",
       "signals": [
         "userservice.scheduler.executions",
         "userservice.scheduler.duration"
