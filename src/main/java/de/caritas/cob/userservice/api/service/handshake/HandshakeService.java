@@ -123,7 +123,12 @@ public class HandshakeService {
     return HandshakeItem.of(session);
   }
 
-  @Transactional
+  /**
+   * A refusal leaves its trace: the failed attempt, the lock at the limit, the lapse and the audit
+   * entry are committed although the caller gets an exception. An exception of a {@link
+   * HandshakeCompletionHandler} is none of these two and still undoes the whole confirmation.
+   */
+  @Transactional(noRollbackFor = {ConfirmationRefused.class, HandshakeLapsed.class})
   public HandshakeItem confirm(AuthenticatedUser counterpart, String handshakeId, String password) {
     var session =
         handshakeSessionRepository
@@ -136,7 +141,7 @@ public class HandshakeService {
     }
     if (session.getExpiryDate().isBefore(nowInUtc())) {
       expire(session);
-      throw new BadRequestException(String.format("Handshake %s has expired", handshakeId));
+      throw new HandshakeLapsed(String.format("Handshake %s has expired", handshakeId));
     }
     if (!session.getCounterpartId().equals(counterpart.getUserId())) {
       throw new ForbiddenException(
@@ -147,14 +152,14 @@ public class HandshakeService {
     enforceTenantPolicy(session, counterpart);
     if (!session.getPurpose().mayConfirm(counterpart)) {
       audit(session, EVENT_CONFIRM_REJECTED, counterpart.getUserId());
-      throw new ForbiddenException(
+      throw new ConfirmationRefused(
           String.format(
               "User %s may not confirm a %s handshake",
               counterpart.getUserId(), session.getPurpose()));
     }
     if (!keycloakAuthClient.verifyIgnoringOtp(counterpart.getUsername(), password)) {
       registerFailedConfirmAttempt(session, counterpart);
-      throw new ForbiddenException(
+      throw new ConfirmationRefused(
           String.format(
               "Fresh credential verification failed for handshake counterpart %s",
               counterpart.getUserId()));
@@ -251,7 +256,7 @@ public class HandshakeService {
     var platformScoped = counterpartTenant != null && counterpartTenant == 0L;
     if (sessionTenant != null && !platformScoped && !sessionTenant.equals(counterpartTenant)) {
       audit(session, EVENT_CONFIRM_REJECTED, counterpart.getUserId());
-      throw new ForbiddenException(
+      throw new ConfirmationRefused(
           String.format(
               "User %s belongs to another tenant than handshake %s",
               counterpart.getUserId(), session.getId()));
@@ -340,6 +345,20 @@ public class HandshakeService {
       return HandshakePurpose.valueOf(value);
     } catch (IllegalArgumentException | NullPointerException e) {
       throw new BadRequestException(String.format("Unknown handshake purpose %s", value));
+    }
+  }
+
+  /** The counterpart may not confirm; what was recorded about it stays. */
+  static final class ConfirmationRefused extends ForbiddenException {
+    ConfirmationRefused(String message) {
+      super(message);
+    }
+  }
+
+  /** The window closed before the confirmation; the handshake is closed with it. */
+  static final class HandshakeLapsed extends BadRequestException {
+    HandshakeLapsed(String message) {
+      super(message);
     }
   }
 
