@@ -42,6 +42,7 @@ class AppointmentInteractionSchedulerTest {
             taskClaimService,
             Clock.fixed(NOW, ZoneOffset.UTC));
     ReflectionTestUtils.setField(scheduler, "enabled", true);
+    ReflectionTestUtils.setField(scheduler, "lifecycleEventsEnabled", true);
   }
 
   @Test
@@ -68,6 +69,15 @@ class AppointmentInteractionSchedulerTest {
   @Test
   void aDisabledJob_Should_NotEvenClaim() {
     ReflectionTestUtils.setField(scheduler, "enabled", false);
+
+    scheduler.announceEndedAppointments();
+
+    verifyNoInteractions(taskClaimService, announcement);
+  }
+
+  @Test
+  void switchedOffLifecycleEvents_Should_LeaveTheAppointmentsForLater() {
+    ReflectionTestUtils.setField(scheduler, "lifecycleEventsEnabled", false);
 
     scheduler.announceEndedAppointments();
 

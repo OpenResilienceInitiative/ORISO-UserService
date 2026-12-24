@@ -37,9 +37,17 @@ public class AppointmentInteractionScheduler {
   @Value("${appointment.interaction-announcement.enabled:true}")
   private Boolean enabled;
 
+  /**
+   * Without lifecycle events nothing would be sent, so no appointment may be marked as announced.
+   */
+  @Value("${lifecycle.events.enabled:true}")
+  private Boolean lifecycleEventsEnabled;
+
   @Scheduled(cron = "${appointment.interaction-announcement.cron:0 */5 * * * *}")
   public void announceEndedAppointments() {
-    if (!isTrue(enabled) || !taskClaimService.tryClaim(TASK_NAME, Duration.ofMinutes(4))) {
+    if (!isTrue(enabled)
+        || !isTrue(lifecycleEventsEnabled)
+        || !taskClaimService.tryClaim(TASK_NAME, Duration.ofMinutes(4))) {
       return;
     }
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
