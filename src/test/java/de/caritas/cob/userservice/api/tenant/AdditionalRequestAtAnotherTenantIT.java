@@ -1,0 +1,459 @@
+package de.caritas.cob.userservice.api.tenant;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.anything;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+
+import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.model.Admin.AdminType;
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.EventNotification;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.Session.SessionStatus;
+import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
+import de.caritas.cob.userservice.api.port.out.IdentityLogin;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.client.ExpectedCount;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestTemplate;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * ORISO-Frontend#3066: an advice seeker registered at Träger 41 asks a centre of Träger 42 as well.
+ * The new conversation belongs to Träger 42, the person sees both, and nobody else sees more.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("testing")
+@TestPropertySource(
+    properties = {
+      "multitenancy.enabled=true",
+      "feature.multitenancy.with.single.domain.enabled=true",
+      "feature.demographics.enabled=false",
+      "logging.level.root=WARN"
+    })
+@Import({TenantFixtures.class, IndividualCounsellingDpaGateIT.IncomingIdentityFixture.class})
+class AdditionalRequestAtAnotherTenantIT {
+
+  private static final long HOME = 41L;
+  private static final long OTHER = 42L;
+  private static final long HOME_AGENCY = 410L;
+  private static final long OTHER_AGENCY = 420L;
+  private static final String ROOM = "!synthetic-other:synthetic.oriso.test";
+
+  @LocalServerPort private int port;
+  @Autowired private TenantFixtures fixtures;
+  @Autowired private SessionRepository sessions;
+  @Autowired private UserRepository users;
+  @Autowired private EventNotificationRepository notifications;
+
+  @Autowired
+  @Qualifier("restTemplate")
+  private RestTemplate transport;
+
+  @MockitoBean private JwtDecoder jwtDecoder;
+  @MockitoBean private KeycloakService identity;
+  @MockitoBean private MatrixSynapseService matrix;
+  private MockRestServiceServer downstream;
+  private boolean otherTenantActive = true;
+
+  private User asker;
+  private Session homeSession;
+  private Long createdSessionId;
+
+  @BeforeEach
+  void seed() {
+    when(identity.loginService(anyString(), anyString()))
+        .thenReturn(new IdentityLogin("synthetic-service-token", 60, 60, "synthetic-refresh"));
+    when(matrix.loginUser(anyString(), anyString())).thenReturn("synthetic-matrix-token");
+    when(matrix.loginAsUserAccessToken(anyString())).thenReturn("synthetic-matrix-token");
+    when(matrix.joinRoom(anyString(), anyString())).thenReturn(true);
+    downstream = MockRestServiceServer.bindTo(transport).build();
+    downstream
+        .expect(ExpectedCount.manyTimes(), anything())
+        .andRespond(
+            request -> {
+              var body = externalAnswer(request.getURI().getPath());
+              return (body == null
+                      ? withStatus(HttpStatus.NOT_FOUND)
+                      : withSuccess(body, MediaType.APPLICATION_JSON))
+                  .createResponse(request);
+            });
+    asker = fixtures.adviceSeeker(HOME);
+    asker.setMatrixUserId("@synthetic-asker:synthetic.oriso.test");
+    Tenants.in(HOME, () -> users.save(asker));
+    homeSession = fixtures.session(asker, HOME_AGENCY, null);
+  }
+
+  @AfterEach
+  void cleanUp() {
+    Tenants.acrossAll(
+        () -> {
+          notifications.deleteByRecipientUserId(asker.getUserId());
+          if (createdSessionId != null) sessions.deleteById(createdSessionId);
+        });
+    fixtures.removeAll();
+    TenantContext.clear();
+    downstream.reset();
+  }
+
+  private String externalAnswer(String path) {
+    if (path.endsWith("/agencies/410")) return agency(HOME_AGENCY, HOME);
+    if (path.endsWith("/agencies/420")) return agency(OTHER_AGENCY, OTHER);
+    if (path.endsWith("/agencies/410,420") || path.endsWith("/agencies/420,410")) {
+      return "[" + agencyObject(HOME_AGENCY, HOME) + "," + agencyObject(OTHER_AGENCY, OTHER) + "]";
+    }
+    if (path.endsWith("/consultingtypes/1/extended")) {
+      return "{\"id\":1,\"registration\":{},\"groupChat\":{\"isGroupChat\":false}}";
+    }
+    if (path.equals("/tenant/public/single") || path.equals("/tenant/public/id/41")) {
+      return "{\"id\":41,\"subdomain\":\"synthetic41\",\"active\":true}";
+    }
+    if (path.equals("/tenant/public/id/42")) {
+      return "{\"id\":42,\"subdomain\":\"synthetic42\",\"active\":" + otherTenantActive + "}";
+    }
+    if (path.matches("/tenantadmin/4[12]/dpa/gate")) {
+      return "{\"dpaPublished\":true,\"dpaSigned\":true}";
+    }
+    return null;
+  }
+
+  private static String agency(long id, long tenant) {
+    return "[" + agencyObject(id, tenant) + "]";
+  }
+
+  private static String agencyObject(long id, long tenant) {
+    return "{\"id\":"
+        + id
+        + ",\"tenantId\":"
+        + tenant
+        + ",\"consultingType\":1,\"teamAgency\":false,\"topicIds\":[],\"name\":\"Centre "
+        + id
+        + "\"}";
+  }
+
+  @Test
+  void theNewConversationBelongsToTheTenantOfTheChosenCentre() throws Exception {
+    requestAtOtherTenant();
+
+    var stored = Tenants.acrossAll(() -> sessions.findById(createdSessionId)).orElseThrow();
+    assertThat(stored.getTenantId()).isEqualTo(OTHER);
+    assertThat(stored.getAgencyId()).isEqualTo(OTHER_AGENCY);
+    // The account itself stays where the person registered.
+    var account = Tenants.acrossAll(() -> users.findByUserIdAndDeleteDateIsNull(asker.getUserId()));
+    assertThat(account.orElseThrow().getTenantId()).isEqualTo(HOME);
+  }
+
+  @Test
+  void aRequestInTheOwnTenantStaysThere() throws Exception {
+    signIn(asker.getUserId(), asker.getUsername(), HOME, "user");
+    createdSessionId = created(send("POST", "/users/askers/session/new", request(HOME_AGENCY)));
+
+    var stored = Tenants.acrossAll(() -> sessions.findById(createdSessionId)).orElseThrow();
+    assertThat(stored.getTenantId()).isEqualTo(HOME);
+  }
+
+  @Test
+  void aPausedTenantTakesNoNewRequest() throws Exception {
+    otherTenantActive = false;
+    signIn(asker.getUserId(), asker.getUsername(), HOME, "user");
+
+    var refused = send("POST", "/users/askers/session/new", request(OTHER_AGENCY));
+
+    assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+    assertThat(Tenants.acrossAll(() -> sessions.findByUserUserId(asker.getUserId()))).hasSize(1);
+  }
+
+  @Test
+  void theAdviceSeekerListsAndOpensTheOwnConversationsOfBothTenants() throws Exception {
+    requestAtOtherTenant();
+
+    assertThat(listedSessionIds("/users/sessions/askers"))
+        .containsExactlyInAnyOrder(homeSession.getId(), createdSessionId);
+    assertThat(listedSessionIds("/users/sessions/room/" + createdSessionId))
+        .containsExactly(createdSessionId);
+    assertThat(
+            send("GET", "/users/sessions/" + createdSessionId + "/enquiry/permission", "")
+                .statusCode())
+        .isEqualTo(204);
+  }
+
+  @Test
+  void anotherAdviceSeekerSeesNeither() throws Exception {
+    requestAtOtherTenant();
+    for (long tenant : List.of(HOME, OTHER)) {
+      var stranger = fixtures.adviceSeeker(tenant);
+      signIn(stranger.getUserId(), stranger.getUsername(), tenant, "user");
+
+      assertThat(listedSessionIds("/users/sessions/askers")).isEmpty();
+      assertThat(listedSessionIds("/users/sessions/room/" + createdSessionId)).isEmpty();
+      assertThat(
+              send("GET", "/users/sessions/" + createdSessionId + "/enquiry/permission", "")
+                  .statusCode())
+          .isEqualTo(400);
+    }
+  }
+
+  @Test
+  void eachTenantsCounsellorsReachOnlyTheirOwnConversation() throws Exception {
+    requestAtOtherTenant();
+    makeOpenEnquiry(createdSessionId);
+    makeOpenEnquiry(homeSession.getId());
+
+    var counsellor = fixtures.consultant(OTHER, OTHER_AGENCY);
+    signInAs(counsellor);
+    assertThat(openEnquiries()).containsExactly(createdSessionId);
+    Tenants.acrossAll(
+        () -> {
+          var accepted = sessions.findById(createdSessionId).orElseThrow();
+          accepted.setConsultant(counsellor);
+          accepted.setStatus(SessionStatus.IN_PROGRESS);
+          sessions.save(accepted);
+        });
+    assertThat(send("GET", "/users/consultants/sessions/" + createdSessionId, "").statusCode())
+        .isEqualTo(200);
+    assertThat(send("GET", "/users/consultants/sessions/" + homeSession.getId(), "").statusCode())
+        .isGreaterThanOrEqualTo(400);
+
+    signInAs(fixtures.consultant(HOME, HOME_AGENCY));
+    assertThat(openEnquiries()).containsExactly(homeSession.getId());
+    assertThat(send("GET", "/users/consultants/sessions/" + createdSessionId, "").statusCode())
+        .isGreaterThanOrEqualTo(400);
+  }
+
+  /** The widening is for the person's own rows and must not follow the person's id elsewhere. */
+  @Test
+  void adminsOfEachTenantReadOnlyTheirOwnTenantsConversation() throws Exception {
+    requestAtOtherTenant();
+    for (long tenant : List.of(HOME, OTHER)) {
+      var admin = fixtures.admin(tenant, AdminType.TENANT);
+      signIn(admin.getId(), admin.getUsername(), tenant, "single-tenant-admin", "user-admin");
+
+      var answer =
+          send("GET", "/useradmin/sessions?page=1&perPage=50&asker=" + asker.getUserId(), "");
+
+      var visible = tenant == HOME ? homeSession.getId() : createdSessionId;
+      assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+      var ids =
+          JsonMapper.shared()
+              .readTree(answer.body())
+              .path("_embedded")
+              .valueStream()
+              .map(row -> row.path("id").asLong())
+              .toList();
+      assertThat(ids).as(answer.body()).containsExactly(visible);
+    }
+  }
+
+  /** Someone who also counsels keeps the strict boundary, whatever other roles the token names. */
+  @Test
+  void anAccountWithAnyStaffRoleGetsNoWiderView() throws Exception {
+    requestAtOtherTenant();
+    signIn(asker.getUserId(), asker.getUsername(), HOME, "user", "consultant");
+
+    assertThat(
+            send("GET", "/users/sessions/" + createdSessionId + "/enquiry/permission", "")
+                .statusCode())
+        .isNotEqualTo(204);
+  }
+
+  /** Settings, counsellors and mails of a conversation are those of its Träger. */
+  @Test
+  void theAdviceSeekerUsesTheOtherConversationAsAnyOtherOne() throws Exception {
+    requestAtOtherTenant();
+    var preference = "/users/sessions/" + createdSessionId + "/case-handover/consent-preference";
+
+    var changed = send("PUT", preference, "{\"alwaysAskBeforeAdditionalAccess\":true}");
+
+    assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+    assertThat(send("GET", preference, "").body()).contains("true");
+    assertThat(
+            send("GET", "/users/sessions/" + createdSessionId + "/appointments", "").statusCode())
+        .isEqualTo(200);
+
+    var stranger = fixtures.adviceSeeker(HOME);
+    signIn(stranger.getUserId(), stranger.getUsername(), HOME, "user");
+    assertThat(send("GET", preference, "").statusCode()).isGreaterThanOrEqualTo(400);
+    assertThat(
+            send("GET", "/users/sessions/" + createdSessionId + "/appointments", "").statusCode())
+        .isEqualTo(404);
+  }
+
+  @Test
+  void theAdviceSeekerReadsTheNotificationsOfTheOtherTenantsConversation() throws Exception {
+    requestAtOtherTenant();
+    var notice =
+        Tenants.in(
+            OTHER,
+            () ->
+                notifications.save(
+                    EventNotification.builder()
+                        .recipientUserId(asker.getUserId())
+                        .eventType("message.new")
+                        .category("message")
+                        .title("Synthetic")
+                        .sourceSessionId(createdSessionId)
+                        .tenantId(OTHER)
+                        .createDate(LocalDateTime.now())
+                        .build()));
+
+    var feed = send("GET", "/users/event-notifications?page=0&perPage=50", "");
+
+    assertThat(feed.statusCode()).as(feed.body()).isEqualTo(200);
+    assertThat(feed.body()).contains("\"id\":" + notice.getId());
+  }
+
+  @Test
+  void onlyTheOwnerAnnouncesAMessageInTheOtherTenantsConversation() throws Exception {
+    requestAtOtherTenant();
+    var counsellor = fixtures.consultant(OTHER, OTHER_AGENCY);
+    Tenants.acrossAll(
+        () -> {
+          var session = sessions.findById(createdSessionId).orElseThrow();
+          session.setMatrixRoomId(ROOM);
+          session.setConsultant(counsellor);
+          session.setStatus(SessionStatus.IN_PROGRESS);
+          sessions.save(session);
+        });
+
+    assertThat(announce("$owner")).as("the counsellor is notified").isEqualTo(1);
+
+    var counsellorOfTheFirstTenant = fixtures.consultant(HOME, HOME_AGENCY);
+    signInAs(counsellorOfTheFirstTenant);
+    assertThat(announce("$first-tenant")).isZero();
+    var stranger = fixtures.adviceSeeker(HOME);
+    signIn(stranger.getUserId(), stranger.getUsername(), HOME, "user");
+    assertThat(announce("$stranger")).isZero();
+  }
+
+  @Test
+  void theCounsellorOfTheOtherTenantRestoresTheArchivedConversation() throws Exception {
+    requestAtOtherTenant();
+    var counsellor = fixtures.consultant(OTHER, OTHER_AGENCY);
+    Tenants.acrossAll(
+        () -> {
+          var session = sessions.findById(createdSessionId).orElseThrow();
+          session.setMatrixRoomId(ROOM);
+          session.setConsultant(counsellor);
+          session.setStatus(SessionStatus.IN_ARCHIVE);
+          sessions.save(session);
+        });
+    signInAs(fixtures.consultant(HOME, HOME_AGENCY));
+    assertThat(send("PUT", "/users/sessions/" + createdSessionId + "/dearchive", "").statusCode())
+        .isGreaterThanOrEqualTo(400);
+
+    signInAs(counsellor);
+    var restored = send("PUT", "/users/sessions/" + createdSessionId + "/dearchive", "");
+
+    assertThat(restored.statusCode()).as(restored.headers() + restored.body()).isEqualTo(200);
+    var stored = Tenants.acrossAll(() -> sessions.findById(createdSessionId)).orElseThrow();
+    assertThat(stored.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+  }
+
+  /** How many people the caller's message in the other tenant's room notifies. */
+  private long announce(String eventId) throws Exception {
+    long before = Tenants.acrossAll(() -> notifications.count());
+    send(
+        "POST",
+        "/users/event-notifications/message-events",
+        "{\"roomId\":\"" + ROOM + "\",\"matrixEventId\":\"" + eventId + "\"}");
+    return Tenants.acrossAll(() -> notifications.count()) - before;
+  }
+
+  private void requestAtOtherTenant() throws Exception {
+    signIn(asker.getUserId(), asker.getUsername(), HOME, "user");
+    createdSessionId = created(send("POST", "/users/askers/session/new", request(OTHER_AGENCY)));
+  }
+
+  private static String request(long agencyId) {
+    return "{\"postcode\":\"12345\",\"agencyId\":" + agencyId + ",\"consultingType\":\"1\"}";
+  }
+
+  private static Long created(HttpResponse<String> answer) {
+    assertThat(answer.statusCode()).as(answer.body()).isEqualTo(201);
+    return JsonMapper.shared().readTree(answer.body()).path("sessionId").asLong();
+  }
+
+  /** The person has written: the enquiry waits in the centre's queue. */
+  private void makeOpenEnquiry(Long sessionId) {
+    Tenants.acrossAll(
+        () -> {
+          var session = sessions.findById(sessionId).orElseThrow();
+          session.setStatus(SessionStatus.NEW);
+          session.setEnquiryMessageDate(LocalDateTime.now());
+          if (sessionId.equals(createdSessionId)) session.setMatrixRoomId(ROOM);
+          sessions.save(session);
+        });
+  }
+
+  private List<Long> openEnquiries() throws Exception {
+    return listedSessionIds("/users/sessions/consultants?status=1&offset=0&count=100&filter=all");
+  }
+
+  private List<Long> listedSessionIds(String path) throws Exception {
+    var answer = send("GET", path, "");
+    if (answer.statusCode() == 204) return List.of();
+    assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+    return JsonMapper.shared()
+        .readTree(answer.body())
+        .path("sessions")
+        .valueStream()
+        .map(row -> row.path("session").path("id").asLong())
+        .toList();
+  }
+
+  private void signInAs(Consultant consultant) {
+    signIn(consultant.getId(), consultant.getUsername(), consultant.getTenantId(), "consultant");
+  }
+
+  private void signIn(String id, String username, long tenant, String... roles) {
+    when(jwtDecoder.decode("synthetic-token"))
+        .thenReturn(
+            Jwt.withTokenValue("synthetic-token")
+                .header("alg", "none")
+                .subject(id)
+                .claim("username", username)
+                .claim("tenantId", tenant)
+                .claim("realm_access", Map.of("roles", List.of(roles)))
+                .build());
+  }
+
+  private HttpResponse<String> send(String method, String path, String body) throws Exception {
+    var request =
+        HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+            .header("Authorization", "Bearer synthetic-token")
+            .header("Cookie", "CSRF-TOKEN=test")
+            .header("X-CSRF-Token", "test")
+            .header("Content-Type", "application/json")
+            .method(method, HttpRequest.BodyPublishers.ofString(body))
+            .build();
+    return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+  }
+}

@@ -781,6 +781,28 @@ public class SessionArchiveServiceTest {
     verify(sessionRepository, never()).save(any());
   }
 
+  /** ORISO-Frontend#3066: the account of the advice seeker may be another Träger's. */
+  @Test
+  public void reopenBySystem_Should_FindTheAccountOfAnotherTenant() {
+    var session = archivedSession(false, false);
+    var seeker = session.getUser();
+    when(userRepository.lockFresh("asker"))
+        .thenAnswer(
+            call ->
+                de.caritas.cob.userservice.api.tenant.TenantContext.TECHNICAL_TENANT_ID.equals(
+                        de.caritas.cob.userservice.api.tenant.TenantContext.getCurrentTenant())
+                    ? Optional.of(seeker)
+                    : Optional.empty());
+    de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(8L);
+    try {
+      sessionArchiveService.reopenBySystem(session);
+    } finally {
+      de.caritas.cob.userservice.api.tenant.TenantContext.clear();
+    }
+
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_PROGRESS);
+  }
+
   /**
    * CodeRabbit on #1941: an advice seeker row that is gone since the first read counts as a deleted
    * account; the restore is refused and nothing is saved.

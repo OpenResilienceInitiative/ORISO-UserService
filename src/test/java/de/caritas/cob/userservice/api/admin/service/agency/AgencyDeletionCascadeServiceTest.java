@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDeletionFailureDTO.KindEnum;
 import de.caritas.cob.userservice.api.admin.facade.AskerUserAdminFacade;
 import de.caritas.cob.userservice.api.admin.facade.ConsultantAdminFacade;
@@ -28,6 +29,8 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.DeletedUnitInviteRevocation;
 import de.caritas.cob.userservice.api.service.accountinvite.DeletedUnitInviteRevocation.Revoked;
+import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -58,6 +61,7 @@ class AgencyDeletionCascadeServiceTest {
   @Mock private AdminAgencyRepository adminAgencyRepository;
   @Mock private AdminAgencyRelationService adminAgencyRelationService;
   @Mock private AgencyGroupChatDeleter groupChatDeleter;
+  @Mock private AgencyService agencyService;
 
   private AgencyDeletionCascadeService service;
 
@@ -76,6 +80,7 @@ class AgencyDeletionCascadeServiceTest {
             adminAgencyRepository,
             adminAgencyRelationService,
             groupChatDeleter,
+            agencyService,
             Clock.fixed(NOW, ZoneOffset.UTC));
   }
 
@@ -85,8 +90,10 @@ class AgencyDeletionCascadeServiceTest {
     when(sessionRepository.closeUnassignedEnquiriesOfAgency(AGENCY, NOW_UTC)).thenReturn(3);
     when(userRepository.findActiveAdviceSeekerIdsLinkedToAgency(AGENCY))
         .thenReturn(List.of("only-here", "also-elsewhere"));
-    when(adviceSeekerUnlinker.unlink("only-here", AGENCY, NOW_UTC)).thenReturn(new OnlyHere());
-    when(adviceSeekerUnlinker.unlink("also-elsewhere", AGENCY, NOW_UTC)).thenReturn(new Kept(2));
+    when(adviceSeekerUnlinker.unlink("only-here", AGENCY, null, NOW_UTC))
+        .thenReturn(new OnlyHere());
+    when(adviceSeekerUnlinker.unlink("also-elsewhere", AGENCY, null, NOW_UTC))
+        .thenReturn(new Kept(2));
     when(consultantAgencyRepository.findActiveConsultantIdsByAgencyId(AGENCY))
         .thenReturn(List.of("solo", "shared"));
     when(consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(
@@ -124,9 +131,9 @@ class AgencyDeletionCascadeServiceTest {
     order.verify(adminScope).assertMay(any());
     order.verify(inviteRevocation).revokeForAgency(AGENCY);
     order.verify(sessionRepository).closeUnassignedEnquiriesOfAgency(AGENCY, NOW_UTC);
-    order.verify(adviceSeekerUnlinker).unlink("only-here", AGENCY, NOW_UTC);
+    order.verify(adviceSeekerUnlinker).unlink("only-here", AGENCY, null, NOW_UTC);
     order.verify(askerUserAdminFacade).markAskerForDeletion("only-here");
-    order.verify(adviceSeekerUnlinker).unlink("also-elsewhere", AGENCY, NOW_UTC);
+    order.verify(adviceSeekerUnlinker).unlink("also-elsewhere", AGENCY, null, NOW_UTC);
     order.verify(consultantAdminFacade).markConsultantForDeletion("solo", true);
     order.verify(consultantAdminFacade).markConsultantAgencyForDeletion("shared", AGENCY);
     order.verify(adminAgencyRelationService).deleteAdminAgencyRelation("aa1", AGENCY);
@@ -144,7 +151,7 @@ class AgencyDeletionCascadeServiceTest {
     // seeker belongs only here, and this link is not taken while their account is not marked.
     when(userRepository.findActiveAdviceSeekerIdsLinkedToAgency(AGENCY))
         .thenReturn(List.of("shared"));
-    when(adviceSeekerUnlinker.unlink("shared", AGENCY, NOW_UTC)).thenReturn(new OnlyHere());
+    when(adviceSeekerUnlinker.unlink("shared", AGENCY, null, NOW_UTC)).thenReturn(new OnlyHere());
     doThrow(new IllegalStateException("Keycloak down"))
         .doNothing()
         .when(askerUserAdminFacade)
@@ -186,8 +193,9 @@ class AgencyDeletionCascadeServiceTest {
     when(inviteRevocation.revokeForAgency(AGENCY)).thenReturn(new Revoked(0, 0));
     when(userRepository.findActiveAdviceSeekerIdsLinkedToAgency(AGENCY))
         .thenReturn(List.of("u1", "u2", "u3"));
-    when(adviceSeekerUnlinker.unlink(any(), eq(AGENCY), eq(NOW_UTC))).thenReturn(new OnlyHere());
-    when(adviceSeekerUnlinker.unlink("u3", AGENCY, NOW_UTC))
+    when(adviceSeekerUnlinker.unlink(any(), eq(AGENCY), any(), eq(NOW_UTC)))
+        .thenReturn(new OnlyHere());
+    when(adviceSeekerUnlinker.unlink("u3", AGENCY, null, NOW_UTC))
         .thenThrow(new IllegalStateException("lock timeout"));
     doThrow(new IllegalStateException("Keycloak down"))
         .when(askerUserAdminFacade)
@@ -247,8 +255,8 @@ class AgencyDeletionCascadeServiceTest {
 
   @Test
   void preview_Should_countWhatGoesWithTheAgency() {
-    when(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY)).thenReturn(4L);
-    when(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY)).thenReturn(2L);
+    when(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, null)).thenReturn(4L);
+    when(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, null)).thenReturn(2L);
     when(sessionRepository.countUnassignedEnquiriesOfAgency(AGENCY)).thenReturn(3L);
     when(consultantAgencyRepository.findActiveConsultantIdsByAgencyId(AGENCY))
         .thenReturn(List.of("solo", "shared"));
@@ -270,6 +278,68 @@ class AgencyDeletionCascadeServiceTest {
     assertThat(preview.getGroupChats()).isEqualTo(1L);
     verify(adminScope).assertMay(any());
     verifyNoInteractions(askerUserAdminFacade, consultantAdminFacade, inviteRevocation);
+  }
+
+  /** ORISO-Frontend#3066: a platform admin has no Träger; the centre's decides who stays. */
+  @Test
+  void aPlatformAdminDecidesByTheTenantOfTheCentre() {
+    when(agencyService.getAgencyWithoutCaching(AGENCY))
+        .thenReturn(new AgencyDTO().id(AGENCY).tenantId(8L));
+    when(inviteRevocation.revokeForAgency(AGENCY)).thenReturn(new Revoked(0, 0));
+    when(userRepository.findActiveAdviceSeekerIdsLinkedToAgency(AGENCY)).thenReturn(List.of("u1"));
+    when(adviceSeekerUnlinker.unlink("u1", AGENCY, 8L, NOW_UTC)).thenReturn(new Kept(1));
+    when(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, 8L)).thenReturn(0L);
+    when(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, 8L)).thenReturn(1L);
+    when(groupChatDeleter.deleteChatsOf(AGENCY)).thenReturn(new Deleted(0, List.of()));
+
+    TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
+    try {
+      var preview = service.preview(AGENCY);
+      var result = service.cascade(AGENCY);
+
+      assertThat(preview.getAdviceSeekers()).isEqualTo(result.getAdviceSeekers()).isZero();
+      assertThat(preview.getKeptAdviceSeekerSessions())
+          .isEqualTo(result.getKeptAdviceSeekerSessions())
+          .isEqualTo(1L);
+    } finally {
+      TenantContext.clear();
+    }
+    verify(askerUserAdminFacade, never()).markAskerForDeletion(any());
+  }
+
+  @Test
+  void aTenantAdminDecidesByTheirOwnTenant() {
+    when(inviteRevocation.revokeForAgency(AGENCY)).thenReturn(new Revoked(0, 0));
+    when(userRepository.findActiveAdviceSeekerIdsLinkedToAgency(AGENCY)).thenReturn(List.of("u1"));
+    when(adviceSeekerUnlinker.unlink("u1", AGENCY, 7L, NOW_UTC)).thenReturn(new OnlyHere());
+    when(groupChatDeleter.deleteChatsOf(AGENCY)).thenReturn(new Deleted(0, List.of()));
+
+    TenantContext.setCurrentTenant(7L);
+    try {
+      assertThat(service.cascade(AGENCY).getAdviceSeekers()).isEqualTo(1L);
+    } finally {
+      TenantContext.clear();
+    }
+    verifyNoInteractions(agencyService);
+  }
+
+  @Test
+  void nobodyIsDeletedWhileTheTenantOfTheCentreIsUnknown() {
+    when(inviteRevocation.revokeForAgency(AGENCY)).thenReturn(new Revoked(0, 0));
+    when(groupChatDeleter.deleteChatsOf(AGENCY)).thenReturn(new Deleted(0, List.of()));
+
+    TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
+    try {
+      var result = service.cascade(AGENCY);
+
+      assertThat(result.getComplete()).isFalse();
+      assertThat(result.getFailures())
+          .extracting("kind", "id", "reason")
+          .containsExactly(tuple(KindEnum.ADVICE_SEEKER, null, "NotFoundException"));
+    } finally {
+      TenantContext.clear();
+    }
+    verifyNoInteractions(adviceSeekerUnlinker, askerUserAdminFacade);
   }
 
   private static ConsultantAgencyBase base(String consultantId, long agencyId) {

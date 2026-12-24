@@ -730,14 +730,7 @@ class CaseHandoverServiceTest {
   }
 
   @ParameterizedTest
-  @ValueSource(
-      strings = {
-        "other-owner",
-        "wrong-tenant",
-        "technical-tenant",
-        "missing-tenant",
-        "user-tenant"
-      })
+  @ValueSource(strings = {"other-owner", "wrong-tenant", "technical-tenant", "missing-tenant"})
   void consentPreference_rejectsReadAndSaveOutsideOwnerTenant(String scenario) {
     asker.setTenantId(7L);
     TenantContext.setCurrentTenant(7L);
@@ -751,7 +744,6 @@ class CaseHandoverServiceTest {
       case "wrong-tenant" -> TenantContext.setCurrentTenant(8L);
       case "technical-tenant" -> TenantContext.setCurrentTenant(0L);
       case "missing-tenant" -> TenantContext.clear();
-      case "user-tenant" -> asker.setTenantId(8L);
       default -> throw new AssertionError(scenario);
     }
     try {
@@ -761,6 +753,17 @@ class CaseHandoverServiceTest {
       assertFalse(session.isAlwaysAskBeforeAdditionalAccess());
       verify(sessionRepository, never()).save(any());
       verify(sessionRepository, never()).updateAdditionalAccessPreference(anyLong(), anyBoolean());
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void consentPreference_belongsToTheOwnerEvenWhenRegisteredWithAnotherTenant() {
+    asker.setTenantId(8L);
+    TenantContext.setCurrentTenant(7L);
+    try {
+      caseHandoverService.getConsentPreference(123L);
     } finally {
       TenantContext.clear();
     }
@@ -2958,10 +2961,26 @@ class CaseHandoverServiceTest {
   }
 
   @Test
-  void getRequestStatus_adviceSeekerOfAnotherTenantCannotReadAClosedRequest() {
+  void getRequestStatus_ownerRegisteredWithAnotherTenantReadsTheClosedRequest() {
+    // ORISO-Frontend#3066: the conversation belongs to its Träger, the account may not.
     CaseHandoverRequest request = pendingConsentRequest();
     request.setStatus(CaseHandoverRequest.Status.GRANTED);
     asker.setTenantId(8L);
+    when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
+    when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
+        .thenReturn(Optional.of(request));
+
+    assertEquals("GRANTED", caseHandoverService.getRequestStatus(123L, 88L).getStatus());
+  }
+
+  @Test
+  void getRequestStatus_anotherAdviceSeekerOfAnotherTenantCannotReadAClosedRequest() {
+    CaseHandoverRequest request = pendingConsentRequest();
+    request.setStatus(CaseHandoverRequest.Status.GRANTED);
+    User stranger = new User();
+    stranger.setUserId("stranger");
+    stranger.setTenantId(8L);
+    when(userAccountService.retrieveValidatedUser()).thenReturn(stranger);
     when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
     when(caseHandoverRequestRepository.findWithoutLockByIdAndSessionId(88L, 123L))
         .thenReturn(Optional.of(request));

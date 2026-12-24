@@ -71,11 +71,7 @@ public class RequestedContactSheetService {
     }
     Long tenantId = session.getTenantId();
     Long agencyId = session.getAgencyId();
-    if (tenantId == null
-        || tenantId <= 0
-        || agencyId == null
-        || agencyId <= 0
-        || !Objects.equals(tenantId, seeker.getTenantId())) {
+    if (tenantId == null || tenantId <= 0 || agencyId == null || agencyId <= 0) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "Session has no valid agency");
     }
 

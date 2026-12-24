@@ -101,7 +101,7 @@ public class MatrixCallObservationService {
         || (conversation.getChatId() == null) == (conversation.getSessionId() == null)) {
       return notFound("source room resolves to no single conversation");
     }
-    if (actor.getTenantId() == null || !actor.getTenantId().equals(conversation.getTenantId())) {
+    if (actor.getTenantId() == null || !mayAct(actor, conversation)) {
       return notFound("actor tenant differs from conversation tenant");
     }
     // A readable invite already produced the authoritative binding; notifications of both paths
@@ -111,7 +111,7 @@ public class MatrixCallObservationService {
     if (preemptedByBinding(sourceRoomId, callId)) {
       return notFound("call already has an authoritative binding");
     }
-    String creator = matrixIdOf(actor, conversation.getTenantId()).orElse(null);
+    String creator = matrixIdOf(actor, conversation).orElse(null);
     // Matrix evidence first, with no transaction open (#1630).
     var members = matrix.getCallRoomMembers(sourceRoomId).orElse(null);
     if (creator == null) return notFound("actor has no Matrix identity in the tenant");
@@ -228,7 +228,7 @@ public class MatrixCallObservationService {
       String callId,
       String mediaRoomId,
       boolean video) {
-    var identities = identities(members, creator, conversation.getTenantId());
+    var identities = identities(members, creator, conversation);
     var creatorIdentity = identities.get(creator);
     if (creatorIdentity == null) return;
     for (String member : members) {
@@ -257,10 +257,10 @@ public class MatrixCallObservationService {
       return Outcome.NOT_FOUND;
     }
     var conversation = conversations.resolve(sourceRoomId).orElse(null);
-    if (conversation == null || !actor.getTenantId().equals(conversation.getTenantId())) {
+    if (conversation == null || !mayAct(actor, conversation)) {
       return Outcome.NOT_FOUND;
     }
-    String caller = matrixIdOf(actor, conversation.getTenantId()).orElse(null);
+    String caller = matrixIdOf(actor, conversation).orElse(null);
     if (caller == null) return Outcome.NOT_FOUND;
     // Unknown audience: fail before recording the end, so a retry can still notify (#1630: and
     // before any transaction is open).
@@ -468,7 +468,7 @@ public class MatrixCallObservationService {
    */
   private void notifyEnded(
       MatrixCallConversation conversation, List<String> members, MatrixCallObservation row) {
-    var identities = identities(members, row.getCreatorMatrixId(), row.getTenantId());
+    var identities = identities(members, row.getCreatorMatrixId(), conversation);
     announceSessionCall(conversation, identities.get(row.getCreatorMatrixId()), row);
     var binding =
         bindings.findBySourceRoomIdAndCallId(conversation.getMatrixRoomId(), row.getCallId());
@@ -745,8 +745,16 @@ public class MatrixCallObservationService {
     return value == null ? 0L : value;
   }
 
-  private Optional<String> matrixIdOf(AuthenticatedUser actor, Long tenantId) {
+  /** In the conversation's Träger, or the advice seeker of the conversation themselves. */
+  private boolean mayAct(AuthenticatedUser actor, MatrixCallConversation conversation) {
+    return actor.getTenantId().equals(conversation.getTenantId())
+        || SessionSeekers.isSeekerOf(users, conversation, actor);
+  }
+
+  private Optional<String> matrixIdOf(
+      AuthenticatedUser actor, MatrixCallConversation conversation) {
     if (actor.getUserId() == null) return Optional.empty();
+    Long tenantId = conversation.getTenantId();
     Optional<String> id =
         actor.isConsultant()
             ? consultants
@@ -755,7 +763,10 @@ public class MatrixCallObservationService {
                 .map(u -> u.getMatrixUserId())
             : users
                 .findByUserIdAndDeleteDateIsNull(actor.getUserId())
-                .filter(u -> Objects.equals(u.getTenantId(), tenantId))
+                .filter(
+                    u ->
+                        Objects.equals(u.getTenantId(), tenantId)
+                            || SessionSeekers.isSeekerOf(users, conversation, actor))
                 .map(u -> u.getMatrixUserId());
     return id.filter(value -> !value.isBlank());
   }
@@ -768,7 +779,8 @@ public class MatrixCallObservationService {
    * SoleCounsellor rule; fail closed). {@code alsoResolve} adds an id outside {@code members}.
    */
   private Map<String, Identity> identities(
-      Collection<String> members, String alsoResolve, Long tenantId) {
+      Collection<String> members, String alsoResolve, MatrixCallConversation conversation) {
+    Long tenantId = conversation.getTenantId();
     var wanted = new LinkedHashSet<String>();
     for (String member : members) if (member != null && !member.isBlank()) wanted.add(member);
     if (alsoResolve != null && !alsoResolve.isBlank()) wanted.add(alsoResolve);
@@ -784,6 +796,10 @@ public class MatrixCallObservationService {
           .computeIfAbsent(user.getMatrixUserId(), key -> new ArrayList<>())
           .add(user.getUserId());
     }
+    SessionSeekers.of(users, conversation.getSessionId())
+        .filter(seeker -> wanted.contains(seeker.getMatrixUserId()))
+        .ifPresent(
+            seeker -> askers.putIfAbsent(seeker.getMatrixUserId(), List.of(seeker.getUserId())));
     var rest = new LinkedHashSet<>(wanted);
     rest.removeAll(askers.keySet());
     askers.forEach(

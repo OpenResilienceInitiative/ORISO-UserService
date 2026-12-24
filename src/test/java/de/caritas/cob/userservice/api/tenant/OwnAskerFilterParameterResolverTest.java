@@ -1,0 +1,93 @@
+package de.caritas.cob.userservice.api.tenant;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+
+/** Who sees own rows of other Träger: a pure advice seeker, nobody else (ORISO-Frontend#3066). */
+class OwnAskerFilterParameterResolverTest {
+
+  private final OwnAskerFilterParameterResolver resolver = new OwnAskerFilterParameterResolver();
+
+  @AfterEach
+  void signOut() {
+    SecurityContextHolder.clearContext();
+  }
+
+  @Test
+  void anAdviceSeekerIsTheOwnerOfTheirRows() {
+    signInWith(List.of("user", "offline_access"));
+    assertThat(resolver.get()).isEqualTo("caller");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "consultant",
+        "tenant-admin",
+        "single-tenant-admin",
+        "agency-admin",
+        "restricted-agency-admin",
+        "user-admin",
+        "topic-admin",
+        "technical",
+        "anonymous"
+      })
+  void anyOtherPlatformRoleGetsNoWiderView(String role) {
+    signInWith(List.of(role));
+    assertThat(resolver.get()).isEmpty();
+
+    signInWith(List.of("user", role));
+    assertThat(resolver.get()).isEmpty();
+  }
+
+  @Test
+  void aClientRoleCountsLikeARealmRole() {
+    signIn(
+        Map.of(
+            "realm_access", Map.of("roles", List.of("user")),
+            "resource_access", Map.of("app", Map.of("roles", List.of("consultant")))));
+    assertThat(resolver.get()).isEmpty();
+  }
+
+  @Test
+  void noKnownRoleNoCallerAndAGuestMatchNothing() {
+    signInWith(List.of("offline_access"));
+    assertThat(resolver.get()).isEmpty();
+
+    SecurityContextHolder.clearContext();
+    assertThat(resolver.get()).isEmpty();
+
+    SecurityContextHolder.getContext()
+        .setAuthentication(
+            new AnonymousAuthenticationToken(
+                "key", "caller", AuthorityUtils.createAuthorityList("ROLE_ANONYMOUS")));
+    assertThat(resolver.get()).isEmpty();
+  }
+
+  private static void signInWith(List<String> roles) {
+    signIn(Map.of("realm_access", Map.of("roles", roles)));
+  }
+
+  private static void signIn(Map<String, Object> claims) {
+    var token =
+        Jwt.withTokenValue("token")
+            .header("alg", "none")
+            .subject("caller")
+            .claims(all -> all.putAll(claims))
+            .build();
+    SecurityContextHolder.getContext()
+        .setAuthentication(
+            new JwtAuthenticationToken(token, AuthorityUtils.createAuthorityList("ANY")));
+  }
+}

@@ -127,7 +127,8 @@ public class MatrixSessionCallBindingService {
     // The call room names this call and conversation, and the caller created it and wrote that
     // binding (shared with the plaintext-invite path).
     if (!callRoom.isBoundBy(sourceRoomId, callId, mediaRoomId, caller)) return false;
-    Set<String> invitees = invitees(members, caller, conversation.getTenantId());
+    Set<String> invitees =
+        invitees(members, caller, conversation.getTenantId(), conversation.getSessionId());
 
     Result written = null;
     for (int attempt = 0; written == null; attempt++) {
@@ -470,8 +471,8 @@ public class MatrixSessionCallBindingService {
    * held by more than one not deleted account of the tenant stands for nobody (SoleCounsellor; fail
    * closed). The single-row finders threw on such an id, which aborted the registration.
    */
-  private Set<String> invitees(List<String> members, String caller, Long tenantId) {
-    return CallInvitees.of(users, consultants, members, caller, tenantId);
+  private Set<String> invitees(List<String> members, String caller, Long tenantId, Long sessionId) {
+    return CallInvitees.of(users, consultants, members, caller, tenantId, sessionId);
   }
 
   /**
