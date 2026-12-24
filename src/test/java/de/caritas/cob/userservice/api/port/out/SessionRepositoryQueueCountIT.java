@@ -119,6 +119,7 @@ class SessionRepositoryQueueCountIT {
         session -> {
           session.setRegistrationType(REGISTERED);
           session.setPostcode("00000");
+          session.setAnonymousStyle(true);
           session.setCreateDate(referenceCreateDate.minusMinutes(5));
           session.setUpdateDate(nowInUtc());
         });
