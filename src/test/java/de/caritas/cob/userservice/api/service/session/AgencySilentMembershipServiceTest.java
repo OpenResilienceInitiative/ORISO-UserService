@@ -50,6 +50,7 @@ class AgencySilentMembershipServiceTest {
   private static final String AGENCY_TOKEN = "agency-access-token";
 
   @Mock private ConsultantRepository consultantRepository;
+  @Mock private de.caritas.cob.userservice.api.port.out.UserRepository userRepository;
   @Mock private SessionRoomGateway sessionRoomGateway;
   @Mock private UserHelper userHelper;
   @Mock private UsernameTranscoder usernameTranscoder;
@@ -183,6 +184,30 @@ class AgencySilentMembershipServiceTest {
     when(sessionRoomGateway.loginAsUser("@c-known:example.org")).thenReturn("token-known");
     when(consultantRepository.findByMatrixUserId("@c-known:example.org"))
         .thenReturn(List.of(consultantWithAccount("c-former", "@c-known:example.org")));
+
+    var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
+
+    assertEquals(0, joined);
+    assertEquals(null, fresh.getMatrixUserId());
+    verify(sessionRoomGateway, never()).updateUserDisplayName(anyString(), anyString());
+  }
+
+  @Test
+  @DisplayName("an account that an advice seeker holds is neither renamed nor adopted (#1203)")
+  void joinAgencyConsultants_leavesAnAccountOfAnAdviceSeekerAlone() throws Exception {
+    var fresh = consultantWithAccount("c-known", null);
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(fresh));
+    when(usernameTranscoder.decodeUsername("c-known")).thenReturn("c-known");
+    when(consultantDisplayNameResolver.resolveMatrixDisplayName(any(Consultant.class)))
+        .thenReturn("pseudonym");
+    when(sessionRoomGateway.createUser(eq("c-known"), anyString(), anyString()))
+        .thenThrow(new MatrixCreateUserException("already exists"));
+    when(sessionRoomGateway.userIdFor("c-known")).thenReturn("@c-known:example.org");
+    when(sessionRoomGateway.isUsableAccount("@c-known:example.org")).thenReturn(true);
+    when(sessionRoomGateway.loginAsUser("@c-known:example.org")).thenReturn("token-known");
+    when(userRepository.findByMatrixUserIdAndDeleteDateIsNull("@c-known:example.org"))
+        .thenReturn(java.util.Optional.of(new de.caritas.cob.userservice.api.model.User()));
 
     var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
 

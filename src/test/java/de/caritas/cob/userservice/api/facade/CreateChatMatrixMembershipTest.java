@@ -41,7 +41,7 @@ class CreateChatMatrixMembershipTest {
     var transcoder = mock(UsernameTranscoder.class);
     var names = mock(ConsultantDisplayNameResolver.class);
     var membership =
-        new AgencySilentMembershipService(consultants, gateway, helper, transcoder, names);
+        new AgencySilentMembershipService(consultants, users, gateway, helper, transcoder, names);
     var moderatorPower =
         mock(de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService.class);
     var facade =
