@@ -34,7 +34,7 @@ class CreateAdminAgencyRelationServiceTest {
 
   @InjectMocks private CreateAdminAgencyRelationService service;
 
-  // ─── Happy path ───────────────────────────────────────────────────────────
+  // Happy path
 
   @Test
   void create_Should_SaveAdminAgency_When_AdminAndAgencyExist() {
@@ -99,7 +99,7 @@ class CreateAdminAgencyRelationServiceTest {
     org.assertj.core.api.Assertions.assertThat(captor.getValue().getUpdateDate()).isNotNull();
   }
 
-  // ─── Agency not found ─────────────────────────────────────────────────────
+  // Agency not found
 
   @Test
   void create_Should_ThrowBadRequestException_When_AgencyNotFound() {
@@ -114,7 +114,7 @@ class CreateAdminAgencyRelationServiceTest {
     verify(adminAgencyRepository, never()).save(any());
   }
 
-  // ─── Admin not found (delegated to RetrieveAdminService) ─────────────────
+  // Admin not found (delegated to RetrieveAdminService)
 
   @Test
   void create_Should_PropagateException_When_AdminNotFound() {
@@ -128,7 +128,7 @@ class CreateAdminAgencyRelationServiceTest {
     verify(adminAgencyRepository, never()).save(any());
   }
 
-  // ─── helpers ──────────────────────────────────────────────────────────────
+  // helpers
 
   private Admin buildAdmin(String id) {
     return Admin.builder()

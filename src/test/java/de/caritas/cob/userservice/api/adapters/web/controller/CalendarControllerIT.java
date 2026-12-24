@@ -96,7 +96,17 @@ class CalendarControllerIT {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final ZoneId PLATFORM_ZONE = ZoneId.of("Europe/Berlin");
   private static final Set<String> COLLEAGUE_FIELDS =
-      Set.of("id", "type", "start", "end", "ownerId", "kind", "title", "movable");
+      Set.of(
+          "id",
+          "type",
+          "start",
+          "end",
+          "ownerId",
+          "kind",
+          "title",
+          "movable",
+          "status",
+          "allowedActions");
 
   @Autowired private TenantFixtures fixtures;
   @Autowired private MockMvc mockMvc;
@@ -145,6 +155,7 @@ class CalendarControllerIT {
   void removeSeededRows() {
     Tenants.acrossAll(
         () -> {
+          conflictRows.deleteAll();
           blockers.deleteAll();
           chats.deleteAll(seededChats);
           inviteLinks.deleteAll(seededLinks);
@@ -171,11 +182,98 @@ class CalendarControllerIT {
 
     assertThat(JSON.readValue(moved, Map.class).get("kind")).isEqualTo("PHONE");
     assertThat(list(get("/users/appointments/upcoming")).get(0).get("kind")).isEqualTo("PHONE");
-    var legacy = appointment(null, in(30), in(31));
+    // A row from before the kind existed: the API stores none any more (#1000), so it is put
+    // into the table directly.
+    var legacy = appointmentOf(session, in(30), in(31), null).getId().toString();
     assertThat(list(get("/users/appointments/upcoming")))
         .filteredOn(row -> row.get("id").equals(legacy))
         .hasSize(1)
         .allMatch(row -> row.get("kind") == null);
+  }
+
+  @Autowired
+  private de.caritas.cob.userservice.api.port.out.CalendarConflictRepository conflictRows;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.service.calendar.CalendarConflictSweep conflictSweep;
+
+  /**
+   * ORISO-UserService#1000 (ADR-020): a blocker saved over a confirmed appointment keeps the
+   * appointment and opens a persisted conflict, named on both entries; removing the blocker
+   * resolves it.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void blockerOverAnAppointment_Should_OpenAPersistedConflict_And_KeepTheAppointment()
+      throws Exception {
+    actAsCounsellor(counsellor);
+    var appointmentId = appointment("VIDEO", in(24), in(25));
+    var blockerId = (String) createBlocker(in(24), in(26), "Away", null).get(0).get("id");
+
+    var entries = list(entries(in(0), in(72)));
+
+    // Both start together, so their order is by id: pick them by type.
+    var appointment =
+        entries.stream().filter(e -> "APPOINTMENT".equals(e.get("type"))).findFirst().orElseThrow();
+    var blockerEntry =
+        entries.stream().filter(e -> "BLOCKER".equals(e.get("type"))).findFirst().orElseThrow();
+    assertThat(appointment.get("id")).isEqualTo(appointmentId);
+    assertThat(appointment.get("status")).isEqualTo("CONFIRMED");
+    var onAppointment = (List<Map<String, Object>>) appointment.get("conflicts");
+    assertThat(onAppointment).hasSize(1);
+    assertThat(onAppointment.get(0).get("conflictsWith")).isEqualTo(blockerId);
+    // 24 h away: 15 minutes before the start comes before one week after the blocker.
+    assertThat(Instant.parse((String) onAppointment.get(0).get("resolveBy")))
+        .isEqualTo(Instant.parse((String) appointment.get("start")).minusSeconds(15 * 60));
+    var onBlocker = (List<Map<String, Object>>) blockerEntry.get("conflicts");
+    assertThat(onBlocker).hasSize(1);
+    assertThat(onBlocker.get(0).get("conflictsWith")).isEqualTo(appointmentId);
+    assertThat(onBlocker.get(0).get("id")).isEqualTo(onAppointment.get(0).get("id"));
+    var row = Tenants.acrossAll(() -> conflictRows.findAll()).iterator().next();
+    assertThat(row.getStatus().name()).isEqualTo("OPEN");
+    assertThat(row.getResolveWithinMinutes()).isEqualTo(10080);
+
+    mockMvc
+        .perform(csrf(delete("/users/calendar/blockers/" + blockerId)))
+        .andExpect(status().isNoContent());
+
+    assertThat(list(entries(in(0), in(72))))
+        .hasSize(1)
+        .allMatch(entry -> !entry.containsKey("conflicts"));
+    var closed = Tenants.acrossAll(() -> conflictRows.findAll()).iterator().next();
+    assertThat(closed.getStatus().name()).isEqualTo("RESOLVED");
+    assertThat(closed.getReason().name()).isEqualTo("BLOCKER_REMOVED");
+  }
+
+  /** #1000: unresolved at its deadline, the conflict cancels the appointment, exactly once. */
+  @Test
+  void unresolvedConflict_Should_CancelTheAppointmentOnce_And_KeepTheReason() throws Exception {
+    actAsCounsellor(counsellor);
+    var appointmentId = appointment("VIDEO", in(24), in(25));
+    createBlocker(in(24), in(26), "Away", null);
+    var deadline = in(24).minusSeconds(15 * 60);
+
+    var early = Tenants.acrossAll(() -> conflictSweep.run(deadline.minusSeconds(60)));
+    assertThat(early.cancelled()).isZero();
+    assertThat(list(get("/users/appointments/upcoming")))
+        .extracting(row -> row.get("id"))
+        .containsExactly(appointmentId);
+
+    var due = Tenants.acrossAll(() -> conflictSweep.run(deadline));
+    var again = Tenants.acrossAll(() -> conflictSweep.run(deadline.plusSeconds(300)));
+
+    assertThat(due.cancelled()).isEqualTo(1);
+    assertThat(again.cancelled()).isZero();
+    assertThat(list(get("/users/appointments/upcoming"))).isEmpty();
+    var stored =
+        Tenants.acrossAll(() -> appointments.findById(java.util.UUID.fromString(appointmentId)))
+            .orElseThrow();
+    assertThat(stored.getStatus()).isEqualTo(SessionAppointment.Status.CANCELLED);
+    var closed = Tenants.acrossAll(() -> conflictRows.findAll()).iterator().next();
+    assertThat(closed.getStatus().name()).isEqualTo("AUTO_CANCELLED");
+    assertThat(closed.getReason().name()).isEqualTo("DEADLINE_PASSED");
+    // The cancelled appointment no longer conflicts with the blocker that stays.
+    assertThat(list(entries(in(0), in(72)))).allMatch(entry -> !entry.containsKey("conflicts"));
   }
 
   @Test
@@ -198,6 +296,14 @@ class CalendarControllerIT {
     assertThat(appointment.get("sessionId")).isEqualTo(session.getId().intValue());
     assertThat(appointment.get("title")).isEqualTo(asker.getUsername());
     assertThat(appointment.get("movable")).isEqualTo(true);
+    // #1000: explicit status and allowed actions on every kind of entry.
+    assertThat(entries)
+        .extracting(row -> row.get("status"))
+        .containsExactly("CONFIRMED", "CONFIRMED", "BLOCKED", "BLOCKED");
+    assertThat(entries)
+        .extracting(row -> row.get("allowedActions"))
+        .containsExactly(
+            List.of("MOVE", "CANCEL"), List.of(), List.of("MOVE", "DELETE"), List.of());
     assertThat(appointment).doesNotContainKeys("participants", "participantCount");
     assertThat(entries.get(1).get("id")).isEqualTo("chat-" + chat.getId() + "-0");
     assertThat(entries.get(1).get("title")).isEqualTo("Synthetic group topic");
@@ -411,6 +517,9 @@ class CalendarControllerIT {
     for (var entry : entries) {
       assertThat(entry.keySet()).isSubsetOf(COLLEAGUE_FIELDS);
       assertThat(entry).doesNotContainKeys("sessionId", "seriesId", "title");
+      // #1000: a colleague learns that the time is taken, and may do nothing with it.
+      assertThat(entry.get("status")).isIn("CONFIRMED", "BLOCKED");
+      assertThat((List<?>) entry.get("allowedActions")).isEmpty();
     }
     assertThat(response)
         .doesNotContain("sessionId", "seriesId", "title", "BUSY")

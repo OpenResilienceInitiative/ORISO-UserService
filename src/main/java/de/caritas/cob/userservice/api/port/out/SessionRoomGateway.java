@@ -63,4 +63,10 @@ public interface SessionRoomGateway {
   boolean isConfirmedOutOfRoom(String roomId, String matrixUserId);
 
   String userIdFor(String localpart);
+
+  /**
+   * True only when the homeserver confirms an active account under this id. A login-as-user probe
+   * is no such proof: Synapse answers it for a deactivated, even erased, account too.
+   */
+  boolean isUsableAccount(String matrixUserId);
 }

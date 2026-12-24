@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.session;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -126,6 +127,7 @@ class AgencySilentMembershipServiceTest {
     when(sessionRoomGateway.createUser(eq("c-known"), anyString(), anyString()))
         .thenThrow(new MatrixCreateUserException("already exists"));
     when(sessionRoomGateway.userIdFor("c-known")).thenReturn("@c-known:example.org");
+    when(sessionRoomGateway.isUsableAccount("@c-known:example.org")).thenReturn(true);
     when(sessionRoomGateway.loginAsUser("@c-known:example.org")).thenReturn("token-known");
     when(sessionRoomGateway.joinRoom(ROOM_ID, "token-known")).thenReturn(true);
 
@@ -133,6 +135,65 @@ class AgencySilentMembershipServiceTest {
 
     assertEquals(1, joined);
     assertEquals("@c-known:example.org", fresh.getMatrixUserId());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  @DisplayName("an erased (or possibly erased) Matrix account is not bound through the login probe")
+  void joinAgencyConsultants_doesNotBindAnErasedMatrixAccount(boolean confirmedErased)
+      throws Exception {
+    // Frank's decision (21 Dec 2026): an erased account is never handed to a new person.
+    var fresh = consultantWithAccount("c-erased", null);
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(fresh));
+    when(usernameTranscoder.decodeUsername("c-erased")).thenReturn("c-erased");
+    when(sessionRoomGateway.createUser(eq("c-erased"), anyString(), any()))
+        .thenThrow(
+            confirmedErased
+                ? new de.caritas.cob.userservice.api.exception.matrix.MatrixErasedAccountException(
+                    "erased")
+                : new de.caritas.cob.userservice.api.exception.matrix
+                    .MatrixAccountNotReactivatedException("erased status unknown"));
+    org.mockito.Mockito.lenient()
+        .when(sessionRoomGateway.userIdFor("c-erased"))
+        .thenReturn("@c-erased:example.org");
+    org.mockito.Mockito.lenient()
+        .when(sessionRoomGateway.loginAsUser("@c-erased:example.org"))
+        .thenReturn("token-erased");
+    // Even an account the usable-account check would let through: the refusal stops first.
+    org.mockito.Mockito.lenient().when(sessionRoomGateway.isUsableAccount(any())).thenReturn(true);
+
+    var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
+
+    assertEquals(0, joined);
+    assertNull(fresh.getMatrixUserId());
+    verify(sessionRoomGateway, never()).isUsableAccount(any());
+    verify(sessionRoomGateway, never()).loginAsUser("@c-erased:example.org");
+    verify(consultantRepository, never()).save(fresh);
+  }
+
+  @Test
+  @DisplayName("the login probe never binds a deactivated account, whatever made creation fail")
+  void joinAgencyConsultants_doesNotProbeIntoADeactivatedAccount() throws Exception {
+    // A timeout or 502 at registration says nothing about the account behind the localpart; the
+    // admin login-as-user probe answers for a deactivated (maybe erased) account too.
+    var fresh = consultantWithAccount("c-gone", null);
+    when(consultantRepository.findByConsultantAgenciesAgencyIdAndDeleteDateIsNull(AGENCY_ID))
+        .thenReturn(List.of(fresh));
+    when(usernameTranscoder.decodeUsername("c-gone")).thenReturn("c-gone");
+    when(sessionRoomGateway.createUser(eq("c-gone"), anyString(), any()))
+        .thenThrow(new MatrixCreateUserException("Could not create user: 502"));
+    when(sessionRoomGateway.userIdFor("c-gone")).thenReturn("@c-gone:example.org");
+    when(sessionRoomGateway.isUsableAccount("@c-gone:example.org")).thenReturn(false);
+    org.mockito.Mockito.lenient()
+        .when(sessionRoomGateway.loginAsUser("@c-gone:example.org"))
+        .thenReturn("token-gone");
+
+    var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
+
+    assertEquals(0, joined);
+    assertNull(fresh.getMatrixUserId());
+    verify(sessionRoomGateway, never()).loginAsUser("@c-gone:example.org");
   }
 
   @Test

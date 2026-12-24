@@ -86,6 +86,7 @@ public class SessionDataServiceTest {
         sessionDataService, "sessionService", realAccess);
     var session = aliasSession();
     session.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    session.getUser().setUsername("katze_mika_1234");
     when(repository.findById(SESSION_ID)).thenReturn(Optional.of(session));
     when(authenticatedUser.getRoles())
         .thenReturn(
@@ -254,6 +255,24 @@ public class SessionDataServiceTest {
   }
 
   @Test
+  void aMissingLiveChatChoiceKeepsTheGeneratedLoginAndRejectsTypedNames() {
+    var session = liveChatGuestSession();
+    when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(tenant(true));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                sessionDataService.saveSessionData(
+                    session, new SessionDataDTO().displayName("Jules")))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException.class);
+    org.mockito.Mockito.verifyNoInteractions(sessionDataRepository);
+
+    sessionDataService.saveSessionData(
+        session, new SessionDataDTO().displayName("baer_jules_3873"));
+    verify(sessionDataRepository).saveAll(any());
+  }
+
+  @Test
   void liveChatGuestMayStillTypeANameWhereTheTraegerAllowsIt() {
     var session = liveChatGuestSession();
     when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(liveChatTyping(true));
@@ -266,7 +285,9 @@ public class SessionDataServiceTest {
   @Test
   void theGlobalNoFreeNamesSwitchAlsoLimitsALiveChatGuestToTheirLogin() {
     var session = liveChatGuestSession();
-    when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(tenant(false));
+    var policy = liveChatTyping(true);
+    policy.getSettings().featureDisplayNameEditable(false);
+    when(tenantService.getRestrictedTenantDataFresh(42L)).thenReturn(policy);
 
     org.assertj.core.api.Assertions.assertThatThrownBy(
             () ->

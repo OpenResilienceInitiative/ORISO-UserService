@@ -101,6 +101,7 @@ class AddonNotificationMailerTest {
             Map.of(
                 "tenantId", "3",
                 "recipientTenantId", "3",
+                "recipientRole", "asker",
                 "url", "https://traeger.example.org"));
   }
 
@@ -147,11 +148,12 @@ class AddonNotificationMailerTest {
   }
 
   @Test
-  void consultantWhoWantsNewMessageMailGetsTheNeutralMail() {
+  void consultantWhoWantsNewMessageMailGetsTheCounsellorCopy() {
     var mail = mailer.mailFor(RecipientKind.CONSULTANT, CONSULTANT_ID, 3L).orElseThrow();
 
     assertThat(mail.getEmail()).isEqualTo("consultant@example.org");
     assertThat(mail.getDialect()).isEqualTo(Dialect.FORMAL);
+    assertThat(attributes(mail)).containsEntry("recipientRole", "consultant");
   }
 
   @Test

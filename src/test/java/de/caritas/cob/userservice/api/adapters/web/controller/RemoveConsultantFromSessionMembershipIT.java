@@ -195,7 +195,7 @@ class RemoveConsultantFromSessionMembershipIT {
         .removeMemberFromRoom(MATRIX_ROOM, roomMember.getMatrixUserId());
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private MockHttpServletRequestBuilder removeFromSession(Consultant consultant) {
     return delete("/users/sessions/" + session.getId() + "/consultant/" + consultant.getId())

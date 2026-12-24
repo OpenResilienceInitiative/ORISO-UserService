@@ -41,12 +41,14 @@ public interface MatrixCallBindingRepository
   @org.springframework.data.jpa.repository.Query(
       "select b.mediaRoomId from MatrixCallBinding b left join b.devices d "
           + "where b.endedAt is null and b.mediaObservedAt is not null "
-          + "group by b.mediaRoomId, b.startedAt, b.inviteExpiresAt "
+          + "group by b.mediaRoomId, b.startedAt, b.inviteExpiresAt, b.moderatorDeadline "
           + "having (b.startedAt is null and b.inviteExpiresAt <= :now) "
           // #1627: a started call whose last device was erased with a deleted account has no
-          // device left; it expires like a call whose devices all ran out.
-          + "or (b.startedAt is not null and coalesce(max(d.expiresAt), 0) <= :now) "
-          + "order by b.mediaRoomId")
+          // device left; it expires like a call whose devices all ran out. A video circle whose
+          // last moderator left ends at its moderator deadline instead (FE#3032 R19).
+          + "or (b.startedAt is not null and b.moderatorDeadline is null "
+          + "and coalesce(max(d.expiresAt), 0) <= :now) "
+          + "or b.moderatorDeadline <= :now order by b.mediaRoomId")
   java.util.List<String> findExpiryCandidates(
       @org.springframework.data.repository.query.Param("now") long now,
       org.springframework.data.domain.Pageable page);

@@ -308,7 +308,6 @@ public class AssignEnquiryFacade {
         String existingRoomId = session.getMatrixRoomId();
 
         if (existingRoomId != null && !existingRoomId.isBlank()) {
-          // REUSE EXISTING ROOM (agency-user room)
           log.info(
               "Reusing existing Matrix room {} for session {} (agency-user room)",
               existingRoomId,
@@ -704,6 +703,13 @@ public class AssignEnquiryFacade {
           "Matrix user creation returned no userId for localpart {}, skipping fallback",
           matrixLocalpart);
       return null;
+    } catch (
+        de.caritas.cob.userservice.api.exception.matrix.MatrixAccountNotReactivatedException e) {
+      // A deactivated account that is erased, or may be: never handed to anyone again, and the
+      // login probe below would succeed for it although it is deactivated (Frank's decision of 21
+      // Dec 2026).
+      log.warn("The deactivated chat account behind this username is not reused");
+      return null;
     } catch (de.caritas.cob.userservice.api.exception.matrix.MatrixCreateUserException e) {
       // The server rejected the registration, most likely because the account already exists.
       // Try to verify and reuse it via a login probe.
@@ -724,7 +730,10 @@ public class AssignEnquiryFacade {
 
     if (tryFallback) {
       var candidateUserId = sessionRoomGateway.userIdFor(matrixLocalpart);
-      if (!isBlank(sessionRoomGateway.loginAsUser(candidateUserId))) {
+      // Only an account the homeserver confirms as active: the login probe alone also answers for
+      // a deactivated, even erased, account (Frank's decision of 21 Dec 2026).
+      if (sessionRoomGateway.isUsableAccount(candidateUserId)
+          && !isBlank(sessionRoomGateway.loginAsUser(candidateUserId))) {
         log.info(
             "Resolved existing Matrix account for localpart {}: {}",
             matrixLocalpart,

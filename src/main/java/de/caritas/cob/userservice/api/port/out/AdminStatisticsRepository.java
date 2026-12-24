@@ -88,7 +88,7 @@ public interface AdminStatisticsRepository extends Repository<Session, Long> {
     Long getTotal();
   }
 
-  /* ---------- tenant scope: grouped by agency ---------- */
+  /* tenant scope: grouped by agency */
 
   @Query(
       nativeQuery = true,
@@ -242,7 +242,7 @@ public interface AdminStatisticsRepository extends Repository<Session, Long> {
       @Param("fromDate") LocalDateTime fromDate,
       @Param("toDate") LocalDateTime toDate);
 
-  /* ---------- platform scope: grouped by tenant ---------- */
+  /* platform scope: grouped by tenant */
 
   @Query(
       nativeQuery = true,

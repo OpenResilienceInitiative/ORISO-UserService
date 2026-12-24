@@ -37,6 +37,7 @@ public class DeleteSingleRoomAndSessionAction extends DeleteRoomsAndSessionActio
       TeamDiscussionRepository teamDiscussionRepository,
       TeamDiscussionPurgeService teamDiscussionPurgeService,
       de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callIdentityErasure,
+      de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService matrixSynapseService,
       LifecycleEventPublisher lifecycleEventPublisher) {
     super(
         sessionRepository,
@@ -46,7 +47,8 @@ public class DeleteSingleRoomAndSessionAction extends DeleteRoomsAndSessionActio
         sessionTopicRepository,
         teamDiscussionRepository,
         teamDiscussionPurgeService,
-        callIdentityErasure);
+        callIdentityErasure,
+        matrixSynapseService);
     this.lifecycleEventPublisher = lifecycleEventPublisher;
   }
 
@@ -63,6 +65,7 @@ public class DeleteSingleRoomAndSessionAction extends DeleteRoomsAndSessionActio
         actionTarget.getSession(),
         actionTarget.getDeletionWorkflowErrors(),
         actionTarget.isKeepSessionOnChildFailure())) {
+      actionTarget.setSessionDeleted(true);
       lifecycleEventPublisher.sessionDeleted(deletedSession);
     }
   }

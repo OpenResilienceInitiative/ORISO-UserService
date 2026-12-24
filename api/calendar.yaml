@@ -365,7 +365,8 @@ paths:
         400:
           description: BAD REQUEST - more than 14 windows, a weekday outside 0..6, a time not in
             HH:mm, a start not before its end, two windows of one weekday overlapping,
-            noticeDays outside 0..30 or slotMinutes not 30 or 60; nothing is stored
+            noticeDays outside 0..30, slotMinutes not 30 or 60 or conflictMinutes outside
+            15..86400; nothing is stored
         401:
           description: UNAUTHORIZED - no/invalid Keycloak token
         403:
@@ -1094,6 +1095,30 @@ components:
         - BLOCKER
         - BUSY
         - ABSENCE
+    CalendarEntryStatus:
+      description: Where the entry stands, for every kind of entry (ORISO-UserService#1000).
+        CONFIRMED - it takes place. REQUESTED - an advice seeker's request waiting for the
+        counsellor. PENDING - an appointment with colleagues the caller has not answered, or
+        that waits for the invited colleague. BLOCKED - time that is taken without an
+        appointment (blocker, imported busy time, absence).
+      type: string
+      enum:
+        - CONFIRMED
+        - REQUESTED
+        - PENDING
+        - BLOCKED
+    CalendarEntryAction:
+      description: MOVE - change the time. CANCEL - call it off. CONFIRM, DECLINE - answer an
+        advice seeker's request. ACCEPT, DECLINE - answer a colleague's invitation. DELETE -
+        remove a blocker.
+      type: string
+      enum:
+        - MOVE
+        - CANCEL
+        - CONFIRM
+        - ACCEPT
+        - DECLINE
+        - DELETE
     AppointmentKind:
       description: How the appointment takes place. Absent on appointments made before the kind
         existed; a reschedule without a kind keeps the stored one.
@@ -1125,7 +1150,18 @@ components:
         - end
         - ownerId
         - movable
+        - status
+        - allowedActions
       properties:
+        status:
+          $ref: '#/components/schemas/CalendarEntryStatus'
+        allowedActions:
+          description: What the caller may do with this entry right now (ORISO-UserService#1000).
+            Empty in a colleague's view and for entries nobody changes here (group dates, imported
+            busy times, absences). The server decides again when the action is sent.
+          type: array
+          items:
+            $ref: '#/components/schemas/CalendarEntryAction'
         id:
           description: Appointment id, "chat-{chatId}-{occurrenceIndex}" or blocker id
           type: string
@@ -1218,6 +1254,35 @@ components:
             counsellor's confirmation (ORISO-Frontend#2287), shown provisionally. Confirmed it is
             an ordinary appointment, declined it is gone. Absent otherwise.
           type: boolean
+        conflicts:
+          description: Counsellor's own view only - the open conflicts of this entry
+            (ORISO-UserService#1000). On an appointment, the blockers saved over it; on a
+            blocker, the confirmed appointments it lies over. Absent without a conflict.
+          type: array
+          items:
+            $ref: '#/components/schemas/CalendarEntryConflictDTO'
+    CalendarEntryConflictDTO:
+      description: A blocker saved over a confirmed 1:1 appointment (ADR-020). The appointment
+        stays until the conflict is resolved (move or remove the blocker, move or cancel the
+        appointment). Unresolved at resolveBy, the appointment is cancelled and both sides are
+        told.
+      type: object
+      required:
+        - id
+        - conflictsWith
+        - resolveBy
+      properties:
+        id:
+          type: string
+        conflictsWith:
+          description: The id of the entry on the other side - the blocker on an appointment,
+            the appointment on a blocker
+          type: string
+        resolveBy:
+          description: The earlier of the counsellor's conflict time after the blocker was saved
+            and 15 minutes before the appointment starts
+          type: string
+          format: date-time
     CalendarColleagueDTO:
       type: object
       required:
@@ -1413,6 +1478,14 @@ components:
           description: Length of a bookable slot in minutes, 30 or 60. Default 60.
           type: integer
           format: int32
+        conflictMinutes:
+          description: Minutes the counsellor has to resolve a blocker that overlaps a confirmed
+            appointment before the appointment is cancelled (ORISO-UserService#1000). Default
+            10080 (one week). Left out on a PUT, the stored value stays.
+          type: integer
+          format: int32
+          minimum: 15
+          maximum: 86400
     CalendarConsultationOnceCreateDTO:
       description: One dated window a counsellor releases for booking once (ORISO-Frontend#2494)
       type: object

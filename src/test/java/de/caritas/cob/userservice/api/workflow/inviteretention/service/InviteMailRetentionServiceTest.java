@@ -85,6 +85,8 @@ class InviteMailRetentionServiceTest {
 
     assertThat(result.deleted()).isZero();
     assertThat(result.blanked()).isZero();
+    verify(deliveries, times(1)).findIdsPastRowRetention(any(), any(), any(), any());
+    verify(deliveries, times(1)).findIdsWithMailTextCreatedBefore(any(), any());
     verify(deliveries, never()).deleteByIdIn(any());
     verify(deliveries, never()).clearMailTextByIdIn(any());
   }

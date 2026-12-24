@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -15,6 +16,7 @@ import de.caritas.cob.userservice.api.AccountManager;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
@@ -63,6 +65,25 @@ public class SessionArchiveServiceTest {
 
   @Mock
   de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService liveChatAccountClaims;
+
+  @Mock de.caritas.cob.userservice.api.port.out.UserRepository userRepository;
+
+  @Mock
+  @SuppressWarnings("unused")
+  org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+  /** The advice seeker's locked row: as stored, no account deletion; a test that cares stubs it. */
+  @org.junit.jupiter.api.BeforeEach
+  void lockedAdviceSeekerRowsExist() {
+    Mockito.lenient()
+        .when(userRepository.lockFresh(Mockito.anyString()))
+        .thenAnswer(
+            invocation -> {
+              var seeker = new User();
+              seeker.setUserId(invocation.getArgument(0));
+              return Optional.of(seeker);
+            });
+  }
 
   @Test
   public void archiveSession_Should_ThrowNotFoundException_WhenSessionIsNotFound() {
@@ -582,7 +603,7 @@ public class SessionArchiveServiceTest {
     verify(session, times(1)).setStatus(SessionStatus.IN_PROGRESS);
   }
 
-  // ── FE#1876 S6: ending a same-topic duplicate ────────────────────────────
+  // FE#1876 S6: ending a same-topic duplicate
 
   private Session acceptedSession(long id, String askerId) {
     var asker = new User();
@@ -685,5 +706,225 @@ public class SessionArchiveServiceTest {
     sessionArchiveService.archiveSession(SESSION_ID);
 
     verifyNoInteractions(topicDuplicateService);
+  }
+
+  // ---- ORISO-Frontend#2974, ADR-049 D3: who may take a conversation back out of the archive ----
+
+  @Mock PendingSessionDeletionService pendingSessionDeletionService;
+
+  private Session archivedSession(boolean deletionPending, boolean accountDeleted) {
+    var user = new de.caritas.cob.userservice.api.model.User();
+    user.setUserId("asker");
+    if (accountDeleted) {
+      user.setDeleteDate(java.time.LocalDateTime.now());
+    }
+    var counsellor = new de.caritas.cob.userservice.api.model.Consultant();
+    counsellor.setId("counsellor-id");
+    var session = new Session();
+    session.setId(41L);
+    session.setUser(user);
+    session.setConsultant(counsellor);
+    session.setStatus(Session.SessionStatus.IN_ARCHIVE);
+    if (deletionPending) {
+      session.setDeletionDueAt(java.time.LocalDateTime.now().plusDays(1));
+      session.setDeletionRequestedBy(
+          de.caritas.cob.userservice.api.model.SessionDeletionRequester.ADVICE_SEEKER);
+      session.setStatusBeforeDeletion(Session.SessionStatus.IN_PROGRESS);
+    }
+    org.mockito.Mockito.lenient()
+        .when(sessionRepository.findById(41L))
+        .thenReturn(java.util.Optional.of(session));
+    org.mockito.Mockito.lenient()
+        .when(userRepository.lockFresh("asker"))
+        .thenReturn(java.util.Optional.of(user));
+    return session;
+  }
+
+  /** An account deletion that committed after the chat was read, seen only on the locked row. */
+  private void accountDeletedSinceTheFirstRead() {
+    var lockedSeeker = new User();
+    lockedSeeker.setUserId("asker");
+    lockedSeeker.setDeleteDate(java.time.LocalDateTime.now());
+    when(userRepository.lockFresh("asker")).thenReturn(Optional.of(lockedSeeker));
+  }
+
+  /** Review on #1936: the restore re-reads the account deletion on the advice seeker's lock. */
+  @Test
+  public void dearchiveSession_Should_RefuseTheRestore_When_TheLockedRowShowsAnAccountDeletion() {
+    var session = archivedSession(false, false);
+    accountDeletedSinceTheFirstRead();
+    when(authenticatedUser.getUserId()).thenReturn("counsellor-id");
+
+    var thrown =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> sessionArchiveService.dearchiveSession(41L));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(HttpStatusExceptionReason.ACCOUNT_DELETED.name());
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  /**
+   * Review on #1936: a renewed link does not reopen a chat whose account deletion just committed.
+   */
+  @Test
+  public void reopenBySystem_Should_LeaveTheChatInTheArchive_When_TheLockedRowShowsADeletion() {
+    var session = archivedSession(false, false);
+    accountDeletedSinceTheFirstRead();
+
+    sessionArchiveService.reopenBySystem(session);
+
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  /**
+   * CodeRabbit on #1941: an advice seeker row that is gone since the first read counts as a deleted
+   * account; the restore is refused and nothing is saved.
+   */
+  @Test
+  public void dearchiveSession_Should_RefuseTheRestore_When_TheLockedAccountRowIsGone() {
+    var session = archivedSession(false, false);
+    when(userRepository.lockFresh("asker")).thenReturn(Optional.empty());
+    when(authenticatedUser.getUserId()).thenReturn("counsellor-id");
+
+    var thrown =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> sessionArchiveService.dearchiveSession(41L));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(HttpStatusExceptionReason.ACCOUNT_DELETED.name());
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  /** CodeRabbit on #1941: a renewed link does not reopen a chat whose account row is gone. */
+  @Test
+  public void reopenBySystem_Should_LeaveTheChatInTheArchive_When_TheLockedAccountRowIsGone() {
+    var session = archivedSession(false, false);
+    when(userRepository.lockFresh("asker")).thenReturn(Optional.empty());
+
+    sessionArchiveService.reopenBySystem(session);
+
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  @Test
+  public void dearchiveSession_Should_UndoTheDeletion_When_TheAdviceSeekerWhoDeletedItAsks() {
+    var session = archivedSession(true, false);
+    when(authenticatedUser.getUserId()).thenReturn("asker");
+
+    sessionArchiveService.dearchiveSession(41L);
+
+    verify(pendingSessionDeletionService).undoByAdviceSeeker(session, "asker");
+    verify(sessionRepository, never()).save(any());
+  }
+
+  @Test
+  public void dearchiveSession_Should_RefuseTheCounsellor_When_TheAdviceSeekerDeletedTheChat() {
+    archivedSession(true, false);
+    when(authenticatedUser.getUserId()).thenReturn("counsellor-id");
+
+    var thrown =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> sessionArchiveService.dearchiveSession(41L));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(HttpStatusExceptionReason.SESSION_DELETION_PENDING.name());
+    verify(pendingSessionDeletionService, never()).undoByAdviceSeeker(any(), any());
+    verify(sessionRepository, never()).save(any());
+  }
+
+  @Test
+  public void dearchiveSession_Should_RefuseEveryone_When_TheAdviceSeekersAccountIsDeleted() {
+    archivedSession(false, true);
+    when(authenticatedUser.getUserId()).thenReturn("counsellor-id");
+
+    var thrown =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> sessionArchiveService.dearchiveSession(41L));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(HttpStatusExceptionReason.ACCOUNT_DELETED.name());
+    verify(sessionRepository, never()).save(any());
+  }
+
+  /** Account deletion wins over a pending chat deletion: the reason is the same for everyone. */
+  @Test
+  public void dearchiveSession_Should_SayAccountDeleted_When_TheChatIsAlsoPendingDeletion() {
+    archivedSession(true, true);
+    when(authenticatedUser.getUserId()).thenReturn("counsellor-id");
+
+    var thrown =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> sessionArchiveService.dearchiveSession(41L));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(HttpStatusExceptionReason.ACCOUNT_DELETED.name());
+    verify(pendingSessionDeletionService, never()).undoByAdviceSeeker(any(), any());
+    verify(sessionRepository, never()).save(any());
+  }
+
+  @Test
+  public void dearchiveSession_Should_RefuseTheAdviceSeeker_When_TheirAccountIsDeleted() {
+    archivedSession(true, true);
+    when(authenticatedUser.getUserId()).thenReturn("asker");
+
+    var thrown =
+        assertThrows(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            () -> sessionArchiveService.dearchiveSession(41L));
+
+    assertThat(thrown.getCustomHttpHeaders().getFirst("X-Reason"))
+        .isEqualTo(HttpStatusExceptionReason.ACCOUNT_DELETED.name());
+    verify(pendingSessionDeletionService, never()).undoByAdviceSeeker(any(), any());
+  }
+
+  /** A renewed direct link must not bring back a chat the advice seeker deleted (ADR-049 D3). */
+  @Test
+  public void reopenBySystem_Should_LeaveAChatTheAdviceSeekerDeletedInTheArchive() {
+    var session = archivedSession(true, false);
+
+    sessionArchiveService.reopenBySystem(session);
+
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  /**
+   * Renewing a direct link, or switching it on again, must not bring back a chat whose advice
+   * seeker deleted their account; a person's restore is refused there with ACCOUNT_DELETED.
+   */
+  @Test
+  public void reopenBySystem_Should_LeaveTheChatInTheArchive_When_TheAccountIsDeleted() {
+    var session = archivedSession(false, true);
+
+    sessionArchiveService.reopenBySystem(session);
+
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_ARCHIVE);
+    verify(sessionRepository, never()).save(any());
+  }
+
+  @Test
+  public void reopenBySystem_Should_ReopenAnArchivedChat_When_NothingIsDeleted() {
+    var session = archivedSession(false, false);
+
+    sessionArchiveService.reopenBySystem(session);
+
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_PROGRESS);
+    verify(sessionRepository).save(session);
   }
 }

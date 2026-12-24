@@ -89,6 +89,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -286,7 +287,7 @@ class MultiTenantRegistrationIT {
     }
   }
 
-  // --- advice seeker, agency chosen by postcode or topic -----------------------------------------
+  // advice seeker, agency chosen by postcode or topic
 
   @Test
   void registerAdviceSeeker_Should_CreateUserAndSessionInTheAgencysTenant() throws Exception {
@@ -449,7 +450,7 @@ class MultiTenantRegistrationIT {
     verify(identityClient, never()).createUser(any());
   }
 
-  // --- live-chat guest --------------------------------------------------------------------------
+  // live-chat guest
 
   @Test
   void redeemLiveChatLink_Should_CreateGuestAndSessionInTheLinksTenant() throws Exception {
@@ -470,7 +471,7 @@ class MultiTenantRegistrationIT {
   }
 
   @Test
-  void redeemLiveChatLink_Should_MakeTheRolledHandleTheGuestsLogin() throws Exception {
+  void redeemLiveChatLink_Should_CreateOneUserWithTheRolledLogin() throws Exception {
     // ORISO-Frontend#2346: the animal name the guest rolled is the account, not only a label.
     var link = persistInviteLink("LIVE_CHAT");
 
@@ -485,7 +486,17 @@ class MultiTenantRegistrationIT {
             .andReturn();
 
     assertStatus(result, 200);
+    assertCreatedInTenant();
     assertThat(createdGuestLogin()).isEqualTo("katze_sam_4821");
+
+    // Every guest uses one ordinary user account, even though the session is anonymous.
+    verify(identityClient).createUser(any());
+    verify(identityClient, never()).createUser(any(), any(), any());
+    var account = ArgumentCaptor.forClass(String.class);
+    var role = ArgumentCaptor.forClass(UserRole.class);
+    verify(identityClient).updateRole(account.capture(), role.capture());
+    assertThat(account.getValue()).isEqualTo(createdUserIds.getFirst());
+    assertThat(role.getValue()).isEqualTo(UserRole.USER);
   }
 
   @Test
@@ -644,7 +655,7 @@ class MultiTenantRegistrationIT {
     }
   }
 
-  // --- account invites --------------------------------------------------------------------------
+  // account invites
 
   @Test
   void acceptCounsellorInvite_Should_CreateTheCounsellorInTheInvitesTenant() throws Exception {
@@ -746,7 +757,7 @@ class MultiTenantRegistrationIT {
     }
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder register(
       Map<String, Object> extra) throws Exception {
