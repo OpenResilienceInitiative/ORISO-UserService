@@ -66,7 +66,12 @@ class RestTemplateTimeoutBehaviorTest {
 
   @Test
   void defaultRestTemplateShouldTimeoutOnSlowResponse() {
-    assertReadTimeout(new AppConfig().restTemplate(new RestTemplateBuilder(), metrics()));
+    assertReadTimeout(
+        new AppConfig()
+            .restTemplate(
+                new RestTemplateBuilder(),
+                metrics(),
+                new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal()));
   }
 
   @Test

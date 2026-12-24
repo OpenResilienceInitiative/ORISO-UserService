@@ -46,7 +46,12 @@ class BackendClientCredentialHttpTest {
     server.start();
     var config = new IdentityConfig();
     config.setOpenidConnectUrl("http://127.0.0.1:" + server.getAddress().getPort());
-    client = new KeycloakAuthClient(new RestTemplate(), mock(AuthenticatedUser.class), config);
+    client =
+        new KeycloakAuthClient(
+            new RestTemplate(),
+            mock(AuthenticatedUser.class),
+            config,
+            new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal());
     ReflectionTestUtils.setField(client, "keycloakClientId", "app");
   }
 

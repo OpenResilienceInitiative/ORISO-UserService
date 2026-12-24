@@ -48,6 +48,7 @@ public class KeycloakAuthClient {
   private final @NonNull RestTemplate restTemplate;
   private final @NonNull AuthenticatedUser authenticatedUser;
   private final @NonNull IdentityClientConfig identityClientConfig;
+  private final @NonNull ServiceTokenRenewal serviceTokenRenewal;
 
   private final UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
 
@@ -107,6 +108,8 @@ public class KeycloakAuthClient {
           || expires.intValue() <= 0) {
         throw new IllegalStateException();
       }
+      serviceTokenRenewal.remember(
+          token, () -> loginService(clientId, clientSecret).getAccessToken());
       // Client-credential responses deliberately omit human refresh-session fields.
       return new KeycloakLoginResponseDTO(token, expires.intValue(), 0, null, "Bearer", null, null);
     } catch (RuntimeException failure) {
