@@ -208,36 +208,59 @@ class AnonymousEnquiryDepartmentResolverTest {
   }
 
   @Test
-  void resolveAgencyId_Should_failRetryably_When_theMissingCentreMightTakeTheChat() {
-    when(agencyService.getAgenciesWithoutCaching(any()))
-        .thenReturn(List.of(agency(11L, SESSION_TENANT_ID, TOPIC_ID).offline(true)));
+  void resolveAgencyId_Should_failRetryably_When_theUnreadableCentreMightTakeTheChat() {
+    answers(agency(11L, SESSION_TENANT_ID, TOPIC_ID).offline(true), 10L, 11L);
+    unreadable(10L);
 
     assertRetryable(consultantInAgencies(10L, 11L));
   }
 
   @Test
-  void resolveAgencyId_Should_failRetryably_When_theMissingCentreMightBeBlocked() {
-    // Without the missing centre the chat would be accepted without a department.
-    when(agencyService.getAgenciesWithoutCaching(any()))
-        .thenReturn(List.of(agency(11L, SESSION_TENANT_ID, 7L)));
+  void resolveAgencyId_Should_failRetryably_When_theUnreadableCentreMightBeBlocked() {
+    // Without the unreadable centre the chat would be accepted without a department.
+    answers(agency(11L, SESSION_TENANT_ID, 7L), 10L, 11L);
+    unreadable(10L);
 
     assertRetryable(consultantInAgencies(10L, 11L));
   }
 
   @Test
-  void resolveAgencyId_Should_failRetryably_When_agencyServiceAnswersNothing() {
-    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of());
-
-    assertRetryable(consultantInAgencies(10L));
-  }
-
-  @Test
-  void resolveAgencyId_Should_bindAReleasedCentre_even_When_anotherIsMissing() {
-    when(agencyService.getAgenciesWithoutCaching(any()))
-        .thenReturn(List.of(agency(11L, SESSION_TENANT_ID, TOPIC_ID)));
+  void resolveAgencyId_Should_bindAReleasedCentre_even_When_anotherIsUnreadable() {
+    answers(agency(11L, SESSION_TENANT_ID, TOPIC_ID), 10L, 11L);
+    unreadable(10L);
 
     assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
         .contains(11L);
+  }
+
+  @Test
+  void resolveAgencyId_Should_ignoreACentreThatNoLongerExists() {
+    // An assignment left over from a deleted centre (#86) must not block every accept for good.
+    answers(agency(11L, SESSION_TENANT_ID, TOPIC_ID).offline(true), 10L, 11L);
+
+    assertThatThrownBy(
+            () -> resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            e ->
+                assertThat(e.getCustomHttpHeaders().getFirst("X-Reason"))
+                    .isEqualTo("CENTRE_INACTIVE"));
+  }
+
+  @Test
+  void resolveAgencyId_Should_returnEmpty_When_noCentreOfTheConsultantExistsAnyMore() {
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of());
+
+    assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L))).isEmpty();
+  }
+
+  private void answers(AgencyDTO centre, Long... askedIds) {
+    when(agencyService.getAgenciesWithoutCaching(List.of(askedIds))).thenReturn(List.of(centre));
+  }
+
+  private void unreadable(Long id) {
+    when(agencyService.getAgenciesWithoutCaching(List.of(id)))
+        .thenThrow(new IllegalStateException("policy not readable"));
   }
 
   private void assertRetryable(Consultant consultant) {

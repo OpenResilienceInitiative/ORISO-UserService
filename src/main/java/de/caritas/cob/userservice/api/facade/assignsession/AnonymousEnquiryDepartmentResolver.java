@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptanceRule;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatCentres;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -47,8 +48,8 @@ public class AnonymousEnquiryDepartmentResolver {
    * acceptance then succeeds without a department and the client shows an explicit non-blocking
    * warning. Refuses with {@code 403} when every centre that could take the chat is blocked ({@link
    * LiveChatAcceptanceRule}). Throws a {@code 502} {@link ResponseStatusException} when the agency
-   * lookup itself fails or its answer lacks a centre that could decide, so a transient outage
-   * leaves the enquiry retryable instead of accepted without its department.
+   * lookup itself fails or a centre that could decide is unreadable, so a transient outage leaves
+   * the enquiry retryable instead of accepted without its department.
    */
   public Optional<Long> resolveAgencyId(Session session, Consultant consultant) {
     if (nonNull(session.getAgencyId())) {
@@ -67,11 +68,11 @@ public class AnonymousEnquiryDepartmentResolver {
       return Optional.empty();
     }
 
-    List<AgencyDTO> agencies;
+    LiveChatCentres centres;
     try {
       // Uncached on purpose: an admin may just have changed the agency's topics, and this runs
       // once per acceptance.
-      agencies = agencyService.getAgenciesWithoutCaching(agencyIds);
+      centres = LiveChatCentres.read(agencyService, agencyIds);
     } catch (RuntimeException e) {
       /* An outage is not "no department". Answering empty would persist the enquiry IN_PROGRESS
       without one, and the in-progress check would then refuse every retry: a passing hiccup would
@@ -89,15 +90,15 @@ public class AnonymousEnquiryDepartmentResolver {
     var rule =
         LiveChatAcceptanceRule.of(
             agencyIds,
-            agencies,
+            centres,
             topicId,
             session.getTenantId(),
             consultant.getTenantId(),
             dpaPolicy::allowsNewCounselling);
     if (rule.undecided()) {
-      // The missing centre may be the one that takes the chat, or a blocked one.
+      // The unreadable centre may be the one that takes the chat, or a blocked one.
       log.warn(
-          "AgencyService left out a centre, accept of anonymous session {} left retryable",
+          "A centre is not readable, accept of anonymous session {} left retryable",
           session.getId());
       throw centresUnavailable();
     }

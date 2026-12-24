@@ -209,13 +209,25 @@ class LiveChatAcceptanceTest {
   }
 
   @Test
-  void aCentreMissingFromTheAnswerLeavesTheChatOpen() {
-    // The missing centre 10 may be the released one.
+  void anUnreadableCentreLeavesTheChatOpen() {
+    // The unreadable centre 10 may be the released one.
     centre(11L).offline(true);
     counsellor("anna", 10L, 11L);
     counsellor("ben", 11L);
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L)))
+        .thenThrow(new IllegalStateException("policy not readable"));
 
     assertThat(acceptance.blocked(List.of("anna", "ben"), DEBT)).containsOnlyKeys("ben");
+  }
+
+  @Test
+  void aCentreThatNoLongerExistsDoesNotKeepTheChatOpen() {
+    // An assignment left over from a deleted centre (#86): the guest must not wait for Anna.
+    centre(11L).offline(true);
+    counsellor("anna", 10L, 11L);
+    when(agencyService.getAgenciesWithoutCaching(List.of(10L))).thenReturn(List.of());
+
+    assertThat(acceptance.blocked(List.of("anna"), DEBT)).containsEntry("anna", CENTRE_INACTIVE);
   }
 
   @Test

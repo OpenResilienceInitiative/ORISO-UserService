@@ -11,7 +11,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * ORISO-Frontend#3138: which of a counsellor's own centres may take a live chat on a topic, and why
@@ -24,15 +23,15 @@ import java.util.stream.Collectors;
  *
  * @param open the centres that may take the chat, in the order acceptance prefers them
  * @param blocked why no centre may, or {@code null} when the counsellor's centres do not object
- * @param undecided no known centre may, but AgencyService left out one of the counsellor's centres,
- *     which might be a released or a blocked one: neither a refusal nor a permission
+ * @param undecided no known centre may, but one of the counsellor's centres could not be read. It
+ *     might be a released or a blocked one: neither a refusal nor a permission
  */
 public record LiveChatAcceptanceRule(
     List<AgencyDTO> open, LiveChatAcceptBlockedReasonDTO blocked, boolean undecided) {
 
   /**
    * @param centreIds every centre the counsellor belongs to
-   * @param centres what AgencyService answered for them
+   * @param centres what AgencyService answered for them; one that no longer exists is ignored
    * @param guestTenantId the Träger the guest came through, or {@code null} when not known
    * @param ownTenantId the counsellor's own Träger
    * @param agreement whether the AVV of a Träger allows new counselling, {@code null} when it
@@ -41,15 +40,12 @@ public record LiveChatAcceptanceRule(
    */
   public static LiveChatAcceptanceRule of(
       Collection<Long> centreIds,
-      Collection<AgencyDTO> centres,
+      LiveChatCentres centres,
       Long topicId,
       Long guestTenantId,
       Long ownTenantId,
       Function<Long, Boolean> agreement) {
-    var known =
-        centres == null
-            ? List.<AgencyDTO>of()
-            : centres.stream().filter(centre -> centre != null && centre.getId() != null).toList();
+    var known = centres.of(centreIds);
     var offering = known.stream().filter(centre -> offers(centre, topicId)).toList();
     var active = offering.stream().filter(centre -> !isInactive(centre)).toList();
     var released =
@@ -79,8 +75,7 @@ public record LiveChatAcceptanceRule(
     if (!open.isEmpty()) {
       return new LiveChatAcceptanceRule(open, null, false);
     }
-    var knownIds = known.stream().map(AgencyDTO::getId).collect(Collectors.toSet());
-    if (!knownIds.containsAll(centreIds)) {
+    if (!centres.complete(centreIds)) {
       return new LiveChatAcceptanceRule(open, null, true);
     }
     var reason = released.isEmpty() ? reason(known, offering, active) : null;

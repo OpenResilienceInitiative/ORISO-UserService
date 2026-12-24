@@ -3,7 +3,6 @@ package de.caritas.cob.userservice.api.service.livechat;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
-import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.LiveChatAcceptBlockedReasonDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.SessionDTO;
@@ -26,7 +25,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -169,7 +167,7 @@ public class LiveChatAcceptance {
                 Collectors.groupingBy(
                     relation -> relation.getConsultant().getId(),
                     Collectors.mapping(ConsultantAgency::getAgencyId, Collectors.toSet())));
-    Map<Long, AgencyDTO> centres = centres(centreIds.values());
+    var centres = centres(centreIds.values());
     Map<String, Long> tenants =
         TenantContext.supplyAcrossTenants(
                 () -> consultantRepository.findAllByIdIn(List.copyOf(consultantIds)))
@@ -181,11 +179,10 @@ public class LiveChatAcceptance {
     var blocked = new HashMap<Question, LiveChatAcceptBlockedReasonDTO>();
     for (var question : questions) {
       var ids = centreIds.getOrDefault(question.consultantId(), Set.of());
-      var own = ids.stream().map(centres::get).filter(Objects::nonNull).toList();
       var reason =
           LiveChatAcceptanceRule.of(
                   ids,
-                  own,
+                  centres,
                   question.topicId(),
                   null,
                   tenants.get(question.consultantId()),
@@ -207,20 +204,9 @@ public class LiveChatAcceptance {
             .orElse(null);
   }
 
-  private Map<Long, AgencyDTO> centres(Collection<Set<Long>> centreIds) {
-    var ids = new HashSet<Long>();
-    centreIds.forEach(ids::addAll);
-    if (ids.isEmpty()) {
-      return Map.of();
-    }
+  private LiveChatCentres centres(Collection<Set<Long>> centreIds) {
+    var ids = centreIds.stream().flatMap(Set::stream).collect(Collectors.toSet());
     // Across tenants too: AgencyService hides the centres of other Träger from the caller's.
-    var centres =
-        TenantContext.supplyAcrossTenants(
-            () -> agencyService.getAgenciesWithoutCaching(ids.stream().sorted().toList()));
-    return centres == null
-        ? Map.of()
-        : centres.stream()
-            .filter(centre -> centre != null && centre.getId() != null)
-            .collect(Collectors.toMap(AgencyDTO::getId, Function.identity(), (a, b) -> a));
+    return TenantContext.supplyAcrossTenants(() -> LiveChatCentres.read(agencyService, ids));
   }
 }
