@@ -41,7 +41,8 @@ public class MessageEventCurrentAccessService {
     }
     Long callerTenant = currentCallerTenant(caller);
     if (callerTenant == null
-        || !Objects.equals(effectiveTenant(session.getTenantId()), callerTenant)) {
+        || !(Objects.equals(effectiveTenant(session.getTenantId()), callerTenant)
+            || isOwnConversation(session, caller))) {
       throw new ForbiddenException("Message event caller has no current case tenant access");
     }
     sessionService.assertUserHasAccess(session.getId(), caller);
@@ -66,6 +67,15 @@ public class MessageEventCurrentAccessService {
             "Message event caller has no current primary-room write access");
       }
     }
+  }
+
+  /** An advice seeker writes in their own conversation, whichever Träger it belongs to. */
+  private static boolean isOwnConversation(
+      de.caritas.cob.userservice.api.model.Session session, AuthenticatedUser caller) {
+    return !caller.isConsultant()
+        && caller.getUserId() != null
+        && session.getUser() != null
+        && caller.getUserId().equals(session.getUser().getUserId());
   }
 
   private Long currentCallerTenant(AuthenticatedUser caller) {

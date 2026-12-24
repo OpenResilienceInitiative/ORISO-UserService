@@ -492,6 +492,13 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
 
   List<Session> findByUser(User user);
 
+  /** The Träger of this person's own conversation; empty for anybody else's. */
+  @Query(
+      "select s.tenantId from Session s where s.id = :sessionId and s.user.userId = :userId"
+          + " and s.tenantId is not null")
+  Optional<Long> findTenantIdOfOwnSession(
+      @Param("sessionId") Long sessionId, @Param("userId") String userId);
+
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT session FROM Session session WHERE session.user = :user ORDER BY session.id")
   List<Session> findByUserForUpdate(@Param("user") User user);

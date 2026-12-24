@@ -34,6 +34,7 @@ import static org.mockito.Mockito.when;
 import com.google.common.collect.Lists;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDTO;
+import de.caritas.cob.userservice.api.admin.service.tenant.TenantService;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
@@ -49,6 +50,7 @@ import de.caritas.cob.userservice.api.service.session.AgencyPreAssignmentRoomSer
 import de.caritas.cob.userservice.api.service.session.DirectSessionMatrixRoomService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
+import de.caritas.cob.userservice.api.tenant.ServingTenant;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import de.caritas.cob.userservice.testutils.LogbackCaptor;
@@ -112,7 +114,8 @@ class CreateSessionFacadeTest {
             agencyPreAssignmentRoomService,
             directSessionMatrixRoomService,
             caseSharingGate,
-            teamSessionReadOnly);
+            teamSessionReadOnly,
+            new ServingTenant(mock(TenantService.class)));
     logCaptor = LogbackCaptor.attach(LogService.class);
   }
 
@@ -633,7 +636,8 @@ class CreateSessionFacadeTest {
             agencyPreAssignmentRoomService,
             directSessionMatrixRoomService,
             caseSharingGate,
-            teamSessionReadOnly);
+            teamSessionReadOnly,
+            new ServingTenant(mock(TenantService.class)));
     when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
         .thenThrow(
             org.springframework.web.client.HttpClientErrorException.create(
@@ -792,7 +796,8 @@ class CreateSessionFacadeTest {
             agencyPreAssignmentRoomService,
             directSessionMatrixRoomService,
             caseSharingGate,
-            teamSessionReadOnly);
+            teamSessionReadOnly,
+            new ServingTenant(mock(TenantService.class)));
     when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
         .thenThrow(
             org.springframework.web.client.HttpClientErrorException.create(

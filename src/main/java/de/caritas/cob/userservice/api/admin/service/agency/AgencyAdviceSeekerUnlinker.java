@@ -1,8 +1,10 @@
 package de.caritas.cob.userservice.api.admin.service.agency;
 
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -42,7 +44,19 @@ public class AgencyAdviceSeekerUnlinker {
   private final @NonNull UserAgencyRepository userAgencyRepository;
   private final @NonNull PlatformTransactionManager transactionManager;
 
+  /**
+   * An advice seeker may counsel with several Träger (ORISO-Frontend#3066). So whether they belong
+   * elsewhere too is asked across all of them, and an account registered with another Träger than
+   * the acting admin's is never {@link OnlyHere}: it is not that admin's to delete.
+   */
   public Outcome unlink(String userId, Long agencyId, LocalDateTime now) {
+    var actingTenant = TenantContext.getCurrentTenant();
+    return TenantContext.supplyAcrossTenants(
+        () -> unlinkAcrossTenants(userId, agencyId, now, actingTenant));
+  }
+
+  private Outcome unlinkAcrossTenants(
+      String userId, Long agencyId, LocalDateTime now, Long actingTenant) {
     var transaction = new TransactionTemplate(transactionManager);
     transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     return transaction.execute(
@@ -51,7 +65,8 @@ public class AgencyAdviceSeekerUnlinker {
           if (user.isEmpty() || user.get().getDeleteDate() != null) {
             return new Gone();
           }
-          if (!sessionRepository.hasActiveSessionOutsideAgency(userId, agencyId)
+          if (!isForeign(user.get(), actingTenant)
+              && !sessionRepository.hasActiveSessionOutsideAgency(userId, agencyId)
               && !userAgencyRepository.hasMembershipOutsideAgency(userId, agencyId)) {
             return new OnlyHere();
           }
@@ -60,5 +75,12 @@ public class AgencyAdviceSeekerUnlinker {
           userAgencyRepository.deleteMembershipsOfUserInAgency(userId, agencyId);
           return new Kept(marked);
         });
+  }
+
+  private static boolean isForeign(User user, Long actingTenant) {
+    return actingTenant != null
+        && !TenantContext.TECHNICAL_TENANT_ID.equals(actingTenant)
+        && user.getTenantId() != null
+        && !actingTenant.equals(user.getTenantId());
   }
 }

@@ -968,6 +968,8 @@ public class CaseHandoverService {
 
   private void verifyPreferenceOwner(Session session) {
     User user = userAccountService.retrieveValidatedUser();
+    // The conversation's Träger, see AskerSessionTenantInterceptor. The account itself may be
+    // registered with another one (ORISO-Frontend#3066); the owner check below decides.
     Long tenantId = TenantContext.getCurrentTenant();
     boolean sessionTenantMatches =
         Objects.equals(tenantId, session.getTenantId())
@@ -977,10 +979,7 @@ public class CaseHandoverService {
         || session.getUser() == null
         || !user.getUserId().equals(session.getUser().getUserId())
         || (preferenceMultitenancyEnabled
-            && (tenantId == null
-                || tenantId <= 0
-                || !sessionTenantMatches
-                || !tenantId.equals(user.getTenantId())))) {
+            && (tenantId == null || tenantId <= 0 || !sessionTenantMatches))) {
       throw new ForbiddenException(
           "Current user is not allowed to change this conversation preference");
     }
@@ -1966,8 +1965,13 @@ public class CaseHandoverService {
     }
   }
 
+  /** The conversation's own advice seeker may have registered with another Träger. */
   private void verifyUserTenant(User user, Session session) {
-    if (user == null || !Objects.equals(user.getTenantId(), session.getTenantId())) {
+    if (user == null
+        || !(Objects.equals(user.getTenantId(), session.getTenantId())
+            || (session.getUser() != null
+                && user.getUserId() != null
+                && user.getUserId().equals(session.getUser().getUserId())))) {
       throw new NotFoundException("Case handover request not found");
     }
   }

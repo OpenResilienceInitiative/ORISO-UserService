@@ -146,10 +146,28 @@ class IndividualCounsellingDpaTenantScopeIT {
     assertEquals(expectedStatus, result.statusCode(), result.body());
   }
 
+  /** ORISO-Frontend#3066: the request at a further Träger is the advice seeker's own. */
   @Test
-  void firstEnquiryPreflightCannotLoadAnOwnedSessionFromAnotherTenantOrReadItsDpa()
+  void firstEnquiryPreflightReachesTheOwnSessionAtAnotherTenantAndChecksThatTenantsDpa()
       throws Exception {
     var ownerReads = new java.util.concurrent.atomic.AtomicInteger();
+    var result = preflightAtAnotherTenant(true, ownerReads);
+    assertEquals(200, result.statusCode(), result.body());
+    assertTrue(ownerReads.get() > 0);
+  }
+
+  @Test
+  void firstEnquiryPreflightCannotLoadSomebodyElsesSessionFromAnotherTenantOrReadItsDpa()
+      throws Exception {
+    var ownerReads = new java.util.concurrent.atomic.AtomicInteger();
+    var result = preflightAtAnotherTenant(false, ownerReads);
+    assertEquals(400, result.statusCode(), result.body());
+    assertEquals(0, ownerReads.get());
+    org.mockito.Mockito.verifyNoInteractions(matrix);
+  }
+
+  private HttpResponse<String> preflightAtAnotherTenant(
+      boolean own, java.util.concurrent.atomic.AtomicInteger ownerReads) throws Exception {
     when(identity.loginService(anyString(), anyString()))
         .thenReturn(new IdentityLogin("synthetic-service-token", 60, 60, "synthetic-refresh"));
     downstream = MockRestServiceServer.bindTo(transport).build();
@@ -161,6 +179,8 @@ class IndividualCounsellingDpaTenantScopeIT {
               String body;
               if (path.equals("/tenant/public/single") || path.equals("/tenant/public/id/41")) {
                 body = "{\"id\":41,\"subdomain\":\"synthetic41\"}";
+              } else if (path.equals("/tenant/public/id/42")) {
+                body = "{\"id\":42,\"subdomain\":\"synthetic42\"}";
               } else if (path.endsWith("/agencies/420")) {
                 body = "[{\"id\":420,\"tenantId\":42,\"consultingType\":1}]";
               } else if (path.equals("/tenantadmin/42/dpa/gate")) {
@@ -172,9 +192,9 @@ class IndividualCounsellingDpaTenantScopeIT {
               return withSuccess(body, MediaType.APPLICATION_JSON).createResponse(request);
             });
     var caller = fixtures.adviceSeeker(41);
-    // The asker id matches, so only the real tenant boundary can hide this foreign row.
+    var owner = own ? caller : fixtures.adviceSeeker(41);
     var foreignSession = new de.caritas.cob.userservice.api.model.Session();
-    foreignSession.setUser(caller);
+    foreignSession.setUser(owner);
     foreignSession.setTenantId(42L);
     foreignSession.setAgencyId(420L);
     foreignSession.setConsultingTypeId(1);
@@ -196,10 +216,7 @@ class IndividualCounsellingDpaTenantScopeIT {
                 .claim("tenantId", 41L)
                 .claim("realm_access", Map.of("roles", List.of("user")))
                 .build());
-    var result = send("GET", "/users/sessions/" + createdSessionId + "/enquiry/permission", "");
-    assertEquals(400, result.statusCode(), result.body());
-    assertEquals(0, ownerReads.get());
-    org.mockito.Mockito.verifyNoInteractions(matrix);
+    return send("GET", "/users/sessions/" + createdSessionId + "/enquiry/permission", "");
   }
 
   @Test

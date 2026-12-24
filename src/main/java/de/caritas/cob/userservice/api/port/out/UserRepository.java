@@ -25,6 +25,18 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
 
   Optional<User> findByMatrixUserIdAndDeleteDateIsNull(String matrixUserId);
 
+  /**
+   * The advice seeker of a conversation the caller has already resolved and may read, also when
+   * they registered with another Träger than the conversation's (ORISO-Frontend#3066). Native on
+   * purpose: the tenant filter would hide that account. Never call it with an id from a request.
+   */
+  @Query(
+      value =
+          "SELECT u.* FROM user u JOIN session s ON s.user_id = u.user_id"
+              + " WHERE s.id = :sessionId AND u.delete_date IS NULL",
+      nativeQuery = true)
+  Optional<User> findSeekerOfSession(@Param("sessionId") Long sessionId);
+
   /** Whether another user who is not deleted holds this Matrix account (#1973). */
   boolean existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(String matrixUserId, String userId);
 

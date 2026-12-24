@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -95,5 +96,44 @@ class AgencyAdviceSeekerUnlinkerTest {
 
     assertThat(unlinker.unlink(USER, AGENCY, NOW)).isInstanceOf(Gone.class);
     verify(userAgencyRepository, never()).deleteMembershipsOfUserInAgency(any(), any());
+  }
+
+  @Test
+  void unlink_Should_keepTheAccount_When_registeredWithAnotherTenant() {
+    // ORISO-Frontend#3066: only the conversation here is this Träger's, the account is not.
+    var registeredElsewhere = new User();
+    registeredElsewhere.setTenantId(8L);
+    when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(registeredElsewhere));
+    when(sessionRepository.markSessionsOfUserInAgencyForDeletion(USER, AGENCY, NOW)).thenReturn(1);
+
+    TenantContext.setCurrentTenant(7L);
+    try {
+      assertThat(unlinker.unlink(USER, AGENCY, NOW)).isEqualTo(new Kept(1));
+      assertThat(TenantContext.getCurrentTenant()).isEqualTo(7L);
+    } finally {
+      TenantContext.clear();
+    }
+  }
+
+  @Test
+  void unlink_Should_lookForOtherConversationsInEveryTenant() {
+    var registeredHere = new User();
+    registeredHere.setTenantId(7L);
+    when(userRepository.findByUserIdForUpdate(USER)).thenReturn(Optional.of(registeredHere));
+    var tenantOfTheQuestion = new java.util.concurrent.atomic.AtomicReference<Long>();
+    when(sessionRepository.hasActiveSessionOutsideAgency(USER, AGENCY))
+        .thenAnswer(
+            call -> {
+              tenantOfTheQuestion.set(TenantContext.getCurrentTenant());
+              return true;
+            });
+
+    TenantContext.setCurrentTenant(7L);
+    try {
+      assertThat(unlinker.unlink(USER, AGENCY, NOW)).isInstanceOf(Kept.class);
+    } finally {
+      TenantContext.clear();
+    }
+    assertThat(tenantOfTheQuestion.get()).isEqualTo(TenantContext.TECHNICAL_TENANT_ID);
   }
 }

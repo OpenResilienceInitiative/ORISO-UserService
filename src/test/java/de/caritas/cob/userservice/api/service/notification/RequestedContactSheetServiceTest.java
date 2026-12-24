@@ -156,16 +156,18 @@ class RequestedContactSheetServiceTest {
   }
 
   @Test
-  void sessionTenantMustMatchTheRecipient() {
+  void requestAtAFurtherTenantReadsTheCentreOfThatTenantNotOfTheRegistration() {
+    // ORISO-Frontend#3066: the advice seeker registered with 7, the conversation belongs to 8.
     var session = session(user("asker", "asker@example.org"));
     session.setTenantId(8L);
     when(sessions.findById(42L)).thenReturn(Optional.of(session));
+    when(agencies.read(9L, 8L)).thenThrow(new IllegalStateException("stop after the read"));
 
-    assertThatThrownBy(() -> service.send(42L, "asker"))
-        .isInstanceOf(ResponseStatusException.class)
-        .hasMessageContaining("Session has no valid agency");
+    assertThatThrownBy(() -> service.send(42L, "asker")).isInstanceOf(RuntimeException.class);
 
-    verifyNoInteractions(agencies, delivery);
+    org.mockito.Mockito.verify(agencies).read(9L, 8L);
+    org.mockito.Mockito.verifyNoMoreInteractions(agencies);
+    verifyNoInteractions(delivery);
   }
 
   @Test

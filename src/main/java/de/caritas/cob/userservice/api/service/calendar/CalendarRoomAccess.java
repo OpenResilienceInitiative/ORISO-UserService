@@ -207,7 +207,6 @@ public class CalendarRoomAccess {
         && asker.getDeleteDate() == null
         && owner.getDeleteDate() == null
         && g.getTenantId().equals(session.getTenantId())
-        && g.getTenantId().equals(asker.getTenantId())
         && g.getTenantId().equals(owner.getTenantId())
         && session.getStatus() == Session.SessionStatus.IN_PROGRESS
         && g.getOwnerId().equals(owner.getId())

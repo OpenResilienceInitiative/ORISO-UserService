@@ -30,6 +30,7 @@ import de.caritas.cob.userservice.api.service.session.AgencyPreAssignmentRoomSer
 import de.caritas.cob.userservice.api.service.session.DirectSessionMatrixRoomService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
+import de.caritas.cob.userservice.api.tenant.ServingTenant;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import java.util.List;
@@ -62,6 +63,7 @@ public class CreateSessionFacade {
   private final @NonNull CaseSharingGate caseSharingGate;
   private final @NonNull de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
       teamSessionReadOnly;
+  private final @NonNull ServingTenant servingTenant;
 
   /**
    * Creates a new session for the provided user.
@@ -83,6 +85,23 @@ public class CreateSessionFacade {
     }
 
     var agencyDTO = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO);
+    return servingTenant.supply(
+        agencyDTO.getTenantId(),
+        () ->
+            createSessionAtAgency(
+                userDTO,
+                user,
+                extendedConsultingTypeResponseDTO,
+                validationConstraints,
+                agencyDTO));
+  }
+
+  private Long createSessionAtAgency(
+      UserDTO userDTO,
+      User user,
+      ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO,
+      List<NewSessionValidationConstraint> validationConstraints,
+      AgencyDTO agencyDTO) {
     // Before the topic check, so a partly blocked centre names its own reason.
     CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     verifyAgencyServesMainTopic(userDTO, agencyDTO);

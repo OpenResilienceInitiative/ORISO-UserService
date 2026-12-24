@@ -796,16 +796,27 @@ class AdviceSeekerReplyEmailServiceTest {
   }
 
   @Test
-  void roomCannotRouteMailThroughAnotherRecipientsTenant() {
+  void replyMailBelongsToTheConversationsTenantNotToTheRegistration() {
+    // ORISO-Frontend#3066: the advice seeker registered with 7, the conversation belongs to 8.
     var session = session(asker(true, "asker@example.net"));
     session.setTenantId(8L);
     when(sessions.findByMatrixRoomId("!room")).thenReturn(Optional.of(session));
+    when(replyActors.isCurrentWriter(session, "@consultant:matrix.example", false))
+        .thenReturn(true);
 
-    assertThatThrownBy(
-            () -> service.onConsultantReply("!room", "$first", "@consultant:matrix.example"))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessage("Reply email recipient tenant is missing or inconsistent");
-    verifyNoInteractions(routes, writer, delivery);
+    service.onConsultantReply("!room", "$first", "@consultant:matrix.example");
+
+    verify(writer)
+        .reserve(
+            eq(RecipientKind.ASKER),
+            eq("asker"),
+            eq("@consultant:matrix.example"),
+            eq("!room"),
+            anyString(),
+            eq(8L),
+            eq(42L));
+    verify(writer, never())
+        .reserve(any(), anyString(), anyString(), anyString(), anyString(), eq(7L), anyLong());
   }
 
   private static Session session(User asker) {
