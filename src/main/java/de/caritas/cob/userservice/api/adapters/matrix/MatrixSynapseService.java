@@ -417,6 +417,40 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   }
 
   /**
+   * A technical account: the homeserver admin this service logs in as, a server admin, or a bot or
+   * support account ({@code user_type}). Fails when the homeserver cannot be asked.
+   */
+  @Override
+  public boolean isTechnicalAccount(String matrixUserId) {
+    var adminUsername = matrixConfig.getAdminUsername();
+    if (adminUsername != null
+        && !adminUsername.isBlank()
+        && matrixUserId != null
+        && matrixUserId
+            .toLowerCase(java.util.Locale.ROOT)
+            .startsWith("@" + adminUsername.toLowerCase(java.util.Locale.ROOT) + ":")) {
+      return true;
+    }
+    var account = readAdminUserOrFail(matrixUserId);
+    if (account == null) {
+      throw new IllegalStateException("The homeserver does not know the account");
+    }
+    return Boolean.TRUE.equals(account.get("admin")) || account.get("user_type") != null;
+  }
+
+  @Override
+  public boolean isDeactivated(String localpart) {
+    if (localpart == null || localpart.isBlank()) {
+      return false;
+    }
+    var matrixUserId =
+        "@" + localpart.toLowerCase(java.util.Locale.ROOT) + ":" + matrixConfig.getServerName();
+    return readAdminUser(matrixUserId)
+        .map(account -> Boolean.TRUE.equals(account.get("deactivated")))
+        .orElse(false);
+  }
+
+  /**
    * The Synapse admin view of one user, or empty when the homeserver does not have it or the lookup
    * failed. Never throws: empty means "no usable account", which is safe for both cases.
    */
@@ -543,6 +577,14 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
           || !Boolean.TRUE.equals(existingUser.getBody().get("deactivated"))) {
         throw new MatrixCreateUserException(
             String.format("Matrix user (%s) is already active", redactor.pseudonym(username)));
+      }
+      // A technical account (server admin, bot or support) never becomes a person's (US#1779).
+      if (Boolean.TRUE.equals(existingUser.getBody().get("admin"))
+          || existingUser.getBody().get("user_type") != null) {
+        throw new MatrixAccountNotReactivatedException(
+            String.format(
+                "Matrix user (%s) is a technical account; not reactivated",
+                redactor.pseudonym(username)));
       }
       Object erased = existingUser.getBody().get("erased");
       if (Boolean.TRUE.equals(erased)) {

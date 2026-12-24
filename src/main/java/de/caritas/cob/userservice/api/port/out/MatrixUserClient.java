@@ -51,6 +51,25 @@ public interface MatrixUserClient {
   String findUserId(String localpart);
 
   /**
+   * Whether the homeserver holds a deactivated account for this localpart, for example after a
+   * deleted colleague released the username. Unknown (lookup failed) answers {@code false}.
+   *
+   * @param localpart the part before {@code :server}
+   * @return {@code true} only when the homeserver confirmed a deactivated account
+   */
+  boolean isDeactivated(String localpart);
+
+  /**
+   * Whether the account is a technical one rather than a person's: the homeserver's own admin
+   * account, a server admin, or a bot or support account. A repair must never adopt one (US#1779).
+   *
+   * @param matrixUserId the full Matrix user id
+   * @return {@code true} when the account is technical
+   * @throws IllegalStateException when the homeserver could not be asked; unknown is not "no"
+   */
+  boolean isTechnicalAccount(String matrixUserId);
+
+  /**
    * Whether the homeserver holds an erased or locked account for this localpart. Such a localpart
    * is taken for good: the account is never reactivated. Synapse clears the erased flag on
    * reactivation, and a locked account belongs to a deletion that keeps its messages; either way

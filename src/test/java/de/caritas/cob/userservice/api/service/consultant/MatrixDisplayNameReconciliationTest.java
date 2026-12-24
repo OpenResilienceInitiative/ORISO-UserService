@@ -337,6 +337,16 @@ class MatrixDisplayNameReconciliationTest {
     }
 
     @Override
+    public boolean isDeactivated(String localpart) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public boolean isTechnicalAccount(String matrixUserId) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
     public String findUserId(String localpart) {
       throw new UnsupportedOperationException();
     }
