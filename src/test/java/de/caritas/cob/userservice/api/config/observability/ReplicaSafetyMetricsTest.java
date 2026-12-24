@@ -32,9 +32,10 @@ class ReplicaSafetyMetricsTest {
                 .tag("risk", "duplicate-side-effect")
                 .gauge()
                 .value())
+        // +1 (ORISO-Admin#1366): the in-memory error mail limit of DeleteUserAnonymousService.
         // +1 (US#1737): the per-replica holding-room repair guard of
         // AgencyPreAssignmentRoomService.
-        .isEqualTo(3);
+        .isEqualTo(4);
     assertThat(
             registry
                 .get("userservice.replica.local_state")

@@ -23,7 +23,11 @@ import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,7 +43,6 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class DeactivateAnonymousUserServiceTest {
@@ -52,13 +55,20 @@ class DeactivateAnonymousUserServiceTest {
 
   @Mock private ActionsRegistry actionsRegistry;
   @Mock private LiveChatAccountClaimService claims;
+  @Mock private LiveChatPeriods liveChatPeriods;
 
   private final ActionCommandMockProvider commandMockProvider = new ActionCommandMockProvider();
 
   @BeforeEach
   public void setUp() {
-    ReflectionTestUtils.setField(
-        deactivateAnonymousUserService, "deactivatePeriodMinutes", DEACTIVATE_PERIOD_MINUTES);
+    // Due exactly after the period: the minute the job runs early is added here.
+    lenient()
+        .when(liveChatPeriods.end())
+        .thenAnswer(
+            call ->
+                new LiveChatSchedule(
+                    SettingTimeline.always(Duration.ofMinutes(DEACTIVATE_PERIOD_MINUTES + 1)),
+                    LocalDateTime.now()));
     ensureSessionActionMocks();
     lenient().when(claims.claimCleanup(anyString())).thenReturn(true);
   }

@@ -91,9 +91,8 @@ public class SessionService {
   private final @NonNull de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
       archivedBeforeCleanupStart;
 
-  private final @NonNull de.caritas.cob.userservice.api.service.temporaryaccount
-          .LiveChatRetentionPeriod
-      liveChatRetentionPeriod;
+  private final @NonNull de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods
+      liveChatPeriods;
 
   public List<Session> getSessionsForUser(User user) {
     return sessionRepository.findByUser(user);
@@ -936,9 +935,9 @@ public class SessionService {
     // #2856: a guest with a chat archived before the clean-up of archived chats is kept whole.
     keptAccounts.addAll(archivedBeforeCleanupStart.guestsKept(guests));
     var mapper = new SessionMapper(crossTraegerNames.shownFor(sessions));
-    var periodMinutes = liveChatRetentionPeriod.minutes();
+    var deletionSchedule = liveChatPeriods.deletion();
     return sessions.stream()
-        .map(session -> toArchivedSessionDto(mapper, session, keptAccounts, periodMinutes))
+        .map(session -> toArchivedSessionDto(mapper, session, keptAccounts, deletionSchedule))
         .collect(Collectors.toList());
   }
 
@@ -951,11 +950,11 @@ public class SessionService {
       SessionMapper mapper,
       Session session,
       java.util.Set<String> keptAccounts,
-      int periodMinutes) {
+      de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule deletionSchedule) {
     var dto = mapper.toConsultantSessionDto(session);
     var kept = session.getUser() != null && keptAccounts.contains(session.getUser().getUserId());
     if (dto.getSession() != null && !kept) {
-      LiveChatRetention.deletionDateOf(session, periodMinutes)
+      LiveChatRetention.deletionDateOf(session, deletionSchedule)
           .ifPresent(due -> dto.getSession().setLiveChatDeletionDate(toIsoTime(due)));
     }
     return dto;

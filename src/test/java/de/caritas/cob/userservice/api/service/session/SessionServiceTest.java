@@ -228,9 +228,7 @@ class SessionServiceTest {
   private de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
       archivedBeforeCleanupStart;
 
-  @Mock
-  private de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod
-      liveChatRetentionPeriod;
+  @Mock private de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods liveChatPeriods;
 
   @Mock private AgencyService agencyService;
   @Mock private ConsultantService consultantService;
@@ -264,7 +262,14 @@ class SessionServiceTest {
             directInvitationMembers,
             liveChatAccountClaims,
             archivedBeforeCleanupStart,
-            liveChatRetentionPeriod);
+            liveChatPeriods);
+    org.mockito.Mockito.lenient()
+        .when(liveChatPeriods.deletion())
+        .thenReturn(
+            new de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule(
+                de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline.always(
+                    java.time.Duration.ofHours(48)),
+                java.time.LocalDateTime.of(2026, 12, 5, 12, 0)));
 
     CONSULTANT_AGENCY_SET.add(CONSULTANT_AGENCY_1);
   }
@@ -361,8 +366,7 @@ class SessionServiceTest {
   @Test
   void getArchivedSessionsForConsultant_Should_tellByWhenALiveChatIsRemoved() {
     // Product decision Dec 2026: an archived or ended Live Chat stays readable in the archive
-    // until the anonymous clean-up (2820 minutes after its status change, hourly run).
-    when(liveChatRetentionPeriod.minutes()).thenReturn(2820);
+    // until the anonymous clean-up (at most 48 hours after its status change).
     Consultant consultant = mock(Consultant.class);
     var archivedLiveChat =
         archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
@@ -383,7 +387,7 @@ class SessionServiceTest {
                     dto -> String.valueOf(dto.getSession().getLiveChatDeletionDate())));
 
     assertThat(dates)
-        .containsEntry(1L, "2026-12-06T14:00:00Z")
+        .containsEntry(1L, "2026-12-06T14:20:05Z")
         .containsEntry(2L, "2026-12-06T13:00:00Z")
         .containsEntry(3L, "null");
   }
@@ -391,7 +395,6 @@ class SessionServiceTest {
   @Test
   void getArchivedSessionsForConsultant_Should_promiseNoDeletionForAChatArchivedBeforeTheCleanup() {
     // #2856: a Live Chat archived before the deploy stays, so it shows no deletion date.
-    when(liveChatRetentionPeriod.minutes()).thenReturn(2820);
     Consultant consultant = mock(Consultant.class);
     var oldArchived = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
     oldArchived.setUpdateDate(java.time.LocalDateTime.of(2026, 12, 1, 10, 0));
@@ -447,7 +450,6 @@ class SessionServiceTest {
   @Test
   void getArchivedSessionsForConsultant_Should_promiseNoDeletionWhileAGuestIsKeepingTheirAccount() {
     // A conversion in progress is skipped by the clean-up: no date may be shown.
-    when(liveChatRetentionPeriod.minutes()).thenReturn(2820);
     Consultant consultant = mock(Consultant.class);
     var kept = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
     kept.setUser(guestNamed("kept-guest"));

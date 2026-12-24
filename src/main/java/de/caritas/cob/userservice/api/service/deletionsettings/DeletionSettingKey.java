@@ -10,12 +10,13 @@ import lombok.RequiredArgsConstructor;
  * The deletion values of the "Löschen" card (ADR-049 D7). Each has a stable key (the log and the
  * "Gilt seit" link use it), its default (the DSGVO-Defaults column), its allowed range, whom a
  * change affects (D2), whether a deletion job reads it yet, and whether it can be switched off.
- * Every period starts at "immediately" (decided 2026-12-22). A read window cannot be off: the
- * advice seeker's deletion would then never be carried out. Applied today are the mail read window
- * after an advice seeker's deletion and the case handover retention. The group-chat read window is
- * looked up by chat type, but no deletion reaches it yet: an advice seeker deletes only their own
- * 1:1 chats, and a self-help group's session belongs to no advice seeker. The others are stored and
- * logged so the card and the log are complete, and are wired to their jobs in follow-ups.
+ * Every period starts at "immediately" (decided 2026-12-22), except the end of a forgotten live
+ * chat. A read window cannot be off: the advice seeker's deletion would then never be carried out.
+ * Applied today are the mail read window after an advice seeker's deletion, both live chat values
+ * and the case handover retention. The group-chat read window is looked up by chat type, but no
+ * deletion reaches it yet: an advice seeker deletes only their own 1:1 chats, and a self-help
+ * group's session belongs to no advice seeker. The others are stored and logged so the card and the
+ * log are complete, and are wired to their jobs in follow-ups.
  */
 @Getter
 @RequiredArgsConstructor
@@ -37,19 +38,31 @@ public enum DeletionSettingKey {
       false,
       true),
   /**
-   * The promised upper limit for a finished live chat (decided 2026-12-12). ADR-044 deletes after
-   * 47 h (2,820 min, {@code user.anonymous.deleteworkflow.periodMinutes}) with an hourly job, so
-   * the chat is gone within these 48 h; whoever wires this value to that job keeps the job interval
-   * below it.
+   * When a forgotten live chat ends, counted from its last status change, so in practice from its
+   * acceptance (ORISO-Admin#1366). Its deletion period starts then. "Immediately" would end every
+   * running chat and "off" would keep forgotten chats for good, so neither is offered.
+   */
+  LIVE_CHAT_END_AFTER(
+      "deletion.chatType.LIVE_CHAT.endAfter",
+      Duration.ofHours(6),
+      Duration.ofHours(1),
+      Duration.ofHours(24),
+      AppliesTo.NEW_ADVICE_SEEKERS,
+      true,
+      false),
+  /**
+   * The promised upper limit for a finished live chat (decided 2026-12-12), also when the guest
+   * kept the account. At most 48 h and never off, because the guest's screens promise "deleted
+   * after 48 hours" as fixed text; raise it once they show the configured value.
    */
   LIVE_CHAT_RETENTION(
       "deletion.chatType.LIVE_CHAT.retention",
       Duration.ofHours(48),
       Duration.ZERO,
-      Duration.ofDays(30),
+      Duration.ofHours(48),
       AppliesTo.NEW_ADVICE_SEEKERS,
-      false,
-      true),
+      true,
+      false),
   /** Not in effect until a self-help member's deletion reaches it (review on #1941). */
   GROUP_CHAT_READ_WINDOW(
       "deletion.chatType.GROUP_CHAT.readWindow",

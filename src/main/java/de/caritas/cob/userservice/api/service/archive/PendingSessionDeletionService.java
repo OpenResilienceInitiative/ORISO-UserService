@@ -11,8 +11,8 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
-import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
@@ -41,7 +41,7 @@ public class PendingSessionDeletionService {
   private final SessionRepository sessionRepository;
   private final UserRepository userRepository;
   private final DeletionAuditService deletionAuditService;
-  private final LiveChatRetentionPeriod liveChatRetentionPeriod;
+  private final LiveChatPeriods liveChatPeriods;
   private final ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
   private final Clock clock;
 
@@ -52,14 +52,14 @@ public class PendingSessionDeletionService {
       UserRepository userRepository,
       DeletionAuditService deletionAuditService,
       DeletionSettingsService deletionSettingsService,
-      LiveChatRetentionPeriod liveChatRetentionPeriod,
+      LiveChatPeriods liveChatPeriods,
       ArchivedBeforeCleanupStart archivedBeforeCleanupStart,
       Clock clock) {
     this.sessionRepository = sessionRepository;
     this.userRepository = userRepository;
     this.deletionAuditService = deletionAuditService;
     this.deletionSettingsService = deletionSettingsService;
-    this.liveChatRetentionPeriod = liveChatRetentionPeriod;
+    this.liveChatPeriods = liveChatPeriods;
     this.archivedBeforeCleanupStart = archivedBeforeCleanupStart;
     this.clock = clock;
   }
@@ -166,8 +166,7 @@ public class PendingSessionDeletionService {
             .isEmpty()) {
       return windowEnd;
     }
-    return LiveChatRetention.deletionDateOnceArchived(
-            session, now(), liveChatRetentionPeriod.minutes())
+    return LiveChatRetention.deletionDateOnceArchived(session, now(), liveChatPeriods.deletion())
         .filter(cleanUp -> cleanUp.isBefore(windowEnd))
         .orElse(windowEnd);
   }

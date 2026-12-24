@@ -308,7 +308,7 @@ one user's delete violate the restricting foreign key, and the other user in
 the same batch is still deleted and committed.
 
 The selection is also filtered to `RegistrationType.ANONYMOUS`. Without that
-filter this workflow, configured under `user.anonymous.deleteworkflow.*`, also
+filter this workflow, which has its period in the "Löschen" card, also
 selected registered system accounts such as the per-tenant
 `group-chat-system-*` users.
 

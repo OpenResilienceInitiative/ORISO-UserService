@@ -21,8 +21,12 @@ class DeleteUserAnonymousSchedulerReplicaTest {
     var tenantContextProvider = mock(TenantContextProvider.class);
     var taskClaimService = mock(ScheduledTaskClaimService.class);
     org.mockito.Mockito.when(
-            taskClaimService.tryClaim("anonymous-user-deletion", Duration.ofMinutes(30)))
-        .thenReturn(true, false);
+            taskClaimService.tryClaimLease("anonymous-user-deletion", Duration.ofMinutes(30)))
+        .thenReturn(
+            java.util.Optional.of(
+                new ScheduledTaskClaimService.ClaimLease(
+                    "anonymous-user-deletion", java.time.LocalDateTime.of(2026, 12, 22, 12, 30))),
+            java.util.Optional.empty());
     var first = newScheduler(deletionService, tenantContextProvider, taskClaimService);
     var second = newScheduler(deletionService, tenantContextProvider, taskClaimService);
     var ready = new CountDownLatch(2);

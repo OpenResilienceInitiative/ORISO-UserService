@@ -21,6 +21,15 @@ public interface ScheduledTaskClaimRepository extends JpaRepository<ScheduledTas
   int deleteByTaskNameAndClaimedUntil(
       @Param("taskName") String taskName, @Param("claimedUntil") LocalDateTime claimedUntil);
 
+  @Modifying
+  @Query(
+      """
+      DELETE FROM ScheduledTaskClaim claim
+      WHERE claim.taskName LIKE CONCAT(:prefix, '%') AND claim.claimedUntil < :now
+      """)
+  int deleteByTaskNameStartingWithAndClaimedUntilBefore(
+      @Param("prefix") String prefix, @Param("now") LocalDateTime now);
+
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT claim FROM ScheduledTaskClaim claim WHERE claim.taskName = :taskName")
   Optional<ScheduledTaskClaim> findByTaskNameForUpdate(@Param("taskName") String taskName);

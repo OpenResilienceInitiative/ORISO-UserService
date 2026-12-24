@@ -17,8 +17,10 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
+import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
-import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
@@ -44,7 +46,7 @@ class PendingSessionDeletionServiceTest {
   @Mock UserRepository userRepository;
   @Mock DeletionAuditService deletionAuditService;
   @Mock DeletionSettingsService deletionSettingsService;
-  @Mock LiveChatRetentionPeriod liveChatRetentionPeriod;
+  @Mock LiveChatPeriods liveChatPeriods;
   @Mock ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
   private PendingSessionDeletionService service;
@@ -60,7 +62,7 @@ class PendingSessionDeletionServiceTest {
             userRepository,
             deletionAuditService,
             deletionSettingsService,
-            liveChatRetentionPeriod,
+            liveChatPeriods,
             archivedBeforeCleanupStart,
             Clock.fixed(NOW, ZoneOffset.UTC));
     org.mockito.Mockito.lenient()
@@ -182,7 +184,9 @@ class PendingSessionDeletionServiceTest {
     var chat = session(status);
     chat.setRegistrationType(Session.RegistrationType.ANONYMOUS);
     chat.setConversationType(ConversationType.LIVE_CHAT);
-    org.mockito.Mockito.lenient().when(liveChatRetentionPeriod.minutes()).thenReturn(47 * 60);
+    org.mockito.Mockito.lenient()
+        .when(liveChatPeriods.deletion())
+        .thenReturn(new LiveChatSchedule(SettingTimeline.always(Duration.ofHours(48)), NOW_UTC));
     return chat;
   }
 
@@ -275,7 +279,7 @@ class PendingSessionDeletionServiceTest {
             userRepository,
             deletionAuditService,
             deletionSettingsService,
-            liveChatRetentionPeriod,
+            liveChatPeriods,
             archivedBeforeCleanupStart,
             Clock.fixed(tenDaysLater, ZoneOffset.UTC));
     var due = later.schedule(session);

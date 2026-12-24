@@ -66,6 +66,12 @@ public class ScheduledTaskClaimWriter {
     return claimRepository.deleteByTaskNameAndClaimedUntil(taskName, claimedUntil) == 1;
   }
 
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public void forgetExpired(String taskNamePrefix) {
+    claimRepository.deleteByTaskNameStartingWithAndClaimedUntilBefore(
+        taskNamePrefix, LocalDateTime.now(clock));
+  }
+
   @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
   public boolean hasActiveClaim(String taskName) {
     LocalDateTime now = LocalDateTime.now(clock).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
