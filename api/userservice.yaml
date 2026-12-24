@@ -67,12 +67,15 @@ paths:
     get:
       tags: [group-invite-context-controller]
       operationId: getGroupInviteContext
-      summary: Read a Gesprächskreis invite's guest account mode before login (#1662)
+      summary: Read a Gesprächskreis invite's state and guest account mode before login (#1662, #1484)
       description: >-
         Public. For the holder of a Gesprächskreis invite link (group id, its Beratungsstelle and
         the invite secret) only: the circle's guest account mode, capped by what the platform and
-        the circle's Träger allow now. Nothing else about the circle is returned. Refusals match
-        the registration with a group invite (reason GROUP_INVITE_INVALID).
+        the circle's Träger allow now, and whether the circle has ended. An ended circle answers
+        state ENDED without a mode, also after a one-off circle was deleted, for as long as the
+        retention period lasts. Nothing else about the circle is returned. Refusals match the
+        registration with a group invite (reason GROUP_INVITE_INVALID); registering or joining an
+        ended circle answers 409 GROUP_SERIES_ENDED.
       security: []
       parameters:
         - name: chatId
@@ -104,15 +107,20 @@ paths:
           schema: {type: string}
       responses:
         '200':
-          description: The circle's guest account mode
+          description: Whether the circle has ended and, if not, its guest account mode
           content:
             application/json:
               schema:
                 type: object
-                required: [guestAccountMode]
+                required: [state]
                 properties:
+                  state:
+                    type: string
+                    enum: [OPEN, ENDED]
                   guestAccountMode:
                     type: string
+                    nullable: true
+                    description: Absent or null when the circle has ended.
                     enum: [TEMPORARY, GUEST_CHOOSES, PERMANENT]
         '400':
           description: >-
@@ -5449,6 +5457,12 @@ components:
         repetitive:
           type: boolean
           example: false
+        ended:
+          type: boolean
+          description: >-
+            A self-help group with no date still running or to come (#1484). The app shows "this
+            group session has ended" instead of a countdown.
+          example: false
         repeatCount:
           type: integer
           minimum: 1
@@ -6518,6 +6532,12 @@ components:
           example: "!aBcDeF123:matrix.example"
         active:
           type: boolean
+          example: false
+        ended:
+          type: boolean
+          description: >-
+            A self-help group with no date still running or to come (#1484). The app shows "this
+            group session has ended" instead of a countdown.
           example: false
         bannedUsers:
           type: array

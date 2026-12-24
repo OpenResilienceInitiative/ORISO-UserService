@@ -37,6 +37,8 @@ class AssignChatFacadeTest {
 
   private AssignChatFacade assignChatFacade;
 
+  @Mock private de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService seriesEnd;
+
   @Mock private ChatService chatService;
 
   @Mock private AuthenticatedUser authenticatedUser;
@@ -67,7 +69,8 @@ class AssignChatFacadeTest {
                 org.mockito.Mockito.mock(
                     de.caritas.cob.userservice.api.port.out.ChatRepository.class),
                 org.mockito.Mockito.mock(
-                    de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository.class)));
+                    de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository.class)),
+            seriesEnd);
   }
 
   @Test

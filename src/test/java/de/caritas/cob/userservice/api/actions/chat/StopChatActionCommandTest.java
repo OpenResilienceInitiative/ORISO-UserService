@@ -32,11 +32,14 @@ class StopChatActionCommandTest {
   @Mock private ChatReCreator chatReCreator;
   @Mock private MatrixChatShutdownService matrixChatShutdownService;
 
+  @Mock private de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService seriesEnd;
+
   private StopChatActionCommand command;
 
   @BeforeEach
   void setUp() {
-    command = new StopChatActionCommand(chatService, chatReCreator, matrixChatShutdownService);
+    command =
+        new StopChatActionCommand(chatService, chatReCreator, matrixChatShutdownService, seriesEnd);
   }
 
   @Test

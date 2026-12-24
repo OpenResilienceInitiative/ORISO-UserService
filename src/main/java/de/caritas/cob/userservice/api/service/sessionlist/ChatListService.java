@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.service.calendar.CalendarRoomAccess;
 import de.caritas.cob.userservice.api.service.chat.CrossTraegerNames;
 import de.caritas.cob.userservice.api.service.chat.GroupChatConsultantAccess;
 import de.caritas.cob.userservice.api.service.chat.GroupChatInviteTokenService;
+import de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.Collection;
@@ -54,6 +55,7 @@ public class ChatListService {
   private final GroupChatInviteTokenService groupChatInviteTokenService;
   private final ConsultantDisplayNameResolver consultantDisplayNameResolver;
   private final CrossTraegerNames crossTraegerNames;
+  private final GroupSeriesEndService seriesEnd;
 
   public List<ChatListRow> candidates(Consultant consultant) {
     var agencies = ConsultantSessionReader.agencies(consultant);
@@ -332,7 +334,8 @@ public class ChatListService {
         profiles(scope.get(false), rosters),
         profiles(scope.get(true), rosters),
         consultantDisplayNameResolver,
-        chat -> crossTraegerNames.shownIn(chat, chat.getChatOwner()));
+        chat -> crossTraegerNames.shownIn(chat, chat.getChatOwner()),
+        seriesEnd.endedAmong(chats));
   }
 
   private Map<String, Consultant> profiles(

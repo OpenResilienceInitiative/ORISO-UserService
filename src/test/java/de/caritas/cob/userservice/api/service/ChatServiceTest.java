@@ -56,6 +56,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class ChatServiceTest {
 
+  @Mock private de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService seriesEnd;
+
   @InjectMocks private ChatService chatService;
 
   @Mock

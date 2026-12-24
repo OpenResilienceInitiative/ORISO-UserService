@@ -360,4 +360,5 @@
   <include file="db/changelog/changeset/20261222_dpa_admin_notice_held_state_1624/changeSet.xml"/>
   <include file="db/changelog/changeset/20261221_drop_legacy_appointment_1000/changeSet.xml"/>
   <include file="db/changelog/changeset/20261221_calendar_conflict_1000/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261224_ended_group_invite_1484/changeSet.xml"/>
 </databaseChangeLog>

@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErro
 import de.caritas.cob.userservice.api.helper.MatrixIds;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.service.ChatService;
+import de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -20,6 +21,7 @@ public class StopChatActionCommand implements ActionCommand<Chat> {
   private final ChatService chatService;
   private final ChatReCreator chatReCreator;
   private final MatrixChatShutdownService matrixChatShutdownService;
+  private final GroupSeriesEndService seriesEnd;
 
   /**
    * Deletes the given active chat and recreates it if repetitive. Repetitive chats get a fresh
@@ -51,10 +53,12 @@ public class StopChatActionCommand implements ActionCommand<Chat> {
         chatReCreator.updateAsNextChat(chat, matrixRoomId);
       } else {
         matrixChatShutdownService.shutdownRoomStrictly(chat);
+        seriesEnd.rememberEnded(chat);
         chat.setActive(false);
         chatService.saveChat(chat);
       }
     } else {
+      seriesEnd.rememberEnded(chat);
       chatService.deleteChat(chat);
       if (!chat.isMembersOnly()) {
         // Last and strictly, inside the caller's transaction (StopChatFacade): a room that stays

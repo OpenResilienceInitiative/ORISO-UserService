@@ -16,8 +16,8 @@ import org.springframework.web.bind.annotation.RestController;
  * #1662: public context of a Gesprächskreis invite link. The entry page needs the circle's guest
  * account mode before anybody logs in, to offer "Ohne Konto beitreten", "Konto anlegen" or both,
  * like a direct link does. Only the holder of the link learns it, and nothing else about the
- * circle. The secret comes in the X-Invite-Token header; the inviteToken query parameter is
- * deprecated (ORISO-Frontend#1684).
+ * circle, except whether it has ended (#1484). The secret comes in the X-Invite-Token header; the
+ * inviteToken query parameter is deprecated (ORISO-Frontend#1684).
  */
 @RestController
 @RequiredArgsConstructor
@@ -37,12 +37,18 @@ public class GroupInviteContextController {
       // Unchanged from before ORISO-Frontend#1684: no secret at all is a bad request.
       throw new MissingServletRequestParameterException("inviteToken", "String");
     }
+    var invite = registration.publicInvite(chatId, agencyId, inviteToken);
     return ResponseEntity.ok()
         .cacheControl(CacheControl.noStore())
         .body(
             new GroupInviteContext(
-                registration.publicGuestAccountMode(chatId, agencyId, inviteToken)));
+                invite.ended() ? GroupInviteState.ENDED : GroupInviteState.OPEN, invite.mode()));
   }
 
-  public record GroupInviteContext(GuestAccountMode guestAccountMode) {}
+  public enum GroupInviteState {
+    OPEN,
+    ENDED
+  }
+
+  public record GroupInviteContext(GroupInviteState state, GuestAccountMode guestAccountMode) {}
 }

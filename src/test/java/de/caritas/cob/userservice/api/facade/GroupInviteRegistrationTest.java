@@ -33,8 +33,10 @@ class GroupInviteRegistrationTest {
   private boolean temporaryAllowed = true;
   private final GuestAccountModePolicy policy =
       new PlatformGuestAccountModePolicy((tenant, agency, medium) -> temporaryAllowed);
+  private final de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService seriesEnd =
+      mock(de.caritas.cob.userservice.api.service.chat.GroupSeriesEndService.class);
   private final GroupInviteRegistration registration =
-      new GroupInviteRegistration(chatAgencies, mock(ChatService.class), policy);
+      new GroupInviteRegistration(chatAgencies, mock(ChatService.class), policy, seriesEnd);
   private Chat group;
 
   @BeforeEach
@@ -106,7 +108,8 @@ class GroupInviteRegistrationTest {
     var capping = mock(GuestAccountModePolicy.class);
     when(capping.cap(5L, AGENCY, InviteLinkChatType.CHAT, GuestAccountMode.GUEST_CHOOSES))
         .thenReturn(GuestAccountMode.PERMANENT);
-    var inTraeger = new GroupInviteRegistration(chatAgencies, mock(ChatService.class), capping);
+    var inTraeger =
+        new GroupInviteRegistration(chatAgencies, mock(ChatService.class), capping, seriesEnd);
     de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(5L);
     try {
       assertThatThrownBy(() -> inTraeger.resolveInvitation(invite(true)))
@@ -129,10 +132,11 @@ class GroupInviteRegistrationTest {
         .thenReturn(GuestAccountMode.PERMANENT);
     when(capping.cap(5L, AGENCY, InviteLinkChatType.CHAT, GuestAccountMode.GUEST_CHOOSES))
         .thenReturn(GuestAccountMode.GUEST_CHOOSES);
-    var inTraeger = new GroupInviteRegistration(chatAgencies, mock(ChatService.class), capping);
+    var inTraeger =
+        new GroupInviteRegistration(chatAgencies, mock(ChatService.class), capping, seriesEnd);
     de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(5L);
     try {
-      assertThat(inTraeger.publicGuestAccountMode(GROUP, AGENCY, TOKEN))
+      assertThat(inTraeger.publicInvite(GROUP, AGENCY, TOKEN).mode())
           .isEqualTo(GuestAccountMode.PERMANENT);
       assertThatThrownBy(() -> inTraeger.resolveInvitation(invite(true)))
           .isInstanceOf(BadRequestException.class);
@@ -158,16 +162,16 @@ class GroupInviteRegistrationTest {
     group.setGuestAccountMode(stored);
     temporaryAllowed = temporaryAllowedNow;
 
-    assertThat(registration.publicGuestAccountMode(GROUP, AGENCY, TOKEN)).isEqualTo(expected);
+    assertThat(registration.publicInvite(GROUP, AGENCY, TOKEN).mode()).isEqualTo(expected);
   }
 
   @Test
   void theEntryPageLearnsNothingWithoutTheLinksSecret() {
-    assertThatThrownBy(() -> registration.publicGuestAccountMode(GROUP, AGENCY, "guessed"))
+    assertThatThrownBy(() -> registration.publicInvite(GROUP, AGENCY, "guessed").mode())
         .isInstanceOf(
             de.caritas.cob.userservice.api.exception.httpresponses
                 .CustomValidationHttpStatusException.class);
-    assertThatThrownBy(() -> registration.publicGuestAccountMode(GROUP, AGENCY, null))
+    assertThatThrownBy(() -> registration.publicInvite(GROUP, AGENCY, null).mode())
         .isInstanceOf(
             de.caritas.cob.userservice.api.exception.httpresponses
                 .CustomValidationHttpStatusException.class);
@@ -175,15 +179,62 @@ class GroupInviteRegistrationTest {
 
   @Test
   void theEntryPageLearnsNothingForAnotherAgencyOrAnInternalGroup() {
-    assertThatThrownBy(() -> registration.publicGuestAccountMode(GROUP, AGENCY + 1, TOKEN))
+    assertThatThrownBy(() -> registration.publicInvite(GROUP, AGENCY + 1, TOKEN).mode())
         .isInstanceOf(
             de.caritas.cob.userservice.api.exception.httpresponses
                 .CustomValidationHttpStatusException.class);
     group.setConversationType(ConversationType.INTERNAL_GROUP);
-    assertThatThrownBy(() -> registration.publicGuestAccountMode(GROUP, AGENCY, TOKEN))
+    assertThatThrownBy(() -> registration.publicInvite(GROUP, AGENCY, TOKEN).mode())
         .isInstanceOf(
             de.caritas.cob.userservice.api.exception.httpresponses
                 .CustomValidationHttpStatusException.class);
+  }
+
+  // --- #1484: an ended circle says so to the holder of the link, and admits nobody ---
+
+  @Test
+  void anEndedCircleAdmitsNoRegistrationAndTellsTheEntryPage() {
+    when(seriesEnd.isEnded(group)).thenReturn(true);
+
+    assertThatThrownBy(() -> registration.resolveInvitation(invite(false)))
+        .satisfies(GroupInviteRegistrationTest::isSeriesEnded);
+    assertThat(registration.publicInvite(GROUP, AGENCY, TOKEN))
+        .isEqualTo(new GroupInviteRegistration.PublicInvite(true, null));
+  }
+
+  @Test
+  void aDeletedCircleThatEndedIsStillRecognisedByItsLink() {
+    when(chatAgencies.findByChat_Id(GROUP)).thenReturn(List.of());
+    when(seriesEnd.endedBehind(GROUP, AGENCY, TOKEN)).thenReturn(true);
+
+    assertThatThrownBy(() -> registration.resolveInvitation(invite(false)))
+        .satisfies(GroupInviteRegistrationTest::isSeriesEnded);
+    assertThat(registration.publicInvite(GROUP, AGENCY, TOKEN).ended()).isTrue();
+  }
+
+  @Test
+  void aWrongSecretForAnEndedCircleIsInvalidNeverEnded() {
+    when(seriesEnd.isEnded(group)).thenReturn(true);
+
+    assertThatThrownBy(() -> registration.publicInvite(GROUP, AGENCY, "guessed"))
+        .satisfies(
+            error ->
+                assertThat(reasonOf(error))
+                    .isEqualTo(
+                        de.caritas.cob.userservice.api.exception.httpresponses.customheader
+                            .HttpStatusExceptionReason.GROUP_INVITE_INVALID
+                            .name()));
+  }
+
+  private static void isSeriesEnded(Throwable error) {
+    assertThat(reasonOf(error)).isEqualTo("GROUP_SERIES_ENDED");
+  }
+
+  private static String reasonOf(Throwable error) {
+    var refusal =
+        (de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException)
+            error;
+    return refusal.getCustomHttpHeaders().getFirst("X-Reason");
   }
 
   private static UserDTO invite(boolean temporary) {

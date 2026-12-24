@@ -126,6 +126,11 @@ public enum HttpStatusExceptionReason {
    */
   GROUP_INVITE_INVALID,
   /**
+   * 409 - the self-help group behind this invite link or join has no date left: nobody new gets an
+   * account or joins it (#1484). Only said to the holder of a valid link or to a logged-in caller.
+   */
+  GROUP_SERIES_ENDED,
+  /**
    * #1662: the running call has no share-link binding this counsellor may use (a group call a plain
    * member or an advice seeker started, or a call the server has not registered yet). Unlike a
    * plain 404 ("no link yet") this one stays: the app stops asking after a bounded number of tries.
