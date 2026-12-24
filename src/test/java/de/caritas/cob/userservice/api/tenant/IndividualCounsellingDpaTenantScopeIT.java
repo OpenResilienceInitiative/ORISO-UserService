@@ -49,6 +49,7 @@ class IndividualCounsellingDpaTenantScopeIT {
   @LocalServerPort private int port;
   @Autowired private TenantFixtures fixtures;
   @Autowired private SessionRepository sessions;
+  @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
   @Autowired private de.caritas.cob.userservice.api.port.out.UserRepository users;
 
   @Autowired
@@ -120,6 +121,9 @@ class IndividualCounsellingDpaTenantScopeIT {
     routedSession.setMatrixRoomId("!synthetic-session:synthetic.oriso.test");
     Tenants.in((long) sessionTenant, () -> sessions.save(routedSession));
     createdSessionId = routedSession.getId();
+    // Offered by topic: only the mark says so, not the postcode (#1050). The fixture already
+    // stored the row and the mark is write-once for the entity, so it is set on the row itself.
+    jdbc.update("UPDATE session SET anonymous_style = TRUE WHERE id = ?", createdSessionId);
     var consultant = fixtures.consultant(41, 410L);
     consultantTopicId =
         consultantTopics
