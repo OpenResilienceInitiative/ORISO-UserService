@@ -564,7 +564,10 @@ class StaffAccountDeletionMariaDbIT {
         .extracting(SessionSupervisor::getRemovedDate)
         .containsExactly(NOW);
     // Several rows name one room: the lookup by room still answers.
-    assertThat(supervisors.findFirstByMatrixRoomIdOrderByIdDesc("!shared-2974:test")).isPresent();
+    assertThat(supervisors.findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc("!shared-2974:test"))
+        .isPresent();
+    assertThat(supervisors.findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc("!own-2974:test"))
+        .isEmpty();
 
     assertThat(purgedWithTheCase(caseId))
         .containsExactlyInAnyOrder("!own-2974:test", "!shared-2974:test", "!ended-2974:test");

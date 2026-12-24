@@ -74,6 +74,10 @@ public class DeletionLifecycleService {
     consultant.setDeletionImmediate(true);
     consultant.setDeletionReadOnlyUntil(
         notBefore != null && notBefore.isAfter(now) ? notBefore : now);
+    // An earlier pause would hold up the runs while the login is already off.
+    consultant.setDeletionPausedUntil(null);
+    consultant.setDeletionPauseReason(null);
+    consultant.setDeletionPauseCreatedAt(null);
     beginConsultantDeletion(consultant, actorId);
   }
 

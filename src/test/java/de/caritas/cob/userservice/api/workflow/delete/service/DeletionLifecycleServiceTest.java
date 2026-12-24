@@ -76,6 +76,19 @@ class DeletionLifecycleServiceTest {
     assertThat(service.isReadyForHardDelete(consultant)).isTrue();
   }
 
+  /** An account can be paused before anybody deletes it. */
+  @Test
+  void beginImmediateConsultantDeletion_Should_notWaitForAnEarlierPause() {
+    var consultant = newConsultant();
+    service.pauseConsultantDeletion(consultant, "reason", 3, "admin-2");
+
+    service.beginImmediateConsultantDeletion(consultant, "admin", null);
+
+    assertThat(consultant.getDeletionPausedUntil()).isNull();
+    assertThat(consultant.getDeletionPauseReason()).isNull();
+    assertThat(service.isReadyForHardDelete(consultant)).isTrue();
+  }
+
   @Test
   void beginImmediateConsultantDeletion_Should_waitForTheCirclesInTheArchive() {
     var consultant = newConsultant();

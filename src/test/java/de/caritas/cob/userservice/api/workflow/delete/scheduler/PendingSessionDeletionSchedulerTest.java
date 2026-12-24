@@ -6,6 +6,8 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -138,6 +140,39 @@ class PendingSessionDeletionSchedulerTest {
     runWith(1L, 2L);
 
     verifyNoInteractions(circlePurgeService);
+  }
+
+  /** One slow circle uses up the whole lease in every run; the next one still gets its turn. */
+  @Test
+  void purgeDue_triesTheNextCircleFirst_afterASlowOneUsedUpTheLease() {
+    circlesTakeTheirTurn(1, 42L, 43L);
+    assertThat(runWith()).containsExactly(42L);
+
+    assertThat(runWith()).containsExactly(43L);
+    verify(claims, times(2)).release(LEASE);
+  }
+
+  @Test
+  void purgeDue_startsNoCircle_whenTheLeaseIsAlreadyLost() {
+    circlesTakeTheirTurn(0, 42L, 43L);
+
+    assertThat(runWith()).isEmpty();
+
+    verify(circlePurgeService, never()).purge(anyLong());
+    verify(claims).release(LEASE);
+    assertThat(TenantContext.getCurrentTenant()).isNull();
+  }
+
+  private void circlesTakeTheirTurn(int withinTheLease, Long... due) {
+    triesWithinTheLease = withinTheLease;
+    when(circlePurgeService.dueCircleIds()).thenReturn(List.of(due));
+    lenient()
+        .when(circlePurgeService.purge(anyLong()))
+        .thenAnswer(
+            call -> {
+              tried.add(call.getArgument(0));
+              return false;
+            });
   }
 
   private List<Long> runWith(Long... due) {

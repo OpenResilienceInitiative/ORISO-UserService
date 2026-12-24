@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -42,6 +43,9 @@ public class PendingSessionDeletionScheduler {
    */
   private final Set<Long> notDeleted = new LinkedHashSet<>();
 
+  /** The same for the due circles. */
+  private final Set<Long> circlesNotDeleted = new LinkedHashSet<>();
+
   @Scheduled(cron = "${session.deletion.purge.cron:0 * * * * *}")
   public void purgeDue() {
     var lease = claims.tryClaimLease(TASK_NAME, claimDuration);
@@ -50,13 +54,15 @@ public class PendingSessionDeletionScheduler {
     }
     try {
       TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
-      for (var sessionId : failedLast(purgeService.dueSessionIds())) {
-        if (!claims.runIfHeld(lease.get(), () -> purge(sessionId))) {
+      for (var sessionId : failedLast(purgeService.dueSessionIds(), notDeleted)) {
+        if (!claims.runIfHeld(
+            lease.get(), () -> purge(sessionId, purgeService::purge, notDeleted))) {
           return;
         }
       }
-      for (var circleId : circlePurgeService.dueCircleIds()) {
-        if (!claims.runIfHeld(lease.get(), () -> circlePurgeService.purge(circleId))) {
+      for (var circleId : failedLast(circlePurgeService.dueCircleIds(), circlesNotDeleted)) {
+        if (!claims.runIfHeld(
+            lease.get(), () -> purge(circleId, circlePurgeService::purge, circlesNotDeleted))) {
           return;
         }
       }
@@ -73,22 +79,22 @@ public class PendingSessionDeletionScheduler {
   }
 
   /**
-   * A chat that cannot be deleted stays due and is tried again in every run. So that such chats
-   * never use up the lease before the others get their turn, they go last, the one that has waited
-   * longest for its next try first.
+   * A chat or circle that cannot be deleted stays due and is tried again in every run. So that such
+   * chats never use up the lease before the others get their turn, they go last, the one that has
+   * waited longest for its next try first.
    */
-  private List<Long> failedLast(List<Long> due) {
+  private static List<Long> failedLast(List<Long> due, Set<Long> notDeleted) {
     notDeleted.retainAll(Set.copyOf(due));
-    return Stream.concat(
-            due.stream().filter(sessionId -> !notDeleted.contains(sessionId)), notDeleted.stream())
+    return Stream.concat(due.stream().filter(id -> !notDeleted.contains(id)), notDeleted.stream())
         .toList();
   }
 
-  private void purge(Long sessionId) {
-    var deleted = purgeService.purge(sessionId);
-    notDeleted.remove(sessionId);
-    if (!deleted) {
-      notDeleted.add(sessionId);
+  private static void purge(Long id, Predicate<Long> purge, Set<Long> notDeleted) {
+    // Put last before the try, so that even one that never comes back in time has had its turn.
+    notDeleted.remove(id);
+    notDeleted.add(id);
+    if (purge.test(id)) {
+      notDeleted.remove(id);
     }
   }
 }

@@ -295,7 +295,7 @@ class MatrixRtcCallPolicyServiceTest {
     var session = mock(Session.class);
     when(session.getTenantId()).thenReturn(TENANT_ID);
     when(supervision.getSession()).thenReturn(session);
-    when(sessionSupervisorRepository.findFirstByMatrixRoomIdOrderByIdDesc(ROOM_ID))
+    when(sessionSupervisorRepository.findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc(ROOM_ID))
         .thenReturn(Optional.of(supervision));
     when(tenantService.getRestrictedTenantDataFresh(TENANT_ID))
         .thenReturn(
@@ -306,6 +306,25 @@ class MatrixRtcCallPolicyServiceTest {
 
     assertThat(service.resolve(ROOM_ID, MATRIX_USER_ID))
         .isEqualTo(new CallMediaPolicy(false, true));
+  }
+
+  /** ORISO-Frontend#2730: a supervision is no way around the read-only archive of a circle. */
+  @ParameterizedTest
+  @ValueSource(strings = {ROOM_ID, "!circle-of-the-supervision:test"})
+  void supervisionOfADeletedCircleAllowsNoCall(String deletedCircleRoom) {
+    var supervision = mock(SessionSupervisor.class);
+    var session = mock(Session.class);
+    when(session.getMatrixRoomId()).thenReturn(deletedCircleRoom);
+    when(supervision.getSession()).thenReturn(session);
+    when(sessionSupervisorRepository.findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc(ROOM_ID))
+        .thenReturn(Optional.of(supervision));
+    when(chatRepository.findDeletionPendingRoomIds(
+            org.mockito.ArgumentMatchers.argThat(
+                rooms -> rooms != null && rooms.contains(deletedCircleRoom))))
+        .thenReturn(java.util.Set.of(deletedCircleRoom));
+
+    assertThat(service.resolve(ROOM_ID, MATRIX_USER_ID))
+        .isEqualTo(new CallMediaPolicy(false, false));
   }
 
   @Test

@@ -29,8 +29,12 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
      """)
   List<SessionSupervisor> pendingReturns(@Param("caller") String caller);
 
-  /** All supervisors of a case share one side room, so several rows can name it. */
-  Optional<SessionSupervisor> findFirstByMatrixRoomIdOrderByIdDesc(String matrixRoomId);
+  /**
+   * All supervisors of a case share one side room, so several rows can name it. Only a supervision
+   * that still runs counts: the room of an ended one is kept to be read, not to be used.
+   */
+  Optional<SessionSupervisor> findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc(
+      String matrixRoomId);
 
   /**
    * The row locked for a swap (ORISO-Frontend#2494 *6): a second swap of the same supervisor waits
