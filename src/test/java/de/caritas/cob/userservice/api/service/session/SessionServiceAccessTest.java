@@ -229,6 +229,29 @@ class SessionServiceAccessTest {
         sessionService.assertUserHasAccess(SESSION_ID, consultantUser(UNASSIGNED_CONSULTANT_ID)));
   }
 
+  /**
+   * ORISO-UserService#1050: only a conversation marked anonymous-style is open to a counsellor who
+   * merely shares its topic. The placeholder postcode on an ordinary registration opens nothing.
+   */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+  void aNewEnquiryIsReadableByTopicOnlyWhenItIsMarkedAnonymousStyle(boolean anonymousStyle) {
+    var consultant = consultant(UNASSIGNED_CONSULTANT_ID);
+    var session = sessionOwnedBy(OWNER_ID);
+    session.setAgencyId(70L);
+    session.setPostcode("00000");
+    session.setMainTopicId(5L);
+    session.setStatus(Session.SessionStatus.NEW);
+    session.setAnonymousStyle(anonymousStyle);
+    // Not read at all for an unmarked conversation.
+    org.mockito.Mockito.lenient()
+        .when(consultantTopicRepository.findTopicIdsByConsultantId(UNASSIGNED_CONSULTANT_ID))
+        .thenReturn(java.util.List.of(5L));
+
+    assertEquals(
+        anonymousStyle, sessionService.isConsultantPermittedToSession(consultant, session));
+  }
+
   // #1747: the second and every later person of an appointment invitation is a member, not the
   // owner. Before the fix the asker lookups refused them ("Asker … not allowed to access session").
   @Test

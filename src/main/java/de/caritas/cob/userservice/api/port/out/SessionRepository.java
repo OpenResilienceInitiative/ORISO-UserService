@@ -35,11 +35,12 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   long countAnyTenantByMatrixRoomId(@Param("room") String room);
 
   // A known modality is authoritative; the older markers only identify pre-modality rows. Guests
-  // are recognised by stored facts, never by the User-ID text (ORISO-UserService#1697).
+  // are recognised by stored facts, never by the User-ID text (ORISO-UserService#1697) and never
+  // by the placeholder postcode (ORISO-UserService#1050).
   String LIVE_CHAT_MODALITY =
       " AND (s.conversationType = de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT"
           + " OR (s.conversationType IS NULL"
-          + " AND (s.registrationType = :anonymousRegistrationType OR s.postcode = '00000')))";
+          + " AND (s.registrationType = :anonymousRegistrationType OR s.anonymousStyle = true)))";
 
   interface AgencyConsultingTypeProjection {
 
@@ -311,16 +312,17 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       Consultant consultant, List<SessionStatus> statuses);
 
   // Ordinary enquiries need a submitted message and an agency match. A guest created through
-  // a registration link has type REGISTERED and postcode 00000. Only a consented guest can match
-  // by topic here. Keeping a single Session root prevents double counting overlapping grants.
+  // a registration link has type REGISTERED and is marked anonymous-style. Only a consented guest
+  // can match by topic here; the postcode decides nothing (ORISO-UserService#1050).
+  // Keeping a single Session root prevents double counting overlapping grants.
   String REGISTERED_ENQUIRIES =
       """
        from Session s join s.user u
        where s.status = de.caritas.cob.userservice.api.model.Session.SessionStatus.NEW
          and s.registrationType = REGISTERED and s.consultant is null
-         and ((s.postcode = '00000' and u.dataPrivacyConfirmation is not null
+         and ((s.anonymousStyle = true and u.dataPrivacyConfirmation is not null
                  and (s.agencyId in :agencyIds or s.mainTopicId in :topicIds))
-           or (s.postcode <> '00000' and s.enquiryMessageDate is not null
+           or (s.anonymousStyle = false and s.enquiryMessageDate is not null
                  and s.agencyId in :agencyIds))
       """;
 

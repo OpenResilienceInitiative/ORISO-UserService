@@ -279,6 +279,49 @@ abstract class GuestRegistrationTypeQueriesContract {
         .doesNotContain(regularAsker.getId(), regularAskerWithGuestLookingName.getId());
   }
 
+  /**
+   * ORISO-UserService#1050: the postcode decides nothing. An ordinary registration that happens to
+   * carry 00000 is an enquiry of its own counselling centre only: a counsellor who merely shares
+   * the topic does not get it, in neither feed, and it holds no place in the guests' queue.
+   */
+  @Test
+  void anOrdinaryRegistrationWithThePlaceholderPostcode_Should_stayWithItsCentre() {
+    var now = nowInUtc();
+    var ownCentre = Set.of(846_201L);
+    var otherCentre = Set.of(846_202L);
+    var topics = Set.of(TOPIC);
+    // Created unmarked; the mark is write-once, the postcode is not.
+    var ordinary = session(user("ordinary-00000"), REGISTERED, "12345", null);
+    ordinary.setPostcode("00000");
+    ordinary.setAgencyId(846_201L);
+    ordinary.setEnquiryMessageDate(now);
+    ordinary.getUser().setDataPrivacyConfirmation(now);
+    entityManager.flush();
+    var page = PageRequest.of(0, 50);
+    var cutoff = now.minusHours(1);
+
+    assertThat(
+            ids(sessionRepository.findRegisteredEnquiries(ownCentre, Set.of(), page).getContent()))
+        .contains(ordinary.getId());
+    assertThat(
+            ids(sessionRepository.findRegisteredEnquiries(otherCentre, topics, page).getContent()))
+        .doesNotContain(ordinary.getId());
+    assertThat(ids(sessionRepository.findRegisteredEnquiries(Set.of(), topics, page).getContent()))
+        .doesNotContain(ordinary.getId());
+    assertThat(
+            ids(
+                sessionRepository
+                    .findAnonymousEnquiriesVisibleForConsultantsByTopicsOnly(
+                        topics, NEW, cutoff, ANONYMOUS, page)
+                    .getContent()))
+        .doesNotContain(ordinary.getId());
+    assertThat(
+            ids(
+                sessionRepository.findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
+                    Set.of(ordinary.getId()), topics, NEW, ANONYMOUS)))
+        .isEmpty();
+  }
+
   private void withStatistics(Consumer<Statistics> check) {
     var stats =
         entityManager.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
@@ -344,6 +387,8 @@ abstract class GuestRegistrationTypeQueriesContract {
     session.setLanguageCode(LanguageCode.de);
     session.setIsConsultantDirectlySet(false);
     session.setRegistrationType(type);
+    // As the #1050 backfill marks the rows written before the mark existed.
+    session.setAnonymousStyle(type == ANONYMOUS || "00000".equals(postcode));
     session.setConversationType(conversationType);
     session.setCreateDate(nowInUtc().minusMinutes(1));
     session.setUpdateDate(updated);

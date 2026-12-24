@@ -185,6 +185,7 @@ class SessionServiceTest {
           "",
           true,
           false,
+          false,
           null,
           null,
           null,
@@ -579,6 +580,42 @@ class SessionServiceTest {
     sessionService.initializeSession(USER, USER_DTO, false, CaseSharingModel.NONE);
 
     assertThat(savedModels.getFirst()).isEqualTo(CaseSharingModel.NONE);
+  }
+
+  /**
+   * ORISO-UserService#1050: whether a conversation is anonymous-style is stated when it is created.
+   * A guest is; a conversation routed to its counsellor by a link or booking never is, whatever
+   * postcode it carries; an enquiry is only when the request asks for it.
+   */
+  @Test
+  void theAnonymousStyleMark_Should_BeSetOnCreation_AndNeverForADirectlyAssignedConversation() {
+    when(sessionRepository.save(any(Session.class))).thenAnswer(i -> i.getArgument(0));
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
+    var asked = new UserDTO();
+    asked.setPostcode("10965");
+    asked.setAnonymousStyle(true);
+    asked.setConsultingType("0");
+    // The asked postcode alone asks for nothing.
+    var ordinary = new UserDTO();
+    ordinary.setPostcode("00000");
+    ordinary.setConsultingType("0");
+
+    assertThat(
+            sessionService
+                .initializeDirectSession(mock(Consultant.class), USER, asked, false)
+                .isAnonymousStyle())
+        .isFalse();
+    assertThat(sessionService.initializeSession(USER, ordinary, false, null).isAnonymousStyle())
+        .isFalse();
+    assertThat(sessionService.initializeSession(USER, asked, false, null).isAnonymousStyle())
+        .isTrue();
+    assertThat(
+            sessionService
+                .initializeSession(
+                    USER, ordinary, false, Session.RegistrationType.ANONYMOUS, SessionStatus.NEW)
+                .isAnonymousStyle())
+        .isTrue();
   }
 
   /** FE#2494 *4 (Codex): the write-once model must already be in the very first insert. */

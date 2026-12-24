@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-UserService#1050: whether a conversation was registered anonymous-style, and may
+    therefore be offered by topic across counselling centres, is stored on the conversation. It
+    used to be read off the placeholder postcode 00000, so any registration that ended up with
+    that postcode was offered to every counsellor of the topic.
+    Additive with a default: an older application ignores the column and its inserts still work.
+  -->
+  <changeSet id="20261224-session-anonymous-style-1050" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><columnExists tableName="session" columnName="anonymous_style"/></not>
+    </preConditions>
+    <addColumn tableName="session">
+      <column name="anonymous_style" type="BOOLEAN" defaultValueBoolean="false">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+  <!--
+    Existing rows keep the classification they had: registered as anonymous, or stored with the
+    placeholder postcode. The technical session of a group chat carries that postcode as a dummy
+    and was never a topic enquiry (no topic, never NEW); it stays unmarked, like new group chats.
+  -->
+  <changeSet id="20261224-session-anonymous-style-backfill-1050" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <columnExists tableName="session" columnName="anonymous_style"/>
+    </preConditions>
+    <update tableName="session">
+      <column name="anonymous_style" valueBoolean="true"/>
+      <where>(registration_type = 'ANONYMOUS' OR postcode = '00000')
+        AND (conversation_type IS NULL
+          OR conversation_type NOT IN ('INTERNAL_GROUP', 'SELF_HELP'))</where>
+    </update>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+</databaseChangeLog>
