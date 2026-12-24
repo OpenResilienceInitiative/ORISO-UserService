@@ -198,6 +198,56 @@ class AnonymousEnquiryDepartmentResolverTest {
   }
 
   @Test
+  void resolveAgencyId_Should_preferACertainAgreement_over_anUnreadableOne() {
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(agency(10L, SESSION_TENANT_ID, TOPIC_ID), agency(11L, 2L, TOPIC_ID)));
+    when(dpaPolicy.allowsNewCounselling(SESSION_TENANT_ID)).thenReturn(null);
+
+    assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .contains(11L);
+  }
+
+  @Test
+  void resolveAgencyId_Should_failRetryably_When_theMissingCentreMightTakeTheChat() {
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(agency(11L, SESSION_TENANT_ID, TOPIC_ID).offline(true)));
+
+    assertRetryable(consultantInAgencies(10L, 11L));
+  }
+
+  @Test
+  void resolveAgencyId_Should_failRetryably_When_theMissingCentreMightBeBlocked() {
+    // Without the missing centre the chat would be accepted without a department.
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(agency(11L, SESSION_TENANT_ID, 7L)));
+
+    assertRetryable(consultantInAgencies(10L, 11L));
+  }
+
+  @Test
+  void resolveAgencyId_Should_failRetryably_When_agencyServiceAnswersNothing() {
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of());
+
+    assertRetryable(consultantInAgencies(10L));
+  }
+
+  @Test
+  void resolveAgencyId_Should_bindAReleasedCentre_even_When_anotherIsMissing() {
+    when(agencyService.getAgenciesWithoutCaching(any()))
+        .thenReturn(List.of(agency(11L, SESSION_TENANT_ID, TOPIC_ID)));
+
+    assertThat(resolver.resolveAgencyId(unboundSession(), consultantInAgencies(10L, 11L)))
+        .contains(11L);
+  }
+
+  private void assertRetryable(Consultant consultant) {
+    assertThatThrownBy(() -> resolver.resolveAgencyId(unboundSession(), consultant))
+        .isInstanceOfSatisfying(
+            ResponseStatusException.class,
+            e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY));
+  }
+
+  @Test
   void resolveAgencyId_Should_failRetryably_When_agencyServiceIsUnavailable() {
     // An outage is not "no department": answering empty would let the accept persist the enquiry
     // IN_PROGRESS without one, and the in-progress check then blocks every retry for good.

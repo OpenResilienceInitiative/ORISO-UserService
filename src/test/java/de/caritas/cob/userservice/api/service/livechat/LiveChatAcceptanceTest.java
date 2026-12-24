@@ -208,6 +208,31 @@ class LiveChatAcceptanceTest {
     assertThat(ofACentre.getAcceptBlockedReason()).isNull();
   }
 
+  @Test
+  void aCentreMissingFromTheAnswerLeavesTheChatOpen() {
+    // The missing centre 10 may be the released one.
+    centre(11L).offline(true);
+    counsellor("anna", 10L, 11L);
+    counsellor("ben", 11L);
+
+    assertThat(acceptance.blocked(List.of("anna", "ben"), DEBT)).containsOnlyKeys("ben");
+  }
+
+  @Test
+  void onlyWaitingLiveChatsAreMarked() {
+    centre(10L).offline(true);
+    counsellor("anna", 10L);
+    var accepted = enquiry(null);
+    accepted.getSession().setStatus(2);
+    var registered = enquiry(null);
+    registered.getSession().registrationType("REGISTERED").postcode("79098");
+
+    acceptance.markBlocked(List.of(accepted, registered), "anna");
+
+    assertThat(accepted.getAcceptBlockedReason()).isNull();
+    assertThat(registered.getAcceptBlockedReason()).isNull();
+  }
+
   private long nanos() {
     return now;
   }
@@ -223,7 +248,12 @@ class LiveChatAcceptanceTest {
 
   private static ConsultantSessionResponseDTO enquiry(Long agencyId) {
     return new ConsultantSessionResponseDTO()
-        .session(new SessionDTO().agencyId(agencyId).topic(new SessionTopicDTO().id(DEBT)));
+        .session(
+            new SessionDTO()
+                .agencyId(agencyId)
+                .status(1)
+                .registrationType("ANONYMOUS")
+                .topic(new SessionTopicDTO().id(DEBT)));
   }
 
   private AgencyDTO centre(long id) {

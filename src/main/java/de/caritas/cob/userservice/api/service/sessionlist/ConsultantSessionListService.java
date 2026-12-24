@@ -50,6 +50,7 @@ public class ConsultantSessionListService {
     var matrixRoomIds = new HashSet<>(roomIds);
     var sessions =
         sessionService.getAllowedSessionsByConsultantAndRoomIds(consultant, matrixRoomIds, roles);
+    liveChatAcceptance.markBlocked(sessions, consultant.getId());
     var chats = chatService.getChatSessionsForConsultantByRoomIds(matrixRoomIds, consultant);
 
     var result = mergeConsultantSessionsAndChats(consultant, sessions, chats);
@@ -61,6 +62,7 @@ public class ConsultantSessionListService {
       Consultant consultant, List<Long> sessionIds, Set<String> roles) {
     var uniqueSessionIds = new HashSet<>(sessionIds);
     var sessions = sessionService.getSessionsByIds(consultant, uniqueSessionIds, roles);
+    liveChatAcceptance.markBlocked(sessions, consultant.getId());
     var matrixRoomIds =
         sessions.stream()
             .map(sessionResponse -> sessionResponse.getSession().getMatrixRoomId())

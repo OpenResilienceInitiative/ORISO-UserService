@@ -47,8 +47,8 @@ public class AnonymousEnquiryDepartmentResolver {
    * acceptance then succeeds without a department and the client shows an explicit non-blocking
    * warning. Refuses with {@code 403} when every centre that could take the chat is blocked ({@link
    * LiveChatAcceptanceRule}). Throws a {@code 502} {@link ResponseStatusException} when the agency
-   * lookup itself fails, so a transient outage leaves the enquiry retryable instead of accepted
-   * without its department.
+   * lookup itself fails or its answer lacks a centre that could decide, so a transient outage
+   * leaves the enquiry retryable instead of accepted without its department.
    */
   public Optional<Long> resolveAgencyId(Session session, Consultant consultant) {
     if (nonNull(session.getAgencyId())) {
@@ -83,18 +83,24 @@ public class AnonymousEnquiryDepartmentResolver {
           e.getClass().getSimpleName());
       // AgencyService failed, not this service: docs/api-error-contract.md reserves 424/502 for a
       // failed downstream dependency (as AgencyCreationClient does). Still retryable.
-      throw new ResponseStatusException(
-          HttpStatus.BAD_GATEWAY,
-          "Counselling centre lookup is temporarily unavailable; accept the enquiry again");
+      throw centresUnavailable();
     }
 
     var rule =
         LiveChatAcceptanceRule.of(
+            agencyIds,
             agencies,
             topicId,
             session.getTenantId(),
             consultant.getTenantId(),
-            tenantId -> Boolean.FALSE.equals(dpaPolicy.allowsNewCounselling(tenantId)));
+            dpaPolicy::allowsNewCounselling);
+    if (rule.undecided()) {
+      // The missing centre may be the one that takes the chat, or a blocked one.
+      log.warn(
+          "AgencyService left out a centre, accept of anonymous session {} left retryable",
+          session.getId());
+      throw centresUnavailable();
+    }
     if (rule.blocked() != null) {
       // Only blocked centres could serve this chat (ORISO-Frontend#3068, #3138). Accepting it
       // without a department would start counselling the centre may not take.
@@ -110,6 +116,12 @@ public class AnonymousEnquiryDepartmentResolver {
           session.getId());
     }
     return agencyId;
+  }
+
+  private static ResponseStatusException centresUnavailable() {
+    return new ResponseStatusException(
+        HttpStatus.BAD_GATEWAY,
+        "Counselling centre lookup is temporarily unavailable; accept the enquiry again");
   }
 
   private static CustomValidationHttpStatusException refusal(

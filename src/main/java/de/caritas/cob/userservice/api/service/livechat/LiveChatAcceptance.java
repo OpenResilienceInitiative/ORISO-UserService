@@ -6,12 +6,15 @@ import com.github.benmanes.caffeine.cache.Ticker;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantSessionResponseDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.LiveChatAcceptBlockedReasonDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.SessionDTO;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
+import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
+import de.caritas.cob.userservice.api.service.session.AnonymousSessionRegistration;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Duration;
 import java.util.Collection;
@@ -109,14 +112,15 @@ public class LiveChatAcceptance {
   }
 
   /**
-   * Tells the counsellor on each waiting live chat they could not accept why. A chat that already
-   * belongs to a centre is not decided by the topic, so it stays unmarked.
+   * Tells the counsellor on each waiting live chat they could not accept why. Other rows stay
+   * unmarked, and so does a chat that already belongs to a centre: the topic does not decide it.
    */
-  public void markBlocked(Collection<ConsultantSessionResponseDTO> enquiries, String consultantId) {
+  public void markBlocked(Collection<ConsultantSessionResponseDTO> rows, String consultantId) {
     var questions = new IdentityHashMap<ConsultantSessionResponseDTO, Question>();
-    for (var enquiry : enquiries) {
+    for (var enquiry : rows) {
       var session = enquiry.getSession();
       if (session != null
+          && isWaitingLiveChat(session)
           && session.getAgencyId() == null
           && session.getTopic() != null
           && session.getTopic().getId() != null) {
@@ -127,6 +131,12 @@ public class LiveChatAcceptance {
     var reasons = answers.getAll(new HashSet<>(questions.values()), this::answer);
     questions.forEach(
         (enquiry, question) -> enquiry.setAcceptBlockedReason(reasons.get(question).orElse(null)));
+  }
+
+  private static boolean isWaitingLiveChat(SessionDTO session) {
+    return Objects.equals(session.getStatus(), SessionStatus.NEW.getValue())
+        && AnonymousSessionRegistration.matches(
+            session.getRegistrationType(), session.getPostcode());
   }
 
   private Map<Question, Optional<LiveChatAcceptBlockedReasonDTO>> answer(
@@ -167,19 +177,19 @@ public class LiveChatAcceptance {
             .filter(consultant -> consultant.getTenantId() != null)
             .collect(Collectors.toMap(Consultant::getId, Consultant::getTenantId, (a, b) -> a));
 
-    var refusals = new HashMap<Long, Boolean>();
+    var agreements = new HashMap<Long, Optional<Boolean>>();
     var blocked = new HashMap<Question, LiveChatAcceptBlockedReasonDTO>();
     for (var question : questions) {
       var ids = centreIds.getOrDefault(question.consultantId(), Set.of());
-      // Centres missing from the answer are left out, as acceptance does.
       var own = ids.stream().map(centres::get).filter(Objects::nonNull).toList();
       var reason =
           LiveChatAcceptanceRule.of(
+                  ids,
                   own,
                   question.topicId(),
                   null,
                   tenants.get(question.consultantId()),
-                  tenantId -> refuses(tenantId, refusals))
+                  tenantId -> agreement(tenantId, agreements))
               .blocked();
       if (reason != null) {
         blocked.put(question, reason);
@@ -188,10 +198,13 @@ public class LiveChatAcceptance {
     return blocked;
   }
 
-  private boolean refuses(Long tenantId, Map<Long, Boolean> refusals) {
-    return tenantId != null
-        && refusals.computeIfAbsent(
-            tenantId, id -> Boolean.FALSE.equals(dpaPolicy.allowsNewCounselling(id)));
+  private Boolean agreement(Long tenantId, Map<Long, Optional<Boolean>> agreements) {
+    return tenantId == null
+        ? null
+        : agreements
+            .computeIfAbsent(
+                tenantId, id -> Optional.ofNullable(dpaPolicy.allowsNewCounselling(id)))
+            .orElse(null);
   }
 
   private Map<Long, AgencyDTO> centres(Collection<Set<Long>> centreIds) {

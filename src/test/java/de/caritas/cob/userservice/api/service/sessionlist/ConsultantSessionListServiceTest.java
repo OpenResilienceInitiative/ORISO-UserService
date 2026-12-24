@@ -85,6 +85,25 @@ class ConsultantSessionListServiceTest {
   }
 
   @Test
+  void aLiveChatRequestOfTheOwnTraegerCarriesTheReasonFromTheFirstLookupToo() {
+    // ORISO-Frontend#3138: the first lookup already finds it, so the fallback never runs.
+    var row = new ConsultantSessionResponseDTO().session(new SessionDTO().id(7L));
+    var rows = List.of(row);
+    when(sessionService.getSessionsByIds(CONSULTANT, Set.of(7L), CONSULTANT_ROLES))
+        .thenReturn(rows);
+    when(sessionService.getAllowedSessionsByConsultantAndRoomIds(
+            CONSULTANT, Set.of("!r:example.invalid"), CONSULTANT_ROLES))
+        .thenReturn(rows);
+
+    consultantSessionListService.retrieveSessionsForConsultantAndSessionIds(
+        CONSULTANT, List.of(7L), CONSULTANT_ROLES);
+    consultantSessionListService.retrieveSessionsForConsultantAndRoomIds(
+        CONSULTANT, List.of("!r:example.invalid"), CONSULTANT_ROLES);
+
+    verify(liveChatAcceptance, Mockito.times(2)).markBlocked(rows, CONSULTANT.getId());
+  }
+
+  @Test
   void roomLookupCollapsesDuplicateChatLinksLikeThePaginatedList() {
     var room = "!duplicate:matrix.example";
     var older = new ConsultantSessionResponseDTO().chat(new UserChatDTO());
