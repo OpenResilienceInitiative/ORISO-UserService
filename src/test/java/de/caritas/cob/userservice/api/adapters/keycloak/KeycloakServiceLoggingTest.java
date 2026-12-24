@@ -54,7 +54,11 @@ class KeycloakServiceLoggingTest {
   @BeforeEach
   void setUp() {
     var keycloakAuthClient =
-        new KeycloakAuthClient(restTemplate, authenticatedUser, identityClientConfig);
+        new KeycloakAuthClient(
+            restTemplate,
+            authenticatedUser,
+            identityClientConfig,
+            new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal());
     setField(keycloakAuthClient, "keycloakClientId", "app");
     keycloakService =
         new KeycloakService(

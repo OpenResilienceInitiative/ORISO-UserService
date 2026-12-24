@@ -145,7 +145,11 @@ public class KeycloakServiceTest {
     givenAKeycloakLoginUrl();
     givenAKeycloakLogoutUrl();
     var realAuthClient =
-        new KeycloakAuthClient(restTemplate, authenticatedUser, identityClientConfig);
+        new KeycloakAuthClient(
+            restTemplate,
+            authenticatedUser,
+            identityClientConfig,
+            new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal());
     setField(realAuthClient, "keycloakClientId", "app");
     setField(keycloakService, "keycloakAuthClient", realAuthClient);
     setField(keycloakService, "usernameTranscoder", usernameTranscoder);

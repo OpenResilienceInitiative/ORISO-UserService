@@ -56,7 +56,11 @@ class FiveActorRoutineCallerBoundaryTest {
     technical.setClientSecret("synthetic-legacy-secret");
     legacyConfig.setTechnicalUser(technical);
     var authentication =
-        new KeycloakAuthClient(new RestTemplate(), new AuthenticatedUser(), legacyConfig);
+        new KeycloakAuthClient(
+            new RestTemplate(),
+            new AuthenticatedUser(),
+            legacyConfig,
+            new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal());
     ReflectionTestUtils.setField(authentication, "keycloakClientId", "app");
     var keycloak = new KeycloakConfig();
     keycloak.setAuthServerUrl(issuer.base());
@@ -67,7 +71,8 @@ class FiveActorRoutineCallerBoundaryTest {
             FiveActorConfigurationTest.configured(FiveActorConfigurationTest.environment()),
             authentication,
             decoder,
-            keycloak);
+            keycloak,
+            new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal());
     var beans = new StaticListableBeanFactory();
     beans.addBean("taskBroker", broker);
     identity =
@@ -244,7 +249,8 @@ class FiveActorRoutineCallerBoundaryTest {
             TaskAwareIdentityClientConfig.class,
             TaskActorConfiguration.class,
             TaskActorTokenBroker.class,
-            KeycloakAuthClient.class)
+            KeycloakAuthClient.class,
+            de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal.class)
         .withPropertyValues(properties.toArray(String[]::new))
         .run(
             application -> {

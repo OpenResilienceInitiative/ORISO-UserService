@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal;
 import de.caritas.cob.userservice.api.adapters.keycloak.config.KeycloakConfig;
 import de.caritas.cob.userservice.api.config.observability.OutboundHttpMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -25,7 +26,9 @@ class RestTemplateTimeoutConfigTest {
 
   @Test
   void restTemplateShouldUseDefaultTimeouts() {
-    var restTemplate = new AppConfig().restTemplate(new RestTemplateBuilder(), metrics());
+    var restTemplate =
+        new AppConfig()
+            .restTemplate(new RestTemplateBuilder(), metrics(), new ServiceTokenRenewal());
 
     assertTimeouts(restTemplate, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
   }
@@ -52,7 +55,8 @@ class RestTemplateTimeoutConfigTest {
     var builderWithoutAutoConfiguration = new RestTemplateBuilder();
 
     assertBoundedObservability(
-        new AppConfig().restTemplate(builderWithoutAutoConfiguration, metrics));
+        new AppConfig()
+            .restTemplate(builderWithoutAutoConfiguration, metrics, new ServiceTokenRenewal()));
     assertBoundedObservability(
         new AppConfig().matrixLongPollRestTemplate(builderWithoutAutoConfiguration, metrics));
     assertBoundedObservability(
@@ -78,7 +82,18 @@ class RestTemplateTimeoutConfigTest {
     assertThat(restTemplate.getObservationConvention()).isNotNull();
     assertThat(restTemplate.getObservationConvention().getClass().getSimpleName())
         .isEqualTo("BoundedClientRequestObservationConvention");
-    assertThat(restTemplate.getInterceptors()).hasSize(1);
+    assertThat(restTemplate.getInterceptors())
+        .filteredOn(interceptor -> !(interceptor instanceof ServiceTokenRenewal))
+        .hasSize(1);
+  }
+
+  @Test
+  void onlyTheServiceRestTemplateRenewsTokensAndItDoesSoOutsideTheMetrics() {
+    var renewal = new ServiceTokenRenewal();
+
+    var restTemplate = new AppConfig().restTemplate(new RestTemplateBuilder(), metrics(), renewal);
+
+    assertThat(restTemplate.getInterceptors()).hasSize(2).first().isSameAs(renewal);
   }
 
   private OutboundHttpMetrics metrics() {
