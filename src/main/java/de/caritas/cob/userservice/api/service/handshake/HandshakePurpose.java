@@ -27,8 +27,12 @@ public enum HandshakePurpose {
       Set.of("global-support-admin", "agency-admin"),
       Set.of("global-support-admin", "agency-admin")),
 
-  /** Granting/removing a Fachidentität (GSA initiates, a Beratungsstellen-Admin confirms). */
-  IDENTITY_GRANT(Set.of("global-support-admin"), Set.of("agency-admin"));
+  /**
+   * Granting a Fachidentität to somebody else (GSA initiates, a Beratungsstellen-Admin confirms).
+   * {@code agency-admin} is the platform-wide role, the admin of a Beratungsstelle holds {@code
+   * restricted-agency-admin} (ORISO-UserService#499).
+   */
+  IDENTITY_GRANT(Set.of("global-support-admin"), Set.of("restricted-agency-admin"));
 
   /** Marker for "must be a platform admin" (tenant 0 + admin role pair, not a single role). */
   static final String PLATFORM_ADMIN = "#platform-admin";
@@ -43,6 +47,15 @@ public enum HandshakePurpose {
    */
   public boolean isTenantScoped() {
     return this != SUPPORT_ACCESS;
+  }
+
+  /**
+   * An identity grant is started by platform support in the technical tenant 0, which no
+   * Beratungsstellen-Admin belongs to. Such a session names no tenant the confirming person could
+   * be compared with.
+   */
+  boolean isTenantOpenFor(Long initiatorTenant) {
+    return this == IDENTITY_GRANT && initiatorTenant != null && initiatorTenant == 0L;
   }
 
   public boolean mayInitiate(AuthenticatedUser user) {

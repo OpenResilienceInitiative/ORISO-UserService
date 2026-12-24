@@ -240,7 +240,9 @@ public class HandshakeService {
 
   /**
    * Tenant isolation: SUPPORT_ACCESS crosses tenants by design; every other purpose requires the
-   * confirming counterpart to belong to the session (initiator) tenant or be platform-scoped.
+   * confirming counterpart to belong to the session (initiator) tenant or be platform-scoped. An
+   * identity grant started by platform support is confirmed from any known tenant; which person and
+   * which Beratungsstelle it is about must be checked by the purpose's completion handler.
    */
   private void enforceTenantPolicy(HandshakeSession session, AuthenticatedUser counterpart) {
     if (!session.getPurpose().isTenantScoped()) {
@@ -249,7 +251,12 @@ public class HandshakeService {
     var counterpartTenant = counterpart.getTenantId();
     var sessionTenant = session.getTenantId();
     var platformScoped = counterpartTenant != null && counterpartTenant == 0L;
-    if (sessionTenant != null && !platformScoped && !sessionTenant.equals(counterpartTenant)) {
+    var openForAnyTenant =
+        counterpartTenant != null && session.getPurpose().isTenantOpenFor(sessionTenant);
+    if (sessionTenant != null
+        && !platformScoped
+        && !openForAnyTenant
+        && !sessionTenant.equals(counterpartTenant)) {
       audit(session, EVENT_CONFIRM_REJECTED, counterpart.getUserId());
       throw new ForbiddenException(
           String.format(
