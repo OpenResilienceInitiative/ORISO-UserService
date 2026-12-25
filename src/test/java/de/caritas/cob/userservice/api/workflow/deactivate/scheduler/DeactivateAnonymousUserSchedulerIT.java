@@ -56,6 +56,9 @@ class DeactivateAnonymousUserSchedulerIT extends AccountInactivityPolicyHttpFixt
   @Autowired private UserService userService;
 
   @Autowired
+  private de.caritas.cob.userservice.api.port.out.ConsultantRepository consultantRepository;
+
+  @Autowired
   private de.caritas.cob.userservice.api.config.apiclient.TenantServiceApiControllerFactory
       ownerFactory;
 
@@ -154,6 +157,20 @@ class DeactivateAnonymousUserSchedulerIT extends AccountInactivityPolicyHttpFixt
     assertSessionAndUserArePresent(currentSession.getId());
     var sessionFromDb = sessionRepository.findById(currentSession.getId());
     assertEquals(SessionStatus.DONE, sessionFromDb.get().getStatus());
+  }
+
+  @Test
+  void performDeactivationWorkflow_Should_endAnAcceptedLiveChatInTheArchive() {
+    // Product rule (Frank, Dec 2026): a guest's Live Chat that a counsellor accepted and that ends
+    // goes straight to that counsellor's archive, also when the six-hour stale end ends it.
+    currentSession.setConsultant(
+        consultantRepository.findById("5674839f-d0a3-47e2-8f9c-bb49fc2ddbbe").orElseThrow());
+    prepareCurrentSessionForDeactivation();
+
+    deactivateAnonymousUserScheduler.performDeactivationWorkflow();
+
+    var sessionFromDb = sessionRepository.findById(currentSession.getId());
+    assertEquals(SessionStatus.IN_ARCHIVE, sessionFromDb.get().getStatus());
   }
 
   private void prepareCurrentSessionForDeactivation() {

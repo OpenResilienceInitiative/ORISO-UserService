@@ -59,6 +59,19 @@ public final class LiveChatRetention {
         && isGuestLiveChat(session);
   }
 
+  /**
+   * The status a conversation takes when it ends. A guest's Live Chat that a counsellor accepted
+   * goes straight to the counsellor's archive (product rule, Frank, Dec 2026): ended there by
+   * "Beenden", by the guest's automatic sign-out or by the stale end after six hours, it is
+   * read-only and removed by the anonymous clean-up. A guest nobody accepted has no archive to go
+   * to and ends as before; so does every other conversation.
+   */
+  public static SessionStatus endedStatusOf(Session session) {
+    return isGuestLiveChat(session) && session.getConsultant() != null
+        ? SessionStatus.IN_ARCHIVE
+        : SessionStatus.DONE;
+  }
+
   /** A Live Chat the guest or the counsellor ended: it shows in the archive already. */
   public static boolean isEndedLiveChat(Session session) {
     return session != null && session.getStatus() == SessionStatus.DONE && isLiveChat(session);

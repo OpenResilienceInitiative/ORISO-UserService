@@ -60,4 +60,33 @@ class DeactivateSessionActionTest {
     assertThrows(
         ConflictException.class, () -> this.deactivateSessionAction.execute(mockedSession));
   }
+
+  @Test
+  void execute_Should_moveAnAcceptedGuestLiveChatToTheArchive() {
+    // "Beenden", the guest's automatic sign-out and the 6-hour stale end all run this command.
+    var session = acceptedGuestLiveChat(SessionStatus.IN_PROGRESS);
+
+    this.deactivateSessionAction.execute(session);
+
+    assertThat(session.getStatus()).isEqualTo(SessionStatus.IN_ARCHIVE);
+    verify(this.sessionService).saveSession(session);
+  }
+
+  @Test
+  void execute_Should_refuseAGuestLiveChatThatIsInTheArchiveAlready() {
+    var session = acceptedGuestLiveChat(SessionStatus.IN_ARCHIVE);
+
+    assertThrows(ConflictException.class, () -> this.deactivateSessionAction.execute(session));
+    verify(this.sessionService, times(0)).saveSession(any());
+  }
+
+  private static Session acceptedGuestLiveChat(SessionStatus status) {
+    var session = new Session();
+    session.setId(7L);
+    session.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    session.setConversationType(de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT);
+    session.setConsultant(new de.caritas.cob.userservice.api.model.Consultant());
+    session.setStatus(status);
+    return session;
+  }
 }
