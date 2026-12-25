@@ -16,8 +16,9 @@ import org.springframework.stereotype.Component;
 /**
  * Whether a response may carry a counsellor's real first and last name and username. They follow
  * the display name (Frank's decision of 21 Dec 2026, after #1960): a counsellor of another Träger
- * is named only in a members-only chat ({@link MembersOnlyChatAccess}) and to the advice seeker
- * they counsel ({@link #namedToOwnerAtAnotherTraeger}); inside the caller's Träger nothing changes.
+ * is named only in a members-only chat ({@link MembersOnlyChatAccess}); inside the caller's Träger
+ * nothing changes. The advice seeker they counsel reads the display name alone ({@link
+ * #namedToOwnerAtAnotherTraeger}).
  *
  * <p>The counsellor of a chat or session is reached through an association, which the tenant filter
  * does not narrow. So the filter's condition is applied here in memory, to the row already loaded:
@@ -47,9 +48,10 @@ public class CrossTraegerNames {
   }
 
   /**
-   * ORISO-Frontend#3066: whether the acting advice seeker sees the counsellor of their own
-   * conversation at another Träger. They do as if the request ran in the conversation's Träger, so
-   * a counsellor from outside that Träger stays unnamed. False for everybody but the owner.
+   * ORISO-Frontend#3066: whether the acting advice seeker, a live-chat guest included, reads the
+   * display name of the counsellor of their own conversation at another Träger. Never the username:
+   * a login can hold a name or mail address. A counsellor from outside the conversation's Träger
+   * stays unnamed. False for everybody but the owner.
    */
   public boolean namedToOwnerAtAnotherTraeger(Session session) {
     var counsellor = session.getConsultant();

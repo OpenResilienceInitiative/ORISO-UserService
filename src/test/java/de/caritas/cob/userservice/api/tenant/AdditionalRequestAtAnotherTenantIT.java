@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Admin.AdminType;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.EventNotification;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
@@ -25,6 +26,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -216,12 +218,70 @@ class AdditionalRequestAtAnotherTenantIT {
     for (var path : List.of("/users/sessions/askers", "/users/sessions/room?roomIds=" + ROOM)) {
       var shown = listedCounsellor(path);
 
-      assertThat(shown.path("username").asString()).isEqualTo(counsellor.getUsername());
-      assertThat(shown.path("displayName").asString()).isEqualTo("Counsellor of 42");
-      assertThat(shown.toString())
-          .doesNotContain(counsellor.getLastName())
-          .doesNotContain(counsellor.getEmail());
+      assertShownByDisplayNameOnly(shown, counsellor);
     }
+  }
+
+  @Test
+  void withoutADisplayNameTheOtherTenantsCounsellorStaysUnnamed() throws Exception {
+    requestAtOtherTenant();
+    var counsellor = assignCounsellorOf(OTHER);
+
+    // The login under the look of a display name is a login too.
+    for (var none : Arrays.asList(null, " ", counsellor.getUsername().toUpperCase())) {
+      counsellor.setDisplayName(none);
+      Tenants.acrossAll(() -> consultants.save(counsellor));
+
+      var shown = listedCounsellor("/users/sessions/askers");
+
+      assertThat(shown.path("consultantId").asString()).isEqualTo(counsellor.getId());
+      assertThat(shown.path("displayName").isNull()).as("display name '%s'", none).isTrue();
+      assertThat(shown.path("username").isNull()).isTrue();
+    }
+  }
+
+  /** A guest who has not kept the account holds the same role as a registered person. */
+  @Test
+  void anUnconvertedGuestReadsNoLoginOfTheOtherTenantsCounsellor() throws Exception {
+    requestAtOtherTenant();
+    makeLiveChat(homeSession.getId());
+    var counsellor = assignCounsellorOf(OTHER);
+
+    for (var path : List.of("/users/sessions/askers", "/users/sessions/room?roomIds=" + ROOM)) {
+      assertShownByDisplayNameOnly(listedCounsellor(path), counsellor);
+    }
+  }
+
+  @Test
+  void aGuestsOwnLiveChatAtTheOtherTenantCarriesNoLogin() throws Exception {
+    requestAtOtherTenant();
+    makeLiveChat(createdSessionId);
+    var counsellor = assignCounsellorOf(OTHER);
+
+    for (var path : List.of("/users/sessions/askers", "/users/sessions/room?roomIds=" + ROOM)) {
+      assertShownByDisplayNameOnly(listedCounsellor(path), counsellor);
+    }
+  }
+
+  private static void assertShownByDisplayNameOnly(JsonNode shown, Consultant counsellor) {
+    assertThat(shown.path("displayName").asString())
+        .isEqualTo("Counsellor of " + counsellor.getTenantId());
+    assertThat(shown.hasNonNull("username")).as(shown.toString()).isFalse();
+    assertThat(shown.toString())
+        .doesNotContain(counsellor.getUsername())
+        .doesNotContain(counsellor.getLastName())
+        .doesNotContain(counsellor.getEmail());
+  }
+
+  /** As a live chat is stored: see {@code AnonymousSessionRegistration}. */
+  private void makeLiveChat(Long sessionId) {
+    Tenants.acrossAll(
+        () -> {
+          var session = sessions.findById(sessionId).orElseThrow();
+          session.setRegistrationType(RegistrationType.ANONYMOUS);
+          session.setPostcode("00000");
+          sessions.save(session);
+        });
   }
 
   /** The conversation is the seeker's own, but its counsellor works for a Träger of neither. */

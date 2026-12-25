@@ -40,6 +40,7 @@ import de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.LogService;
+import de.caritas.cob.userservice.api.service.adminlogs.LogPersonNames;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.chat.CrossTraegerNames;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
@@ -510,31 +511,33 @@ public class SessionService {
   }
 
   /**
-   * The username follows the display name: none for a counsellor of another Träger, unless they
-   * counsel the acting advice seeker in this very session. The later tenant-scoped lookup of
-   * display names does not find that counsellor, so their display name is set here.
+   * The username, a login, never crosses Träger. A counsellor of another Träger who counsels the
+   * acting advice seeker in this very session is shown by display name only. The later
+   * tenant-scoped lookup of display names does not find that counsellor, so it is set here.
    */
   private SessionConsultantForUserDTO convertToSessionConsultantForUserDTO(Session session) {
     var consultant = session.getConsultant();
     boolean ownAtAnotherTraeger = crossTraegerNames.namedToOwnerAtAnotherTraeger(session);
     return new SessionConsultantForUserDTO(
         consultant.getId(),
-        ownAtAnotherTraeger || crossTraegerNames.inCallerScope(consultant)
-            ? consultant.getUsername()
-            : null,
+        crossTraegerNames.inCallerScope(consultant) ? consultant.getUsername() : null,
         consultant.isAbsent(),
         consultant.getAbsenceMessage(),
-        ownAtAnotherTraeger ? publicDisplayName(consultant) : null,
+        ownAtAnotherTraeger ? displayNameWithoutLogin(consultant) : null,
         // #1047: the advice seeker must see the avatar the counsellor chose (#1046).
         consultant.getAvatarKind() != null ? consultant.getAvatarKind().name() : null,
         consultant.getAvatarId());
   }
 
-  /** As {@code ConsultantService.publicNames}: decoded, and none once the account is deleted. */
-  private static String publicDisplayName(Consultant consultant) {
-    return consultant.getDeleteDate() != null || consultant.getDisplayName() == null
+  /**
+   * The decoded display name; none once the account is deleted, and none when it is only the login
+   * again. The client cannot tell the latter without the username, so it is decided here.
+   */
+  private static String displayNameWithoutLogin(Consultant consultant) {
+    return consultant.getDeleteDate() != null
         ? null
-        : new UsernameTranscoder().decodeUsername(consultant.getDisplayName());
+        : new LogPersonNames(new UsernameTranscoder())
+            .consultantName(consultant.getDisplayName(), null, null, consultant.getUsername());
   }
 
   public void deleteSession(Session session) {
