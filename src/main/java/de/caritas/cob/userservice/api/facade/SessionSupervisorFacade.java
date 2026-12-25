@@ -40,6 +40,7 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -832,6 +833,36 @@ public class SessionSupervisorFacade {
           sessionId,
           e.getMessage());
     }
+  }
+
+  /**
+   * ORISO-Frontend#2974: whoever hands a case over loses its supervision side rooms, those of ended
+   * supervisions included; the supervisors keep theirs. The removals join the caller's transaction,
+   * so a rolled-back handover removes nobody, and the repair worker carries them out and retries
+   * them. The worker keeps a former owner who supervises the case or owns it again by then.
+   *
+   * @param formerOwner the owner before the handover; null when the case had none
+   */
+  @Transactional
+  public void queueFormerOwnerRemoval(
+      Session session, @Nullable Consultant formerOwner, Consultant newOwner) {
+    if (formerOwner == null
+        || formerOwner.getId().equals(newOwner.getId())
+        || !ConsultantChatIdentityService.hasChatIdentity(formerOwner)) {
+      return;
+    }
+    sessionSupervisorRepository.findBySessionId(session.getId()).stream()
+        .map(SessionSupervisor::getMatrixRoomId)
+        // Rows older than ADR-008 name the client room, which has its own handover rules.
+        .filter(id -> id != null && !id.isBlank() && !id.equals(session.getMatrixRoomId()))
+        .distinct()
+        .forEach(
+            roomId ->
+                matrixRepairService.enqueueRemovalInCurrentTransaction(
+                    roomId,
+                    formerOwner.getMatrixUserId(),
+                    newOwner.getMatrixUserId(),
+                    session.getId()));
   }
 
   private void joinOwnerIfMissing(
