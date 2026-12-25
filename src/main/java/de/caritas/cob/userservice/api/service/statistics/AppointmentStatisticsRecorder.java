@@ -48,13 +48,18 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>A tenant that has not opted in to statistics ({@link StatisticsFeatureGate}) keeps no
  * counters: its appointments are only marked, like the message statistics that are never counted
  * for it. Switching statistics on later does not count them retroactively. When the switch cannot
- * be read (TenantService unreachable), the appointments stay unmarked and the next run tries again,
- * so an outage never drops an opted-in tenant's counts; a run moves past such held-back rows with a
- * cursor, so they never stop the counting of other tenants. This includes the appointments of a
- * tenant the TenantService no longer knows (its bare 404 is not taken for "off", see {@link
- * StatisticsFeatureGate#switchOfTenant}): they stay unmarked and are skipped by every run. The
- * switches are read outside the transaction that locks the rows, so a slow TenantService never
- * holds a row lock (#1881 review).
+ * be read (TenantService unreachable), the appointments stay uncounted and are marked as held back
+ * ({@code stat_held_since}, set at the first hold-back only) and every walk checks them again. An
+ * opted-in tenant's count is kept as long as a walk counts the row before it is deleted. Once a
+ * held row is past its retention period and the retention's statistics grace ({@code
+ * appointment.retention.statistics-grace}, default 7 days), a real (not dry-run) retention run
+ * (AppointmentRetentionPurger) may delete it uncounted, and its count is then lost; an outage that
+ * ends just inside the grace does not by itself prevent that. A run moves past such held-back rows
+ * with a cursor, so they never stop the counting of other tenants. This includes the appointments
+ * of a tenant the TenantService no longer knows (its bare 404 is not taken for "off", see {@link
+ * StatisticsFeatureGate#switchOfTenant}): they are held back the same way and re-checked on every
+ * walk. The switches are read outside the transaction that locks the rows, so a slow TenantService
+ * never holds a row lock (#1881 review).
  *
  * <p>Single tenancy (sessions without a tenant id) keeps no appointment counters: the counter key
  * needs a tenant, and the statistics read appointments by tenant.
