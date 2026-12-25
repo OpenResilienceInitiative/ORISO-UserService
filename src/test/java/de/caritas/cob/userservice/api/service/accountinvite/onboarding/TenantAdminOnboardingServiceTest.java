@@ -894,7 +894,7 @@ class TenantAdminOnboardingServiceTest {
         .thenReturn(signInvite());
 
     // when
-    var result = service.forwardDpa(RAW_TOKEN, "legal@example.org");
+    var result = service.forwardDpa(RAW_TOKEN, "legal@example.org", "Erika Muster");
 
     // then
     assertEquals("https://app.example.org/dpa-sign/RAWSIGNTOKEN", result.signUrl());
@@ -909,6 +909,7 @@ class TenantAdminOnboardingServiceTest {
                 .DpaForwardEmailCommand.class);
     verify(dpaForwardEmailService).sendSigningLink(captor.capture());
     assertEquals("legal@example.org", captor.getValue().recipientEmail());
+    assertEquals("Erika Muster", captor.getValue().recipientName());
     assertEquals(RESERVED_TENANT_ID, captor.getValue().tenantId());
     assertEquals("https://app.example.org/dpa-sign/RAWSIGNTOKEN", captor.getValue().signLink());
     // the tenant is only reserved: TenantService has no mail settings for it yet (#1724)
@@ -931,7 +932,7 @@ class TenantAdminOnboardingServiceTest {
 
     assertThrows(
         InternalServerErrorException.class,
-        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org"));
+        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org", null));
 
     // reserved (+1) and repaid (-1) — the budget is untouched
     assertEquals(0, invite.getDpaForwardCount());
@@ -949,7 +950,8 @@ class TenantAdminOnboardingServiceTest {
     when(publicDpaForwardClient.createForwardSignLink(RESERVED_TENANT_ID, RESERVATION_TOKEN))
         .thenReturn(null);
 
-    assertThrows(RuntimeException.class, () -> service.forwardDpa(RAW_TOKEN, "legal@example.org"));
+    assertThrows(
+        RuntimeException.class, () -> service.forwardDpa(RAW_TOKEN, "legal@example.org", null));
 
     assertEquals(0, invite.getDpaForwardCount());
     assertNull(invite.getDpaForwardedAt());
@@ -972,7 +974,7 @@ class TenantAdminOnboardingServiceTest {
         .thenThrow(new BadRequestException("signLink must use the configured ORISO App origin"));
 
     assertThrows(
-        BadRequestException.class, () -> service.forwardDpa(RAW_TOKEN, "legal@example.org"));
+        BadRequestException.class, () -> service.forwardDpa(RAW_TOKEN, "legal@example.org", null));
 
     assertEquals(0, invite.getDpaForwardCount());
     assertNull(invite.getDpaForwardedAt());
@@ -995,7 +997,7 @@ class TenantAdminOnboardingServiceTest {
     when(dpaForwardEmailService.toAbsoluteSignLink("/dpa-sign/RAWSIGNTOKEN"))
         .thenReturn("https://app.example.org/dpa-sign/RAWSIGNTOKEN");
 
-    var result = service.forwardDpa(RAW_TOKEN, null);
+    var result = service.forwardDpa(RAW_TOKEN, null, null);
 
     assertEquals("https://app.example.org/dpa-sign/RAWSIGNTOKEN", result.signUrl());
   }
@@ -1009,7 +1011,7 @@ class TenantAdminOnboardingServiceTest {
         .thenReturn(signInvite());
 
     // when
-    var result = service.forwardDpa(RAW_TOKEN, null);
+    var result = service.forwardDpa(RAW_TOKEN, null, null);
 
     // then: the wizard shares the link manually
     assertNotNull(result.signUrl());
@@ -1034,7 +1036,7 @@ class TenantAdminOnboardingServiceTest {
         .sendSigningLink(any());
 
     // when
-    var result = service.forwardDpa(RAW_TOKEN, "legal@example.org");
+    var result = service.forwardDpa(RAW_TOKEN, "legal@example.org", null);
 
     // then the caller still gets the link, marked as undelivered
     assertEquals("https://app.example.org/dpa-sign/RAWSIGNTOKEN", result.signUrl());
@@ -1053,7 +1055,7 @@ class TenantAdminOnboardingServiceTest {
     when(publicDpaForwardClient.createForwardSignLink(RESERVED_TENANT_ID, RESERVATION_TOKEN))
         .thenReturn(signInvite());
 
-    var result = service.forwardDpa(RAW_TOKEN, "legal@example.org");
+    var result = service.forwardDpa(RAW_TOKEN, "legal@example.org", null);
 
     assertTrue(result.mailSent());
     verify(publicDpaForwardClient, times(1)).createForwardSignLink(any(), any());
@@ -1067,7 +1069,7 @@ class TenantAdminOnboardingServiceTest {
     when(publicDpaForwardClient.createForwardSignLink(RESERVED_TENANT_ID, RESERVATION_TOKEN))
         .thenReturn(signInvite());
 
-    assertFalse(service.forwardDpa(RAW_TOKEN, null).mailSent());
+    assertFalse(service.forwardDpa(RAW_TOKEN, null, null).mailSent());
   }
 
   /**
@@ -1085,7 +1087,7 @@ class TenantAdminOnboardingServiceTest {
 
     assertThrows(
         org.springframework.web.server.ResponseStatusException.class,
-        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org"));
+        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org", null));
     assertNull(invite.getDpaForwardedAt());
     verify(dpaForwardEmailService, never()).sendSigningLink(any());
   }
@@ -1099,7 +1101,8 @@ class TenantAdminOnboardingServiceTest {
     when(accountInviteRepository.findByTokenHash(TOKEN_HASH)).thenReturn(Optional.of(invite));
 
     assertThrows(
-        BadRequestException.class, () -> service.forwardDpa(RAW_TOKEN, "attacker@example.org"));
+        BadRequestException.class,
+        () -> service.forwardDpa(RAW_TOKEN, "attacker@example.org", null));
     // no link minted, and above all no mail sent
     verify(publicDpaForwardClient, never()).createForwardSignLink(any(), any());
     verify(dpaForwardEmailService, never()).sendSigningLink(any());
@@ -1124,7 +1127,7 @@ class TenantAdminOnboardingServiceTest {
 
     assertThrows(
         InternalServerErrorException.class,
-        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org"));
+        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org", null));
 
     assertEquals(1, invite.getDpaForwardCount());
     // reserve + refund are each persisted in their own short transaction
@@ -1147,7 +1150,7 @@ class TenantAdminOnboardingServiceTest {
 
     assertThrows(
         InternalServerErrorException.class,
-        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org"));
+        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org", null));
 
     // the broken contract is not a mail-delivery problem, so no send may have been attempted
     verify(dpaForwardEmailService, never()).sendSigningLink(any());
@@ -1162,7 +1165,7 @@ class TenantAdminOnboardingServiceTest {
 
     assertThrows(
         InternalServerErrorException.class,
-        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org"));
+        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org", null));
 
     verify(dpaForwardEmailService, never()).sendSigningLink(any());
   }
@@ -1175,7 +1178,7 @@ class TenantAdminOnboardingServiceTest {
     when(publicDpaForwardClient.createForwardSignLink(RESERVED_TENANT_ID, RESERVATION_TOKEN))
         .thenReturn(signInvite());
 
-    assertEquals("2026-08-29T14:31:07", service.forwardDpa(RAW_TOKEN, null).expiresAt());
+    assertEquals("2026-08-29T14:31:07", service.forwardDpa(RAW_TOKEN, null, null).expiresAt());
   }
 
   /**
@@ -1190,7 +1193,8 @@ class TenantAdminOnboardingServiceTest {
     when(publicDpaForwardClient.createForwardSignLink(RESERVED_TENANT_ID, RESERVATION_TOKEN))
         .thenReturn(signInvite().expiresAt(null));
 
-    assertThrows(InternalServerErrorException.class, () -> service.forwardDpa(RAW_TOKEN, null));
+    assertThrows(
+        InternalServerErrorException.class, () -> service.forwardDpa(RAW_TOKEN, null, null));
 
     verify(dpaForwardEmailService, never()).sendSigningLink(any());
   }
@@ -1208,7 +1212,7 @@ class TenantAdminOnboardingServiceTest {
 
     assertThrows(
         InternalServerErrorException.class,
-        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org"));
+        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org", null));
 
     assertNull(invite.getDpaForwardedAt());
   }
@@ -1221,7 +1225,7 @@ class TenantAdminOnboardingServiceTest {
     when(publicDpaForwardClient.createForwardSignLink(RESERVED_TENANT_ID, RESERVATION_TOKEN))
         .thenReturn(signInvite());
 
-    service.forwardDpa(RAW_TOKEN, "legal@example.org");
+    service.forwardDpa(RAW_TOKEN, "legal@example.org", null);
 
     assertEquals(2, invite.getDpaForwardCount());
     verify(accountInviteRepository, times(2)).save(invite);
@@ -1233,7 +1237,8 @@ class TenantAdminOnboardingServiceTest {
         .thenReturn(Optional.of(tenantAdminInvite(AccountInviteStatus.ACCEPTED)));
 
     assertThrows(
-        AccountInviteLinkException.class, () -> service.forwardDpa(RAW_TOKEN, "legal@example.org"));
+        AccountInviteLinkException.class,
+        () -> service.forwardDpa(RAW_TOKEN, "legal@example.org", null));
     verify(publicDpaForwardClient, never()).createForwardSignLink(any(), any());
   }
 
@@ -1243,7 +1248,7 @@ class TenantAdminOnboardingServiceTest {
     invite.setExpiresAt(LocalDateTime.now().minusDays(1));
     when(accountInviteRepository.findByTokenHash(TOKEN_HASH)).thenReturn(Optional.of(invite));
 
-    assertThrows(AccountInviteLinkException.class, () -> service.forwardDpa(RAW_TOKEN, null));
+    assertThrows(AccountInviteLinkException.class, () -> service.forwardDpa(RAW_TOKEN, null, null));
     verify(publicDpaForwardClient, never()).createForwardSignLink(any(), any());
     // the persistence half is the whole reason forwardDpa carries noRollbackFor: without it the
     // link-death exception rolls the EXPIRED transition back and the next call re-offers the
@@ -1261,7 +1266,7 @@ class TenantAdminOnboardingServiceTest {
         .thenThrow(new AccountInviteLinkException(AccountInviteLinkException.Reason.CONSUMED));
 
     // when / then: no forward is claimed, so registration still requires an acceptance
-    assertThrows(AccountInviteLinkException.class, () -> service.forwardDpa(RAW_TOKEN, null));
+    assertThrows(AccountInviteLinkException.class, () -> service.forwardDpa(RAW_TOKEN, null, null));
     assertNull(invite.getDpaForwardedAt());
     verify(dpaForwardEmailService, never()).sendSigningLink(any());
   }
@@ -1278,7 +1283,8 @@ class TenantAdminOnboardingServiceTest {
     when(accountInviteRepository.findByTokenHash(TOKEN_HASH))
         .thenReturn(Optional.of(counsellorInvite));
 
-    assertThrows(NotFoundException.class, () -> service.forwardDpa(RAW_TOKEN, "legal@example.org"));
+    assertThrows(
+        NotFoundException.class, () -> service.forwardDpa(RAW_TOKEN, "legal@example.org", null));
 
     // no link may be minted and no attempt may be spent for a token that does not belong here
     verifyNoInteractions(publicDpaForwardClient);
@@ -1291,7 +1297,8 @@ class TenantAdminOnboardingServiceTest {
     invite.setTenantIdReservationToken(null);
     when(accountInviteRepository.findByTokenHash(TOKEN_HASH)).thenReturn(Optional.of(invite));
 
-    assertThrows(InternalServerErrorException.class, () -> service.forwardDpa(RAW_TOKEN, null));
+    assertThrows(
+        InternalServerErrorException.class, () -> service.forwardDpa(RAW_TOKEN, null, null));
   }
 
   // --- Träger sender block (Frank, 2026-09-23): legal name and contact entered at onboarding ---

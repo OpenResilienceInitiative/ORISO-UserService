@@ -21,10 +21,13 @@ public interface DpaSigningEmailDispatchService {
    * Same mail as {@link #send}, always through the platform mail server. For the pre-account
    * onboarding forward: the tenant is only reserved, so TenantService has no mail settings for it
    * (it answers 404) and the Träger cannot have its own mail server yet.
+   *
+   * @param recipientName name for the salutation, or {@code null} for a neutral one
    */
   void sendForReservedTenant(
       Long tenantId,
       String recipientEmail,
+      String recipientName,
       String tenantName,
       String signLink,
       LocalDateTime expiresAt);

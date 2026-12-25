@@ -18,6 +18,9 @@ import org.springframework.stereotype.Service;
 @Service
 public class DefaultDpaSigningEmailDispatchService implements DpaSigningEmailDispatchService {
 
+  /** Only the onboarding forward asks for a name; every other path greets neutrally. */
+  private static final String NO_RECIPIENT_NAME = null;
+
   private final DpaSigningMailRenderer dpaSigningMailRenderer;
   private final InviteMailDispatchService inviteMailDispatchService;
   private final Clock clock;
@@ -40,7 +43,7 @@ public class DefaultDpaSigningEmailDispatchService implements DpaSigningEmailDis
       LocalDateTime expiresAt) {
     inviteMailDispatchService.sendRendered(
         recipientEmail,
-        render(tenantId, tenantName, signLink, expiresAt),
+        render(tenantId, NO_RECIPIENT_NAME, tenantName, signLink, expiresAt),
         InviteMailOrigin.of(tenantId, TenantSystemEmailDelivery.Purpose.DPA_SIGNING_REQUEST));
   }
 
@@ -48,12 +51,13 @@ public class DefaultDpaSigningEmailDispatchService implements DpaSigningEmailDis
   public void sendForReservedTenant(
       Long tenantId,
       String recipientEmail,
+      String recipientName,
       String tenantName,
       String signLink,
       LocalDateTime expiresAt) {
     inviteMailDispatchService.sendRendered(
         recipientEmail,
-        render(tenantId, tenantName, signLink, expiresAt),
+        render(tenantId, recipientName, tenantName, signLink, expiresAt),
         InviteMailOrigin.platform(TenantSystemEmailDelivery.Purpose.DPA_SIGNING_REQUEST));
   }
 
@@ -64,14 +68,23 @@ public class DefaultDpaSigningEmailDispatchService implements DpaSigningEmailDis
       String tenantName,
       String signLink,
       LocalDateTime expiresAt) {
-    RenderedEmail mail = render(tenantId, tenantName, signLink, expiresAt);
+    RenderedEmail mail = render(tenantId, NO_RECIPIENT_NAME, tenantName, signLink, expiresAt);
     return new DpaSigningEmailPreview(mail.subject(), mail.html());
   }
 
   // "Provided at" is the moment the link goes out; the mail is sent when it is provided.
   private RenderedEmail render(
-      Long tenantId, String tenantName, String signLink, LocalDateTime expiresAt) {
+      Long tenantId,
+      String recipientName,
+      String tenantName,
+      String signLink,
+      LocalDateTime expiresAt) {
     return dpaSigningMailRenderer.render(
-        tenantId, tenantName, signLink, clock.instant(), expiresAt.toInstant(ZoneOffset.UTC));
+        tenantId,
+        recipientName,
+        tenantName,
+        signLink,
+        clock.instant(),
+        expiresAt.toInstant(ZoneOffset.UTC));
   }
 }
