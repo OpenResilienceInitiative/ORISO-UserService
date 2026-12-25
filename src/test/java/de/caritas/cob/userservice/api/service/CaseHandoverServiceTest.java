@@ -2751,6 +2751,7 @@ class CaseHandoverServiceTest {
     assertEquals(recipient, session.getConsultant());
     verify(sessionOwnershipService, times(1))
         .updateOwner(eq(session), eq(recipient), eq(SessionStatus.IN_PROGRESS), any());
+    verify(sessionSupervisorFacade).queueFormerOwnerRemoval(session, requester, recipient);
   }
 
   /** FE#2851: a previous owner who accepts an offer owns the case again, as after a request. */
@@ -3302,6 +3303,7 @@ class CaseHandoverServiceTest {
   void requestAccess_attachesTheNewOwnersStandingSupervisor_WhenGranted() {
     caseHandoverService.requestAccess(123L, "COUNSELLOR_LEFT", "Colleague is unavailable.");
 
+    verify(sessionSupervisorFacade).queueFormerOwnerRemoval(session, previous, requester);
     verify(sessionSupervisorFacade).attachStandingSupervisorIfAssigned(123L, requester);
   }
 
@@ -4124,6 +4126,7 @@ class CaseHandoverServiceTest {
     assertTrue(status.isCanViewContent());
     // ADR-002: the cover counsellor keeps their Matrix membership; the curtain re-hides them.
     verify(matrixSynapseService, never()).removeUserFromRoom(any(), any(), any());
+    verify(sessionSupervisorFacade).queueFormerOwnerRemoval(session, requester, previous);
     verify(sessionSupervisorFacade).attachStandingSupervisorIfAssigned(123L, previous);
   }
 
@@ -5916,6 +5919,7 @@ class CaseHandoverServiceTest {
 
     caseHandoverService.resolveClientConsent(123L, 88L, true);
 
+    verify(sessionSupervisorFacade).queueFormerOwnerRemoval(session, previous, requester);
     verify(sessionSupervisorFacade).attachStandingSupervisorIfAssigned(123L, requester);
   }
 

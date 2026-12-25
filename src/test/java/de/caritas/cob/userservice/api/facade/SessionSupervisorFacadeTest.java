@@ -1990,4 +1990,38 @@ class SessionSupervisorFacadeTest {
     verify(matrixSynapseService, never()).getRoomMembers(any());
     verify(matrixSynapseService, never()).forceJoinUserToRoom(any(), any(), any());
   }
+
+  @Test
+  void queueFormerOwnerRemoval_Should_queueEachSideRoomOnce_andNeverTheClientRoom() {
+    var ended = activeRow("!ended:oriso");
+    ended.setIsActive(false);
+    when(sessionSupervisorRepository.findBySessionId(SESSION_ID))
+        .thenReturn(
+            List.of(
+                activeRow(SIDE_ROOM),
+                activeRow(SIDE_ROOM),
+                ended,
+                activeRow(CLIENT_ROOM),
+                activeRow(null)));
+
+    facade.queueFormerOwnerRemoval(session, addedBy, newOwner());
+
+    verify(repairs)
+        .enqueueRemovalInCurrentTransaction(SIDE_ROOM, CONSULTANT_MXID, NEW_OWNER_MXID, SESSION_ID);
+    verify(repairs)
+        .enqueueRemovalInCurrentTransaction(
+            "!ended:oriso", CONSULTANT_MXID, NEW_OWNER_MXID, SESSION_ID);
+    org.mockito.Mockito.verifyNoMoreInteractions(repairs);
+  }
+
+  @Test
+  void queueFormerOwnerRemoval_Should_removeNobody_whenThereWasNoOwnerOrTheOwnerStays() {
+    when(sessionSupervisorRepository.findBySessionId(SESSION_ID))
+        .thenReturn(List.of(activeRow(SIDE_ROOM)));
+
+    facade.queueFormerOwnerRemoval(session, null, newOwner());
+    facade.queueFormerOwnerRemoval(session, addedBy, addedBy);
+
+    org.mockito.Mockito.verifyNoInteractions(repairs);
+  }
 }

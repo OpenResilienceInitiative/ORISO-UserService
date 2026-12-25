@@ -996,4 +996,33 @@ class CaseHandoverMatrixRepairServiceTest {
         .requesterConsultantId("mover")
         .build();
   }
+
+  @Test
+  void staleRemovalNeverKicksAFormerOwnerWhoOwnsTheCaseAgain() {
+    var task = processing(supervisionRemoval());
+    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+        .thenReturn(true);
+
+    service.process(11L);
+
+    org.mockito.Mockito.verifyNoInteractions(matrixSynapseService);
+    verify(repository).delete(task);
+  }
+
+  @Test
+  void formerOwnerWhoTakesTheCaseBackDuringTheRemovalIsJoinedAgain() throws Exception {
+    var task = processing(supervisionRemoval());
+    when(matrixSynapseService.loginAsUserAccessToken("@creator:matrix")).thenReturn("tok-op");
+    when(matrixSynapseService.loginAsUserAccessToken("@sup:matrix")).thenReturn("tok-sup");
+    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+        .thenReturn(false, false, true);
+    when(matrixSynapseService.removeUserFromRoom("!side:matrix", "@sup:matrix", "tok-op"))
+        .thenReturn(true);
+    when(matrixSynapseService.joinRoom("!side:matrix", "tok-sup")).thenReturn(true);
+
+    service.process(11L);
+
+    verify(matrixSynapseService).joinRoom("!side:matrix", "tok-sup");
+    verify(repository).delete(task);
+  }
 }
