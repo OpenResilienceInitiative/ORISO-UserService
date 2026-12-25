@@ -442,10 +442,43 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    * list.
    *
    * <p>Team sessions are included: the silent-membership handover model is team-session based, so
-   * excluding them hid exactly the cases the feature exists for (#202). Agency is only the coarse
-   * half of the scope — {@code CaseHandoverService} narrows the result to the requester's
-   * departments (agency × topic) before anything is returned.
+   * excluding them hid exactly the cases the feature exists for (#202). The union of topics is only
+   * a prefilter. The search still checks the exact agency × topic pair and restricted rooms before
+   * counting and paging. EXISTS keeps a case with multiple matching topics unique.
    */
+  default List<HandoverCandidate> findHandoverCandidates(
+      List<Long> agencyIds,
+      Consultant requester,
+      List<SessionStatus> statuses,
+      Set<Long> topicIds,
+      boolean includeNames) {
+    return includeNames
+        ? scanCandidatesWithNames(agencyIds, requester, statuses, topicIds)
+        : scanCandidateRooms(agencyIds, requester, statuses, topicIds);
+  }
+
+  String HANDOVER_FILTER =
+      """
+      where s.agencyId in :agencyIds and s.consultant <> :requester and s.status in :statuses
+        and (s.mainTopicId in :topicIds or exists (
+          select 1 from SessionTopic t where t.session = s and t.topicId in :topicIds))
+      order by s.updateDate desc, s.id asc
+      """;
+
+  // MariaDB still probes both person tables for a LEFT JOIN with a false ON condition.
+  @Query(
+      """
+      select new de.caritas.cob.userservice.api.model.HandoverCandidate(
+          s.id, s.agencyId, s.mainTopicId, s.matrixRoomId, s.conversationType, s.teamSession)
+      from Session s
+      """
+          + HANDOVER_FILTER)
+  List<HandoverCandidate> scanCandidateRooms(
+      @Param("agencyIds") List<Long> agencyIds,
+      @Param("requester") Consultant requester,
+      @Param("statuses") List<SessionStatus> statuses,
+      @Param("topicIds") Set<Long> topicIds);
+
   @Query(
       """
       select new de.caritas.cob.userservice.api.model.HandoverCandidate(
@@ -453,16 +486,15 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
           s.teamSession, asker.username, owner.username, owner.displayName, owner.internalDisplayName,
           owner.firstName, owner.lastName, owner.tenantId)
       from Session s
-      left join s.user asker on :includeNames = true
-      left join s.consultant owner on :includeNames = true
-      where s.agencyId in :agencyIds and s.consultant <> :requester and s.status in :statuses
-      order by s.updateDate desc, s.id asc
-      """)
-  List<HandoverCandidate> findHandoverCandidates(
+      left join s.user asker
+      left join s.consultant owner
+      """
+          + HANDOVER_FILTER)
+  List<HandoverCandidate> scanCandidatesWithNames(
       @Param("agencyIds") List<Long> agencyIds,
       @Param("requester") Consultant requester,
       @Param("statuses") List<SessionStatus> statuses,
-      @Param("includeNames") boolean includeNames);
+      @Param("topicIds") Set<Long> topicIds);
 
   // Keep Session as the root so Hibernate applies the tenant filter. Load accounts in
   // this statement and let the existing session-data batch serve aliases on demand.

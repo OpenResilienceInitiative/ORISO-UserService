@@ -5556,6 +5556,26 @@ class CaseHandoverServiceTest {
   }
 
   @Test
+  void searchCandidatesSkipsAskerDecodingForAnAlreadyMatchedCase() {
+    previous.setFirstName("Anna");
+    previous.setLastName("Berger");
+    previous.setInternalDisplayName(null);
+    asker.setUsername(new UsernameTranscoder().encodeUsername("synthetic"));
+    var statuses = List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE);
+    var row = org.mockito.Mockito.spy(givenCandidateScan(List.of(session), statuses).getFirst());
+    when(sessionRepository.findHandoverCandidates(
+            any(), eq(requester), eq(statuses), any(), eq(true)))
+        .thenReturn(List.of(row));
+
+    for (String query : List.of("anna berger", String.valueOf(session.getId()))) {
+      var page = caseHandoverService.searchCandidates(query, 1, 15, false);
+      assertEquals(1, page.getTotal());
+      assertTrue(page.getSessions().isEmpty());
+    }
+    verify(row, never()).getAskerUsername();
+  }
+
+  @Test
   void searchCandidates_matchesDecodedUsernames() {
     UsernameTranscoder usernameTranscoder = new UsernameTranscoder();
     asker.setUsername(usernameTranscoder.encodeUsername("codexasker1782348153159"));
@@ -6175,7 +6195,8 @@ class CaseHandoverServiceTest {
                       consultant == null ? null : consultant.getTenantId());
                 })
             .toList();
-    when(sessionRepository.findHandoverCandidates(any(), eq(requester), eq(statuses), anyBoolean()))
+    when(sessionRepository.findHandoverCandidates(
+            any(), eq(requester), eq(statuses), any(), anyBoolean()))
         .thenReturn(candidates);
     lenient()
         .when(sessionRepository.findListDetailsByIds(anyCollection()))
@@ -6321,11 +6342,31 @@ class CaseHandoverServiceTest {
   @Test
   void searchCandidates_returnsNothingWhenRequesterHasNoTopics() {
     requester.setConsultantTopics(new HashSet<>());
-    givenCandidates(candidateSession(211L, 10L, 5L, true));
-
-    var response = caseHandoverService.searchCandidates("asker", 0, 15, false);
+    var response = caseHandoverService.searchCandidates("asker", 11, 15, false);
 
     assertEquals(0, response.getTotal());
+    assertEquals(11, response.getOffset());
+    assertTrue(response.getSessions().isEmpty());
+    verifyNoInteractions(
+        sessionRepository, membersOnlyChatAccess, agencyService, matrixRoomMembershipLookup);
+  }
+
+  @Test
+  void searchCandidatesSkipsCentresWithoutAnyAssignedTopic() {
+    givenTwoRequesterCentres();
+    requester.setConsultantTopics(Set.of(requesterTopic(20L, 6L)));
+    givenCandidates(candidateSession(211L, 20L, 6L, false));
+
+    var response = caseHandoverService.searchCandidates("", 0, 15, false);
+
+    assertEquals(1, response.getTotal());
+    verify(sessionRepository)
+        .findHandoverCandidates(
+            List.of(20L),
+            requester,
+            List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE),
+            Set.of(6L),
+            false);
   }
 
   @Test
@@ -6430,6 +6471,7 @@ class CaseHandoverServiceTest {
             argThat(ids -> ids.size() == 2 && ids.containsAll(List.of(10L, 20L))),
             eq(requester),
             eq(statuses),
+            eq(Set.of(5L, 6L)),
             eq(true));
     verify(membersOnlyChatAccess, times(requests)).membersOnlySessionIds(candidateRows);
     verify(sessionRepository, times(pages))
@@ -6455,7 +6497,11 @@ class CaseHandoverServiceTest {
     verifyNoInteractions(caseHandoverRequestRepository);
     verify(sessionRepository)
         .findHandoverCandidates(
-            List.of(10L), requester, List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE), false);
+            List.of(10L),
+            requester,
+            List.of(SessionStatus.IN_PROGRESS, SessionStatus.DONE),
+            Set.of(5L),
+            false);
   }
 
   @Test
