@@ -4,17 +4,22 @@
   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
   <!-- ORISO-Frontend#2584: ready-made reply and call-back time (UTC) of a declined knock.
        NULL = declined without a reply. -->
-  <changeSet id="20261225-call-decline-reply-fe2584" author="oriso">
+  <changeSet id="20261225-call-decline-reply-code-fe2584" author="oriso">
     <preConditions onFail="MARK_RAN">
       <not><columnExists tableName="group_chat_join_request" columnName="decline_reply"/></not>
     </preConditions>
     <addColumn tableName="group_chat_join_request">
       <column name="decline_reply" type="VARCHAR(16)"/>
+    </addColumn>
+    <rollback><dropColumn tableName="group_chat_join_request" columnName="decline_reply"/></rollback>
+  </changeSet>
+  <changeSet id="20261225-call-back-at-fe2584" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not><columnExists tableName="group_chat_join_request" columnName="call_back_at"/></not>
+    </preConditions>
+    <addColumn tableName="group_chat_join_request">
       <column name="call_back_at" type="DATETIME"/>
     </addColumn>
-    <rollback>
-      <dropColumn tableName="group_chat_join_request" columnName="call_back_at"/>
-      <dropColumn tableName="group_chat_join_request" columnName="decline_reply"/>
-    </rollback>
+    <rollback><dropColumn tableName="group_chat_join_request" columnName="call_back_at"/></rollback>
   </changeSet>
 </databaseChangeLog>
