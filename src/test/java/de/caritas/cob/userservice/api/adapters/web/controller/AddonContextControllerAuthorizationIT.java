@@ -15,13 +15,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import de.caritas.cob.userservice.api.adapters.web.dto.AddonAudienceDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonClientProfileDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO.ConsultantRef;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO.SessionRef;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
+import de.caritas.cob.userservice.api.service.addon.AddonAudienceQuery;
+import de.caritas.cob.userservice.api.service.addon.AddonAudienceService;
 import de.caritas.cob.userservice.api.service.addon.AddonClientProfileService;
 import de.caritas.cob.userservice.api.service.addon.AddonContextService;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -48,6 +52,7 @@ class AddonContextControllerAuthorizationIT {
 
   @MockitoBean private AddonContextService addonContextService;
   @MockitoBean private AddonClientProfileService addonClientProfileService;
+  @MockitoBean private AddonAudienceService addonAudienceService;
 
   @Test
   void technicalServiceTokenReadsTheContext() throws Exception {
@@ -154,6 +159,83 @@ class AddonContextControllerAuthorizationIT {
     }
 
     verifyNoInteractions(addonClientProfileService);
+  }
+
+  @Test
+  void technicalServiceTokenQueriesAnAudience() throws Exception {
+    var from = Instant.parse("2026-11-17T00:00:00Z");
+    var usedUntil = Instant.parse("2026-12-01T00:00:00Z");
+    when(addonAudienceService.find(
+            new AddonAudienceQuery(
+                1L,
+                "asker",
+                List.of(3L, 4L),
+                null,
+                null,
+                null,
+                usedUntil,
+                from,
+                null,
+                true,
+                null,
+                new AddonAudienceQuery.Registration(
+                    18,
+                    27,
+                    List.of("FEMALE"),
+                    null,
+                    List.of("Alkohol, Cannabis & Co"),
+                    List.of("8")),
+                true,
+                new AddonAudienceQuery.Usage(
+                    new AddonAudienceQuery.Range(1, null),
+                    new AddonAudienceQuery.Range(null, null),
+                    new AddonAudienceQuery.Range(null, null),
+                    false),
+                new AddonAudienceQuery.AgencyFilter(List.of("Glücksspiel"), null, null),
+                null,
+                2)))
+        .thenReturn(new AddonAudienceDTO(3, List.of(ASKER_ID, CONSULTANT_ID), CONSULTANT_ID));
+
+    mvc.perform(
+            audienceRequest()
+                .param("agencyId", "3", "4")
+                .param("lastUsedUntil", usedUntil.toString())
+                .param("enquiryFrom", from.toString())
+                .param("accepted", "true")
+                .param("ageFrom", "18")
+                .param("ageTo", "27")
+                .param("gender", "FEMALE")
+                .param("topic", "Alkohol, Cannabis & Co")
+                .param("postcode", "8")
+                .param("email", "true")
+                .param("appointmentsMin", "1")
+                .param("groupChat", "false")
+                .param("agencyTopic", "Glücksspiel")
+                .param("limit", "2")
+                .with(token(TECHNICAL_DEFAULT, "technical")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.total").value(3))
+        .andExpect(jsonPath("$.userIds[0]").value(ASKER_ID))
+        .andExpect(jsonPath("$.next").value(CONSULTANT_ID));
+  }
+
+  @Test
+  void tokensWithoutTheTechnicalRoleQueryNoAudience() throws Exception {
+    mvc.perform(audienceRequest()).andExpect(status().isUnauthorized());
+    for (var token :
+        List.of(
+            token(USER_DEFAULT, "user"),
+            token(CONSULTANT_DEFAULT, "consultant"),
+            token(USER_ADMIN, "user-admin"),
+            token(NOTIFICATIONS_TECHNICAL, "notifications-technical"))) {
+      mvc.perform(audienceRequest().with(token)).andExpect(status().isForbidden());
+    }
+
+    verifyNoInteractions(addonAudienceService);
+  }
+
+  private static MockHttpServletRequestBuilder audienceRequest() {
+    return get(ENDPOINT + "/audience").param("tenantId", "1").param("role", "asker");
   }
 
   private static MockHttpServletRequestBuilder clientProfileRequest() {
