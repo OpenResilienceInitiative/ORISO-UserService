@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
 import de.caritas.cob.userservice.api.model.CaseSharingModel;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -39,6 +40,7 @@ import de.caritas.cob.userservice.api.port.out.DirectInvitationMemberRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.LogService;
+import de.caritas.cob.userservice.api.service.adminlogs.LogPersonNames;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.chat.CrossTraegerNames;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
@@ -504,21 +506,38 @@ public class SessionService {
                 .orElse(null))
         .consultant(
             nonNull(session.getConsultant())
-                ? convertToSessionConsultantForUserDTO(session.getConsultant())
+                ? convertToSessionConsultantForUserDTO(session)
                 : null);
   }
 
-  /** The username follows the display name: none for a counsellor of another Träger. */
-  private SessionConsultantForUserDTO convertToSessionConsultantForUserDTO(Consultant consultant) {
+  /**
+   * The username, a login, never crosses Träger. A counsellor of another Träger who counsels the
+   * acting advice seeker in this very session is shown by display name only. The later
+   * tenant-scoped lookup of display names does not find that counsellor, so it is set here.
+   */
+  private SessionConsultantForUserDTO convertToSessionConsultantForUserDTO(Session session) {
+    var consultant = session.getConsultant();
+    boolean ownAtAnotherTraeger = crossTraegerNames.namedToOwnerAtAnotherTraeger(session);
     return new SessionConsultantForUserDTO(
         consultant.getId(),
         crossTraegerNames.inCallerScope(consultant) ? consultant.getUsername() : null,
         consultant.isAbsent(),
         consultant.getAbsenceMessage(),
-        null,
+        ownAtAnotherTraeger ? displayNameWithoutLogin(consultant) : null,
         // #1047: the advice seeker must see the avatar the counsellor chose (#1046).
         consultant.getAvatarKind() != null ? consultant.getAvatarKind().name() : null,
         consultant.getAvatarId());
+  }
+
+  /**
+   * The decoded display name; none once the account is deleted, and none when it is only the login
+   * again. The client cannot tell the latter without the username, so it is decided here.
+   */
+  private static String displayNameWithoutLogin(Consultant consultant) {
+    return consultant.getDeleteDate() != null
+        ? null
+        : new LogPersonNames(new UsernameTranscoder())
+            .consultantName(consultant.getDisplayName(), null, null, consultant.getUsername());
   }
 
   public void deleteSession(Session session) {

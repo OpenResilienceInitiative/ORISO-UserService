@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.chat;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.tenant.OwnAskerFilterParameterResolver;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.tenant.TenantFilterParameterResolver;
 import java.util.Collection;
@@ -16,7 +17,8 @@ import org.springframework.stereotype.Component;
  * Whether a response may carry a counsellor's real first and last name and username. They follow
  * the display name (Frank's decision of 21 Dec 2026, after #1960): a counsellor of another Träger
  * is named only in a members-only chat ({@link MembersOnlyChatAccess}); inside the caller's Träger
- * nothing changes.
+ * nothing changes. The advice seeker they counsel reads the display name alone ({@link
+ * #namedToOwnerAtAnotherTraeger}).
  *
  * <p>The counsellor of a chat or session is reached through an association, which the tenant filter
  * does not narrow. So the filter's condition is applied here in memory, to the row already loaded:
@@ -28,6 +30,7 @@ public class CrossTraegerNames {
 
   private final TenantFilterParameterResolver tenantFilter;
   private final MembersOnlyChatAccess membersOnly;
+  private final OwnAskerFilterParameterResolver ownAsker;
 
   /**
    * Whether the tenant filter would show the counsellor to the caller right now: the in-memory twin
@@ -42,6 +45,22 @@ public class CrossTraegerNames {
     var scope = tenantFilter.get();
     return TenantContext.TECHNICAL_TENANT_ID.equals(scope)
         || Objects.equals(scope, counsellorTenantId);
+  }
+
+  /**
+   * ORISO-Frontend#3066: whether the acting advice seeker, a live-chat guest included, reads the
+   * display name of the counsellor of their own conversation at another Träger. Never the username:
+   * a login can hold a name or mail address. A counsellor from outside the conversation's Träger
+   * stays unnamed. False for everybody but the owner.
+   */
+  public boolean namedToOwnerAtAnotherTraeger(Session session) {
+    var counsellor = session.getConsultant();
+    return counsellor != null
+        && !inCallerScope(counsellor)
+        && counsellor.getTenantId() != null
+        && counsellor.getTenantId().equals(session.getTenantId())
+        && session.getUser() != null
+        && ownAsker.get().equals(session.getUser().getUserId());
   }
 
   /** Whether a response about this chat may name the counsellor. */
