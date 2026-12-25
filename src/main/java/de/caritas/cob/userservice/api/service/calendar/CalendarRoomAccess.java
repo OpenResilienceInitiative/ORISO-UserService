@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
@@ -122,10 +124,34 @@ public class CalendarRoomAccess {
   }
 
   Map<String, String> admitted(CalendarGroupAppointment g, Chat chat) {
-    if (!live(g, chat)) return Map.of();
+    return callRoom(g, chat).admitted();
+  }
+
+  /**
+   * What the call policy needs about a private group appointment room, from one read of the
+   * appointment and its roster.
+   *
+   * @param admitted the Matrix ids admitted to the call, by user id, as {@link #admitted(Chat)}
+   * @param agencies the agencies of the seats that still count ({@link #callAgencies}); empty when
+   *     none counts or the room is not live
+   */
+  public record CallRoom(Map<String, String> admitted, Set<Long> agencies) {
+    static final CallRoom NONE = new CallRoom(Map.of(), Set.of());
+  }
+
+  /** Admission and involved agencies of the room, read once from the live roster. */
+  @Transactional(readOnly = true)
+  public CallRoom callRoom(Chat chat) {
+    return groups.findByChatId(chat.getId()).map(g -> callRoom(g, chat)).orElse(CallRoom.NONE);
+  }
+
+  private CallRoom callRoom(CalendarGroupAppointment g, Chat chat) {
+    if (!live(g, chat)) return CallRoom.NONE;
     var joined = new HashSet<String>();
     users.findByChat(chat).forEach(row -> joined.add(row.getUser().getUserId()));
-    return admitted(g, chat, sessions.findAllById(g.getSeats().keySet()), joined);
+    var roster = new ArrayList<Session>();
+    sessions.findAllById(g.getSeats().keySet()).forEach(roster::add);
+    return new CallRoom(admitted(g, chat, roster, joined), callAgencies(g, chat, roster));
   }
 
   private static Map<String, String> admitted(
@@ -149,9 +175,10 @@ public class CalendarRoomAccess {
   }
 
   /**
-   * The agency a private group appointment room is linked to, which decides its call settings
-   * (#1951). One appointment may seat advice seekers of several agencies, so the choice must not
-   * depend on the order the database returns the roster in. The rule:
+   * The agency a private group appointment room is linked to, which the app reads its call settings
+   * from (#1951); the call policy combines all agencies of {@link #callAgencies}. One appointment
+   * may seat advice seekers of several agencies, so the choice must not depend on the order the
+   * database returns the roster in. The rule:
    *
    * <ol>
    *   <li>Only seats that still count take part: the session is eligible as for admission, of the
@@ -170,16 +197,7 @@ public class CalendarRoomAccess {
 
   static Optional<Long> hostAgency(
       CalendarGroupAppointment g, Chat chat, Long linked, Iterable<Session> roster) {
-    var counting =
-        StreamSupport.stream(roster.spliterator(), false)
-            .filter(session -> session.getAgencyId() != null)
-            .filter(session -> g.getSeats().containsKey(session.getId()))
-            .filter(session -> answer(g, session) != Answer.DECLINED)
-            .filter(
-                session ->
-                    Objects.equals(chat.getConsultingTypeId(), session.getConsultingTypeId()))
-            .filter(session -> eligible(g, session))
-            .toList();
+    var counting = counting(g, chat, roster);
     if (linked != null && counting.stream().anyMatch(s -> linked.equals(s.getAgencyId())))
       return Optional.of(linked);
     return counting.stream()
@@ -191,6 +209,34 @@ public class CalendarRoomAccess {
                 .thenComparing(
                     Session::getId, Comparator.nullsFirst(Comparator.<Long>naturalOrder())))
         .map(Session::getAgencyId);
+  }
+
+  /**
+   * The agencies whose call settings a private group appointment room combines (Frank, 21 Dec
+   * 2026): those of the seats that still count, the same seats {@link #hostAgency} chooses from, so
+   * the linked agency is always one of them once the host has opened the room. Sorted, each agency
+   * once. Empty when no seat counts.
+   */
+  static Set<Long> callAgencies(CalendarGroupAppointment g, Chat chat, Iterable<Session> roster) {
+    return counting(g, chat, roster).stream()
+        .map(Session::getAgencyId)
+        .collect(Collectors.toCollection(TreeSet::new));
+  }
+
+  /**
+   * The seats that still count for a room's agency: the session is eligible as for admission, of
+   * the room's consulting type, not declined, and has an agency.
+   */
+  private static List<Session> counting(
+      CalendarGroupAppointment g, Chat chat, Iterable<Session> roster) {
+    return StreamSupport.stream(roster.spliterator(), false)
+        .filter(session -> session.getAgencyId() != null)
+        .filter(session -> g.getSeats().containsKey(session.getId()))
+        .filter(session -> answer(g, session) != Answer.DECLINED)
+        .filter(
+            session -> Objects.equals(chat.getConsultingTypeId(), session.getConsultingTypeId()))
+        .filter(session -> eligible(g, session))
+        .toList();
   }
 
   private static Answer answer(CalendarGroupAppointment g, Session session) {
