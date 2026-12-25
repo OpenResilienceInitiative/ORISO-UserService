@@ -83,6 +83,68 @@ class AddonClientProfileServiceTest {
   }
 
   @Test
+  void addsAgeGenderAndRelationFromTheRegistration() {
+    session.setUserAge(34);
+    session.setUserGender("female");
+    session.setCounsellingRelation("RELATIVE_COUNSELLING");
+
+    var profile = service.profileOf(ASKER_ID, 16L, 1L);
+
+    assertThat(profile.userAge()).isEqualTo(34);
+    assertThat(profile.gender()).isEqualTo("female");
+    assertThat(profile.counsellingRelation()).isEqualTo("RELATIVE_COUNSELLING");
+  }
+
+  @Test
+  void registrationListsTheClientsOwnSessionsInTheTenantWithTheirPostcode() {
+    session.setUserGender("male");
+    var other = new Session();
+    other.setId(12L);
+    other.setUser(session.getUser());
+    other.setTenantId(1L);
+    other.setAgencyId(11L);
+    other.setConsultingTypeId(0);
+    other.setPostcode("00000");
+    other.setSessionData(new ArrayList<>());
+    var elsewhere = new Session();
+    elsewhere.setId(20L);
+    elsewhere.setUser(session.getUser());
+    elsewhere.setTenantId(2L);
+    when(sessionRepository.findByUserUserId(ASKER_ID))
+        .thenReturn(List.of(session, elsewhere, other));
+
+    var sessions = service.registrationOf(ASKER_ID, 1L).sessions();
+
+    assertThat(sessions)
+        .extracting(registration -> registration.sessionId())
+        .containsExactly(12L, 16L);
+    var first = sessions.get(1);
+    // The client's own data: the postcode also for a consulting type whose profile hides it.
+    assertThat(first.postcode()).isEqualTo("12345");
+    assertThat(first.agencyId()).isEqualTo(10L);
+    assertThat(first.topic()).isEqualTo(new Topic(7L, "Alkohol"));
+    assertThat(first.age()).isEqualTo("3");
+    assertThat(first.gender()).isEqualTo("male");
+    // A group chat's dummy postcode is no postcode.
+    assertThat(sessions.get(0).postcode()).isNull();
+  }
+
+  @Test
+  void registrationOfAnUnknownClientHasNoSessions() {
+    when(sessionRepository.findByUserUserId("nobody")).thenReturn(List.of());
+
+    assertThat(service.registrationOf("nobody", 1L).sessions()).isEmpty();
+  }
+
+  @Test
+  void registrationNeedsClientAndTenant() {
+    assertThatThrownBy(() -> service.registrationOf(" ", 1L))
+        .isInstanceOf(BadRequestException.class);
+    assertThatThrownBy(() -> service.registrationOf(ASKER_ID, 0L))
+        .isInstanceOf(BadRequestException.class);
+  }
+
+  @Test
   void showsThePostcodeOnlyForTheConsultingTypeWhoseProfileShowsIt() {
     assertThat(service.profileOf(ASKER_ID, 16L, 1L).postcode()).isNull();
 

@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.adapters.web.controller;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonClientProfileDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.AddonRegistrationDTO;
 import de.caritas.cob.userservice.api.service.addon.AddonClientProfileService;
 import de.caritas.cob.userservice.api.service.addon.AddonContextService;
 import lombok.NonNull;
@@ -32,5 +33,13 @@ public class AddonContextController {
       @RequestParam(required = false) Long sessionId,
       @RequestParam(required = false) Long tenantId) {
     return ResponseEntity.ok(addonClientProfileService.profileOf(userId, sessionId, tenantId));
+  }
+
+  /** The registration data of the client's own sessions, for the client's own add-on token. */
+  @GetMapping("/users/addon-context/registration")
+  public ResponseEntity<AddonRegistrationDTO> getAddonRegistration(
+      @RequestParam(required = false) String userId,
+      @RequestParam(required = false) Long tenantId) {
+    return ResponseEntity.ok(addonClientProfileService.registrationOf(userId, tenantId));
   }
 }

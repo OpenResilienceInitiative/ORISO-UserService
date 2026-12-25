@@ -143,6 +143,7 @@ POST /users/account-invites/{token}/onboarding/two-factor
 POST /users/account-invites/{token}/onboarding/two-factor/email
 GET /users/addon-context
 GET /users/addon-context/client-profile
+GET /users/addon-context/registration
 GET /users/admin/temporary-account-settings
 PUT /users/admin/temporary-account-settings
 GET /users/altcha/challenge
