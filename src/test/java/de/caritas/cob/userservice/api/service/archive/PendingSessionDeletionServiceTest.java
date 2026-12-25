@@ -44,6 +44,7 @@ class PendingSessionDeletionServiceTest {
   @Mock UserRepository userRepository;
   @Mock DeletionAuditService deletionAuditService;
   @Mock DeletionSettingsService deletionSettingsService;
+  @Mock DeletedChatRooms deletedChatRooms;
   @Mock LiveChatRetentionPeriod liveChatRetentionPeriod;
   @Mock ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
 
@@ -60,6 +61,7 @@ class PendingSessionDeletionServiceTest {
             userRepository,
             deletionAuditService,
             deletionSettingsService,
+            deletedChatRooms,
             liveChatRetentionPeriod,
             archivedBeforeCleanupStart,
             Clock.fixed(NOW, ZoneOffset.UTC));
@@ -112,6 +114,51 @@ class PendingSessionDeletionServiceTest {
             eq("7"),
             eq(3L),
             eq(DeletionAuditOutcome.SCHEDULED));
+  }
+
+  /** ADR-049: read-only for everyone, so Matrix takes no more messages either. */
+  @Test
+  void schedule_closesTheMatrixRoomForWriting() {
+    var session = session(SessionStatus.IN_PROGRESS);
+    session.setMatrixRoomId("!room:oriso.test");
+
+    service.schedule(session);
+
+    verify(deletedChatRooms).close("!room:oriso.test");
+  }
+
+  @Test
+  void schedule_failsAndRecordsNothingWhenTheRoomStaysOpen() {
+    var session = session(SessionStatus.IN_PROGRESS);
+    session.setMatrixRoomId("!room:oriso.test");
+    org.mockito.Mockito.doThrow(new IllegalStateException("open"))
+        .when(deletedChatRooms)
+        .close("!room:oriso.test");
+
+    assertThatThrownBy(() -> service.schedule(session)).isInstanceOf(IllegalStateException.class);
+    org.mockito.Mockito.verifyNoInteractions(deletionAuditService);
+  }
+
+  @Test
+  void undo_opensTheMatrixRoomAgain() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    session.setMatrixRoomId("!room:oriso.test");
+    service.schedule(session);
+
+    service.undoByAdviceSeeker(session, "asker-1");
+
+    verify(deletedChatRooms).reopen("!room:oriso.test");
+  }
+
+  @Test
+  void aRefusedUndoLeavesTheRoomClosed() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+    session.setMatrixRoomId("!room:oriso.test");
+    service.schedule(session);
+
+    assertThatThrownBy(() -> service.undoByAdviceSeeker(session, "consultant-9"))
+        .isInstanceOf(ForbiddenException.class);
+    verify(deletedChatRooms, never()).reopen(any());
   }
 
   /** ORISO-Admin#1366: a chat the retention clean-up marked is not brought back. */
@@ -167,6 +214,26 @@ class PendingSessionDeletionServiceTest {
         .thenReturn(java.util.Set.of("asker-1"));
 
     assertThat(service.schedule(chat)).isEqualTo(NOW_UTC.plusDays(14));
+  }
+
+  /**
+   * ORISO-Admin#1366: a guest who kept the account stays a guest registration, and {@code
+   * KeptAccountLiveChatDeletion} removes the ended live chat after the retention period (48 hours
+   * by default). Without a kept-archive mark the 14 day read window must not be promised.
+   */
+  @Test
+  void schedule_ofAKeptAccountGuestsEndedLiveChat_promisesNoDateAfterItsCleanUp() {
+    var chat = liveChat(SessionStatus.DONE);
+    chat.setUpdateDate(NOW_UTC.minusHours(1));
+    org.mockito.Mockito.when(liveChatRetentionPeriod.minutes()).thenReturn(48 * 60);
+    org.mockito.Mockito.when(archivedBeforeCleanupStart.guestsKept(java.util.Set.of("asker-1")))
+        .thenReturn(java.util.Set.of());
+
+    var due = service.schedule(chat);
+
+    // Ended 1 of 48 hours ago: due in 47 hours, gone with the next hourly run.
+    assertThat(due).isEqualTo(NOW_UTC.plusHours(48));
+    assertThat(chat.getDeletionDueAt()).isEqualTo(due).isBefore(NOW_UTC.plusDays(14));
   }
 
   /** The clean-up selects guests only; a registered advice seeker's live chat is not one. */
@@ -275,6 +342,7 @@ class PendingSessionDeletionServiceTest {
             userRepository,
             deletionAuditService,
             deletionSettingsService,
+            deletedChatRooms,
             liveChatRetentionPeriod,
             archivedBeforeCleanupStart,
             Clock.fixed(tenDaysLater, ZoneOffset.UTC));

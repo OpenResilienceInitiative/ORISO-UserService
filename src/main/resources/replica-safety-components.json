@@ -750,6 +750,34 @@
       }
     },
     {
+      "id": "due-advice-seeker-deletion-scheduler",
+      "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/scheduler/DueAdviceSeekerDeletionScheduler.java",
+      "kind": "scheduler",
+      "owner": "identity-profile",
+      "risk": "duplicate-side-effect",
+      "components": [
+        "deleteDue"
+      ],
+      "decision": "A shared lease serializes the minute runs and is renewed before each account, so every account starts with the full lease; a run that lost its lease stops. Each account is claimed on its locked row, so this run and the nightly account deletion never delete the same account twice. A failed deletion leaves the account in the retry state, which this run does not select: the nightly run retries it. The nightly run recovers interrupted claims only while it holds this run's lease.",
+      "signals": [
+        "userservice.scheduler.executions",
+        "userservice.scheduler.duration"
+      ],
+      "status": "bounded",
+      "claim": {
+        "mechanism": "scheduled-task-claim",
+        "evidence": [
+          {
+            "contains": ["claims.tryClaimLease(TASK_NAME, claimDuration)", "claims.renew(lease.get(), claimDuration)", "claims.release(lease.get());"]
+          },
+          {
+            "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/service/UserHardDeleteClaimService.java",
+            "contains": ["userRepository.findByUserIdForUpdate(userId)", "user.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_IN_PROGRESS);"]
+          }
+        ]
+      }
+    },
+    {
       "id": "anonymous-deletion-scheduler",
       "source": "src/main/java/de/caritas/cob/userservice/api/workflow/delete/scheduler/DeleteUserAnonymousScheduler.java",
       "kind": "scheduler",
@@ -1626,7 +1654,7 @@
       "components": [
         "purgeDue"
       ],
-      "decision": "A shared lease serializes runs and each chat is purged only while the lease is held. The purge re-reads the session with a row lock and skips it unless it is still pending, archived and due, so an undo and a purge never both win; the Matrix room is purged first and a failed step keeps the session for the next run. Each replica remembers which due chats it could not delete, only to try them last; losing that after a restart changes the order of one run, never what is deleted.",
+      "decision": "A shared lease serializes runs and each chat is purged only while the lease is held. The purge re-reads the session with a row lock and skips it unless it is still pending, archived and due, so an undo and a purge never both win; the Matrix room is purged first and a failed step keeps the session for the next run. Deleted self-help circles are purged in the same run and in the same way: re-read under the owner and chat locks, all their Matrix rooms purged inside the transaction, and kept for the next run when a room cannot be purged. Each replica remembers which due chats and circles it could not delete, only to try them last; losing that after a restart changes the order of one run, never what is deleted.",
       "signals": [
         "userservice.scheduler.executions",
         "userservice.scheduler.duration"

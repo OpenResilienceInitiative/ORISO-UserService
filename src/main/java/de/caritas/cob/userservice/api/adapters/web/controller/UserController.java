@@ -963,6 +963,12 @@ public class UserController implements UsersApi {
     return userChatControllerDelegate.stopChat(chatId);
   }
 
+  /** Deletes a self-help circle through the archive (ORISO-Frontend#2730, ADR-049). */
+  @Override
+  public ResponseEntity<Void> deleteChat(Long chatId) {
+    return userChatControllerDelegate.deleteChat(chatId);
+  }
+
   /**
    * Gets the members of a chat.
    *

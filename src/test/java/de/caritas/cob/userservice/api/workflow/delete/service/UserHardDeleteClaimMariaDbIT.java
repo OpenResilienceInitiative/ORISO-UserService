@@ -36,6 +36,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class UserHardDeleteClaimMariaDbIT {
 
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  private de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService
+      deletionSettings;
+
   private static final String USER_ID = "reactivate-hard-delete-race-proof";
   private static final String USERNAME = "race-proof@dreambau.de";
 

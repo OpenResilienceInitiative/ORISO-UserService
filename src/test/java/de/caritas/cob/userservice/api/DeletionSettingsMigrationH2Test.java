@@ -25,7 +25,8 @@ class DeletionSettingsMigrationH2Test {
   private static final List<String> FILES =
       List.of(
           "db/changelog/changeset/20261211_deletion_settings_config_log_adr049/changeSet.xml",
-          "db/changelog/changeset/20261222_case_handover_retention_setting_1115/changeSet.xml");
+          "db/changelog/changeset/20261222_case_handover_retention_setting_1115/changeSet.xml",
+          "db/changelog/changeset/20261223_account_read_window_setting_2974/changeSet.xml");
 
   @Test
   void seedsEveryKeyWithItsDefault_andCreatesTheLog() throws Exception {

@@ -107,10 +107,9 @@ class DeletionSettingsServiceTest {
   }
 
   /**
-   * "In effect" means a deletion reads the value today. The mail read window and the case handover
-   * retention do. An advice seeker deletes only their own 1:1 chats, and a self-help group's
-   * session belongs to no advice seeker, so no deletion reaches the group-chat window yet (review
-   * on #1941). Everything else is only stored and logged so far.
+   * "In effect" means a deletion reads the value today: the mail read window, the group-chat read
+   * window (deleting a self-help circle) and the case handover retention do. Everything else is
+   * only stored and logged so far.
    */
   @Test
   void current_marksOnlyTheValuesAJobReadsAsInEffect() {
@@ -121,7 +120,11 @@ class DeletionSettingsServiceTest {
             .toList();
 
     assertThat(inEffect)
-        .containsExactly("deletion.chatType.MAIL.readWindow", "deletion.caseHandover.retention");
+        .containsExactly(
+            "deletion.chatType.MAIL.readWindow",
+            "deletion.chatType.GROUP_CHAT.readWindow",
+            "deletion.adviceSeekerAccount.readWindow",
+            "deletion.caseHandover.retention");
   }
 
   @Test
@@ -234,6 +237,19 @@ class DeletionSettingsServiceTest {
 
     assertThat(service.readWindowForAdviceSeekerDeletion(ConversationType.AGENCY_COUNSELLING))
         .isEqualTo(Duration.ofDays(14));
+  }
+
+  /** ORISO-Frontend#2974: deleting the whole account has a window of its own, by default 48 h. */
+  @Test
+  void readWindowForAdviceSeekerAccountDeletion_isAValueOfItsOwn() {
+    setStored("deletion.chatType.MAIL.readWindow", "P30D");
+    assertThat(service.readWindowForAdviceSeekerAccountDeletion()).isEqualTo(Duration.ofHours(48));
+
+    setStored("deletion.adviceSeekerAccount.readWindow", "P7D");
+    assertThat(service.readWindowForAdviceSeekerAccountDeletion()).isEqualTo(Duration.ofDays(7));
+
+    setStored("deletion.adviceSeekerAccount.readWindow", "OFF");
+    assertThat(service.readWindowForAdviceSeekerAccountDeletion()).isEqualTo(Duration.ofHours(48));
   }
 
   @Test

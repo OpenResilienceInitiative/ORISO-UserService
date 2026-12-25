@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-Frontend#2730 / ADR-049: a self-help circle its owner deletes goes into the archive first,
+    read-only, and is purged from there once deletion_due_at has passed. NULL = no deletion pending.
+    Additive and kept on application rollback.
+  -->
+  <changeSet id="20261222-circle-deletion-window-2730" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><columnExists tableName="chat" columnName="deletion_due_at"/></not>
+    </preConditions>
+    <addColumn tableName="chat">
+      <column name="deletion_due_at" type="datetime"/>
+    </addColumn>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+  <changeSet id="20261222-circle-deletion-due-index-2730" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><indexExists tableName="chat" indexName="idx_chat_deletion_due_at"/></not>
+    </preConditions>
+    <createIndex tableName="chat" indexName="idx_chat_deletion_due_at">
+      <column name="deletion_due_at"/>
+    </createIndex>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+</databaseChangeLog>

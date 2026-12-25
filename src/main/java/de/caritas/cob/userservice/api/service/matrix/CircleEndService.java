@@ -81,6 +81,23 @@ public class CircleEndService {
   void finish(MatrixCallBinding binding, long deadline) {
     long now = System.currentTimeMillis();
     if (!Objects.equals(deadline, binding.moderatorReconnectDeadline(now))) throw changed();
+    end(binding, now);
+  }
+
+  /**
+   * The owner deleted the circle (ORISO-Frontend#2730): whatever call still runs in its room ends
+   * now. The caller holds the circle's row lock.
+   */
+  public void endCallsOf(String room) {
+    for (var media : bindings.findRunningMediaRoomIds(room)) {
+      bindings
+          .lockByMediaRoomId(media)
+          .filter(binding -> room.equals(binding.getSourceRoomId()))
+          .ifPresent(binding -> end(binding, System.currentTimeMillis()));
+    }
+  }
+
+  private void end(MatrixCallBinding binding, long now) {
     var members =
         binding.getDevices().values().stream().map(d -> d.getSenderMatrixId()).distinct().toList();
     binding.finishExplicitly(now);

@@ -38,6 +38,7 @@ import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.exception.httpresponses.*;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.facade.*;
+import de.caritas.cob.userservice.api.facade.DeleteCircleFacade;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignEnquiryFacade;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignSessionFacade;
 import de.caritas.cob.userservice.api.facade.sessionlist.SessionListFacade;
@@ -366,6 +367,7 @@ class UserControllerIT {
   @MockitoBean private InternalChatInvitationFacade internalChatInvitationFacade;
   @MockitoBean private ChatPermissionVerifier chatPermissionVerifier;
   @MockitoBean private StopChatFacade stopChatFacade;
+  @MockitoBean private DeleteCircleFacade deleteCircleFacade;
   @MockitoBean private GetChatMembersFacade getChatMembersFacade;
   @MockitoBean private CreateUserFacade createUserFacade;
 

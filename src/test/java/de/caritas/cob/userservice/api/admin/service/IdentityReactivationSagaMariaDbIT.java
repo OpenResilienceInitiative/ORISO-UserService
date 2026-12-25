@@ -46,6 +46,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class IdentityReactivationSagaMariaDbIT {
 
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  private de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService
+      deletionSettings;
+
   private static final String USER_ID = "reactivation-saga-proof";
   private static final String USERNAME = "marge.saga@dreambau.de";
 

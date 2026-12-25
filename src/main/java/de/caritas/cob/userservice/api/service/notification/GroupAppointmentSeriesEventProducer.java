@@ -9,8 +9,11 @@ import de.caritas.cob.userservice.api.model.GroupAppointmentMailOutbox.Recipient
 import de.caritas.cob.userservice.api.port.out.ChatOccurrenceExceptionRepository;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -92,6 +95,37 @@ public class GroupAppointmentSeriesEventProducer {
         queue.recordRemovedOccurrence(series, index, newlyJoinedMembers);
       }
     }
+  }
+
+  /**
+   * The owner deleted the circle (ORISO-Frontend#2730): every date still to come is cancelled, and
+   * everybody in the circle gets one cancellation mail, for the next date.
+   *
+   * @return whether there was a date to cancel
+   */
+  public boolean recordSeriesDeleted(Chat series) {
+    if (!isSelfHelp(series)) {
+      return false;
+    }
+    seedBeforeEdit(series);
+    var byStart = exceptionsByOriginalStart(series);
+    var now = LocalDateTime.now(ZoneOffset.UTC);
+    var upcoming = new TreeMap<LocalDateTime, List<Integer>>();
+    for (int index = 0; index < series.getRepeatCount(); index++) {
+      var original = series.occurrenceStart(index);
+      var effective = effectiveStart(original, byStart.get(original));
+      if (effective != null && effective.isAfter(now)) {
+        upcoming.computeIfAbsent(effective, start -> new ArrayList<>()).add(index);
+      }
+    }
+    var notify = true;
+    for (var indexes : upcoming.values()) {
+      for (int index : indexes) {
+        queue.cancelOccurrence(series, index, notify);
+        notify = false;
+      }
+    }
+    return !upcoming.isEmpty();
   }
 
   /** Existing Series are baselined silently; only the newly admitted member gets confirmation. */

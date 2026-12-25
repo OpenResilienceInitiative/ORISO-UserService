@@ -179,6 +179,15 @@ public class DeletionSettingsService {
   }
 
   /**
+   * How long the counsellor can still read the chats of an advice seeker whose whole account was
+   * deleted (ORISO-Frontend#2974). Never off, and a broken row falls back to the default.
+   */
+  @Transactional(readOnly = true)
+  public Duration readWindowForAdviceSeekerAccountDeletion() {
+    return effective(DeletionSettingKey.ADVICE_SEEKER_ACCOUNT_READ_WINDOW).duration();
+  }
+
+  /**
    * The stored period of a value, for the job that applies it; empty when the platform admin
    * switched this deletion off. A broken row falls back to the default and is logged.
    */
