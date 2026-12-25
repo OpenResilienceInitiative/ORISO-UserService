@@ -90,6 +90,19 @@ public class ChatListService {
     return toConsultantResponses(page.chats(), page.rosters());
   }
 
+  /** The deleted circles the counsellor still reads in the archive (ORISO-Frontend#2730). */
+  public List<ConsultantSessionResponseDTO> getDeletedCirclesForConsultant(Consultant consultant) {
+    var rows =
+        chatRepository.findVisibleDeletionPendingRows(
+            consultant.getId(), ConsultantSessionReader.agencies(consultant));
+    return getChatsForConsultant(
+        consultant,
+        rows.stream()
+            // Without a room there is nothing to read in the archive.
+            .filter(row -> row.matrixRoomId() != null)
+            .collect(Collectors.toMap(ChatListRow::id, ChatListRow::matrixRoomId)));
+  }
+
   private record VisiblePage(List<Chat> chats, Map<Long, List<GroupChatParticipant>> rosters) {}
 
   private VisiblePage visiblePage(Consultant consultant, Map<Long, String> requestedRooms) {

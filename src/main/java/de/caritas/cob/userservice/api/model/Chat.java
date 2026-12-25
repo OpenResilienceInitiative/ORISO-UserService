@@ -197,6 +197,20 @@ public class Chat {
   private String inviteToken;
 
   /**
+   * ORISO-Frontend#2730, ADR-049: when the archived circle is deleted for good; null when no
+   * deletion is pending. Written only by {@code ChatRepository.markDeletionPending}, never through
+   * the entity: a stale copy saved by a concurrent start or edit cannot bring the circle back.
+   */
+  @Column(name = "deletion_due_at", updatable = false, insertable = false)
+  private LocalDateTime deletionDueAt;
+
+  /** Whether its owner deleted the circle: it waits read-only in the archive (ADR-049). */
+  @JsonIgnore
+  public boolean isDeletionPending() {
+    return deletionDueAt != null;
+  }
+
+  /**
    * Fills what every new chat needs. create_date and update_date are NOT NULL in MariaDB, and
    * Hibernate writes an explicit NULL for an unset field, so the column default never applies; a
    * group appointment room (#1845) was saved without them and could not be opened.
@@ -244,10 +258,12 @@ public class Chat {
   @JsonIgnore
   /**
    * Whether the chat has dates to project: an internal group chat of colleagues is a standing room
-   * without a date, and a series needs an anchor and an interval.
+   * without a date, and a series needs an anchor and an interval. A deleted circle that waits in
+   * the archive has none any more: its dates are cancelled (ORISO-Frontend#2730).
    */
   public boolean hasDates() {
-    return !appointmentRoom
+    return !isDeletionPending()
+        && !appointmentRoom
         && conversationType != ConversationType.INTERNAL_GROUP
         && initialStartDate != null
         && (repeatCount <= 1 || chatInterval != null);

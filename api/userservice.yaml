@@ -2590,6 +2590,39 @@ paths:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
       security:
         - Bearer: [ ]
+    delete:
+      tags:
+        - user-controller
+      summary: 'Deletes a self-help circle through the archive [Authorization: Role: consultant]'
+      description: >-
+        ORISO-Frontend#2730 / ADR-049. Only the owner of the circle. Every date still to come is
+        cancelled at once and everybody in the circle is told; the chat moves read-only into the
+        archive and is deleted once the configured read window for group chats has passed
+        (deletionDueAt of the chat). Cannot be undone. A repeated request changes nothing.
+      operationId: deleteChat
+      parameters:
+        - name: chatId
+          in: path
+          description: Chat Id
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        204:
+          description: NO CONTENT - the circle waits read-only in the archive
+        400:
+          description: BAD REQUEST - the chat is not a self-help circle
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - the caller does not own the circle
+        404:
+          description: NOT FOUND - Chat not found
+        502:
+          description: BAD GATEWAY - the Matrix room could not be made read-only; nothing changed
+      security:
+        - Bearer: [ ]
   /users/chat/{matrixRoomId}/assign:
     put:
       tags:
@@ -5526,6 +5559,13 @@ components:
           type: array
           items:
               $ref: '#/components/schemas/AgencyDTO'
+        deletionDueAt:
+          type: string
+          example: 2026-12-25T10:00:00Z
+          description: >-
+            ORISO-Frontend#2730 / ADR-049: the owner deleted this circle. Its dates are cancelled
+            and it stays read-only in the archive until this instant (UTC), then it is deleted.
+            Null when no deletion is pending. Additive.
         hintMessage:
           type: string
           example: "Hint"

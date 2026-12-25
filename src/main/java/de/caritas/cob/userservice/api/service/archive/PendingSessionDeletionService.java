@@ -19,6 +19,7 @@ import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditServi
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Set;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,12 +47,14 @@ public class PendingSessionDeletionService {
   private final Clock clock;
 
   private final DeletionSettingsService deletionSettingsService;
+  private final DeletedChatRooms deletedChatRooms;
 
   public PendingSessionDeletionService(
       SessionRepository sessionRepository,
       UserRepository userRepository,
       DeletionAuditService deletionAuditService,
       DeletionSettingsService deletionSettingsService,
+      DeletedChatRooms deletedChatRooms,
       LiveChatRetentionPeriod liveChatRetentionPeriod,
       ArchivedBeforeCleanupStart archivedBeforeCleanupStart,
       Clock clock) {
@@ -59,6 +62,7 @@ public class PendingSessionDeletionService {
     this.userRepository = userRepository;
     this.deletionAuditService = deletionAuditService;
     this.deletionSettingsService = deletionSettingsService;
+    this.deletedChatRooms = deletedChatRooms;
     this.liveChatRetentionPeriod = liveChatRetentionPeriod;
     this.archivedBeforeCleanupStart = archivedBeforeCleanupStart;
     this.clock = clock;
@@ -96,6 +100,9 @@ public class PendingSessionDeletionService {
     session.setDeletionDueAt(due);
     session.setDeletionRequestedBy(SessionDeletionRequester.ADVICE_SEEKER);
     sessionRepository.save(session);
+    if (StringUtils.isNotBlank(session.getMatrixRoomId())) {
+      deletedChatRooms.close(session.getMatrixRoomId());
+    }
     audit(session, DeletionAuditOutcome.SCHEDULED);
     return due;
   }
@@ -134,6 +141,9 @@ public class PendingSessionDeletionService {
     if (session.getDeleteDate() != null) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
+    if (StringUtils.isNotBlank(session.getMatrixRoomId())) {
+      deletedChatRooms.reopen(session.getMatrixRoomId());
     }
     var previous = session.getStatusBeforeDeletion();
     session.setStatus(previous != null ? previous : SessionStatus.IN_ARCHIVE);

@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.chat.GroupChatParticipantReconciliationService;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyRevocation;
 import de.caritas.cob.userservice.api.service.notification.GroupAppointmentMailQueue;
@@ -178,6 +179,7 @@ public class ChatService {
     if (!authenticatedUser.getUserId().equals(chat.getChatOwner().getId())) {
       throw new ForbiddenException("Only the chat owner is allowed to change chat settings");
     }
+    CircleDeletionGuard.requireNotDeleted(chat);
     if (isTrue(chat.isActive())) {
       throw new ConflictException(
           String.format(

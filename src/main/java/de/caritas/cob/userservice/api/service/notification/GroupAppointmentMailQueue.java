@@ -220,6 +220,16 @@ public class GroupAppointmentMailQueue {
     }
   }
 
+  /**
+   * The owner deleted the circle (ORISO-Frontend#2730): the date is cancelled for good, which also
+   * suppresses its reminders. {@code notify} is true for one date only, so that everybody gets one
+   * cancellation instead of one per date.
+   */
+  @Transactional
+  public void cancelOccurrence(Chat series, int index, boolean notify) {
+    recordRemovedOccurrence(series, index, notify ? Set.of() : members(series));
+  }
+
   private Set<Member> members(Chat series) {
     var members = new LinkedHashSet<Member>();
     counselors.findBySeriesId(series.getId()).stream()

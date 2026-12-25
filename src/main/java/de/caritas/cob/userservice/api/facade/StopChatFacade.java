@@ -4,6 +4,7 @@ import de.caritas.cob.userservice.api.actions.chat.StopChatActionCommand;
 import de.caritas.cob.userservice.api.actions.registry.ActionsRegistry;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.chat.GroupChatPermissionService;
 import de.caritas.cob.userservice.api.service.chat.RecurringGroupStopCoordinator;
 import lombok.NonNull;
@@ -33,6 +34,8 @@ public class StopChatFacade {
   @Transactional
   public void stopChat(Chat chat, Consultant consultant) {
     groupChatPermissionService.requireCanModerate(chat, consultant);
+    // Stopping a single circle deletes it at once; a deleted one waits for its window instead.
+    CircleDeletionGuard.requireNotDeleted(chat);
     if (RecurringGroupStopCoordinator.applies(chat)) {
       recurringStops.stop(chat, consultant, null);
       return;
