@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.IdentityReactivator;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import java.time.LocalDateTime;
@@ -34,6 +35,7 @@ class IdentityReactivationSagaStoreTest {
   @Mock private UsernameTranscoder usernameTranscoder;
   @Mock private IdentityReactivator identityReactivator;
   @Mock private DeletionLifecycleService deletionLifecycleService;
+  @Mock private DeletionNoticeService deletionNoticeService;
 
   @BeforeEach
   void encodeUsername() {
@@ -97,6 +99,7 @@ class IdentityReactivationSagaStoreTest {
             40L,
             "NewPassw0rd!");
     verify(deletionLifecycleService).cancelUserDeletion(user);
+    verify(deletionNoticeService).accountDeletionCancelled(user);
     assertThat(user.getReactivationOperationId()).isNull();
     assertThat(user.getReactivationOperationStartedAt()).isNull();
     verify(userRepository).save(user);
