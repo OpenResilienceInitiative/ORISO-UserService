@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
 import de.caritas.cob.userservice.api.model.CaseSharingModel;
 import de.caritas.cob.userservice.api.model.Consultant;
@@ -504,21 +505,36 @@ public class SessionService {
                 .orElse(null))
         .consultant(
             nonNull(session.getConsultant())
-                ? convertToSessionConsultantForUserDTO(session.getConsultant())
+                ? convertToSessionConsultantForUserDTO(session)
                 : null);
   }
 
-  /** The username follows the display name: none for a counsellor of another Träger. */
-  private SessionConsultantForUserDTO convertToSessionConsultantForUserDTO(Consultant consultant) {
+  /**
+   * The username follows the display name: none for a counsellor of another Träger, unless they
+   * counsel the acting advice seeker in this very session. The later tenant-scoped lookup of
+   * display names does not find that counsellor, so their display name is set here.
+   */
+  private SessionConsultantForUserDTO convertToSessionConsultantForUserDTO(Session session) {
+    var consultant = session.getConsultant();
+    boolean ownAtAnotherTraeger = crossTraegerNames.namedToOwnerAtAnotherTraeger(session);
     return new SessionConsultantForUserDTO(
         consultant.getId(),
-        crossTraegerNames.inCallerScope(consultant) ? consultant.getUsername() : null,
+        ownAtAnotherTraeger || crossTraegerNames.inCallerScope(consultant)
+            ? consultant.getUsername()
+            : null,
         consultant.isAbsent(),
         consultant.getAbsenceMessage(),
-        null,
+        ownAtAnotherTraeger ? publicDisplayName(consultant) : null,
         // #1047: the advice seeker must see the avatar the counsellor chose (#1046).
         consultant.getAvatarKind() != null ? consultant.getAvatarKind().name() : null,
         consultant.getAvatarId());
+  }
+
+  /** As {@code ConsultantService.publicNames}: decoded, and none once the account is deleted. */
+  private static String publicDisplayName(Consultant consultant) {
+    return consultant.getDeleteDate() != null || consultant.getDisplayName() == null
+        ? null
+        : new UsernameTranscoder().decodeUsername(consultant.getDisplayName());
   }
 
   public void deleteSession(Session session) {

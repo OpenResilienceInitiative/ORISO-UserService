@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.model.EventNotification;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityLogin;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
@@ -44,6 +45,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -72,6 +74,7 @@ class AdditionalRequestAtAnotherTenantIT {
   @Autowired private TenantFixtures fixtures;
   @Autowired private SessionRepository sessions;
   @Autowired private UserRepository users;
+  @Autowired private ConsultantRepository consultants;
   @Autowired private EventNotificationRepository notifications;
 
   @Autowired
@@ -203,6 +206,64 @@ class AdditionalRequestAtAnotherTenantIT {
             send("GET", "/users/sessions/" + createdSessionId + "/enquiry/permission", "")
                 .statusCode())
         .isEqualTo(204);
+  }
+
+  @Test
+  void theAdviceSeekerReadsTheNameOfTheOtherTenantsCounsellor() throws Exception {
+    requestAtOtherTenant();
+    var counsellor = assignCounsellorOf(OTHER);
+
+    for (var path : List.of("/users/sessions/askers", "/users/sessions/room?roomIds=" + ROOM)) {
+      var shown = listedCounsellor(path);
+
+      assertThat(shown.path("username").asString()).isEqualTo(counsellor.getUsername());
+      assertThat(shown.path("displayName").asString()).isEqualTo("Counsellor of 42");
+      assertThat(shown.toString())
+          .doesNotContain(counsellor.getLastName())
+          .doesNotContain(counsellor.getEmail());
+    }
+  }
+
+  /** The conversation is the seeker's own, but its counsellor works for a Träger of neither. */
+  @Test
+  void aCounsellorFromOutsideTheConversationsTenantStaysUnnamed() throws Exception {
+    requestAtOtherTenant();
+    var counsellor = assignCounsellorOf(43L);
+
+    var shown = listedCounsellor("/users/sessions/askers");
+
+    assertThat(shown.path("consultantId").asString()).isEqualTo(counsellor.getId());
+    assertThat(shown.path("username").isNull()).isTrue();
+    assertThat(shown.path("displayName").isNull()).isTrue();
+  }
+
+  private Consultant assignCounsellorOf(long tenant) {
+    var counsellor = fixtures.consultant(tenant, OTHER_AGENCY);
+    Tenants.acrossAll(
+        () -> {
+          counsellor.setDisplayName("Counsellor of " + tenant);
+          consultants.save(counsellor);
+          var session = sessions.findById(createdSessionId).orElseThrow();
+          session.setMatrixRoomId(ROOM);
+          session.setConsultant(counsellor);
+          session.setStatus(SessionStatus.IN_PROGRESS);
+          sessions.save(session);
+        });
+    return counsellor;
+  }
+
+  /** The counsellor shown for the conversation at the other tenant. */
+  private JsonNode listedCounsellor(String path) throws Exception {
+    var answer = send("GET", path, "");
+    assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+    return JsonMapper.shared()
+        .readTree(answer.body())
+        .path("sessions")
+        .valueStream()
+        .filter(row -> row.path("session").path("id").asLong() == createdSessionId)
+        .findFirst()
+        .orElseThrow()
+        .path("consultant");
   }
 
   @Test
