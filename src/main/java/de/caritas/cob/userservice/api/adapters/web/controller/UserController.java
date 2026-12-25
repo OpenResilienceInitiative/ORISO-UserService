@@ -329,8 +329,10 @@ public class UserController implements UsersApi {
 
   @Override
   public ResponseEntity<de.caritas.cob.userservice.api.adapters.web.dto.CallKnockDTO>
-      declineCallKnock(Long knockId) {
-    return directLinkControllerDelegate.declineCallKnock(knockId);
+      declineCallKnock(
+          Long knockId,
+          de.caritas.cob.userservice.api.adapters.web.dto.DeclineCallKnockDTO declineCallKnockDTO) {
+    return directLinkControllerDelegate.declineCallKnock(knockId, declineCallKnockDTO);
   }
 
   @Override

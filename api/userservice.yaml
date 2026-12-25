@@ -346,12 +346,19 @@ paths:
           in: path
           required: true
           schema: {type: integer, format: int64}
+      requestBody:
+        required: false
+        description: 'Optional ready-made reply the waiting person reads (ORISO-Frontend#2584); a repeated decline keeps the first one.'
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DeclineCallKnockDTO'}
       responses:
         '200':
           description: The declined knock
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CallKnockDTO'}
+        '400': {description: 'callBackAt without replyCode, or in the past'}
         '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
         '404': {description: No knock on one of the caller's conversations with this id}
         '409': {description: The knock was already admitted or cancelled}
@@ -4580,6 +4587,20 @@ components:
         counsellor:
           type: boolean
           description: 'True when a counsellor knocks through the link of a direct invitation (ORISO-Frontend#2356); displayName is then their public display name. Let in, they join the call only.'
+        replyCode: {$ref: '#/components/schemas/CallDeclineReplyCode'}
+        callBackAt:
+          type: string
+          format: date-time
+          description: 'When the counsellor wants to call back; only set together with replyCode (ORISO-Frontend#2584).'
+    CallDeclineReplyCode:
+      type: string
+      description: 'Ready-made reply of a counsellor who cannot talk now. The Frontend shows the text in the reader''s language (ORISO-Frontend#2584).'
+      enum: [CANNOT_TALK, IN_MEETING, CALL_LATER]
+    DeclineCallKnockDTO:
+      type: object
+      properties:
+        replyCode: {$ref: '#/components/schemas/CallDeclineReplyCode'}
+        callBackAt: {type: string, format: date-time}
     OccurrenceOverrideRequest:
       type: object
       required: [originalStartUtc]

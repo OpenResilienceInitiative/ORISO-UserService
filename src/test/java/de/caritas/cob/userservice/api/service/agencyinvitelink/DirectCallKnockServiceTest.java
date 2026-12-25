@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.GroupChatJoinRequest;
+import de.caritas.cob.userservice.api.model.GroupChatJoinRequest.DeclineReply;
 import de.caritas.cob.userservice.api.model.GroupChatJoinRequest.Status;
 import de.caritas.cob.userservice.api.model.GroupChatJoinRequest.Via;
 import de.caritas.cob.userservice.api.model.Session;
@@ -525,6 +526,48 @@ class DirectCallKnockServiceTest {
     assertThat(admitted)
         .extracting(GroupChatJoinRequest::getStatus)
         .containsExactly(Status.ADMITTED, Status.ADMITTED);
+  }
+
+  /** ORISO-Frontend#2584: the counsellor says why, and when they call back. */
+  @Test
+  void declineWithReply_Should_StoreTheReplyAndTheCallBackTimeInUtc() {
+    when(repository.findByIdForUpdate(1L))
+        .thenReturn(Optional.of(pending(1L, LocalDateTime.now())));
+    var callBackAt =
+        java.time.OffsetDateTime.now(java.time.ZoneOffset.ofHours(2))
+            .plusHours(1)
+            .truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
+
+    var declined = service.decline(1L, counsellor, DeclineReply.IN_MEETING, callBackAt);
+
+    assertThat(declined.getStatus()).isEqualTo(Status.DECLINED);
+    assertThat(declined.getDeclineReply()).isEqualTo(DeclineReply.IN_MEETING);
+    assertThat(declined.getCallBackAt().atOffset(java.time.ZoneOffset.UTC).toInstant())
+        .isEqualTo(callBackAt.toInstant());
+  }
+
+  /** A second click must not change what the caller has already read. */
+  @Test
+  void declineAgain_Should_KeepTheFirstReply() {
+    var knock = pending(1L, LocalDateTime.now());
+    when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(knock));
+
+    service.decline(1L, counsellor, DeclineReply.CANNOT_TALK, null);
+    service.decline(1L, counsellor, DeclineReply.CALL_LATER, null);
+
+    assertThat(knock.getDeclineReply()).isEqualTo(DeclineReply.CANNOT_TALK);
+  }
+
+  @Test
+  void declineWithReply_Should_RefuseATimeWithoutReplyOrInThePast() {
+    var now = java.time.OffsetDateTime.now();
+
+    assertThatThrownBy(() -> service.decline(1L, counsellor, null, now.plusHours(1)))
+        .isInstanceOf(BadRequestException.class);
+    assertThatThrownBy(
+            () -> service.decline(1L, counsellor, DeclineReply.CALL_LATER, now.minusHours(1)))
+        .isInstanceOf(BadRequestException.class);
+    verify(repository, never()).save(any());
   }
 
   /** "Direkteinladung erlauben" withdrawn: a queued knock cannot be admitted, only declined. */
