@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.email;
 
+import static de.caritas.cob.userservice.api.service.emailsupplier.EmailSupplier.TEMPLATE_ADDON_MESSAGE;
 import static de.caritas.cob.userservice.api.service.emailsupplier.EmailSupplier.TEMPLATE_ADDON_NOTIFICATION;
 import static de.caritas.cob.userservice.api.service.emailsupplier.EmailSupplier.TEMPLATE_ASSIGN_ENQUIRY_NOTIFICATION;
 import static de.caritas.cob.userservice.api.service.emailsupplier.EmailSupplier.TEMPLATE_DAILY_ENQUIRY_NOTIFICATION;
@@ -32,7 +33,8 @@ public class NotificationMailSender {
         || TEMPLATE_ASSIGN_ENQUIRY_NOTIFICATION.equals(template)
         || TEMPLATE_DAILY_ENQUIRY_NOTIFICATION.equals(template)
         || TEMPLATE_INQUIRY_ACCEPTED_NOTIFICATION.equals(template)
-        || TEMPLATE_ADDON_NOTIFICATION.equals(template);
+        || TEMPLATE_ADDON_NOTIFICATION.equals(template)
+        || TEMPLATE_ADDON_MESSAGE.equals(template);
   }
 
   /** Returns false only when notifications are explicitly disabled for this tenant. */
@@ -94,7 +96,9 @@ public class NotificationMailSender {
           TenantSystemEmailDelivery.Purpose.DIRECT_ENQUIRY;
       case TEMPLATE_ASSIGN_ENQUIRY_NOTIFICATION ->
           TenantSystemEmailDelivery.Purpose.ENQUIRY_ASSIGNED;
-      case TEMPLATE_INQUIRY_ACCEPTED_NOTIFICATION, TEMPLATE_ADDON_NOTIFICATION ->
+      case TEMPLATE_INQUIRY_ACCEPTED_NOTIFICATION,
+              TEMPLATE_ADDON_NOTIFICATION,
+              TEMPLATE_ADDON_MESSAGE ->
           TenantSystemEmailDelivery.Purpose.FREE_TEXT_NOTICE;
       case TEMPLATE_DAILY_ENQUIRY_NOTIFICATION ->
           TenantSystemEmailDelivery.Purpose.DAILY_ENQUIRY_DIGEST;
