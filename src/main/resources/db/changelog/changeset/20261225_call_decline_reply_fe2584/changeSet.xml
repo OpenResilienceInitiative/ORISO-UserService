@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.5.xsd">
+  <!-- ORISO-Frontend#2584: ready-made reply and call-back time (UTC) of a declined knock.
+       NULL = declined without a reply. -->
+  <changeSet id="20261225-call-decline-reply-fe2584" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not><columnExists tableName="group_chat_join_request" columnName="decline_reply"/></not>
+    </preConditions>
+    <addColumn tableName="group_chat_join_request">
+      <column name="decline_reply" type="VARCHAR(16)"/>
+      <column name="call_back_at" type="DATETIME"/>
+    </addColumn>
+    <rollback>
+      <dropColumn tableName="group_chat_join_request" columnName="call_back_at"/>
+      <dropColumn tableName="group_chat_join_request" columnName="decline_reply"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>
