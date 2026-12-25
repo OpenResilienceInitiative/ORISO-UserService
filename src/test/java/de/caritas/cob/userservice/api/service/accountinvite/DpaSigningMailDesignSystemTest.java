@@ -33,6 +33,9 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -349,6 +352,62 @@ class DpaSigningMailDesignSystemTest {
           .doesNotContain("Vertragsverhältnis zwischen")
           .doesNotContain("{{");
     }
+  }
+
+  // --- Salutation (ORISO-Admin#842) ---
+
+  @Test
+  void salutation_addressesTheRecipientByName_inBothParts() {
+    SentMail mail = forwardFromOnboarding("  Dr. Zoë  D'Angelo-Müller ");
+
+    assertThat(mail.text()).contains("\nGuten Tag Dr. Zoë D'Angelo-Müller,\n");
+    assertThat(mail.html()).contains("Guten Tag Dr. Zoë D&#39;Angelo-Müller,");
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(
+      strings = {
+        "",
+        "  ",
+        "...",
+        "https://evil.example/login",
+        "Erika <a href=\"x\">Muster</a>",
+        "Rufen Sie 0900 123456 an",
+        "erika@example.org"
+      })
+  void salutation_staysNeutral_When_thereIsNoPlausibleName(String recipientName) {
+    SentMail mail = forwardFromOnboarding(recipientName);
+
+    assertThat(mail.text()).contains("\nGuten Tag,\n");
+    assertThat(mail.html()).contains("Guten Tag,").doesNotContain("{{");
+  }
+
+  @Test
+  void salutation_staysNeutral_When_theNameIsLongerThanANameIs() {
+    assertThat(forwardFromOnboarding("a".repeat(101)).text()).contains("\nGuten Tag,\n");
+  }
+
+  /** "evil.example" would be linked by most mail clients; "evil. example" is not. */
+  @Test
+  void salutation_doesNotCarryADomainName() {
+    assertThat(forwardFromOnboarding("Dr.Muster evil.example").text())
+        .contains("\nGuten Tag Dr. Muster evil. example,\n");
+  }
+
+  @Test
+  void preview_showsTheNeutralSalutation() {
+    givenRegisteredTenant();
+
+    assertThat(forward.previewSigningMail(TENANT_ID).html()).contains("Guten Tag,");
+  }
+
+  private SentMail forwardFromOnboarding(String recipientName) {
+    givenRegisteredTenant();
+    forward.sendSigningLink(
+        DpaForwardEmailCommand.forReservedTenant(
+            TENANT_ID, "legal@example.org", recipientName, SIGN_LINK, EXPIRES_AT_UTC));
+    return captureSentMail();
   }
 
   private SentMail sendSigningLink() {

@@ -513,7 +513,7 @@ public class TenantAdminOnboardingService {
    * the invite's row lock is held. A mint that produced no link repays the reserved attempt in a
    * second short transaction.
    */
-  public DpaForwardResult forwardDpa(String rawToken, String recipientEmail) {
+  public DpaForwardResult forwardDpa(String rawToken, String recipientEmail, String recipientName) {
     ReservedDpaForward reserved = reserveDpaForwardAttempt(rawToken);
     // Thrown only after the reserving transaction committed, so the persisted EXPIRED transition
     // survives the link-death answer (what noRollbackFor bought on the old single-transaction
@@ -574,7 +574,7 @@ public class TenantAdminOnboardingService {
       try {
         dpaForwardEmailService.sendSigningLink(
             DpaForwardEmailCommand.forReservedTenant(
-                invite.getTenantId(), recipientEmail, signLink, expiresAt));
+                invite.getTenantId(), recipientEmail, recipientName, signLink, expiresAt));
         mailSent = true;
       } catch (RuntimeException exception) {
         // Swallowed deliberately, never silently: the link is the deliverable, the mail is the
