@@ -1080,7 +1080,7 @@ paths:
         - user-controller
       summary: 'Returns a list of open session(s) for the currently authenticated
         user. Note: Either a session or a chat object is provided. [Authorization:
-        Role: user, anonymous]'
+        Role: user]'
       operationId: getSessionsForAuthenticatedUser
       responses:
         200:
@@ -1179,7 +1179,7 @@ paths:
       summary: 'Records which legal-text version this counselling room is cleared for - Gate 2 of
         ADR-022. PUT, not POST: the pointer is overwritten on re-consent, so the call is idempotent
         and repeating it is not consenting twice. Nothing is appended and nothing about the person
-        is stored. [Authorization: Role: anonymous or user]'
+        is stored. [Authorization: Role: user]'
       operationId: recordSessionConsent
       parameters:
         - name: sessionId
@@ -1338,7 +1338,7 @@ paths:
       tags:
         - user-controller
       summary: 'Returns user (meta)data for the currently authenticated user [Authorization:
-        Role: user, anonymous, consultant]'
+        Role: user, consultant]'
       operationId: getUserData
       responses:
         200:

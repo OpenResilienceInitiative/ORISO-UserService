@@ -51,16 +51,6 @@ class AskerEmailCollectionGuardTest {
         .thenReturn(Optional.of(user));
   }
 
-  @Test
-  void anonymousLiveChatCannotSendOtpEvenForAPreviouslyStoredAddress() {
-    when(authenticatedUser.isAnonymous()).thenReturn(true);
-
-    assertThatThrownBy(() -> guard.beforeStart("existing@example.org"))
-        .isInstanceOf(ForbiddenException.class);
-    assertThatThrownBy(guard::beforeFinish).isInstanceOf(ForbiddenException.class);
-    verifyNoInteractions(secondFactor);
-  }
-
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
       strings = {
@@ -176,12 +166,9 @@ class AskerEmailCollectionGuardTest {
   }
 
   @Test
-  void aMissingAnonymousAskerRowCannotBypassCollectionChecks() {
+  void aMissingAskerRowCannotBypassCollectionChecks() {
     when(users.findByUserIdAndDeleteDateIsNull("asker")).thenReturn(Optional.empty());
-    when(authenticatedUser.getRoles())
-        .thenReturn(
-            java.util.Set.of(
-                de.caritas.cob.userservice.api.config.auth.UserRole.ANONYMOUS.getValue()));
+    when(authenticatedUser.isAdviceSeeker()).thenReturn(true);
     assertThatThrownBy(() -> guard.beforeStart("new@example.org"))
         .isInstanceOf(ServiceUnavailableException.class);
     assertThatThrownBy(guard::beforeFinish).isInstanceOf(ServiceUnavailableException.class);

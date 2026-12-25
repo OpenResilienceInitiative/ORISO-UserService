@@ -10,7 +10,6 @@ import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.springframework.util.Assert;
 
 /** Provider for consultant information. */
 @Slf4j
@@ -22,7 +21,6 @@ public class KeycloakUserDataProvider {
   private final @NonNull IdentityProfileLookup identityProfileLookup;
 
   public UserDataResponseDTO retrieveAuthenticatedUserData() {
-    assertCalledInAuthenticatedUserContext();
     var userId = authenticatedUser.getUserId();
     var profile = Optional.<IdentityProfile>empty();
     try {
@@ -41,11 +39,6 @@ public class KeycloakUserDataProvider {
       return fallbackUserDataResponseDto();
     }
     return userDataResponseDtoOf(profile.get());
-  }
-
-  private void assertCalledInAuthenticatedUserContext() {
-    Assert.isTrue(
-        !authenticatedUser.isAnonymous(), "Cannot retrieve keycloak data for anonymous users");
   }
 
   private UserDataResponseDTO userDataResponseDtoOf(IdentityProfile profile) {

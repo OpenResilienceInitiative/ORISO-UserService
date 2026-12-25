@@ -1383,7 +1383,7 @@ class SessionServiceTest {
 
   private List<UserSessionResponseDTO> getSessionsByUserAndRoomIds(String someOtherId) {
     return sessionService.getSessionsByUserAndRoomIds(
-        someOtherId, singleton("matrixRoomId"), singleton(UserRole.ANONYMOUS.getValue()));
+        someOtherId, singleton("matrixRoomId"), singleton(UserRole.USER.getValue()));
   }
 
   @Test
@@ -1412,7 +1412,7 @@ class SessionServiceTest {
 
   private List<UserSessionResponseDTO> getSomeUserId(String someUserId, Session anonymousEnquiry) {
     return sessionService.getSessionsByUserAndSessionIds(
-        someUserId, singleton(anonymousEnquiry.getId()), singleton(UserRole.ANONYMOUS.getValue()));
+        someUserId, singleton(anonymousEnquiry.getId()), singleton(UserRole.USER.getValue()));
   }
 
   private Session giveAllowedSessionWithID(Long id, Consultant consultant) {

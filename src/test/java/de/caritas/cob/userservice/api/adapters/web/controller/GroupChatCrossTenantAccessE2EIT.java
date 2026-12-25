@@ -326,12 +326,6 @@ class GroupChatCrossTenantAccessE2EIT {
   }
 
   @Test
-  @WithMockUser(authorities = AuthorityValue.ANONYMOUS_DEFAULT)
-  void anAnonymousAdviceSeekerCannotReadTheSchedule() throws Exception {
-    mockMvc.perform(occurrenceGet()).andExpect(status().isForbidden());
-  }
-
-  @Test
   @WithMockUser(authorities = AuthorityValue.CONSULTANT_DEFAULT)
   void counsellorOfAnotherTragerCannotReadTheChatInfo() throws Exception {
     actingAs(foreignCounsellor);

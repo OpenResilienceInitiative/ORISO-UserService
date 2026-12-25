@@ -1,6 +1,5 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
-import static de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue.ANONYMOUS_DEFAULT;
 import static de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue.ASSIGN_CONSULTANT_TO_ENQUIRY;
 import static de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue.ASSIGN_CONSULTANT_TO_SESSION;
 import static de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue.CONSULTANT_DEFAULT;
@@ -311,10 +310,9 @@ class ConversationControllerAuthorizationIT {
   }
 
   @Test
-  @WithMockUser(authorities = {ANONYMOUS_DEFAULT})
-  void
-      finishAnonymousConversation_Should_ReturnOk_When_CsrfTokensMatchAndAnonymousDefaultAuthority()
-          throws Exception {
+  @WithMockUser(authorities = {USER_DEFAULT})
+  void finishAnonymousConversation_Should_ReturnOk_When_CsrfTokensMatchAndUserDefaultAuthority()
+      throws Exception {
     this.mvc
         .perform(
             MockMvcRequestBuilders.put(ConversationControllerIT.FINISH_ANONYMOUS_CONVERSATION_PATH)
@@ -381,7 +379,7 @@ class ConversationControllerAuthorizationIT {
   }
 
   @Test
-  @WithMockUser(authorities = ANONYMOUS_DEFAULT)
+  @WithMockUser(authorities = USER_DEFAULT)
   void getAnonymousEnquiryDetails_Should_ReturnForbidden_When_NoCsrfToken() throws Exception {
     mvc.perform(
             get("/conversations/anonymous/1")

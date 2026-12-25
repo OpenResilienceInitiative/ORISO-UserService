@@ -1230,7 +1230,6 @@ class UserControllerAuthorizationIT {
   @Test
   @WithMockUser(
       authorities = {
-        AuthorityValue.ANONYMOUS_DEFAULT,
         AuthorityValue.ASSIGN_CONSULTANT_TO_SESSION,
         AuthorityValue.ASSIGN_CONSULTANT_TO_ENQUIRY,
         AuthorityValue.CONSULTANT_DEFAULT,
@@ -1796,14 +1795,6 @@ class UserControllerAuthorizationIT {
     mvc.perform(get(PATH_GET_CHAT))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.callerBanState").doesNotHaveJsonPath());
-  }
-
-  @Test
-  @WithMockUser(authorities = {AuthorityValue.ANONYMOUS_DEFAULT})
-  void anonymousAccountCannotOptIntoCallerBanLookup() throws Exception {
-    mvc.perform(get(PATH_GET_CHAT).queryParam("includeCallerBan", "true"))
-        .andExpect(status().isForbidden());
-    verifyNoMoreInteractions(getChatFacade);
   }
 
   /** PUT on /users/chat/{chatId}/stop */
@@ -2548,8 +2539,8 @@ class UserControllerAuthorizationIT {
   }
 
   @Test
-  @WithMockUser(authorities = {AuthorityValue.ANONYMOUS_DEFAULT})
-  void updateSessionDataAllowsAnonymousAuthorityBeforeOwningServiceChecks() throws Exception {
+  @WithMockUser(authorities = {AuthorityValue.USER_DEFAULT})
+  void updateSessionDataAllowsTheGuestBeforeOwningServiceChecks() throws Exception {
     mvc.perform(
             put(PATH_PUT_UPDATE_SESSION_DATA)
                 .cookie(CSRF_COOKIE)
@@ -2697,10 +2688,11 @@ class UserControllerAuthorizationIT {
   }
 
   @Test
-  @WithMockUser(authorities = {AuthorityValue.ANONYMOUS_DEFAULT})
-  void getUserData_Should_ReturnOK_When_AnonymousAuthority() throws Exception {
+  @WithMockUser(authorities = {AuthorityValue.USER_DEFAULT})
+  void getUserData_Should_ReturnOK_When_LiveChatGuest() throws Exception {
 
-    when(this.authenticatedUser.getRoles()).thenReturn(Set.of(UserRole.ANONYMOUS.getValue()));
+    when(this.authenticatedUser.getRoles()).thenReturn(Set.of(UserRole.USER.getValue()));
+    when(authenticatedUser.getUsername()).thenReturn("katze_mika_1234");
     // A live account: the random fill would also mark it as a deleted temporary account.
     var liveUser = new EasyRandom().nextObject(User.class);
     liveUser.setTemporaryAccountSnapshot(null);
@@ -2719,11 +2711,11 @@ class UserControllerAuthorizationIT {
 
   /** US#1796: the reason reaches the browser as a real response header, so the app can say why. */
   @Test
-  @WithMockUser(authorities = {AuthorityValue.ANONYMOUS_DEFAULT})
+  @WithMockUser(authorities = {AuthorityValue.USER_DEFAULT})
   void getUserData_Should_Return401WithReason_When_TemporaryAccountDeletionStarted()
       throws Exception {
 
-    when(this.authenticatedUser.getRoles()).thenReturn(Set.of(UserRole.ANONYMOUS.getValue()));
+    when(this.authenticatedUser.getRoles()).thenReturn(Set.of(UserRole.USER.getValue()));
     var deletedGuest = new EasyRandom().nextObject(User.class);
     var snapshot = new de.caritas.cob.userservice.api.model.TemporaryAccountSnapshot();
     snapshot.setDeletionStartedAt(java.time.LocalDateTime.now().minusMinutes(5));
@@ -2743,10 +2735,10 @@ class UserControllerAuthorizationIT {
   }
 
   @Test
-  @WithMockUser(authorities = {AuthorityValue.ANONYMOUS_DEFAULT})
-  void getAskerSessions_Should_ReturnNoContent_When_AnonymousAuthority() throws Exception {
+  @WithMockUser(authorities = {AuthorityValue.USER_DEFAULT})
+  void getAskerSessions_Should_ReturnNoContent_When_LiveChatGuest() throws Exception {
 
-    when(this.authenticatedUser.getRoles()).thenReturn(Set.of(UserRole.ANONYMOUS.getValue()));
+    when(this.authenticatedUser.getRoles()).thenReturn(Set.of(UserRole.USER.getValue()));
     when(this.userAccountService.retrieveValidatedUser())
         .thenReturn(new EasyRandom().nextObject(User.class));
 
@@ -2770,10 +2762,9 @@ class UserControllerAuthorizationIT {
   }
 
   @Test
-  @WithMockUser(authorities = {AuthorityValue.ANONYMOUS_DEFAULT})
+  @WithMockUser(authorities = {AuthorityValue.USER_DEFAULT})
   void recordSessionConsent_Should_BeAllowed_When_CallerIsAnAnonymousHelpSeeker() throws Exception {
-    /* Gate 2 is passed by anonymous help-seekers above all, and they hold
-    ANONYMOUS_DEFAULT rather than USER_DEFAULT. */
+    // Gate 2 is passed by live-chat guests above all; they hold USER_DEFAULT like every asker.
     mvc.perform(
             put(PATH_RECORD_SESSION_CONSENT)
                 .cookie(CSRF_COOKIE)
@@ -2837,7 +2828,7 @@ class UserControllerAuthorizationIT {
   }
 
   @Test
-  @WithMockUser(authorities = {AuthorityValue.ANONYMOUS_DEFAULT})
+  @WithMockUser(authorities = {AuthorityValue.USER_DEFAULT})
   void contactSheetRequestAllowsTheAuthenticatedSeeker() throws Exception {
     when(authenticatedUser.getUserId()).thenReturn("asker");
     mvc.perform(
@@ -2907,7 +2898,6 @@ class UserControllerAuthorizationIT {
   @WithMockUser(
       authorities = {
         AuthorityValue.USER_DEFAULT,
-        AuthorityValue.ANONYMOUS_DEFAULT,
         AuthorityValue.TECHNICAL_DEFAULT,
         AuthorityValue.USER_ADMIN
       })
@@ -2934,12 +2924,7 @@ class UserControllerAuthorizationIT {
   }
 
   @Test
-  @WithMockUser(
-      authorities = {
-        AuthorityValue.CONSULTANT_DEFAULT,
-        AuthorityValue.ANONYMOUS_DEFAULT,
-        AuthorityValue.TECHNICAL_DEFAULT
-      })
+  @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT, AuthorityValue.TECHNICAL_DEFAULT})
   void endTopicDuplicate_Should_ReturnForbidden_ForEveryoneButAskers() throws Exception {
     mvc.perform(put(PATH_END_TOPIC_DUPLICATE).cookie(CSRF_COOKIE).header(CSRF_HEADER, CSRF_VALUE))
         .andExpect(status().isForbidden());
