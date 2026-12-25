@@ -18,6 +18,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
@@ -46,6 +47,7 @@ class PendingSessionDeletionServiceTest {
   @Mock DeletionSettingsService deletionSettingsService;
   @Mock LiveChatRetentionPeriod liveChatRetentionPeriod;
   @Mock ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
+  @Mock DeletionNoticeService deletionNoticeService;
 
   private PendingSessionDeletionService service;
 
@@ -62,6 +64,7 @@ class PendingSessionDeletionServiceTest {
             deletionSettingsService,
             liveChatRetentionPeriod,
             archivedBeforeCleanupStart,
+            deletionNoticeService,
             Clock.fixed(NOW, ZoneOffset.UTC));
     org.mockito.Mockito.lenient()
         .when(
@@ -277,11 +280,24 @@ class PendingSessionDeletionServiceTest {
             deletionSettingsService,
             liveChatRetentionPeriod,
             archivedBeforeCleanupStart,
+            deletionNoticeService,
             Clock.fixed(tenDaysLater, ZoneOffset.UTC));
     var due = later.schedule(session);
 
     assertThat(due).isEqualTo(LocalDateTime.ofInstant(tenDaysLater, ZoneOffset.UTC).plusDays(14));
     assertThat(session.getDeletionDueAt()).isEqualTo(due);
+  }
+
+  @Test
+  void theCounsellorIsToldOnce_andTheNoticeGoesWithTheUndo() {
+    var session = stored(session(SessionStatus.IN_PROGRESS));
+
+    service.schedule(session);
+    service.schedule(session);
+    verify(deletionNoticeService).chatDeletionScheduled(session);
+
+    service.undoByAdviceSeeker(session, "asker-1");
+    verify(deletionNoticeService).chatDeletionCancelled(session);
   }
 
   @Test

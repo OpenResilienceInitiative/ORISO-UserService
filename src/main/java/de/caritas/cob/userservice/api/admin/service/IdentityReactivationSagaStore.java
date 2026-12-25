@@ -7,6 +7,7 @@ import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.IdentityReactivator;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import java.time.LocalDateTime;
@@ -30,6 +31,7 @@ public class IdentityReactivationSagaStore {
   private final @NonNull UsernameTranscoder usernameTranscoder;
   private final @NonNull IdentityReactivator identityReactivator;
   private final @NonNull DeletionLifecycleService deletionLifecycleService;
+  private final @NonNull DeletionNoticeService deletionNoticeService;
 
   /** Commits a unique operation generation before any external identity mutation can start. */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -99,6 +101,7 @@ public class IdentityReactivationSagaStore {
     deletionLifecycleService.cancelUserDeletion(user);
     clearOperation(user);
     userRepository.save(user);
+    deletionNoticeService.accountDeletionCancelled(user);
   }
 
   /** Releases a claim after a proven pre-mutation validation failure. */

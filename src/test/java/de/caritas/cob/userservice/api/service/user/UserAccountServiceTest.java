@@ -30,6 +30,7 @@ import de.caritas.cob.userservice.api.port.out.IdentityDeactivator;
 import de.caritas.cob.userservice.api.port.out.IdentityEmailAddressUpdater;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.notification.SupervisorAddedEmailNotificationService;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import java.util.Optional;
@@ -78,6 +79,7 @@ public class UserAccountServiceTest {
   @Mock private SupervisorAddedEmailNotificationService supervisorAddedEmailNotificationService;
 
   @Mock private DeletionLifecycleService deletionLifecycleService;
+  @Mock private DeletionNoticeService deletionNoticeService;
 
   @org.junit.jupiter.api.BeforeEach
   void currentTenantAllowsEmailByDefault() {
@@ -679,6 +681,7 @@ public class UserAccountServiceTest {
 
     verify(identityDeactivator, times(1)).deactivateUser(USER.getUserId());
     verify(deletionLifecycleService, times(1)).beginUserDeletion(USER, USER.getUserId());
+    verify(deletionNoticeService).accountDeletionScheduled(USER);
     verify(userService, times(1)).saveUser(USER);
   }
 

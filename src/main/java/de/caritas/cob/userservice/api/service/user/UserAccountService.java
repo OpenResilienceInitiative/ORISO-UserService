@@ -18,6 +18,7 @@ import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.email.OrisoEmailRenderer;
 import de.caritas.cob.userservice.api.service.notification.AskerNotificationChannelPolicy;
 import de.caritas.cob.userservice.api.service.notification.SupervisorAddedEmailNotificationService;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
@@ -50,6 +51,7 @@ public class UserAccountService {
   private final @NonNull SupervisorAddedEmailNotificationService
       supervisorAddedEmailNotificationService;
   private final @NonNull DeletionLifecycleService deletionLifecycleService;
+  private final @NonNull DeletionNoticeService deletionNoticeService;
   private final @NonNull de.caritas.cob.userservice.api.workflow.delete.service.AskerEnquiryCloser
       askerEnquiryCloser;
 
@@ -236,6 +238,7 @@ public class UserAccountService {
     deletionLifecycleService.beginUserDeletion(user, user.getUserId());
     userService.saveUser(user);
     askerEnquiryCloser.closeOpenEnquiries(user);
+    deletionNoticeService.accountDeletionScheduled(user);
   }
 
   /**

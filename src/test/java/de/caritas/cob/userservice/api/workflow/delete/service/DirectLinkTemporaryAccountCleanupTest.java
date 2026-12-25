@@ -520,6 +520,8 @@ class DirectLinkTemporaryAccountCleanupTest {
             de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod.class),
         org.mockito.Mockito.mock(
             de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart.class),
+        org.mockito.Mockito.mock(
+            de.caritas.cob.userservice.api.service.session.DeletionNoticeService.class),
         java.time.Clock.fixed(NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
   }
 }
