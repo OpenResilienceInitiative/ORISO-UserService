@@ -52,6 +52,11 @@ public class MatrixSessionRoomGateway implements SessionRoomGateway {
   }
 
   @Override
+  public boolean updateUserDisplayName(String matrixUserId, String displayName) {
+    return matrixSynapseService.updateUserDisplayName(matrixUserId, displayName);
+  }
+
+  @Override
   public void inviteUser(String roomId, String userId, String accessToken)
       throws MatrixInviteUserException {
     matrixSynapseService.inviteUserToRoom(roomId, userId, accessToken);

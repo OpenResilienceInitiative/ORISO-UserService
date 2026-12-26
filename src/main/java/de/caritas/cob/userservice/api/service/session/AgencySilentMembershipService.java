@@ -10,6 +10,9 @@ import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +49,7 @@ import org.springframework.stereotype.Service;
 public class AgencySilentMembershipService {
 
   private final @NonNull ConsultantRepository consultantRepository;
+  private final @NonNull UserRepository userRepository;
   private final @NonNull SessionRoomGateway sessionRoomGateway;
   private final @NonNull UserHelper userHelper;
   private final @NonNull UsernameTranscoder usernameTranscoder;
@@ -353,13 +357,16 @@ public class AgencySilentMembershipService {
       return null;
     } catch (Exception ex) {
       // Most commonly the account already exists from an earlier flow — verify by login probe
-      // rather than trusting the error text.
+      // rather than trusting the error text. The account may still show an earlier holder's name
+      // (#1203), so it is only used once it carries the name asked for here.
       var candidate = sessionRoomGateway.userIdFor(localpart);
       // Only an account the homeserver confirms as active: the login probe alone also answers for
       // a deactivated, even erased, account (Frank's decision of 21 Dec 2026).
       matrixUserId =
           sessionRoomGateway.isUsableAccount(candidate)
                   && !isBlank(sessionRoomGateway.loginAsUser(candidate))
+                  && !isHeldByAnother(candidate, consultant)
+                  && sessionRoomGateway.updateUserDisplayName(candidate, displayName)
               ? candidate
               : null;
     }
@@ -372,6 +379,20 @@ public class AgencySilentMembershipService {
     consultantRepository.save(consultant);
     log.info("Ensured Matrix account {} for consultant {}", matrixUserId, consultant.getId());
     return matrixUserId;
+  }
+
+  /**
+   * A username can be freed while its former holder still owns the chat account (#1203). The holder
+   * may be a deleted advice seeker whose account is still active (#1973) or belong to any Träger,
+   * because chat account ids are shared by all of them.
+   */
+  private boolean isHeldByAnother(String matrixUserId, Consultant consultant) {
+    return TenantContext.supplyAcrossTenants(
+        () ->
+            consultantRepository.findByMatrixUserId(matrixUserId).stream()
+                    .filter(holder -> !holder.getId().equals(consultant.getId()))
+                    .anyMatch(holder -> !DeleteDatabaseConsultantAction.hasReleasedUsername(holder))
+                || userRepository.existsByMatrixUserId(matrixUserId));
   }
 
   /** One counsellor's outcome, with separate evidence that the invitation was refused. */
