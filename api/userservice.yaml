@@ -535,6 +535,78 @@ paths:
         '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
         '404': {description: The caller has no direct-link temporary account}
         '409': {description: 'The platform mode does not ask the guest, or the guest already answered'}
+  /users/media-ai-consent:
+    get:
+      tags: [media-ai-consent-controller]
+      operationId: getMediaAiConsent
+      summary: 'The caller''s own consent to the AI image check in one chat room (FE#2976) [Authorization: Role: anonymous, user, consultant]'
+      description: >-
+        Keyed by the authenticated caller and the Matrix room id. Nothing stored is the expected
+        empty state and answers 200 with consented=false and null timestamps, never 404.
+      parameters:
+        - name: roomId
+          in: query
+          required: true
+          description: 'Matrix room id: !localpart:server, at most 255 characters'
+          schema: {type: string}
+      security:
+        - Bearer: [ ]
+      responses:
+        '200':
+          description: The caller's consent state for the room
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MediaAiConsentDTO'}
+        '400': {description: roomId missing or not a Matrix room id}
+        '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
+        '403': {description: FORBIDDEN - no/invalid role/authority or CSRF token}
+    put:
+      tags: [media-ai-consent-controller]
+      operationId: giveMediaAiConsent
+      summary: 'The caller consents to the AI image check in one chat room; idempotent [Authorization: Role: anonymous, user, consultant]'
+      description: >-
+        An active consent keeps its consentedAt. A revoked consent is renewed with a new
+        consentedAt and revokedAt cleared.
+      security:
+        - Bearer: [ ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MediaAiConsentUpdateDTO'}
+      responses:
+        '200':
+          description: The active consent
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MediaAiConsentDTO'}
+        '400': {description: 'roomId missing or not a Matrix room id, or the per-person room limit is reached'}
+        '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
+        '403': {description: FORBIDDEN - no/invalid role/authority or CSRF token}
+    delete:
+      tags: [media-ai-consent-controller]
+      operationId: revokeMediaAiConsent
+      summary: 'The caller revokes their consent to the AI image check in one chat room; idempotent [Authorization: Role: anonymous, user, consultant]'
+      description: >-
+        An active consent gets revokedAt; an already revoked one keeps its first revokedAt. With
+        nothing stored, nothing is created and the empty state is returned.
+      parameters:
+        - name: roomId
+          in: query
+          required: true
+          description: 'Matrix room id: !localpart:server, at most 255 characters'
+          schema: {type: string}
+      security:
+        - Bearer: [ ]
+      responses:
+        '200':
+          description: The caller's consent state for the room after the revocation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MediaAiConsentDTO'}
+        '400': {description: roomId missing or not a Matrix room id}
+        '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
+        '403': {description: FORBIDDEN - no/invalid role/authority or CSRF token}
   /users/directlinks:
     get:
       tags: [direct-link-controller]
@@ -5589,6 +5661,36 @@ components:
         deleted:
           type: boolean
           description: The Keycloak and Matrix identities are gone.
+    MediaAiConsentDTO:
+      type: object
+      description: >-
+        One person's consent to the automatic AI check of pictures before they are shown in one
+        chat room. Holds no picture data.
+      required: [roomId, consented]
+      properties:
+        roomId:
+          type: string
+          description: Matrix room id
+        consented:
+          type: boolean
+          description: True while a consent is stored and not revoked
+        consentedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the current or last consent was given (UTC); null when never given
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the last consent was revoked (UTC); null while active or never given
+    MediaAiConsentUpdateDTO:
+      type: object
+      required: [roomId]
+      properties:
+        roomId:
+          type: string
+          description: 'Matrix room id: !localpart:server, at most 255 characters'
     TemporaryAccountRetentionDecisionDTO:
       type: object
       required: [keepMessages]

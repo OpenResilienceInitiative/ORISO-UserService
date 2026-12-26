@@ -38,6 +38,7 @@ public class InactiveAskerDeletionService {
             ? List.of(
                 DeleteAskerDraftMessagesAction.class,
                 DeleteAskerEventNotificationsAction.class,
+                DeleteAskerMediaAiConsentsAction.class,
                 DeleteKeycloakAskerAction.class)
             : List.of(
                 DeleteMatrixAskerAction.class,
@@ -47,6 +48,7 @@ public class InactiveAskerDeletionService {
                 DeleteAnonymousRegistryIdAction.class,
                 DeleteAskerDraftMessagesAction.class,
                 DeleteAskerEventNotificationsAction.class,
+                DeleteAskerMediaAiConsentsAction.class,
                 DeleteKeycloakAskerAction.class,
                 DeleteDatabaseAskerAction.class,
                 // Last: announces user.deleted to add-ons (ADR-034) once the row is gone.

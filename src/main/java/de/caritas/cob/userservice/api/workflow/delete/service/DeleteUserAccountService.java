@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAnonymo
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerCallIdentitiesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerDraftMessagesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerEventNotificationsAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerMediaAiConsentsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerReplyEmailDeliveriesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerRoomsAndSessionsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteDatabaseAskerAction;
@@ -24,6 +25,7 @@ import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteCo
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantCallIdentitiesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantDraftMessagesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantEventNotificationsAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMediaAiConsentsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageEmailDeliveriesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageStatsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
@@ -124,6 +126,7 @@ public class DeleteUserAccountService {
         .addActionToExecute(DeleteAnonymousRegistryIdAction.class)
         .addActionToExecute(DeleteAskerDraftMessagesAction.class)
         .addActionToExecute(DeleteAskerEventNotificationsAction.class)
+        .addActionToExecute(DeleteAskerMediaAiConsentsAction.class)
         .addActionToExecute(DeleteAskerReplyEmailDeliveriesAction.class)
         .addActionToExecute(DeleteDatabaseAskerAction.class)
         // Last: announces user.deleted to add-ons (ADR-034) once the account row is gone.
@@ -167,6 +170,7 @@ public class DeleteUserAccountService {
         .addActionToExecute(DeleteCaseHandoverRequestsForConsultantAction.class)
         .addActionToExecute(DeleteConsultantDraftMessagesAction.class)
         .addActionToExecute(DeleteConsultantEventNotificationsAction.class)
+        .addActionToExecute(DeleteConsultantMediaAiConsentsAction.class)
         .addActionToExecute(DeleteConsultantMessageEmailDeliveriesAction.class)
         .addActionToExecute(DeleteConsultantMessageStatsAction.class)
         .addActionToExecute(DeleteConsultantCalendarAction.class)

@@ -1,0 +1,54 @@
+package de.caritas.cob.userservice.api.adapters.web.controller;
+
+import de.caritas.cob.userservice.api.adapters.web.dto.MediaAiConsentDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.MediaAiConsentUpdateDTO;
+import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.service.mediaaiconsent.MediaAiConsentService;
+import de.caritas.cob.userservice.api.service.mediaaiconsent.MediaAiConsentState;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import lombok.NonNull;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Service;
+
+/**
+ * Serves the media-AI-consent operations of {@code UsersApi} (ORISO-Frontend #2976). Like {@link
+ * IdentitySuggestionControllerDelegate}, it is called from {@link UserController} because the
+ * generated interface owns the paths. Every operation acts on the authenticated caller only.
+ */
+@Service
+@RequiredArgsConstructor
+public class MediaAiConsentControllerDelegate {
+
+  private final @NonNull MediaAiConsentService service;
+  private final @NonNull AuthenticatedUser authenticatedUser;
+
+  public ResponseEntity<MediaAiConsentDTO> getMediaAiConsent(String roomId) {
+    return answer(service.get(authenticatedUser.getUserId(), roomId));
+  }
+
+  public ResponseEntity<MediaAiConsentDTO> giveMediaAiConsent(MediaAiConsentUpdateDTO request) {
+    var roomId = request == null ? null : request.getRoomId();
+    return answer(service.consent(authenticatedUser.getUserId(), roomId));
+  }
+
+  public ResponseEntity<MediaAiConsentDTO> revokeMediaAiConsent(String roomId) {
+    return answer(service.revoke(authenticatedUser.getUserId(), roomId));
+  }
+
+  private static ResponseEntity<MediaAiConsentDTO> answer(MediaAiConsentState state) {
+    var dto = new MediaAiConsentDTO();
+    dto.setRoomId(state.roomId());
+    dto.setConsented(state.consented());
+    dto.consentedAt(utc(state.consentedAt()));
+    dto.revokedAt(utc(state.revokedAt()));
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(dto);
+  }
+
+  private static OffsetDateTime utc(Instant instant) {
+    return instant == null ? null : instant.atOffset(ZoneOffset.UTC);
+  }
+}

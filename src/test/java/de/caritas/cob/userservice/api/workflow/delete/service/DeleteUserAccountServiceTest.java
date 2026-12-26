@@ -20,10 +20,12 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerDraftMessagesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerEventNotificationsAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerMediaAiConsentsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteDatabaseAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteMatrixAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantDraftMessagesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantEventNotificationsAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMediaAiConsentsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteMatrixConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
@@ -115,6 +117,9 @@ public class DeleteUserAccountServiceTest {
             this.commandMockProvider.getActionMock(DeleteAskerEventNotificationsAction.class),
             times(1))
         .execute(new AskerDeletionWorkflowDTO(user, emptyList()));
+    // FE#2976: per-room AI image check consents are personal data of the account.
+    verify(this.commandMockProvider.getActionMock(DeleteAskerMediaAiConsentsAction.class), times(1))
+        .execute(new AskerDeletionWorkflowDTO(user, emptyList()));
     verifyNoMoreInteractions(this.workflowErrorMailService);
   }
 
@@ -158,6 +163,10 @@ public class DeleteUserAccountServiceTest {
         .execute(new ConsultantDeletionWorkflowDTO(consultant, emptyList()));
     verify(
             this.commandMockProvider.getActionMock(DeleteConsultantEventNotificationsAction.class),
+            times(1))
+        .execute(new ConsultantDeletionWorkflowDTO(consultant, emptyList()));
+    verify(
+            this.commandMockProvider.getActionMock(DeleteConsultantMediaAiConsentsAction.class),
             times(1))
         .execute(new ConsultantDeletionWorkflowDTO(consultant, emptyList()));
     verify(consultantHardDeleteClaimService).release("deleted-consultant");

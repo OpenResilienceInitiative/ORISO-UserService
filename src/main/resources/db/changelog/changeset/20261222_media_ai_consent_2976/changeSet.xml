@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  <!-- ORISO-Frontend #2976: a person's consent to the AI image check per Matrix room. No picture data. -->
+  <changeSet id="20261222-media-ai-consent-2976" author="oriso">
+    <createTable tableName="media_ai_consent">
+      <column name="id" type="BIGINT" autoIncrement="true"><constraints primaryKey="true" nullable="false"/></column>
+      <column name="user_id" type="VARCHAR(64)"><constraints nullable="false"/></column>
+      <column name="room_id" type="VARCHAR(255)"><constraints nullable="false"/></column>
+      <column name="consented_at" type="DATETIME(6)"><constraints nullable="false"/></column>
+      <column name="revoked_at" type="DATETIME(6)"/>
+    </createTable>
+    <addUniqueConstraint tableName="media_ai_consent" columnNames="user_id,room_id" constraintName="uk_media_ai_consent_user_room"/>
+    <rollback><dropTable tableName="media_ai_consent"/></rollback>
+  </changeSet>
+</databaseChangeLog>
