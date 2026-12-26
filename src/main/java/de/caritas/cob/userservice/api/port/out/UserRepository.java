@@ -25,6 +25,16 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
 
   Optional<User> findByMatrixUserIdAndDeleteDateIsNull(String matrixUserId);
 
+  /**
+   * Whether any user row holds this Matrix account, <em>deleted ones included</em>: a deleted row
+   * is kept while its account could not be deactivated, so the account is still that person's
+   * (#1973).
+   */
+  boolean existsByMatrixUserId(String matrixUserId);
+
+  /** The same for every user except the given one. */
+  boolean existsByMatrixUserIdAndUserIdNot(String matrixUserId, String userId);
+
   /** Whether another user who is not deleted holds this Matrix account (#1973). */
   boolean existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(String matrixUserId, String userId);
 

@@ -308,10 +308,10 @@ class AssignEnquiryFacadeTest {
         .thenThrow(new MatrixCreateUserException("User ID already taken"));
     when(sessionRoomGateway.isUsableAccount("@asker:matrix.example.com")).thenReturn(true);
     when(sessionRoomGateway.loginAsUser("@asker:matrix.example.com")).thenReturn(MATRIX_TOKEN);
-    var holder = new de.caritas.cob.userservice.api.model.User();
-    holder.setUserId("another-person");
-    when(userRepository.findByMatrixUserIdAndDeleteDateIsNull("@asker:matrix.example.com"))
-        .thenReturn(java.util.Optional.of(holder));
+    // Only a lookup across every Träger finds the holder; the asker's own row does not count.
+    when(userRepository.existsByMatrixUserIdAndUserIdNot(
+            "@asker:matrix.example.com", USER_WITH_MATRIX_ID.getUserId()))
+        .thenAnswer(lookup -> TenantContext.isTechnicalOrSuperAdminContext());
 
     org.assertj.core.api.Assertions.assertThatThrownBy(
             () ->
@@ -323,6 +323,7 @@ class AssignEnquiryFacadeTest {
 
     assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
     verify(sessionRoomGateway, never()).updateUserDisplayName(anyString(), anyString());
+    assertThat(TenantContext.getCurrentTenant()).isEqualTo(CURRENT_TENANT_ID);
   }
 
   @Test

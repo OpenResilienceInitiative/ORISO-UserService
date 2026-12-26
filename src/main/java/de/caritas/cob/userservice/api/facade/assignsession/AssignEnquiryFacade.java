@@ -759,15 +759,20 @@ public class AssignEnquiryFacade {
     return null;
   }
 
-  /** A username can be freed while its former holder still owns the chat account (#1203). */
+  /**
+   * A username can be freed while its former holder still owns the chat account (#1203). The holder
+   * may be a deleted advice seeker whose account is still active (#1973) or belong to any Träger,
+   * because chat account ids are shared by all of them.
+   */
   private boolean isHeldByAnother(String matrixUserId, String consultantId, String userId) {
-    return consultantRepository.findByMatrixUserId(matrixUserId).stream()
-            .filter(holder -> !holder.getId().equals(consultantId))
-            .anyMatch(holder -> !DeleteDatabaseConsultantAction.hasReleasedUsername(holder))
-        || userRepository
-            .findByMatrixUserIdAndDeleteDateIsNull(matrixUserId)
-            .filter(holder -> !holder.getUserId().equals(userId))
-            .isPresent();
+    return TenantContext.supplyAcrossTenants(
+        () ->
+            consultantRepository.findByMatrixUserId(matrixUserId).stream()
+                    .filter(holder -> !holder.getId().equals(consultantId))
+                    .anyMatch(holder -> !DeleteDatabaseConsultantAction.hasReleasedUsername(holder))
+                || (userId == null
+                    ? userRepository.existsByMatrixUserId(matrixUserId)
+                    : userRepository.existsByMatrixUserIdAndUserIdNot(matrixUserId, userId)));
   }
 
   private String buildUniqueSessionRoomAlias(Long sessionId, String consultantId) {

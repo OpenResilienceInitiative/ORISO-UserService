@@ -206,8 +206,12 @@ class AgencySilentMembershipServiceTest {
     when(sessionRoomGateway.userIdFor("c-known")).thenReturn("@c-known:example.org");
     when(sessionRoomGateway.isUsableAccount("@c-known:example.org")).thenReturn(true);
     when(sessionRoomGateway.loginAsUser("@c-known:example.org")).thenReturn("token-known");
-    when(userRepository.findByMatrixUserIdAndDeleteDateIsNull("@c-known:example.org"))
-        .thenReturn(java.util.Optional.of(new de.caritas.cob.userservice.api.model.User()));
+    // Only a lookup across every Träger finds the holder.
+    when(userRepository.existsByMatrixUserId("@c-known:example.org"))
+        .thenAnswer(
+            lookup ->
+                de.caritas.cob.userservice.api.tenant.TenantContext
+                    .isTechnicalOrSuperAdminContext());
 
     var joined = underTest.joinAgencyConsultants(AGENCY_ID, ROOM_ID, AGENCY_TOKEN);
 

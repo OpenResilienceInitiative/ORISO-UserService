@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRoomGateway;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -380,12 +381,18 @@ public class AgencySilentMembershipService {
     return matrixUserId;
   }
 
-  /** A username can be freed while its former holder still owns the chat account (#1203). */
+  /**
+   * A username can be freed while its former holder still owns the chat account (#1203). The holder
+   * may be a deleted advice seeker whose account is still active (#1973) or belong to any Träger,
+   * because chat account ids are shared by all of them.
+   */
   private boolean isHeldByAnother(String matrixUserId, Consultant consultant) {
-    return consultantRepository.findByMatrixUserId(matrixUserId).stream()
-            .filter(holder -> !holder.getId().equals(consultant.getId()))
-            .anyMatch(holder -> !DeleteDatabaseConsultantAction.hasReleasedUsername(holder))
-        || userRepository.findByMatrixUserIdAndDeleteDateIsNull(matrixUserId).isPresent();
+    return TenantContext.supplyAcrossTenants(
+        () ->
+            consultantRepository.findByMatrixUserId(matrixUserId).stream()
+                    .filter(holder -> !holder.getId().equals(consultant.getId()))
+                    .anyMatch(holder -> !DeleteDatabaseConsultantAction.hasReleasedUsername(holder))
+                || userRepository.existsByMatrixUserId(matrixUserId));
   }
 
   /** One counsellor's outcome, with separate evidence that the invitation was refused. */
