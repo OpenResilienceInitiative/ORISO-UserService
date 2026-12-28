@@ -1081,4 +1081,7 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       WHERE ss.matrixRoomId IS NOT NULL AND ss.session.agencyId IN :agencyIds
       """)
   List<SessionRoomRow> findSideRoomsOfAgencies(@Param("agencyIds") Collection<Long> agencyIds);
+
+  /** Whether the Matrix account belongs to the counsellor who owns the session now. */
+  boolean existsByIdAndConsultantMatrixUserId(Long id, String matrixUserId);
 }
