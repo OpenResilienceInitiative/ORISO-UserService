@@ -18,6 +18,7 @@ import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -199,15 +200,55 @@ public class SessionAppointment implements FieldEncrypted {
   @Column(name = "stat_held_since")
   private Instant statHeldSince;
 
-  /** Also marks the row changed, so the next flush seals the new value. */
+  /**
+   * When the message broker confirmed the {@code session.interaction} lifecycle event of the ended
+   * appointment (ORISO-UserService#1837), or when it was passed over because it had ended before
+   * the announcement's lookback; empty while it is neither, and cleared when the start or end
+   * changes. Processing metadata, not encrypted: the announcement selects its candidates by it, as
+   * the end itself is encrypted (ADR-042 §4).
+   */
+  @Column(name = "interaction_announced_at")
+  private Instant interactionAnnouncedAt;
+
+  /**
+   * The id of the lifecycle event this ended appointment still owes, or was announced with. Set
+   * together with {@link #interactionRetryAt} before the first attempt, so an event the broker did
+   * not take is sent again, with the same id each time.
+   */
+  @Column(name = "interaction_event_id", length = 36)
+  private String interactionEventId;
+
+  /**
+   * When the owed event may be sent (again). A replica moves it ahead before it sends, so no other
+   * one sends the event at the same time.
+   */
+  @Column(name = "interaction_retry_at")
+  private Instant interactionRetryAt;
+
+  private void clearInteractionAnnouncement() {
+    this.interactionAnnouncedAt = null;
+    this.interactionEventId = null;
+    this.interactionRetryAt = null;
+  }
+
+  /**
+   * Also marks the row changed, so the next flush seals the new value. A moved appointment is
+   * announced again once it has ended at its new time (#1837).
+   */
   public void setStartTime(Instant startTime) {
     startTime = EncryptedColumn.atStoredPrecision(startTime);
+    if (!Objects.equals(this.startTime, startTime)) {
+      clearInteractionAnnouncement();
+    }
     this.startTime = startTime;
     this.storedStartTime = startTime;
   }
 
   public void setEndTime(Instant endTime) {
     endTime = EncryptedColumn.atStoredPrecision(endTime);
+    if (!Objects.equals(this.endTime, endTime)) {
+      clearInteractionAnnouncement();
+    }
     this.endTime = endTime;
     this.storedEndTime = endTime;
   }

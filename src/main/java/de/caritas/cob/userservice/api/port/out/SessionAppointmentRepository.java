@@ -4,6 +4,7 @@ import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.over
 import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.select;
 import static de.caritas.cob.userservice.api.port.out.AppointmentTimeFilter.startsIn;
 
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionAppointment;
 import de.caritas.cob.userservice.api.model.SessionAppointment.Status;
@@ -438,4 +439,100 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
           + "', a.statRecorded = true, a.statHeldSince = NULL "
           + "WHERE a.statRecorded = false AND a.id IN :ids")
   int markUncountedForDeletedCounsellor(@Param("ids") List<UUID> ids);
+
+  /**
+   * #1837: candidates of the appointment interaction announcement, a page in id order: the
+   * scheduled appointments of 1:1 conversations with a counsellor that neither owe an event nor
+   * were announced or passed over. The end is encrypted (ADR-042 §4), so whether one has ended is
+   * checked in memory by the caller, as for the statistics; an appointment that ended before the
+   * lookback is marked passed over ({@link #markInteractionPassedOver}), so the candidates stay
+   * those still to end and those ended lately.
+   */
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN FETCH a.session s JOIN FETCH s.consultant "
+          + "JOIN FETCH s.user WHERE a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL "
+          + "AND a.interactionEventId IS NULL "
+          + "AND (s.conversationType IS NULL OR s.conversationType NOT IN :groupTypes) "
+          + "ORDER BY a.id")
+  List<SessionAppointment> findUnannouncedScheduled(
+      @Param("groupTypes") Collection<ConversationType> groupTypes, Pageable pageable);
+
+  /** Like {@link #findUnannouncedScheduled}, the page after the given id (keyset cursor). */
+  @Query(
+      "SELECT a FROM SessionAppointment a JOIN FETCH a.session s JOIN FETCH s.consultant "
+          + "JOIN FETCH s.user "
+          + "WHERE a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL AND a.id > :after "
+          + "AND a.interactionEventId IS NULL "
+          + "AND (s.conversationType IS NULL OR s.conversationType NOT IN :groupTypes) "
+          + "ORDER BY a.id")
+  List<SessionAppointment> findUnannouncedScheduledAfter(
+      @Param("after") UUID after,
+      @Param("groupTypes") Collection<ConversationType> groupTypes,
+      Pageable pageable);
+
+  /**
+   * #1837: records that an ended appointment owes its event, before anything is sent, so the event
+   * outlives a broker outage or a crash. 1 for the one caller that recorded it.
+   */
+  @Modifying(clearAutomatically = true, flushAutomatically = true)
+  @Query(
+      "UPDATE SessionAppointment a SET a.interactionEventId = :eventId, "
+          + "a.interactionRetryAt = :now WHERE a.id = :id AND a.status = 'SCHEDULED' "
+          + "AND a.interactionAnnouncedAt IS NULL AND a.interactionEventId IS NULL")
+  int markInteractionOwed(
+      @Param("id") UUID id, @Param("eventId") String eventId, @Param("now") Instant now);
+
+  /** #1837: appointments whose event is due to be sent (again), the longest waiting first. */
+  @Query(
+      "SELECT a.id FROM SessionAppointment a JOIN a.session s JOIN s.consultant "
+          + "WHERE a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL "
+          + "AND a.interactionEventId IS NOT NULL AND a.interactionRetryAt <= :now "
+          + "ORDER BY a.interactionRetryAt, a.id")
+  List<UUID> findIdsOwingInteraction(@Param("now") Instant now, Pageable pageable);
+
+  /**
+   * #1837: reserves an owed event for one sender until the given time; 1 for the one caller that
+   * got it. If that sender fails or dies, the event is due again then.
+   */
+  @Modifying(clearAutomatically = true, flushAutomatically = true)
+  @Query(
+      "UPDATE SessionAppointment a SET a.interactionRetryAt = :until "
+          + "WHERE a.id = :id AND a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL "
+          + "AND a.interactionEventId = :eventId AND a.interactionRetryAt <= :now")
+  int reserveInteraction(
+      @Param("id") UUID id,
+      @Param("eventId") String eventId,
+      @Param("now") Instant now,
+      @Param("until") Instant until);
+
+  /**
+   * #1837: the broker confirmed this event. An appointment moved meanwhile no longer carries the
+   * event id and stays open for its new end.
+   */
+  @Modifying(clearAutomatically = true, flushAutomatically = true)
+  @Query(
+      "UPDATE SessionAppointment a SET a.interactionAnnouncedAt = :now "
+          + "WHERE a.id = :id AND a.interactionEventId = :eventId "
+          + "AND a.interactionAnnouncedAt IS NULL")
+  int markInteractionAnnounced(
+      @Param("id") UUID id, @Param("eventId") String eventId, @Param("now") Instant now);
+
+  /**
+   * #1837: marks appointments that ended before the announcement's lookback as passed over, without
+   * an event, so they are not read as candidates again. One already marked stays as it is.
+   */
+  @Modifying
+  @Query(
+      "UPDATE SessionAppointment a SET a.interactionAnnouncedAt = :now "
+          + "WHERE a.id IN :ids AND a.status = 'SCHEDULED' AND a.interactionAnnouncedAt IS NULL "
+          + "AND a.interactionEventId IS NULL")
+  int markInteractionPassedOver(@Param("ids") Collection<UUID> ids, @Param("now") Instant now);
+
+  /**
+   * #1837: these appointments, locked in id order, so the announcement checks them again on the
+   * current row before it records, sends or passes one over. The session is not locked with them.
+   */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT a FROM SessionAppointment a WHERE a.id IN :ids ORDER BY a.id")
+  List<SessionAppointment> lockAllByIdForUpdate(@Param("ids") Collection<UUID> ids);
 }

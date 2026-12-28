@@ -26,7 +26,7 @@ class MavenCentralRetryTest(unittest.TestCase):
     def test_only_the_affected_maven_calls_use_the_retry(self):
         calls = {
             ".github/workflows/ci-pull-request.yml": (
-                " -Dtest=ConsultantActivityRegistryRedisIT,RedisOneTimeTokenStoreIT test"
+                " -Dtest=ConsultantActivityRegistryRedisIT,RedisOneTimeTokenStoreIT,LifecycleEventDeliveryRabbitIT test"
             ),
         }
         for filename, arguments in calls.items():
