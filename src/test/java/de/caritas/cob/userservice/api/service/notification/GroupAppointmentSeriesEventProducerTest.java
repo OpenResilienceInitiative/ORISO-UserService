@@ -162,6 +162,7 @@ class GroupAppointmentSeriesEventProducerTest {
   void deletingACircleCancelsEveryComingDateAndTellsTheMembersOnce() {
     var series = daily(LocalDateTime.now(java.time.ZoneOffset.UTC).minusDays(1).plusHours(3), 3);
     when(exceptions.findBySeries_Id(42L)).thenReturn(List.of());
+    when(queue.cancelOccurrence(series, 1, true)).thenReturn(true);
 
     org.assertj.core.api.Assertions.assertThat(producer.recordSeriesDeleted(series)).isTrue();
 
@@ -170,6 +171,21 @@ class GroupAppointmentSeriesEventProducerTest {
             org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.eq(0),
             org.mockito.ArgumentMatchers.anyBoolean());
+    verify(queue).cancelOccurrence(series, 1, true);
+    verify(queue).cancelOccurrence(series, 2, false);
+  }
+
+  /** #2019: a first date that sends no mail must not silence the dates after it. */
+  @Test
+  void deletingACircleAsksAgainUntilOneCancellationWentOut() {
+    var series = daily(LocalDateTime.now(java.time.ZoneOffset.UTC).plusHours(3), 3);
+    when(exceptions.findBySeries_Id(42L)).thenReturn(List.of());
+    when(queue.cancelOccurrence(series, 0, true)).thenReturn(false);
+    when(queue.cancelOccurrence(series, 1, true)).thenReturn(true);
+
+    producer.recordSeriesDeleted(series);
+
+    verify(queue).cancelOccurrence(series, 0, true);
     verify(queue).cancelOccurrence(series, 1, true);
     verify(queue).cancelOccurrence(series, 2, false);
   }

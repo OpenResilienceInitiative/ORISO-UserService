@@ -195,14 +195,23 @@ public class GroupAppointmentMailQueue {
 
   @Transactional
   public void recordRemovedOccurrence(Chat series, int index, Set<Member> excludedMembers) {
+    cancel(series, index, true, excludedMembers);
+  }
+
+  /**
+   * @param notify false cancels the date without reading who is in the circle
+   * @return whether the members were told, i.e. a date still to come was cancelled with {@code
+   *     notify}
+   */
+  private boolean cancel(Chat series, int index, boolean notify, Set<Member> excludedMembers) {
     if (!isSelfHelp(series)) {
-      return;
+      return false;
     }
     lockSeries(series.getId());
     var current = states.findForUpdate(series.getId(), index);
     if (current.isEmpty()
         || current.get().getStatus() == GroupAppointmentOccurrenceState.Status.CANCELLED) {
-      return;
+      return false;
     }
     var state = current.get();
     var oldStart = state.getEffectiveStartUtc();
@@ -210,24 +219,29 @@ public class GroupAppointmentMailQueue {
     state.setStatus(GroupAppointmentOccurrenceState.Status.CANCELLED);
     state.setEffectiveStartUtc(null);
     states.save(state);
-    if (oldStart != null && oldStart.isAfter(nowUtc())) {
-      for (var member : members(series)) {
-        if (excludedMembers.contains(member)) {
-          continue;
-        }
-        enqueue(series, state, EventType.CANCELLED, member, oldStart);
-      }
+    if (!notify || oldStart == null || !oldStart.isAfter(nowUtc())) {
+      return false;
     }
+    for (var member : members(series)) {
+      if (excludedMembers.contains(member)) {
+        continue;
+      }
+      enqueue(series, state, EventType.CANCELLED, member, oldStart);
+    }
+    return true;
   }
 
   /**
    * The owner deleted the circle (ORISO-Frontend#2730): the date is cancelled for good, which also
    * suppresses its reminders. {@code notify} is true for one date only, so that everybody gets one
    * cancellation instead of one per date.
+   *
+   * @return whether the members were told with this date; false when {@code notify} was false, or
+   *     the date had started or was already cancelled, so that the caller asks again with the next
    */
   @Transactional
-  public void cancelOccurrence(Chat series, int index, boolean notify) {
-    recordRemovedOccurrence(series, index, notify ? Set.of() : members(series));
+  public boolean cancelOccurrence(Chat series, int index, boolean notify) {
+    return cancel(series, index, notify, Set.of());
   }
 
   private Set<Member> members(Chat series) {

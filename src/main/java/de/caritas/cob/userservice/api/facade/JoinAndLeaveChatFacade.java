@@ -184,6 +184,8 @@ public class JoinAndLeaveChatFacade {
           recurringStops.withLockedOccurrence(
               chat,
               locked -> {
+                // The deletion may have committed between the check above and this lock.
+                CircleDeletionGuard.requireNotDeleted(locked);
                 this.chatPermissionVerifier.verifyPermissionForChat(locked);
                 requireMatrixRoom(locked);
                 var leaver = leaveAndFindLast(locked, authenticatedUser);
@@ -196,6 +198,7 @@ public class JoinAndLeaveChatFacade {
           recurringStops.withLockedOccurrence(
               last.chat(),
               locked -> {
+                CircleDeletionGuard.requireNotDeleted(locked);
                 if (!groupChatMembershipService.hasRemainingHumanMembers(
                     locked, last.matrixUserId())) finishLastLeave(locked);
                 return null;

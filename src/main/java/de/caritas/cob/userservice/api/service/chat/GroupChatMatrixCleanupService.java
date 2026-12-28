@@ -78,6 +78,8 @@ public class GroupChatMatrixCleanupService {
             .findByIdForUpdate(expected.getId())
             .orElseThrow(() -> new ConflictException("Group no longer exists"));
     entityManager.refresh(current, LockModeType.PESSIMISTIC_WRITE);
+    // A deleted circle is inactive too, so the checks below would let it pass (#2019).
+    de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard.requireNotDeleted(current);
     if (!Objects.equals(current.getChatOwner().getId(), ownerId)
         || !Objects.equals(current.getMatrixRoomId(), room)
         || current.getCurrentOccurrenceIndex() != occurrence

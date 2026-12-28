@@ -665,7 +665,9 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     }
     if (method == HttpMethod.PUT && action.equals("state") && path.get(6).startsWith("org.")) {
       requireJoined(room, caller);
-      if (room.users.getOrDefault(caller, room.usersDefault) < room.stateDefault) {
+      // Matrix asks the level of the event type first and state_default only without one.
+      if (room.users.getOrDefault(caller, room.usersDefault)
+          < room.events.getOrDefault(path.get(6), room.stateDefault)) {
         throw error(HttpStatus.FORBIDDEN, "M_FORBIDDEN", "You may not send state events");
       }
       customState(roomId, path.get(6), caller, asMap(body));

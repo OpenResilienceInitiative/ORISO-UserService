@@ -92,6 +92,14 @@ class MatrixRoomWriteClosureTest {
     assertThat(homeserver.canSend(room, OWNER, "m.room.message")).isFalse();
   }
 
+  /** The level of the marker's own event type decides, not state_default (#2019). */
+  @Test
+  void aMarkerLevelAboveTheAdminKeepsTheRoomFromBeingConfirmedClosed() {
+    homeserver.eventLevel(room, MatrixRoomWriteClosure.MARKER_EVENT, 101);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isFalse();
+  }
+
   @Test
   void aSnapshotSomebodyElseWroteIsIgnored() {
     homeserver.customState(
