@@ -147,6 +147,24 @@ class ChatServiceTest {
     }
   }
 
+  /** #2019: the edit is locked and rechecked before its first write. */
+  @Test
+  void updateChat_Should_WriteNothing_WhenTheLockRefusesTheChat() {
+    when(chatRepository.findByIdWithPermissionRelations(CHAT_ID))
+        .thenReturn(Optional.of(INACTIVE_CHAT));
+    org.mockito.Mockito.doThrow(new ConflictException("deleted meanwhile"))
+        .when(participantReconciliationService)
+        .lockForEdit(INACTIVE_CHAT);
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        ConflictException.class,
+        () -> chatService.updateChat(CHAT_ID, CHAT_DTO, AUTHENTICATED_USER_CONSULTANT));
+
+    org.mockito.Mockito.verifyNoInteractions(appointmentEvents);
+    org.mockito.Mockito.verify(participantReconciliationService, org.mockito.Mockito.never())
+        .reconcile(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+  }
+
   /** #1662: an edit changes the circle's guest account mode only when it names one. */
   @Test
   void updateChat_Should_ChangeTheGuestAccountMode_OnlyWhenTheEditNamesOne() {

@@ -207,6 +207,16 @@ public class JoinAndLeaveChatFacade {
       }
       return;
     }
+    if (ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
+      // Only a self-help circle can wait for its deletion; the deletion takes the same locks.
+      recurringStops.withLockedCircle(
+          chat,
+          locked -> {
+            if (leaveAndFindLast(locked, authenticatedUser) != null) finishLastLeave(locked);
+            return null;
+          });
+      return;
+    }
     if (leaveAndFindLast(chat, authenticatedUser) != null) finishLastLeave(chat);
   }
 

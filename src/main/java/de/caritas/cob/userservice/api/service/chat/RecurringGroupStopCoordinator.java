@@ -123,6 +123,16 @@ public class RecurringGroupStopCoordinator {
         });
   }
 
+  /**
+   * A leave of a circle that does not repeat: locked like the deletion, and refused once the circle
+   * waits for its deletion date (#2019).
+   */
+  public <T> T withLockedCircle(Chat observed, Function<Chat, T> work) {
+    var tx = new TransactionTemplate(transactions);
+    tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    return tx.execute(status -> work.apply(cleanup.lockUndeleted(observed)));
+  }
+
   private void validate(
       Chat expected, Chat actual, Consultant consultant, LocalDateTime staleCutoff) {
     if (!actual.isActive()
