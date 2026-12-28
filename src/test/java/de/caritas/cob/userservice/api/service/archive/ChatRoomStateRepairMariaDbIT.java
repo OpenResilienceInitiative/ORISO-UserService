@@ -139,7 +139,7 @@ class ChatRoomStateRepairMariaDbIT {
     clearInvocations(matrix);
     when(matrix.closeRoomForDeletion(ROOM)).thenReturn(true);
 
-    repair.repair(ROOM);
+    repairAt(NOW.plus(Duration.ofMinutes(2))).repair(ROOM);
 
     verify(matrix, never()).reopenRoomAfterDeletionUndo(any());
     assertThat(openTasks()).isZero();
@@ -150,9 +150,28 @@ class ChatRoomStateRepairMariaDbIT {
     assertThatThrownBy(this::delete).isInstanceOf(CustomValidationHttpStatusException.class);
     when(matrix.isRoomConfirmedGone(ROOM)).thenReturn(true);
 
-    repair.repair(ROOM);
+    repairAt(NOW.plus(Duration.ofMinutes(2))).repair(ROOM);
 
     assertThat(openTasks()).isZero();
+  }
+
+  /**
+   * CodeRabbit on #2025: a new change has taken over the task of an earlier one and has not locked
+   * it yet. A repair that took it now would leave the new change without one.
+   */
+  @Test
+  void aRepairLeavesTheTaskOfAChangeThatHasJustStarted() {
+    var earlier = NOW.minus(Duration.ofMinutes(10));
+    var startedEarlier = java.time.LocalDateTime.ofInstant(earlier, ZoneOffset.UTC);
+    transactions.executeWithoutResult(status -> tasks.start(ROOM, startedEarlier));
+    transactions.executeWithoutResult(
+        status -> tasks.start(ROOM, java.time.LocalDateTime.ofInstant(NOW, ZoneOffset.UTC)));
+
+    repair.repair(ROOM);
+    repair.repairAfterRollback(ROOM, startedEarlier);
+
+    assertThat(openTasks()).isOne();
+    verify(matrix, never()).reopenRoomAfterDeletionUndo(any());
   }
 
   /** The next try of the same deletion takes the task over instead of failing on it. */
@@ -184,7 +203,8 @@ class ChatRoomStateRepairMariaDbIT {
                         await(mayCommit);
                       }));
       assertThat(closed.await(10, TimeUnit.SECONDS)).isTrue();
-      var repairing = executor.submit(() -> repair.repair(ROOM));
+      var later = repairAt(NOW.plus(Duration.ofMinutes(2)));
+      var repairing = executor.submit(() -> later.repair(ROOM));
       assertThatThrownBy(() -> repairing.get(500, TimeUnit.MILLISECONDS))
           .isInstanceOf(TimeoutException.class);
       mayCommit.countDown();

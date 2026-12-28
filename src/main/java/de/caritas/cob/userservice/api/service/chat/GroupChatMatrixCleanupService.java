@@ -379,7 +379,10 @@ public class GroupChatMatrixCleanupService {
     var accountIsGone =
         TenantContext.supplyAcrossTenants(() -> consultants.findById(task.getConsultantId()))
             .isEmpty();
-    if (accountIsGone || task.getConsultantId().equals(chat.getChatOwner().getId())) {
+    // Two accounts can share a Matrix id: the level then belongs to the present owner.
+    if (accountIsGone
+        || task.getConsultantId().equals(chat.getChatOwner().getId())
+        || task.getMemberId().equals(chat.getChatOwner().getMatrixUserId())) {
       tasks.delete(task);
       return;
     }

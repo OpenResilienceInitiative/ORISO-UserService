@@ -431,4 +431,58 @@ public class DeleteUserAccountServiceTest {
         .execute(any());
     verify(userHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
   }
+
+  /** CodeRabbit on #2025: nobody knows whether the lease is still held, so the claim stays. */
+  @Test
+  void deleteDueAccounts_Should_keepTheClaim_When_theLeaseCannotBeConfirmed() {
+    givenDueConsultants("counsellor");
+    givenDue("asker");
+    when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
+        .thenReturn(
+            this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
+    when(this.actionsRegistry.buildContainerForType(AskerDeletionWorkflowDTO.class))
+        .thenReturn(this.commandMockProvider.getActionContainer(AskerDeletionWorkflowDTO.class));
+
+    deleteUserAccountService.deleteDueConsultants(failingAfter(2));
+    deleteUserAccountService.deleteDueAdviceSeekers(failingAfter(2));
+
+    verify(consultantHardDeleteClaimService).claim("counsellor");
+    verify(userHardDeleteClaimService).claim("asker");
+    verify(consultantHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
+    verify(userHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
+  }
+
+  /** The last step outlived the lease, and the nightly run may have claimed the account. */
+  @Test
+  void deleteDueConsultants_Should_keepTheClaim_When_theLeaseIsLostInTheLastStep() {
+    givenDueConsultants("counsellor");
+    when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
+        .thenReturn(
+            this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
+    var lost = new java.util.concurrent.atomic.AtomicBoolean();
+    doAnswer(
+            call -> {
+              lost.set(true);
+              return null;
+            })
+        .when(
+            this.commandMockProvider.getActionMock(
+                de.caritas.cob.userservice.api.workflow.delete.action.consultant
+                    .PublishConsultantDeletedEventAction.class))
+        .execute(any());
+
+    deleteUserAccountService.deleteDueConsultants(() -> !lost.get());
+
+    verify(consultantHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
+  }
+
+  private static java.util.function.BooleanSupplier failingAfter(int answers) {
+    var left = new java.util.concurrent.atomic.AtomicInteger(answers);
+    return () -> {
+      if (left.getAndDecrement() <= 0) {
+        throw new org.springframework.dao.QueryTimeoutException("database");
+      }
+      return true;
+    };
+  }
 }

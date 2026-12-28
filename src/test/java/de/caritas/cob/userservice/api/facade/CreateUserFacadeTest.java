@@ -1949,7 +1949,9 @@ public class CreateUserFacadeTest {
   /** Their login can be gone while the chat account is not erased yet. */
   @Test
   void aNameThatADeletedCounsellorsRowStillHoldsIsTaken() {
-    when(consultantService.isUsernameHeldByDeletedConsultant(any())).thenReturn(true);
+    var transcoder = new de.caritas.cob.userservice.api.helper.UsernameTranscoder();
+    var held = transcoder.encodeUsername(transcoder.decodeUsername(USER_DTO_SUCHT.getUsername()));
+    when(consultantService.isUsernameHeldByDeletedConsultant(held)).thenReturn(true);
 
     var refused =
         assertThrows(

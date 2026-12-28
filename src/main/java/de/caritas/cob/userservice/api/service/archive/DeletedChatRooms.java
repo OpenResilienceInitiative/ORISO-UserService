@@ -49,13 +49,13 @@ class DeletedChatRooms {
   }
 
   private void repairOnRollback(String roomId) {
-    repair.beforeChange(roomId);
+    var startedAt = repair.beforeChange(roomId);
     TransactionSynchronizationManager.registerSynchronization(
         new TransactionSynchronization() {
           @Override
           public void afterCompletion(int status) {
             if (status != STATUS_COMMITTED) {
-              repair.repair(roomId);
+              repair.repairAfterRollback(roomId, startedAt);
             }
           }
         });

@@ -165,7 +165,8 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
   /**
    * Names the present owner of the case as the one who added a supervision, where the given
    * consultant added it (ADR-049 D10). Nobody is named when the case has no other owner. The
-   * supervision belongs to the case and stays with it, active or ended.
+   * supervision belongs to the case and stays with it, active or ended. The supervisor log does not
+   * show the owner as the one who added it.
    *
    * @return the number of supervisions the consultant had added
    */
@@ -175,7 +176,8 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
       update SessionSupervisor supervisor
          set supervisor.addedByConsultant =
              (select caseOwner from Session session join session.consultant caseOwner
-               where session = supervisor.session and caseOwner.id <> :consultantId)
+               where session = supervisor.session and caseOwner.id <> :consultantId),
+             supervisor.addedByReplaced = true
        where supervisor.addedByConsultant.id = :consultantId
       """)
   int handAddedSupervisionsToCaseOwner(@Param("consultantId") String consultantId);

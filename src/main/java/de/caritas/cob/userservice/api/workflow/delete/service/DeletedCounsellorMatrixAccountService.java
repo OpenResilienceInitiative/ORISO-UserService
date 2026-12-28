@@ -27,10 +27,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class DeletedCounsellorMatrixAccountService {
 
-  /** Before the final deletion, and after one that could not finish, e.g. while Matrix was down. */
+  /**
+   * Before the final deletion, after one that could not finish, e.g. while Matrix was down, and
+   * during one: its run may have crashed, and only the nightly run gives such a claim free.
+   */
   private static final Set<DeletionLifecycleState> ACCOUNT_MAY_BE_OPEN =
       Set.of(
           DeletionLifecycleState.READ_ONLY_SAFEGUARD,
+          DeletionLifecycleState.HARD_DELETE_IN_PROGRESS,
           DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
 
   private final ConsultantRepository consultantRepository;
@@ -76,8 +80,10 @@ public class DeletedCounsellorMatrixAccountService {
   }
 
   /**
-   * Under the row lock of the final deletion: while that runs, it closes the Matrix account itself.
-   * Once it has released the username, the account may belong to somebody else.
+   * Under the lock of the account's row. A final deletion that is still running is not disturbed:
+   * its claim stays as it is, closing the account twice does no harm, and it cannot release the
+   * username or delete the row before this has committed. Once the username is released, the
+   * account may belong to somebody else.
    */
   private void closeIfOpen(String consultantId) {
     var consultant = consultantRepository.findPictureOwnerForUpdate(consultantId).orElse(null);
@@ -99,14 +105,14 @@ public class DeletedCounsellorMatrixAccountService {
           consultantId);
       return;
     }
-    // The final deletion has already run and removed the login, so the name could be registered
+    // The final deletion has started and may have removed the login, so the name could be
+    // registered
     // again. An erased account is never reactivated for the next person; one that is only closed
     // would be.
-    var finalDeletionRan =
-        consultant.getDeletionLifecycleState()
-            == DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE;
+    var finalDeletionStarted =
+        consultant.getDeletionLifecycleState() != DeletionLifecycleState.READ_ONLY_SAFEGUARD;
     var closed =
-        finalDeletionRan
+        finalDeletionStarted
             ? matrixUserClient.deactivateUser(consultant.getMatrixUserId())
             : matrixUserClient.deactivateWithoutErasure(consultant.getMatrixUserId());
     if (!closed) {

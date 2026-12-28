@@ -121,6 +121,23 @@ class SupervisorLogsQueryTest {
             });
   }
 
+  /** CodeRabbit on #2025: the case owner who took the adder's place did not add it. */
+  @Test
+  void theOwnerWhoReplacedADeletedAdder_Should_NotBeNamedInTheLog() {
+    tenantAdminOf(4L);
+    db.jdbc.update("UPDATE session_supervisor SET added_by_replaced = TRUE WHERE id = 101");
+
+    assertThat(list(AdminLogFilter.none()).getData())
+        .filteredOn(entry -> entry.getRelationId() == 101L)
+        .singleElement()
+        .satisfies(
+            entry -> {
+              assertThat(entry.getActorConsultantId()).isNull();
+              assertThat(entry.getActorUsername()).isNull();
+              assertThat(entry.getActorName()).isNull();
+            });
+  }
+
   @Test
   void tenantAdmin_Should_ReadNothing_When_ForeignTenantRequested() {
     tenantAdminOf(4L);

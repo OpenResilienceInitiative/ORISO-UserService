@@ -179,6 +179,12 @@ class MatrixRoomWriteClosureSynapseIT {
       assertRefused(() -> writeMarker(person));
       assertThat(read(person)).containsKey("chunk");
     }
+    for (var action : List.of("/kick", "/ban")) {
+      for (var reader : List.of(owner, member)) {
+        assertRefused(
+            () -> callInRoom(HttpMethod.POST, action, moderator, Map.of("user_id", reader)));
+      }
+    }
 
     assertThat(matrix.reopenRoomAfterDeletionUndo(room)).isTrue();
 

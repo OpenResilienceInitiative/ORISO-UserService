@@ -632,6 +632,9 @@ class StaffAccountDeletionMariaDbIT {
             row -> idOf(row.getAddedByConsultant()))
         .containsExactlyInAnyOrder(
             tuple("!in-use-2974:test", true, C, B), tuple("!ended-2974:test", false, C, B));
+    // The supervisor log must not say that B had added them.
+    assertThat(supervisors.findBySessionId(handedOver))
+        .allMatch(SessionSupervisor::isAddedByReplaced);
   }
 
   /** Nobody owns the case any more, so nobody is named as the one who added the supervision. */
