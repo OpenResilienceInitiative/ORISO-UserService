@@ -435,6 +435,26 @@ class MessengerTest {
   }
 
   @Test
+  void banUserFromChat_Should_RefuseADeletedCircle() {
+    var user = new User("u-1", null, "seeker-username", "email@test.com", false);
+    var chat = new Chat();
+    chat.setId(10L);
+    chat.setDeletionDueAt(java.time.LocalDateTime.now());
+    when(userRepository.findByUserIdAndDeleteDateIsNull("u-1")).thenReturn(Optional.of(user));
+    when(chatRepository.findById(10L)).thenReturn(Optional.of(chat));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(() -> messenger.banUserFromChat("u-1", 10L))
+        .isInstanceOfSatisfying(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class,
+            refusal ->
+                assertThat(refusal.getCustomHttpHeaders().getFirst("X-Reason"))
+                    .isEqualTo("GROUP_CHAT_DELETION_PENDING"));
+
+    org.mockito.Mockito.verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
   void banUserFromChat_Should_ReturnFalse_When_MatrixBanFails() {
     var user = new User("u-1", null, "seeker-username", "email@test.com", false);
     user.setMatrixUserId("@seeker:matrix.example.org");

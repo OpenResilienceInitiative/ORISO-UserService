@@ -177,7 +177,8 @@ public class JoinAndLeaveChatFacade {
     // The last person to leave closes the circle and its room, which the window has to keep.
     CircleDeletionGuard.requireNotDeleted(chat);
     requireMatrixRoom(chat);
-    if (ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
+    if (chat.isRepetitive()
+        && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
       LastDeparture last =
           recurringStops.withLockedOccurrence(
               chat,
@@ -203,6 +204,16 @@ public class JoinAndLeaveChatFacade {
               });
         }
       }
+      return;
+    }
+    if (ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
+      // Only a self-help circle can wait for its deletion; the deletion takes the same locks.
+      recurringStops.withLockedCircle(
+          chat,
+          locked -> {
+            if (leaveAndFindLast(locked, authenticatedUser) != null) finishLastLeave(locked);
+            return null;
+          });
       return;
     }
     if (leaveAndFindLast(chat, authenticatedUser) != null) finishLastLeave(chat);
@@ -267,6 +278,8 @@ public class JoinAndLeaveChatFacade {
             .getChat(chatId)
             .orElseThrow(() -> new NotFoundException("Chat with id %s not found", chatId));
 
+    // A deletion also stops the circle; its own reason tells the client that it will not start.
+    CircleDeletionGuard.requireNotDeleted(chat);
     requireStarted(chat);
     return chat;
   }
