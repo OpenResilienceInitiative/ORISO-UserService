@@ -176,6 +176,31 @@ class MatrixRoomWriteClosureTest {
     assertThat(gateway.makeRoomAdmin(room, OWNER)).isTrue();
   }
 
+  /** The deletion closes the room after the gateway's check and before Synapse grants (#2019). */
+  @Test
+  void aGrantThatRacesTheClosureIsWithdrawn() {
+    homeserver.beforeNextMakeRoomAdmin(() -> gateway.closeRoomForDeletion(room));
+
+    assertThat(gateway.makeRoomAdmin(room, MEMBER)).isFalse();
+
+    assertThat(homeserver.powerOf(room, MEMBER)).isZero();
+    for (var type : CONTENT) {
+      assertThat(homeserver.canSend(room, MEMBER, type)).as(type).isFalse();
+    }
+  }
+
+  @Test
+  void aRacingGrantToAPersonWhoWasNotInIsWithdrawn() {
+    var outsider = FakeSynapseHomeserver.mxid("outsider2019");
+    homeserver.account(outsider);
+    homeserver.beforeNextMakeRoomAdmin(() -> gateway.closeRoomForDeletion(room));
+
+    assertThat(gateway.makeRoomAdmin(room, outsider)).isFalse();
+
+    assertThat(homeserver.powerOf(room, outsider)).isZero();
+    assertThat(homeserver.canSend(room, outsider, "m.room.message")).isFalse();
+  }
+
   @Test
   void aRoomThatWasNeverClosedHasNothingToRestore() {
     var before = homeserver.powerLevels(room);

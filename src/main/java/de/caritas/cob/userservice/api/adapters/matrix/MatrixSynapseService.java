@@ -2171,9 +2171,13 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    * admin and without the previous room owner ({@code POST
    * /_synapse/admin/v1/rooms/{roomId}/make_room_admin}).
    *
+   * <p>Nothing is handed out in a room closed for deletion: the room is checked before the grant
+   * and again after it, and a level granted while a deletion closed the room is taken back.
+   *
    * @param roomId the Matrix room ID
    * @param userId full Matrix ID of the user to raise
-   * @return true when Synapse accepted the request, false otherwise
+   * @return true when Synapse accepted the request and the room is not closed for deletion, false
+   *     otherwise
    */
   public boolean makeRoomAdmin(String roomId, String userId) {
     if (roomId == null || roomId.isBlank() || userId == null || userId.isBlank()) {
@@ -2190,11 +2194,23 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       log.warn("No room power is handed out while the room state cannot be read");
       return false;
     }
-    if (writeClosure().isClosure(state.get())) {
+    var closure = writeClosure();
+    if (closure.isClosure(state.get())) {
       log.info("No room power is handed out in a room closed for deletion");
       return false;
     }
-    return matrixRoomClient.makeRoomAdmin(roomId, userId, adminToken);
+    boolean raised = matrixRoomClient.makeRoomAdmin(roomId, userId, adminToken);
+    // A deletion that holds none of the caller's locks can close the room between the check above
+    // and the grant. The closure sets its marker before it lowers anybody, so a grant it did not
+    // see finds the marker here; one made before the marker fails the closure's own final check.
+    var after = readRoomState(roomId);
+    if (after.isPresent() && !closure.isClosure(after.get())) {
+      return raised;
+    }
+    // Unknown is not open here either: the level goes back to what it was before the grant.
+    log.info("Room power handed out while the room was closed for deletion is withdrawn");
+    closure.withdrawGrant(roomId, userId, state.get());
+    return false;
   }
 
   /**

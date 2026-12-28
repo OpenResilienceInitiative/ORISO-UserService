@@ -2655,7 +2655,19 @@ class MatrixSynapseServiceTest {
     assertThat(service.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID)).isTrue();
   }
 
-  /** A room closed for deletion must stay closed when its state cannot be read (#2019). */
+  /** A grant is not reported as done when the room cannot be read again after it (#2019). */
+  @Test
+  void makeRoomAdmin_shouldReturnFalse_whenTheRoomStateCannotBeReadAfterTheGrant() {
+    var service = ensureAdminServiceSpy();
+    org.mockito.Mockito.doReturn(Optional.of(List.of()), Optional.empty())
+        .when(service)
+        .readRoomState(MATRIX_ROOM_ID);
+    when(matrixRoomClient.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID, ADMIN_TOKEN))
+        .thenReturn(true);
+
+    assertThat(service.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID)).isFalse();
+  }
+
   @Test
   void makeRoomAdmin_shouldReturnFalse_whenTheRoomStateCannotBeRead() {
     var service = ensureAdminServiceSpy();
