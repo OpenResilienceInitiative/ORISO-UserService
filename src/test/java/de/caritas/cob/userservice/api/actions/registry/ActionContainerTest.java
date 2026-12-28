@@ -78,12 +78,44 @@ class ActionContainerTest {
     org.assertj.core.api.Assertions.assertThat(container.executeActions("x", held::next)).isFalse();
 
     org.assertj.core.api.Assertions.assertThat(calls).containsExactly("first");
+  }
 
-    calls.clear();
-    org.assertj.core.api.Assertions.assertThat(container.executeActions("x", () -> false))
+  @Test
+  void executeActions_Should_executeNothing_When_theCallerMayNotEvenStart() {
+    ActionCommand<Session> command = mock(DeactivateSessionActionCommand.class);
+    Session session = mock(Session.class);
+    var container =
+        new ActionContainer<>(Set.of(command))
+            .addActionToExecute(DeactivateSessionActionCommand.class);
+
+    org.assertj.core.api.Assertions.assertThat(container.executeActions(session, () -> false))
         .isFalse();
-    org.assertj.core.api.Assertions.assertThat(calls).isEmpty();
+
+    verifyNoInteractions(command);
+  }
+
+  @Test
+  void executeActions_Should_runEveryActionInOrderAndSaySo_When_theCallerMayAlwaysGoOn() {
+    var calls = new java.util.ArrayList<String>();
+    class First implements de.caritas.cob.userservice.api.actions.ActionCommand<String> {
+      @Override
+      public void execute(String target) {
+        calls.add("first");
+      }
+    }
+    class Second implements de.caritas.cob.userservice.api.actions.ActionCommand<String> {
+      @Override
+      public void execute(String target) {
+        calls.add("second");
+      }
+    }
+    var container =
+        new ActionContainer<String>(java.util.Set.of(new First(), new Second()))
+            .addActionToExecute(First.class)
+            .addActionToExecute(Second.class);
+
     org.assertj.core.api.Assertions.assertThat(container.executeActions("x", () -> true)).isTrue();
+
     org.assertj.core.api.Assertions.assertThat(calls).containsExactly("first", "second");
   }
 }

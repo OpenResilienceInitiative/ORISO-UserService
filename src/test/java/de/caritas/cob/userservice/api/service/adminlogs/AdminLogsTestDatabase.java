@@ -65,7 +65,7 @@ final class AdminLogsTestDatabase implements AutoCloseable {
       String removedBy,
       Long replaces) {
     jdbc.update(
-        "INSERT INTO session_supervisor VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        "INSERT INTO session_supervisor VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, FALSE)",
         id,
         sessionId,
         supervisor,

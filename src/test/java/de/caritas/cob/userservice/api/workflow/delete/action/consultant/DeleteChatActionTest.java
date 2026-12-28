@@ -174,7 +174,8 @@ public class DeleteChatActionTest {
   void execute_Should_keepTheChat_When_theRoomOfItsNextDateCannotBePurged() {
     Chat chat = new EasyRandom().nextObject(Chat.class);
     when(this.chatRepository.findByChatOwner(any())).thenReturn(singletonList(chat));
-    when(this.chatMatrixRoomRepository.findBySeries_IdOrderByOccurrenceIndexAsc(chat.getId()))
+    when(this.chatMatrixRoomRepository.findBySeries_IdInOrderByOccurrenceIndexAsc(
+            List.of(chat.getId())))
         .thenReturn(List.of(new ChatMatrixRoom("!next", chat, 1, 7L)));
     when(this.matrixSynapseService.purgeRoom("!next"))
         .thenThrow(new IllegalStateException("Synapse down"));
@@ -192,7 +193,8 @@ public class DeleteChatActionTest {
   void execute_Should_keepTheChatUntilTheRoomOfItsNextDateIsPurged() {
     Chat chat = new EasyRandom().nextObject(Chat.class);
     when(this.chatRepository.findByChatOwner(any())).thenReturn(singletonList(chat));
-    when(this.chatMatrixRoomRepository.findBySeries_IdOrderByOccurrenceIndexAsc(chat.getId()))
+    when(this.chatMatrixRoomRepository.findBySeries_IdInOrderByOccurrenceIndexAsc(
+            List.of(chat.getId())))
         .thenReturn(List.of(new ChatMatrixRoom("!next", chat, 1, 7L)));
     when(this.matrixSynapseService.purgeRoom(chat.getMatrixRoomId())).thenReturn(true);
     when(this.matrixSynapseService.purgeRoom("!next")).thenReturn(false, true);
@@ -212,6 +214,30 @@ public class DeleteChatActionTest {
   }
 
   /** CodeRabbit on #2025: an account with many rooms must not work on beside the nightly run. */
+  /** #2025: the recorded rooms of all chats come from one read, not one per chat. */
+  @Test
+  void execute_Should_readTheRecordedRoomsOfAllChatsAtOnce() {
+    var random = new EasyRandom();
+    Chat first = random.nextObject(Chat.class);
+    Chat second = random.nextObject(Chat.class);
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(List.of(first, second));
+    when(this.chatMatrixRoomRepository.findBySeries_IdInOrderByOccurrenceIndexAsc(
+            List.of(first.getId(), second.getId())))
+        .thenReturn(
+            List.of(
+                new ChatMatrixRoom("!first-next", first, 1, 7L),
+                new ChatMatrixRoom("!second-next", second, 1, 7L)));
+    when(this.matrixSynapseService.purgeRoom(any())).thenReturn(true);
+
+    this.deleteChatAction.execute(
+        new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>()));
+
+    verify(this.chatMatrixRoomRepository, times(1))
+        .findBySeries_IdInOrderByOccurrenceIndexAsc(any());
+    verify(this.matrixSynapseService).purgeRoom("!first-next");
+    verify(this.matrixSynapseService).purgeRoom("!second-next");
+  }
+
   @Test
   void execute_Should_stopBeforeTheNextChat_When_anotherRunTookOver() {
     var chats = new EasyRandom().objects(Chat.class, 2).collect(Collectors.toList());
@@ -232,7 +258,8 @@ public class DeleteChatActionTest {
   void execute_Should_touchNothingMore_When_theLeaseIsLostDuringARoomPurge() {
     Chat chat = new EasyRandom().nextObject(Chat.class);
     when(this.chatRepository.findByChatOwner(any())).thenReturn(singletonList(chat));
-    when(this.chatMatrixRoomRepository.findBySeries_IdOrderByOccurrenceIndexAsc(chat.getId()))
+    when(this.chatMatrixRoomRepository.findBySeries_IdInOrderByOccurrenceIndexAsc(
+            List.of(chat.getId())))
         .thenReturn(List.of(new ChatMatrixRoom("!next", chat, 1, 7L)));
     var held = new java.util.concurrent.atomic.AtomicBoolean(true);
     when(this.matrixSynapseService.purgeRoom(chat.getMatrixRoomId()))

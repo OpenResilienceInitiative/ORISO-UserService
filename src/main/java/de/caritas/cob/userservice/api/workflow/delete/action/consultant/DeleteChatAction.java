@@ -69,10 +69,11 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
     var workflowErrors = new ArrayList<DeletionWorkflowError>();
     var chatsWithoutRooms = new ArrayList<Chat>();
     var runStillOwned = actionTarget.getRunStillOwned();
+    var recordedRooms = recordedRoomsOf(chatsByChatOwner);
     for (var chat : chatsByChatOwner) {
       // Every room is tried: one that cannot be purged must not keep the others readable.
       var unpurged = new ArrayList<String>();
-      for (var room : roomsOf(chat)) {
+      for (var room : roomsOf(chat, recordedRooms.getOrDefault(chat.getId(), List.of()))) {
         if (!runStillOwned.getAsBoolean()) {
           // Another run took over: it finds the chats again, and a purged room counts as gone.
           return;
@@ -91,13 +92,26 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
     actionTarget.getDeletionWorkflowErrors().addAll(workflowErrors);
   }
 
+  /** One read for all chats: the recorded rooms of earlier and prepared dates, by chat id. */
+  private java.util.Map<Long, List<String>> recordedRoomsOf(List<Chat> chats) {
+    var ids = chats.stream().map(Chat::getId).filter(java.util.Objects::nonNull).toList();
+    var byChat = new java.util.HashMap<Long, List<String>>();
+    if (ids.isEmpty()) {
+      return byChat;
+    }
+    for (var room : chatMatrixRoomRepository.findBySeries_IdInOrderByOccurrenceIndexAsc(ids)) {
+      byChat
+          .computeIfAbsent(room.getSeries().getId(), id -> new ArrayList<>())
+          .add(room.getRoomId());
+    }
+    return byChat;
+  }
+
   /** The current room and those of earlier and prepared dates. */
-  private Set<String> roomsOf(Chat chat) {
+  private static Set<String> roomsOf(Chat chat, List<String> recorded) {
     var rooms = new LinkedHashSet<String>();
     rooms.add(chat.getMatrixRoomId());
-    chatMatrixRoomRepository
-        .findBySeries_IdOrderByOccurrenceIndexAsc(chat.getId())
-        .forEach(room -> rooms.add(room.getRoomId()));
+    rooms.addAll(recorded);
     rooms.removeIf(StringUtils::isBlank);
     return rooms;
   }
