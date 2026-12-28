@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -67,20 +68,26 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
     }
     var workflowErrors = new ArrayList<DeletionWorkflowError>();
     var chatsWithoutRooms = new ArrayList<Chat>();
+    var runStillOwned = actionTarget.getRunStillOwned();
     for (var chat : chatsByChatOwner) {
-      if (!actionTarget.getRunStillOwned().getAsBoolean()) {
-        // Another run took over: it finds the chats again, and a purged room counts as gone there.
-        return;
-      }
       // Every room is tried: one that cannot be purged must not keep the others readable.
-      var unpurged = roomsOf(chat).stream().filter(room -> !isPurged(room)).toList();
+      var unpurged = new ArrayList<String>();
+      for (var room : roomsOf(chat)) {
+        if (!runStillOwned.getAsBoolean()) {
+          // Another run took over: it finds the chats again, and a purged room counts as gone.
+          return;
+        }
+        if (!isPurged(room)) {
+          unpurged.add(room);
+        }
+      }
       if (unpurged.isEmpty()) {
         chatsWithoutRooms.add(chat);
       }
       unpurged.forEach(room -> workflowErrors.add(roomError(room)));
     }
 
-    deleteDatabaseChat(chatsWithoutRooms, workflowErrors);
+    deleteDatabaseChat(chatsWithoutRooms, workflowErrors, runStillOwned);
     actionTarget.getDeletionWorkflowErrors().addAll(workflowErrors);
   }
 
@@ -118,12 +125,17 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
   }
 
   private void deleteDatabaseChat(
-      List<Chat> chatsByChatOwner, List<DeletionWorkflowError> workflowErrors) {
+      List<Chat> chatsByChatOwner,
+      List<DeletionWorkflowError> workflowErrors,
+      BooleanSupplier runStillOwned) {
     if (isNotEmpty(chatsByChatOwner)) {
       try {
         // The delete of a stopped group chat (ORISO-Admin#1523): a plain row delete was blocked by
         // its participants and moved dates, and the chat then blocked the counsellor's row.
         for (var chat : chatsByChatOwner) {
+          if (!runStillOwned.getAsBoolean()) {
+            return;
+          }
           chatService.deleteChatRecords(chat);
         }
       } catch (Exception e) {

@@ -52,6 +52,10 @@ public class SessionSupervisor {
   @JoinColumn(name = "added_by_consultant_id")
   private Consultant addedByConsultant;
 
+  /** The one who really added it was deleted; the log must not name their replacement. */
+  @Column(name = "added_by_replaced", nullable = false)
+  private boolean addedByReplaced;
+
   @Column(name = "added_date", nullable = false)
   private LocalDateTime addedDate;
 

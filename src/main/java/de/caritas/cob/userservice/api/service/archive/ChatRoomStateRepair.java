@@ -1,11 +1,14 @@
 package de.caritas.cob.userservice.api.service.archive;
 
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.model.ChatRoomStateTask;
 import de.caritas.cob.userservice.api.port.out.ChatRoomStateTaskRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.function.Predicate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.PageRequest;
@@ -38,22 +41,39 @@ public class ChatRoomStateRepair {
   private final PlatformTransactionManager transactionManager;
   private final Clock clock;
 
-  /** Called inside the transaction that changes the chat, before the room is touched. */
-  void beforeChange(String roomId) {
-    ownTransaction()
-        .executeWithoutResult(status -> tasks.insertIfAbsent(roomId, LocalDateTime.now(clock)));
+  /**
+   * Called inside the transaction that changes the chat, before the room is touched.
+   *
+   * @return when the change started, for {@link #repairAfterRollback}
+   */
+  LocalDateTime beforeChange(String roomId) {
+    var startedAt = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
+    ownTransaction().executeWithoutResult(status -> tasks.start(roomId, startedAt));
     tasks.deleteByRoom(roomId);
+    return startedAt;
   }
 
   public List<String> waitingRooms() {
-    return tasks.findRoomsWaiting(
-        LocalDateTime.now(clock).minus(GRACE), PageRequest.of(0, ROOMS_PER_RUN));
+    return tasks.findRoomsWaiting(startedBefore(), PageRequest.of(0, ROOMS_PER_RUN));
+  }
+
+  private LocalDateTime startedBefore() {
+    return LocalDateTime.now(clock).minus(GRACE);
   }
 
   /** Closes the room of a chat that waits for its deletion and opens any other. Never throws. */
   public void repair(String roomId) {
+    repair(roomId, task -> task.getCreateDate().isBefore(startedBefore()));
+  }
+
+  /** At once after the change that started then was rolled back. Never throws. */
+  void repairAfterRollback(String roomId, LocalDateTime startedAt) {
+    repair(roomId, task -> task.getCreateDate().equals(startedAt));
+  }
+
+  private void repair(String roomId, Predicate<ChatRoomStateTask> isLeftBehind) {
     try {
-      ownTransaction().executeWithoutResult(status -> repairLocked(roomId));
+      ownTransaction().executeWithoutResult(status -> repairLocked(roomId, isLeftBehind));
     } catch (RuntimeException exception) {
       log.warn(
           "The write access of a chat room stays to be repaired ({})",
@@ -61,10 +81,11 @@ public class ChatRoomStateRepair {
     }
   }
 
-  private void repairLocked(String roomId) {
+  private void repairLocked(String roomId, Predicate<ChatRoomStateTask> isLeftBehind) {
     // The lock comes first: what is read after it is what the change left behind.
     var task = tasks.findByRoomForUpdate(roomId).orElse(null);
-    if (task == null) {
+    if (task == null || !isLeftBehind.test(task)) {
+      // Gone, or taken over by a new change that has not locked it yet.
       return;
     }
     boolean asItShouldBe =

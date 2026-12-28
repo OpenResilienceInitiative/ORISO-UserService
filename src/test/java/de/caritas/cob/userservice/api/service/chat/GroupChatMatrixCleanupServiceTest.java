@@ -21,6 +21,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -137,6 +138,26 @@ class GroupChatMatrixCleanupServiceTest {
     verify(matrix, never()).lowerOwnPowerLevel(any(), any(), anyInt());
   }
 
+  /** CodeRabbit on #2025: the present owner is somebody else with the same Matrix account. */
+  @ParameterizedTest
+  @EnumSource(
+      value = Action.class,
+      names = {"RESTORE_LEVEL", "REMOVE_MEMBER"})
+  void anOwnerWhoSharesTheMatrixAccountKeepsLevelAndMembership(Action action) {
+    var chat = givenARaise(action, 0, null);
+    var third = new Consultant();
+    third.setId("third");
+    third.setTenantId(41L);
+    third.setMatrixUserId(MEMBER);
+    chat.setChatOwner(third);
+
+    service.retry(1L);
+
+    verify(tasks).delete(task);
+    verify(matrix, never()).lowerOwnPowerLevel(any(), any(), anyInt());
+    verify(membership, never()).removeMemberFromRoomAndConfirm(any(), any());
+  }
+
   /** The second attempt gave the circle to somebody else: the first person still goes back. */
   @Test
   void anotherNewOwnerDoesNotStopTheLoweringOfTheFirst() {
@@ -159,6 +180,7 @@ class GroupChatMatrixCleanupServiceTest {
 
     service.retry(1L);
 
+    verify(matrix).lowerOwnPowerLevel("!new:matrix", MEMBER, 50);
     verify(tasks).delete(task);
   }
 

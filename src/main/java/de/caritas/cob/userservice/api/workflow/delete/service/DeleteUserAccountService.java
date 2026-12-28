@@ -140,15 +140,29 @@ public class DeleteUserAccountService {
     }
   }
 
-  /** A lost lease never comes back to this run, so it is not asked for again. */
+  /**
+   * A lost lease never comes back to this run, so it is not asked for again. One that cannot be
+   * confirmed counts as lost: another run may hold it by now.
+   */
   private static BooleanSupplier untilLost(BooleanSupplier leaseHeld) {
     var held = new AtomicBoolean(true);
     return () -> {
-      if (held.get() && !leaseHeld.getAsBoolean()) {
+      if (held.get() && !isConfirmed(leaseHeld)) {
         held.set(false);
       }
       return held.get();
     };
+  }
+
+  private static boolean isConfirmed(BooleanSupplier leaseHeld) {
+    try {
+      return leaseHeld.getAsBoolean();
+    } catch (RuntimeException exception) {
+      log.warn(
+          "The account deletion stops: its lease could not be confirmed ({})",
+          exception.getClass().getSimpleName());
+      return false;
+    }
   }
 
   private List<DeletionWorkflowError> deleteAskersAndCollectPossibleErrors() {
@@ -171,7 +185,8 @@ public class DeleteUserAccountService {
     var target = new AskerDeletionWorkflowDTO(user, new ArrayList<>(), runStillOwned);
     var finished = new AtomicBoolean(true);
     try {
-      finished.set(executeUserDeletion(target));
+      // Asked once more after the last step, which may have outlived the lease.
+      finished.set(executeUserDeletion(target) && runStillOwned.getAsBoolean());
       var errors = target.getDeletionWorkflowErrors();
       recordFailure(user, errors);
       return errors;
@@ -244,7 +259,8 @@ public class DeleteUserAccountService {
     var target = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>(), runStillOwned);
     var finished = new AtomicBoolean(true);
     try {
-      finished.set(executeConsultantDeletion(target));
+      // Asked once more after the last step, which may have outlived the lease.
+      finished.set(executeConsultantDeletion(target) && runStillOwned.getAsBoolean());
       return target.getDeletionWorkflowErrors();
     } finally {
       // As for askers: a retained row may already have lost its login or Matrix account, so it

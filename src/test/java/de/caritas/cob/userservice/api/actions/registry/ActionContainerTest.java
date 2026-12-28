@@ -78,5 +78,12 @@ class ActionContainerTest {
     org.assertj.core.api.Assertions.assertThat(container.executeActions("x", held::next)).isFalse();
 
     org.assertj.core.api.Assertions.assertThat(calls).containsExactly("first");
+
+    calls.clear();
+    org.assertj.core.api.Assertions.assertThat(container.executeActions("x", () -> false))
+        .isFalse();
+    org.assertj.core.api.Assertions.assertThat(calls).isEmpty();
+    org.assertj.core.api.Assertions.assertThat(container.executeActions("x", () -> true)).isTrue();
+    org.assertj.core.api.Assertions.assertThat(calls).containsExactly("first", "second");
   }
 }

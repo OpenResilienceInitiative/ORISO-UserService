@@ -220,4 +220,17 @@ class PendingSessionDeletionSchedulerTest {
 
     verify(roomStateRepair).repair("!stuck:oriso.test");
   }
+
+  /** CodeRabbit on #2025: slow deletions use up the lease of every run. */
+  @Test
+  void purgeDue_repairsOneRoom_evenWhenTheDeletionsUseUpTheLease() {
+    when(roomStateRepair.waitingRooms()).thenReturn(List.of("!first:oriso.test", "!next:x"));
+    failing = Set.of(1L);
+    triesWithinTheLease = 1;
+
+    assertThat(runWith(1L, 2L)).containsExactly(1L);
+
+    verify(roomStateRepair).repair("!first:oriso.test");
+    verify(roomStateRepair, never()).repair("!next:x");
+  }
 }

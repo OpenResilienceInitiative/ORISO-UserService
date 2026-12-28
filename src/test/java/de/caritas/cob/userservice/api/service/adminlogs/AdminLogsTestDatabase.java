@@ -35,7 +35,8 @@ final class AdminLogsTestDatabase implements AutoCloseable {
         "CREATE TABLE session_supervisor (id BIGINT PRIMARY KEY, session_id BIGINT,"
             + " supervisor_consultant_id VARCHAR(36), added_by_consultant_id VARCHAR(36),"
             + " removed_by_consultant_id VARCHAR(36), added_date DATETIME, removed_date DATETIME,"
-            + " replaces_session_supervisor_id BIGINT NULL, notes TEXT)");
+            + " replaces_session_supervisor_id BIGINT NULL, notes TEXT,"
+            + " added_by_replaced BOOLEAN NOT NULL DEFAULT FALSE)");
     jdbc.execute(
         "CREATE TABLE case_handover_request (id BIGINT PRIMARY KEY, session_id BIGINT, status"
             + " VARCHAR(40), audit_outcome VARCHAR(100), reason_code VARCHAR(100), reason_label"

@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -80,15 +81,20 @@ class DeletedCounsellorMatrixAccountServiceTest {
    * The homeserver was away during the final deletion, too. The login is gone by now: an account
    * that is only closed would be reactivated for the next person who registers the name.
    */
-  @Test
-  void close_erasesAfterAFinalDeletionThatCouldNotFinish() {
-    consultant.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
+  @ParameterizedTest
+  @EnumSource(
+      value = DeletionLifecycleState.class,
+      names = {"HARD_DELETE_PARTIAL_FAILURE", "HARD_DELETE_IN_PROGRESS"})
+  void close_erasesOnceTheFinalDeletionHasStarted(DeletionLifecycleState state) {
+    consultant.setDeletionLifecycleState(state);
     when(matrixUserClient.deactivateUser(MATRIX_ID)).thenReturn(true);
 
     service.close("c-1");
 
     verify(matrixUserClient, never()).deactivateWithoutErasure(MATRIX_ID);
     assertThat(consultant.isMatrixAccountClosed()).isTrue();
+    // The claim of a run that may still be alive is not touched.
+    assertThat(consultant.getDeletionLifecycleState()).isEqualTo(state);
   }
 
   @ParameterizedTest
@@ -108,9 +114,7 @@ class DeletedCounsellorMatrixAccountServiceTest {
         account -> account.setDeleteDate(null),
         account -> account.setMatrixAccountClosed(true),
         account -> account.setMatrixUserId(null),
-        // The final deletion closes it itself; a released name may belong to somebody else.
-        account ->
-            account.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_IN_PROGRESS),
+        // A released name may belong to somebody else.
         account -> {
           account.setDeletionLifecycleState(DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE);
           account.setUsername("deleted:c-1");

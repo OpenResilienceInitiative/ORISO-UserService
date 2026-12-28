@@ -14,14 +14,17 @@ import org.springframework.data.repository.query.Param;
 
 public interface ChatRoomStateTaskRepository extends JpaRepository<ChatRoomStateTask, Long> {
 
-  /** Waits for a repair of the same room, and keeps a task that is still open. */
+  /**
+   * Waits for a repair of the same room. A task that is still open starts afresh, so that no repair
+   * takes it before the change has locked it.
+   */
   @Modifying
   @Query(
       value =
-          "INSERT IGNORE INTO chat_room_state_task (matrix_room_id, create_date)"
-              + " VALUES (:room, :now)",
+          "INSERT INTO chat_room_state_task (matrix_room_id, create_date)"
+              + " VALUES (:room, :now) ON DUPLICATE KEY UPDATE create_date = :now",
       nativeQuery = true)
-  void insertIfAbsent(@Param("room") String matrixRoomId, @Param("now") LocalDateTime now);
+  void start(@Param("room") String matrixRoomId, @Param("now") LocalDateTime now);
 
   @Modifying
   @Query("DELETE FROM ChatRoomStateTask task WHERE task.matrixRoomId = :room")

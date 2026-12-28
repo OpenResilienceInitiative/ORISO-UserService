@@ -279,7 +279,7 @@ class SessionDeleteServiceTest {
 
     verify(pendingSessionDeletionService).schedule(session);
     org.mockito.Mockito.verifyNoInteractions(actionsRegistry);
-    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService, caseSideRooms);
   }
 
   /** Scheduling changes nothing else: nobody leaves the room and no "ended" card is posted. */

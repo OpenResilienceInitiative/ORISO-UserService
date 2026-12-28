@@ -53,16 +53,19 @@ public class PendingSessionDeletionScheduler {
     }
     try {
       TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
+      // One repair goes first, the one that has waited longest for its try: slow deletions can use
+      // up
+      // the lease of every run, and an active chat must not stay read-only behind them.
+      var waitingRooms = roomStateRepair.waitingRooms();
+      if (!repairWhileHeld(lease.get(), waitingRooms.stream().limit(1).toList())) {
+        return;
+      }
       for (var due : failedLast(allDue())) {
         if (!claims.runIfHeld(lease.get(), () -> purge(due))) {
           return;
         }
       }
-      for (var roomId : roomStateRepair.waitingRooms()) {
-        if (!claims.runIfHeld(lease.get(), () -> roomStateRepair.repair(roomId))) {
-          return;
-        }
-      }
+      repairWhileHeld(lease.get(), waitingRooms.stream().skip(1).toList());
     } finally {
       TenantContext.clear();
       try {
@@ -73,6 +76,15 @@ public class PendingSessionDeletionScheduler {
             exception.getClass().getSimpleName());
       }
     }
+  }
+
+  private boolean repairWhileHeld(ScheduledTaskClaimService.ClaimLease lease, List<String> rooms) {
+    for (var roomId : rooms) {
+      if (!claims.runIfHeld(lease, () -> roomStateRepair.repair(roomId))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**

@@ -47,7 +47,7 @@ class DeletedChatRoomsTest {
     var order = inOrder(repair, matrix);
     order.verify(repair).beforeChange(ROOM);
     order.verify(matrix).closeRoomForDeletion(ROOM);
-    order.verify(repair).repair(ROOM);
+    order.verify(repair).repairAfterRollback(ROOM, null);
   }
 
   /** The deletion stays pending, so a half-opened room is closed again. */
@@ -60,7 +60,7 @@ class DeletedChatRoomsTest {
     var order = inOrder(repair, matrix);
     order.verify(repair).beforeChange(ROOM);
     order.verify(matrix).reopenRoomAfterDeletionUndo(ROOM);
-    order.verify(repair).repair(ROOM);
+    order.verify(repair).repairAfterRollback(ROOM, null);
   }
 
   @Test
@@ -78,7 +78,7 @@ class DeletedChatRoomsTest {
     rooms.close(ROOM);
     complete(TransactionSynchronization.STATUS_ROLLED_BACK);
 
-    verify(repair).repair(ROOM);
+    verify(repair).repairAfterRollback(ROOM, null);
   }
 
   @Test
@@ -88,7 +88,7 @@ class DeletedChatRoomsTest {
     rooms.close(ROOM);
     complete(TransactionSynchronization.STATUS_COMMITTED);
 
-    verify(repair, never()).repair(ROOM);
+    verify(repair, never()).repairAfterRollback(ROOM, null);
   }
 
   private static void complete(int status) {
