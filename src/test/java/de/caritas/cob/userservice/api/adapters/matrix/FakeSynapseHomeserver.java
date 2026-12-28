@@ -77,6 +77,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private int roomCounter;
   private int adminJoinRequests;
   private int makeRoomAdminRequests;
+  private Runnable beforeNextMakeRoomAdmin;
   private int stateReads;
   private boolean adminJoinFailsAfterInvite;
   private boolean leavesAreRefused;
@@ -343,6 +344,12 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return stateReads;
   }
 
+  /** Runs once, after the next make_room_admin request arrived and before it is answered. */
+  public FakeSynapseHomeserver beforeNextMakeRoomAdmin(Runnable racing) {
+    this.beforeNextMakeRoomAdmin = racing;
+    return this;
+  }
+
   /** How often the make_room_admin endpoint was called. */
   public int makeRoomAdminRequests() {
     return makeRoomAdminRequests;
@@ -485,6 +492,11 @@ public final class FakeSynapseHomeserver extends RestTemplate {
         && path.get(3).equals("rooms")
         && path.get(5).equals("make_room_admin")) {
       makeRoomAdminRequests++;
+      var racing = beforeNextMakeRoomAdmin;
+      beforeNextMakeRoomAdmin = null;
+      if (racing != null) {
+        racing.run();
+      }
       return makeRoomAdmin(path.get(4), (String) asMap(body).get("user_id"));
     }
     throw new IllegalStateException("FakeSynapseHomeserver has no admin route for " + path);
