@@ -86,8 +86,8 @@ class ChatRoomStateRepairMariaDbIT {
         ASKER,
         ASKER);
     jdbc.update(
-        "INSERT INTO session (user_id, consulting_type, postcode, language_code, status,"
-            + " matrix_room_id) VALUES (?, 1, '12345', 'de', 2, ?)",
+        "INSERT INTO session (id, user_id, consulting_type, postcode, language_code, status,"
+            + " matrix_room_id) VALUES (999002974, ?, 1, '12345', 'de', 2, ?)",
         ASKER,
         ROOM);
   }
