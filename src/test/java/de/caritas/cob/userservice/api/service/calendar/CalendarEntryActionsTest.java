@@ -59,10 +59,10 @@ class CalendarEntryActionsTest {
   }
 
   @Test
-  void anUnopenedInvitation_Should_OfferNothing_BecauseItMovesWithItsInvitation() {
+  void anUnopenedInvitation_Should_OfferCancel_And_NoDrag_BecauseItMovesWithItsInvitation() {
     var entry = appointment(START, END, null, false, null);
 
-    assertThat(CalendarService.actionsOf(entry, false, false, NOW)).isEmpty();
+    assertThat(CalendarService.actionsOf(entry, false, false, NOW)).containsExactly(CANCEL);
   }
 
   @Test
