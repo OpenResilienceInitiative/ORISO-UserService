@@ -383,6 +383,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET, "/users/addon-context", "/users/addon-context/client-profile")
                 .hasAuthority(TECHNICAL_DEFAULT)
+                // ORISO-Frontend#2730: ahead of the shared chat matcher below; ownership is checked
+                // in
+                // the service.
+                .requestMatchers(HttpMethod.DELETE, "/users/chat/{chatId:[0-9]+}")
+                .hasAuthority(UPDATE_CHAT)
                 .requestMatchers(
                     "/users/email",
                     "/users/drafts",

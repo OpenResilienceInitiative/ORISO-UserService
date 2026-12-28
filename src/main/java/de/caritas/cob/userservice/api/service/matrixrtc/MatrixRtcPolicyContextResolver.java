@@ -8,6 +8,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import java.util.Optional;
+import java.util.Set;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -37,6 +38,11 @@ class MatrixRtcPolicyContextResolver {
               MatrixRtcPolicyContext.ChatType.SUPERVISION,
               null,
               false));
+    }
+
+    // ORISO-Frontend#2730: a deleted circle is only read; its technical session is no way around.
+    if (!chatRepository.findDeletionPendingRoomIds(Set.of(sourceRoomId)).isEmpty()) {
+      return Optional.empty();
     }
 
     var session = sessionRepository.findByMatrixRoomId(sourceRoomId);
