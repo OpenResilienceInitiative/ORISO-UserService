@@ -158,6 +158,7 @@ class CreateEnquiryMessageFacadeMatrixRoomProvisioningTest {
     var silentMembership =
         new de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService(
             consultantRepository,
+            org.mockito.Mockito.mock(de.caritas.cob.userservice.api.port.out.UserRepository.class),
             gateway,
             userHelper,
             usernameTranscoder,
