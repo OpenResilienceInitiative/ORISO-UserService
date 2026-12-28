@@ -327,13 +327,16 @@ public class DirectInvitationService {
   // READ COMMITTED: as SessionAppointmentService#cancel.
   @Transactional(isolation = Isolation.READ_COMMITTED)
   public void cancelUnopenedAppointment(Consultant owner, UUID appointmentId) {
-    var own =
-        links.findByAppointmentIdForUpdate(appointmentId).stream()
-            .anyMatch(link -> isOwnDirectLink(link, owner));
-    var appointment = own ? appointments.findByIdForUpdate(appointmentId).orElse(null) : null;
-    if (appointment == null) {
+    // Asked before locking, so that a foreign caller never blocks the owner.
+    if (!links.existsByAppointmentIdAndConsultantIdAndLinkKindAndChatTypeIn(
+        appointmentId, owner.getId(), COUNSELLOR, DIRECT_MEDIA)) {
       throw new NotFoundException("Appointment not found");
     }
+    links.findByAppointmentIdForUpdate(appointmentId);
+    var appointment =
+        appointments
+            .findByIdForUpdate(appointmentId)
+            .orElseThrow(() -> new NotFoundException("Appointment not found"));
     if (appointment.getSession() != null) {
       throw new ConflictException("The invitation was opened; cancel it in its conversation.");
     }
