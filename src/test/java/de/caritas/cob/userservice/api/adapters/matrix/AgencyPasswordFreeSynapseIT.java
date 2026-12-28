@@ -334,6 +334,7 @@ class AgencyPasswordFreeSynapseIT {
             mock(
                 de.caritas.cob.userservice.api.service.conversationfeature.ConversationFeatureGate
                     .class),
+            mock(de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess.class),
             Optional.empty());
     var response = controller.getMessages(42L);
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);

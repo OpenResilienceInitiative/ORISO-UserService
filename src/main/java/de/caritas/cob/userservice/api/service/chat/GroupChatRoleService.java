@@ -288,6 +288,8 @@ public class GroupChatRoleService {
     // The snapshot may already be managed in this transaction. A locking query alone need not
     // overwrite that instance with the latest committed values.
     entityManager.refresh(locked, LockModeType.PESSIMISTIC_WRITE);
+    // A deletion may have committed between the check above and the lock.
+    CircleDeletionGuard.requireNotDeleted(locked);
     if (!Objects.equals(ownerId, locked.getChatOwner().getId())
         || !Objects.equals(tenantId, locked.getChatOwner().getTenantId())
         || occurrence != locked.getCurrentOccurrenceIndex()

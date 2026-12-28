@@ -42,6 +42,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.agency.AgencyMatrixCredentialClient;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.conversationfeature.ConversationFeatureGate;
 import de.caritas.cob.userservice.api.service.matrix.RedisMessageMirrorService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
@@ -101,6 +102,7 @@ class MatrixMessageControllerTest {
   @Mock private AgencyMatrixCredentialClient matrixCredentialClient;
   @Mock private ChatPermissionVerifier chatPermissionVerifier;
   @Mock private ConversationFeatureGate conversationFeatureGate;
+  @Mock private MembersOnlyChatAccess membersOnlyChatAccess;
 
   private MatrixMessageController controller;
 
@@ -120,6 +122,7 @@ class MatrixMessageControllerTest {
         matrixCredentialClient,
         chatPermissionVerifier,
         conversationFeatureGate,
+        membersOnlyChatAccess,
         Optional.<RedisMessageMirrorService>empty());
   }
 
@@ -142,6 +145,35 @@ class MatrixMessageControllerTest {
     when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(session);
 
     var response = controller.sendMessage(SESSION_ID, Map.of("message", "too late"));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  /** The technical session of a deleted circle has no deletion date of its own (#2019). */
+  @Test
+  void theSessionOfADeletedCircleTakesNoMessage() {
+    var session = sessionWithMatrixRoom();
+    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(session);
+    when(membersOnlyChatAccess.isCaseOfDeletedCircle(session)).thenReturn(true);
+
+    var response = controller.sendMessage(SESSION_ID, Map.of("message", "too late"));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
+  void theSessionOfADeletedCircleTakesNoFile() {
+    var session = sessionWithMatrixRoom();
+    when(sessionService.getSession(SESSION_ID)).thenReturn(Optional.of(session));
+    when(sessionService.assertUserHasAccess(SESSION_ID, authenticatedUser)).thenReturn(session);
+    when(membersOnlyChatAccess.isCaseOfDeletedCircle(session)).thenReturn(true);
+
+    var response =
+        controller.uploadFile(
+            SESSION_ID,
+            new MockMultipartFile("file", "synthetic.txt", "text/plain", "late".getBytes()));
 
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     verifyNoInteractions(matrixSynapseService);

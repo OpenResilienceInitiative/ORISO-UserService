@@ -2183,7 +2183,13 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       return false;
     }
     // The admin keeps the owner level in a deleted chat's room; this would hand it on.
-    if (readRoomState(roomId).filter(state -> writeClosure().isClosure(state)).isPresent()) {
+    var state = readRoomState(roomId);
+    if (state.isEmpty()) {
+      // Unknown is not open: a failed read must not let power into a room closed for deletion.
+      log.warn("No room power is handed out while the room state cannot be read");
+      return false;
+    }
+    if (writeClosure().isClosure(state.get())) {
       log.info("No room power is handed out in a room closed for deletion");
       return false;
     }

@@ -65,6 +65,8 @@ public class MatrixCallConversationResolver {
           && value.getStatus()
               == de.caritas.cob.userservice.api.model.Session.SessionStatus.REJECTED)
         return Optional.empty();
+      // ADR-049: a chat that waits for its deletion date is only read; its call history stays.
+      if (!retainedRead && value.isDeletionPending()) return Optional.empty();
       if (value.getId() == null || value.getTenantId() == null) return Optional.empty();
       return Optional.of(
           new MatrixCallConversation(room, value.getTenantId(), value.getId(), null));
