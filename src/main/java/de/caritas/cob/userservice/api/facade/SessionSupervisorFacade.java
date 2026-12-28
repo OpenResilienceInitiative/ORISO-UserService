@@ -889,7 +889,8 @@ public class SessionSupervisorFacade {
    * ORISO-Frontend#2974: whoever hands a case over loses its supervision side rooms, those of ended
    * supervisions included; the supervisors keep theirs. The removals join the caller's transaction,
    * so a rolled-back handover removes nobody, and the repair worker carries them out and retries
-   * them. The worker keeps a former owner who supervises the case or owns it again by then.
+   * them. A former owner who supervises the case or owns it again by then keeps the rooms of
+   * running supervisions; the room of an ended one is not reopened.
    *
    * @param formerOwner the owner before the handover; null when the case had none
    */
