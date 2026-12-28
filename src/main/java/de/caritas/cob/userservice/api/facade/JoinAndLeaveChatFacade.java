@@ -57,8 +57,7 @@ public class JoinAndLeaveChatFacade {
       throw new de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException(
           "Use the calendar invitation.");
     this.chatPermissionVerifier.verifyPermissionForChat(chat);
-    if (chat.isRepetitive()
-        && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
+    if (ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
       recurringStops.withLockedOccurrence(
           chat,
           locked -> {
@@ -73,7 +72,7 @@ public class JoinAndLeaveChatFacade {
 
   private void joinCurrentOccurrence(
       Chat chat, AuthenticatedUser authenticatedUser, Long requestedChatId) {
-    // Checked again on the occurrence this join works on (the locked row for a recurring circle):
+    // Checked again on the occurrence this join works on (the locked row for a circle):
     // nobody is added to the room of a circle the moderation has not started.
     CircleDeletionGuard.requireNotDeleted(chat);
     requireStarted(chat);
@@ -178,8 +177,7 @@ public class JoinAndLeaveChatFacade {
     // The last person to leave closes the circle and its room, which the window has to keep.
     CircleDeletionGuard.requireNotDeleted(chat);
     requireMatrixRoom(chat);
-    if (chat.isRepetitive()
-        && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
+    if (ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
       LastDeparture last =
           recurringStops.withLockedOccurrence(
               chat,

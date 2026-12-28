@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.service.agencyinvitelink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -322,6 +323,19 @@ class DirectInvitationServiceTest {
     assertThatThrownBy(() -> service.change(link, start, start.plusHours(1), null))
         .isInstanceOf(ConflictException.class);
     verify(appointments, never()).save(any());
+  }
+
+  @Test
+  void requireAppointmentNotCancelled_Should_Refuse_When_TheAppointmentIsCancelled() {
+    appointment.setStatus(SessionAppointment.Status.CANCELLED);
+
+    assertThatThrownBy(() -> service.requireAppointmentNotCancelled(link))
+        .isInstanceOf(DirectLinkAppointmentCancelledException.class);
+  }
+
+  @Test
+  void requireAppointmentNotCancelled_Should_Pass_When_TheAppointmentStands() {
+    assertThatCode(() -> service.requireAppointmentNotCancelled(link)).doesNotThrowAnyException();
   }
 
   /** The shared conversation of an invitation is archived at its end; it may still be moved. */

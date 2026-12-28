@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
@@ -44,6 +45,7 @@ public class PendingSessionDeletionService {
   private final DeletionAuditService deletionAuditService;
   private final LiveChatRetentionPeriod liveChatRetentionPeriod;
   private final ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
+  private final DeletionNoticeService deletionNoticeService;
   private final Clock clock;
 
   private final DeletionSettingsService deletionSettingsService;
@@ -57,6 +59,7 @@ public class PendingSessionDeletionService {
       DeletedChatRooms deletedChatRooms,
       LiveChatRetentionPeriod liveChatRetentionPeriod,
       ArchivedBeforeCleanupStart archivedBeforeCleanupStart,
+      DeletionNoticeService deletionNoticeService,
       Clock clock) {
     this.sessionRepository = sessionRepository;
     this.userRepository = userRepository;
@@ -65,6 +68,7 @@ public class PendingSessionDeletionService {
     this.deletedChatRooms = deletedChatRooms;
     this.liveChatRetentionPeriod = liveChatRetentionPeriod;
     this.archivedBeforeCleanupStart = archivedBeforeCleanupStart;
+    this.deletionNoticeService = deletionNoticeService;
     this.clock = clock;
   }
 
@@ -104,6 +108,7 @@ public class PendingSessionDeletionService {
       deletedChatRooms.close(session.getMatrixRoomId());
     }
     audit(session, DeletionAuditOutcome.SCHEDULED);
+    deletionNoticeService.chatDeletionScheduled(session);
     return due;
   }
 
@@ -152,6 +157,7 @@ public class PendingSessionDeletionService {
     session.setStatusBeforeDeletion(null);
     sessionRepository.save(session);
     audit(session, DeletionAuditOutcome.CANCELLED);
+    deletionNoticeService.chatDeletionCancelled(session);
   }
 
   private void audit(Session session, DeletionAuditOutcome outcome) {

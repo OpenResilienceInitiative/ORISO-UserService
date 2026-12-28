@@ -154,6 +154,19 @@ class PendingSessionDeletionSchedulerTest {
     assertThat(runWith(1L)).containsExactly(42L);
   }
 
+  /** Chats and circles have ids of their own: a failing circle never pushes back the chat 1. */
+  @Test
+  void purgeDue_tellsAChatFromACircleWithTheSameId() {
+    circlesTakeTheirTurn(1, 1L);
+    assertThat(runWith(1L)).containsExactly(1L);
+    verify(purgeService, never()).purge(anyLong());
+
+    runWith(1L);
+
+    verify(purgeService).purge(1L);
+    verify(circlePurgeService).purge(1L);
+  }
+
   /** One slow circle uses up the whole lease in every run; the next one still gets its turn. */
   @Test
   void purgeDue_triesTheNextCircleFirst_afterASlowOneUsedUpTheLease() {

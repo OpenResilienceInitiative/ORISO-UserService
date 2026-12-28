@@ -329,6 +329,25 @@ class GroupChatMatrixCleanupServiceTest {
     assertThatThrownBy(() -> service.lockGroup(group)).isInstanceOf(ConflictException.class);
   }
 
+  /** ORISO-Frontend#2730: an edit of the roster must not change a circle that was just deleted. */
+  @Test
+  void groupLockRejectsACircleDeletedInTheMeantime() {
+    var group = chat(7L);
+    when(chats.findByIdForUpdate(7L)).thenReturn(Optional.of(group));
+    doAnswer(
+            invocation -> {
+              group.setDeletionDueAt(java.time.LocalDateTime.now().plusDays(14));
+              return null;
+            })
+        .when(entityManager)
+        .refresh(group, LockModeType.PESSIMISTIC_WRITE);
+
+    assertThatThrownBy(() -> service.lockGroup(group))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class);
+  }
+
   static Stream<Named<Consumer<Chat>>> groupChangesDuringLock() {
     return Stream.of(
         Named.of(

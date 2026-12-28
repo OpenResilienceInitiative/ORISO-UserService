@@ -125,13 +125,12 @@ class JoinAndLeaveChatFacadeTest {
             org.mockito.ArgumentMatchers.<Chat>any(), org.mockito.ArgumentMatchers.any());
   }
 
-  // A recurring circle stopped between reading it and locking it is refused on the locked row.
+  // A circle stopped between reading it and locking it is refused on the locked row.
   @Test
   void joinChatShouldRefuseWhenTheLockedOccurrenceIsNoLongerRunning() {
     Chat observed = activeChatWithoutRoom();
     when(observed.getConversationType())
         .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
-    when(observed.isRepetitive()).thenReturn(true);
     Chat locked = mock(Chat.class);
     org.mockito.Mockito.doAnswer(
             invocation -> {
