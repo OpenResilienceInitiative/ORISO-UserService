@@ -51,7 +51,8 @@ class MatrixRtcPolicyContextResolver {
 
     var session = sessionRepository.findByMatrixRoomId(sourceRoomId);
     if (session.isPresent()) {
-      if (session.get().getStatus() == Session.SessionStatus.REJECTED) return Optional.empty();
+      if (session.get().getStatus() == Session.SessionStatus.REJECTED
+          || session.get().isDeletionPending()) return Optional.empty();
       return Optional.of(contextForSession(session.get()));
     }
 
