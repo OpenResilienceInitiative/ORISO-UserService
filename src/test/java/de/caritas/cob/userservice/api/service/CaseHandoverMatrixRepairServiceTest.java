@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.CaseHandoverMatrixRepairTask;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverMatrixRepairTaskRepository;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import java.time.Clock;
@@ -17,10 +18,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -1024,5 +1028,107 @@ class CaseHandoverMatrixRepairServiceTest {
 
     verify(matrixSynapseService).joinRoom("!side:matrix", "tok-sup");
     verify(repository).delete(task);
+  }
+
+  /**
+   * The run outlived its scheduler lease: another instance removed the member for a newer handover
+   * and deleted the task, and only then does the late restore of this run let the member back in.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void formerOwnerWhoHandsTheCaseOnDuringTheRestoreIsQueuedForRemovalAgain(boolean joinConfirmed)
+      throws Exception {
+    when(repository.findById(11L)).thenReturn(Optional.of(supervisionRemoval()));
+    when(repository.findByIdForUpdate(11L)).thenReturn(Optional.empty());
+    when(repository.findExistingForUpdate(
+            CaseHandoverMatrixRepairAction.REMOVE, "!side:matrix", "@sup:matrix"))
+        .thenReturn(Optional.empty());
+    when(matrixSynapseService.loginAsUserAccessToken("@creator:matrix")).thenReturn("tok-op");
+    when(matrixSynapseService.loginAsUserAccessToken("@sup:matrix")).thenReturn("tok-sup");
+    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+        .thenReturn(false, false, true, false);
+    when(matrixSynapseService.removeUserFromRoom("!side:matrix", "@sup:matrix", "tok-op"))
+        .thenReturn(true);
+    when(matrixSynapseService.joinRoom("!side:matrix", "tok-sup")).thenReturn(joinConfirmed);
+
+    service.process(11L);
+
+    verify(matrixSynapseService).joinRoom("!side:matrix", "tok-sup");
+    var removal = handedOverRemoval();
+    assertThat(removal).as("a new durable removal of the former owner").isPresent();
+    assertThat(removal.get().getId()).isNull();
+    assertThat(removal.get().getRoomId()).isEqualTo("!side:matrix");
+    assertThat(removal.get().getMemberId()).isEqualTo("@sup:matrix");
+    assertThat(removal.get().getSessionId()).isEqualTo(123L);
+    assertThat(removal.get().getRequesterConsultantId())
+        .isEqualTo(CaseHandoverMatrixRepairService.SUPERVISION_REMOVAL_REQUESTER);
+  }
+
+  @Test
+  void removalIsNotDeletedWhenTheCaseIsHandedOnDuringTheRestore() {
+    var task = processing(supervisionRemoval());
+    when(repository.findExistingForUpdate(
+            CaseHandoverMatrixRepairAction.REMOVE, "!side:matrix", "@sup:matrix"))
+        .thenReturn(Optional.of(task));
+    when(matrixSynapseService.loginAsUserAccessToken("@creator:matrix")).thenReturn("tok-op");
+    when(matrixSynapseService.loginAsUserAccessToken("@sup:matrix")).thenReturn("tok-sup");
+    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+        .thenReturn(false, false, true, false);
+    when(matrixSynapseService.removeUserFromRoom("!side:matrix", "@sup:matrix", "tok-op"))
+        .thenReturn(true);
+    when(matrixSynapseService.joinRoom("!side:matrix", "tok-sup")).thenReturn(true);
+
+    service.process(11L);
+
+    verify(repository, org.mockito.Mockito.never()).delete(any());
+    assertThat(task.getGeneration()).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void formerOwnerWhoTakesTheCaseBackDuringTheSelfLeaveIsLetInByTheAdmin(boolean letIn) {
+    var task = processing(supervisionRemoval());
+    takesTheCaseBackDuringTheSelfLeave("!client:matrix");
+    when(matrixSynapseService.getRoomMembers("!side:matrix"))
+        .thenReturn(Optional.of(List.of("@sup:matrix", "@other:matrix")));
+    when(matrixSynapseService.forceJoinUserToRoom(
+            "!side:matrix", "@sup:matrix", List.of("@other:matrix")))
+        .thenReturn(letIn);
+
+    service.process(11L);
+
+    var order = org.mockito.Mockito.inOrder(matrixSynapseService);
+    order.verify(matrixSynapseService).leaveRoom("!side:matrix", "tok-sup");
+    order
+        .verify(matrixSynapseService)
+        .forceJoinUserToRoom("!side:matrix", "@sup:matrix", List.of("@other:matrix"));
+    verify(repository, org.mockito.Mockito.times(letIn ? 1 : 0)).delete(task);
+    assertThat(task.getAttemptCount()).isEqualTo(letIn ? 0 : 1);
+  }
+
+  @Test
+  void theAdminNeverLetsAnybodyBackIntoTheClientRoom() {
+    var task = processing(supervisionRemoval());
+    takesTheCaseBackDuringTheSelfLeave("!side:matrix");
+
+    service.process(11L);
+
+    verify(matrixSynapseService, org.mockito.Mockito.never())
+        .forceJoinUserToRoom(any(), any(), any());
+    verify(repository, org.mockito.Mockito.never()).delete(task);
+  }
+
+  /** The operator cannot mint a token, so the member leaves the room on their own. */
+  private void takesTheCaseBackDuringTheSelfLeave(String clientRoomId) {
+    when(matrixSynapseService.loginAsUserAccessToken("@creator:matrix")).thenReturn(null);
+    when(matrixSynapseService.loginAsUserAccessToken("@sup:matrix")).thenReturn("tok-sup");
+    when(matrixSynapseService.isOutOfRoom("!side:matrix", "@sup:matrix"))
+        .thenReturn(Optional.of(false));
+    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+        .thenReturn(false, false, true);
+    when(matrixSynapseService.leaveRoom("!side:matrix", "tok-sup")).thenReturn(true);
+    var session = new Session();
+    session.setMatrixRoomId(clientRoomId);
+    when(sessionRepository.findById(123L)).thenReturn(Optional.of(session));
   }
 }

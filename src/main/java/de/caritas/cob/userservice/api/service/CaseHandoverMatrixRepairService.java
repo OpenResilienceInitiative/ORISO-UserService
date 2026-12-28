@@ -534,7 +534,7 @@ public class CaseHandoverMatrixRepairService {
         // supervision removal: the supervisor can still leave with their own token.
         return task.getAction() == CaseHandoverMatrixRepairAction.REMOVE
             && SUPERVISION_REMOVAL_REQUESTER.equals(task.getRequesterConsultantId())
-            && removeOrConfirmAbsent(task, null);
+            && removeThenRestoreIfReAdded(task, null);
       }
       // Re-checked after the login round trip: never kick on the strength of a stale check.
       if (task.getAction() == CaseHandoverMatrixRepairAction.REMOVE && belongsInRoomAgain(task)) {
@@ -750,14 +750,23 @@ public class CaseHandoverMatrixRepairService {
         "Member of session {} was authorised again during removal from room {}; restoring membership",
         task.getSessionId(),
         task.getRoomId());
+    boolean restored = restoreMembership(task, token);
+    // The case can be handed on while the restore is in flight. When this run outlived the
+    // scheduler lease, another instance may even have finished that newer removal and deleted the
+    // task. Never keep a membership on the earlier check, nor after a join whose answer was lost.
+    return belongsInRoomAgain(task) ? restored : handOverToSupervisionRemoval(task);
+  }
+
+  private boolean restoreMembership(CaseHandoverMatrixRepairTask task, String token) {
     try {
-      if (!isBlank(token)) {
-        try {
-          matrixSynapseService.inviteUserToRoom(task.getRoomId(), task.getMemberId(), token);
-        } catch (Exception exception) {
-          // "already in the room" or a failed invite: joining below decides.
-          log.debug("Re-invite of supervisor skipped: {}", exception.getClass().getSimpleName());
-        }
+      if (isBlank(token)) {
+        return joinSideRoomThroughAdmin(task);
+      }
+      try {
+        matrixSynapseService.inviteUserToRoom(task.getRoomId(), task.getMemberId(), token);
+      } catch (Exception exception) {
+        // "already in the room" or a failed invite: joining below decides.
+        log.debug("Re-invite of supervisor skipped: {}", exception.getClass().getSimpleName());
       }
       String memberToken = matrixSynapseService.loginAsUserAccessToken(task.getMemberId());
       return !isBlank(memberToken) && matrixSynapseService.joinRoom(task.getRoomId(), memberToken);
@@ -768,6 +777,28 @@ public class CaseHandoverMatrixRepairService {
           exception.getClass().getSimpleName());
       return false;
     }
+  }
+
+  /**
+   * The rooms are invite-only, so without an operator who can invite, the technical admin lets the
+   * member back in, the same way the owner is synced into the side rooms. Never for the client
+   * room: its members include the advice seeker, who must not be impersonated to admit the admin.
+   */
+  private boolean joinSideRoomThroughAdmin(CaseHandoverMatrixRepairTask task) {
+    boolean sideRoom =
+        sessionRepository
+            .findById(task.getSessionId())
+            .filter(session -> !task.getRoomId().equals(session.getMatrixRoomId()))
+            .isPresent();
+    if (!sideRoom) {
+      return false;
+    }
+    var otherMembers =
+        matrixSynapseService.getRoomMembers(task.getRoomId()).orElse(List.of()).stream()
+            .filter(member -> !member.equals(task.getMemberId()))
+            .toList();
+    return matrixSynapseService.forceJoinUserToRoom(
+        task.getRoomId(), task.getMemberId(), otherMembers);
   }
 
   private boolean removeOrConfirmAbsent(CaseHandoverMatrixRepairTask task, String token) {
