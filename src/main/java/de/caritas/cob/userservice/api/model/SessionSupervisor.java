@@ -16,6 +16,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.ToString;
+import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
@@ -54,6 +55,7 @@ public class SessionSupervisor {
 
   /** The one who really added it was deleted; the log must not name their replacement. */
   @Column(name = "added_by_replaced", nullable = false)
+  @ColumnDefault("false")
   private boolean addedByReplaced;
 
   @Column(name = "added_date", nullable = false)
