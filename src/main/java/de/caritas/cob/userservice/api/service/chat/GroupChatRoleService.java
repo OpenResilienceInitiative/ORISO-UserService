@@ -47,7 +47,7 @@ public class GroupChatRoleService {
       String actingConsultantId,
       String targetConsultantId,
       ParticipantRole newRole) {
-    lockRecurringSeries(chatRepository.findById(seriesId).orElse(null));
+    lockCircle(chatRepository.findById(seriesId).orElse(null));
     var participants = participantRepository.findBySeriesIdForUpdate(seriesId);
     var actor =
         requireParticipant(
@@ -159,7 +159,7 @@ public class GroupChatRoleService {
   @Transactional
   public void transferPrimaryOwnership(
       Long seriesId, String actingOwnerId, String targetConsultantId) {
-    lockRecurringSeries(chatRepository.findById(seriesId).orElse(null));
+    lockCircle(chatRepository.findById(seriesId).orElse(null));
     var participants = participantRepository.findBySeriesIdForUpdate(seriesId);
     var actor =
         requireParticipant(
@@ -196,7 +196,7 @@ public class GroupChatRoleService {
   @Transactional
   public void removeParticipant(
       Long seriesId, String actingConsultantId, String targetConsultantId) {
-    lockRecurringSeries(chatRepository.findById(seriesId).orElse(null));
+    lockCircle(chatRepository.findById(seriesId).orElse(null));
     var participants = participantRepository.findBySeriesIdForUpdate(seriesId);
     var actor =
         requireParticipant(
@@ -241,7 +241,7 @@ public class GroupChatRoleService {
       return;
     }
 
-    series = lockRecurringSeries(series);
+    series = lockCircle(series);
     var participants = participantRepository.findBySeriesIdForUpdate(series.getId());
     var participation =
         participants.stream()
@@ -270,16 +270,21 @@ public class GroupChatRoleService {
     groupChatMembershipService.removeParticipantFromRoom(series, consultant.getMatrixUserId());
   }
 
-  private Chat lockRecurringSeries(Chat observed) {
+  /**
+   * Serializes a roster or ownership change of a self-help circle, recurring or not, with its
+   * deletion. The deletion takes the same locks, so only the refreshed row says whether it came
+   * first.
+   */
+  private Chat lockCircle(Chat observed) {
     CircleDeletionGuard.requireNotDeleted(observed);
     if (observed == null
-        || !observed.isRepetitive()
         || ChatConverter.conversationTypeOf(observed) != ConversationType.SELF_HELP)
       return observed;
     var ownerId = observed.getChatOwner().getId();
     var tenantId = observed.getChatOwner().getTenantId();
     var occurrence = observed.getCurrentOccurrenceIndex();
     var room = observed.getMatrixRoomId();
+    var repetitive = observed.isRepetitive();
     matrixCleanup.lockOwner(observed.getChatOwner());
     var locked =
         chatRepository
@@ -288,11 +293,12 @@ public class GroupChatRoleService {
     // The snapshot may already be managed in this transaction. A locking query alone need not
     // overwrite that instance with the latest committed values.
     entityManager.refresh(locked, LockModeType.PESSIMISTIC_WRITE);
+    CircleDeletionGuard.requireNotDeleted(locked);
     if (!Objects.equals(ownerId, locked.getChatOwner().getId())
         || !Objects.equals(tenantId, locked.getChatOwner().getTenantId())
         || occurrence != locked.getCurrentOccurrenceIndex()
         || !Objects.equals(room, locked.getMatrixRoomId())
-        || !locked.isRepetitive()
+        || repetitive != locked.isRepetitive()
         || ChatConverter.conversationTypeOf(locked) != ConversationType.SELF_HELP)
       throw new ConflictException("Group changed before updating participants");
     return locked;

@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatMatrixCleanupTaskRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import jakarta.persistence.EntityManager;
@@ -78,6 +79,7 @@ public class GroupChatMatrixCleanupService {
             .findByIdForUpdate(expected.getId())
             .orElseThrow(() -> new ConflictException("Group no longer exists"));
     entityManager.refresh(current, LockModeType.PESSIMISTIC_WRITE);
+    CircleDeletionGuard.requireNotDeleted(current);
     if (!Objects.equals(current.getChatOwner().getId(), ownerId)
         || !Objects.equals(current.getMatrixRoomId(), room)
         || current.getCurrentOccurrenceIndex() != occurrence
