@@ -104,6 +104,17 @@ public class DirectInvitationService {
         : appointments.findById(link.getAppointmentId());
   }
 
+  /** Refuses a link whose appointment was cancelled, before anybody sees it or gets an account. */
+  public void requireAppointmentNotCancelled(AgencyInviteLink link) {
+    appointmentOf(link).ifPresent(DirectInvitationService::requireNotCancelled);
+  }
+
+  private static void requireNotCancelled(SessionAppointment appointment) {
+    if (appointment.getStatus() == SessionAppointment.Status.CANCELLED) {
+      throw new DirectLinkAppointmentCancelledException();
+    }
+  }
+
   /** The appointments of many links, read in one query (the counsellor's link list). */
   public Map<UUID, SessionAppointment> appointmentsOf(Collection<AgencyInviteLink> many) {
     var ids =
@@ -233,9 +244,7 @@ public class DirectInvitationService {
         appointments
             .findByIdForUpdate(link.getAppointmentId())
             .orElseThrow(DirectLinkInactiveException::new);
-    if (appointment.getStatus() == SessionAppointment.Status.CANCELLED) {
-      throw new DirectLinkInactiveException();
-    }
+    requireNotCancelled(appointment);
     /* Loaded here, not a lazy reference: the caller reads the room after this transaction ended
     (open-in-view is off), and a reference answered every return visit with HTTP 500
     (ORISO-UserService#1694). */
