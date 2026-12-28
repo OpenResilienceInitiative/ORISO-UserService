@@ -331,6 +331,21 @@ public class SessionSupervisorController {
   }
 
   /**
+   * The rooms of ended supervisions of a case, to be read only (ORISO-Frontend#2974). Never for the
+   * advice seeker.
+   */
+  @GetMapping("/{sessionId}/supervisors/history")
+  public ResponseEntity<List<SessionSupervisorFacade.EndedSupervisionRoom>> getSupervisionHistory(
+      @PathVariable("sessionId") @NotNull Long sessionId) {
+    Consultant currentConsultant = userAccountService.retrieveValidatedConsultant();
+    if (currentConsultant == null) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
+    return ResponseEntity.ok(
+        sessionSupervisorFacade.getEndedSupervisionRooms(sessionId, currentConsultant));
+  }
+
+  /**
    * List the ADR-008 supervision reasons a client may choose from, mirroring how case-handover
    * serves its reasons. Static enum data — no session context needed.
    *
