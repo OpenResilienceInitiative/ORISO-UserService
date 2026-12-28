@@ -320,6 +320,31 @@ public class DirectInvitationService {
   }
 
   /**
+   * Cancels the appointment of an invitation that nobody opened yet (ORISO-UserService#2035): it
+   * has no conversation, so the conversation's cancel cannot reach it. Only the counsellor whose
+   * link meets at it. Lock order as in {@link #change}: the invitations, then the appointment.
+   */
+  // READ COMMITTED: as SessionAppointmentService#cancel.
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public void cancelUnopenedAppointment(Consultant owner, UUID appointmentId) {
+    var own =
+        links.findByAppointmentIdForUpdate(appointmentId).stream()
+            .anyMatch(link -> isOwnDirectLink(link, owner));
+    var appointment = own ? appointments.findByIdForUpdate(appointmentId).orElse(null) : null;
+    if (appointment == null) {
+      throw new NotFoundException("Appointment not found");
+    }
+    if (appointment.getSession() != null) {
+      throw new ConflictException("The invitation was opened; cancel it in its conversation.");
+    }
+    if (appointment.getStatus() != SessionAppointment.Status.CANCELLED) {
+      statistics.retract(appointment);
+      appointment.setStatus(SessionAppointment.Status.CANCELLED);
+      appointments.save(appointment);
+    }
+  }
+
+  /**
    * "Neuen Link senden": a new token for the same appointment; the old one answers "expired". An
    * expired invitation is switched on again and its appointment conversation reopened. The new link
    * goes into the conversation as a system notice.
