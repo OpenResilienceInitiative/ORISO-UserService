@@ -184,6 +184,59 @@ final class MatrixRoomWriteClosure {
     }
   }
 
+  /**
+   * Takes back a level that {@code make_room_admin} handed to a person while the room was being
+   * closed: their entry becomes what it was in {@code stateBefore}, read before the grant. Written
+   * with the person's own token first, as Matrix lets nobody else lower a peer; the admin's is
+   * tried after it, for a level below the admin's own. Never throws.
+   *
+   * @return true when the person holds no more than before the grant
+   */
+  boolean withdrawGrant(String roomId, String userId, List<Map<?, ?>> stateBefore) {
+    try {
+      var before = MatrixSynapseService.powerLevelsOf(stateBefore);
+      if (levelOf(before, userId) >= CLOSED) {
+        // Nothing was handed out; an owner of before is the closure's own to lower.
+        return true;
+      }
+      var previous = map(before.get(USERS)).get(userId);
+      var userToken = synapse.loginAsUserAccessToken(userId);
+      // make_room_admin only invites a person who was not in; only a joined member may write.
+      if (userToken != null && rooms.getPowerLevels(roomId, userToken).isEmpty()) {
+        rooms.joinRoom(roomId, userToken);
+      }
+      for (var token : new String[] {userToken, synapse.getAdminToken()}) {
+        if (token != null && putBack(roomId, userId, previous, token)) {
+          return true;
+        }
+      }
+    } catch (RuntimeException failure) {
+      log.warn("A granted level could not be withdrawn ({})", failure.getClass().getSimpleName());
+      return false;
+    }
+    log.warn("A level granted in a room closed for deletion could not be withdrawn");
+    return false;
+  }
+
+  private boolean putBack(String roomId, String userId, Object previous, String token) {
+    try {
+      var current = read(roomId, token);
+      var users = map(current.get(USERS));
+      if (!Objects.equals(users.get(userId), previous)) {
+        if (previous == null) {
+          users.remove(userId);
+        } else {
+          users.put(userId, previous);
+        }
+        current.put(USERS, users);
+        rooms.putPowerLevels(roomId, current, token);
+      }
+      return true;
+    } catch (RuntimeException refused) {
+      return false;
+    }
+  }
+
   /** Best effort: the room is open already, and the technical admin is no person who writes. */
   private void restoreTheAdminLevel(
       String roomId, Map<String, Object> current, Object before, String adminToken) {
