@@ -43,10 +43,9 @@ public class StartChatFacade {
     checkIfChatIsAlreadyActive(chat);
     checkMatrixRoom(chat);
     groupCounsellingDpaPolicy.requireFirstStart(chat);
-    chat.setActive(true);
-    chatService.saveChat(chat);
+    var opened = chatService.openChat(chat);
     try {
-      publishOpenedNotification(chat, consultant);
+      publishOpenedNotification(opened, consultant);
     } catch (RuntimeException notificationException) {
       LogService.logInternalServerError(notificationException);
     }

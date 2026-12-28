@@ -125,17 +125,6 @@ public class RecurringGroupStopCoordinator {
     return tx.execute(status -> work.apply(cleanup.lockUndeleted(observed)));
   }
 
-  /** Runs in a new persistence context, so the locking read returns the latest committed circle. */
-  private Chat lockCurrent(Chat observed) {
-    cleanup.lockOwner(observed.getChatOwner());
-    var locked =
-        chats
-            .findByIdForUpdate(observed.getId())
-            .orElseThrow(() -> new ConflictException("Group no longer exists"));
-    CircleDeletionGuard.requireNotDeleted(locked);
-    return locked;
-  }
-
   private void validate(
       Chat expected, Chat actual, Consultant consultant, LocalDateTime staleCutoff) {
     if (!actual.isActive()
@@ -178,5 +167,16 @@ public class RecurringGroupStopCoordinator {
         chat.getRepeatCount(),
         chat.getChatInterval(),
         chat.isActive());
+  }
+
+  /** Runs in a new persistence context, so the locking read returns the latest committed circle. */
+  private Chat lockCurrent(Chat observed) {
+    cleanup.lockOwner(observed.getChatOwner());
+    var locked =
+        chats
+            .findByIdForUpdate(observed.getId())
+            .orElseThrow(() -> new ConflictException("Group no longer exists"));
+    CircleDeletionGuard.requireNotDeleted(locked);
+    return locked;
   }
 }
