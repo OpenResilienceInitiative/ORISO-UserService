@@ -1658,7 +1658,7 @@ public class CreateUserFacadeTest {
 
   @Test
   void
-      updateIdentityAndCreateAccount_Should_ClearPrivacyConfirmations_When_PostcodeIsAnonymousPlaceholder() {
+      updateIdentityAndCreateAccount_Should_ClearPrivacyConfirmations_When_TheRequestAsksForAnonymousStyle() {
     when(consultingTypeManager.getConsultingTypeSettings(any()))
         .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
     User user = new User();
@@ -1671,7 +1671,8 @@ public class CreateUserFacadeTest {
         UserDTO.builder()
             .email(USER_DTO_SUCHT.getEmail())
             .username("regularUsername")
-            .postcode("00000")
+            .postcode("10965")
+            .anonymousStyle(true)
             .consultingType(USER_DTO_SUCHT.getConsultingType())
             .build();
 
@@ -1693,6 +1694,36 @@ public class CreateUserFacadeTest {
 
     assertThat(result.getTermsAndConditionsConfirmation(), nullValue());
     assertThat(result.getDataPrivacyConfirmation(), nullValue());
+  }
+
+  /** ORISO-UserService#1050: the placeholder postcode alone asks for nothing. */
+  @Test
+  void
+      updateIdentityAndCreateAccount_Should_KeepPrivacyConfirmations_When_OnlyThePostcodeIs00000() {
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
+    User user = new User();
+    user.setTermsAndConditionsConfirmation(LocalDateTime.now());
+    user.setDataPrivacyConfirmation(LocalDateTime.now());
+    when(userService.createUser(any(), any(), any(), any(), anyBoolean(), any(), any()))
+        .thenReturn(user);
+    UserDTO ordinary =
+        UserDTO.builder()
+            .email(USER_DTO_SUCHT.getEmail())
+            .username("regularUsername")
+            .postcode("00000")
+            .consultingType(USER_DTO_SUCHT.getConsultingType())
+            .build();
+
+    User result =
+        createUserFacade.updateIdentityAndCreateAccount(
+            USER_ID,
+            ordinary,
+            RegistrationType.REGISTERED,
+            new RecoveryPolicySnapshot("LOGIN_PASSWORD", 3));
+
+    assertThat(result.getTermsAndConditionsConfirmation(), org.hamcrest.Matchers.notNullValue());
+    assertThat(result.getDataPrivacyConfirmation(), org.hamcrest.Matchers.notNullValue());
   }
 
   @Test
@@ -1742,6 +1773,7 @@ public class CreateUserFacadeTest {
             .email(USER_DTO_SUCHT.getEmail())
             .username("katze_sam_4821")
             .postcode("00000")
+            .anonymousStyle(true)
             .consultingType(USER_DTO_SUCHT.getConsultingType())
             .build();
 

@@ -52,6 +52,7 @@ import de.caritas.cob.userservice.api.service.provisioning.CompensationResult;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningAttempt;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningCompensator;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningWorkflow;
+import de.caritas.cob.userservice.api.service.session.AnonymousSessionRegistration;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -64,7 +65,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -115,8 +115,6 @@ public class CreateUserFacade {
   private final @NonNull LifecycleEventPublisher lifecycleEvents;
   private final @NonNull AnonymousConversationCreatorService anonymousConversationCreatorService;
   private final @NonNull IdentityAuthentication identityAuthentication;
-
-  private static final String GUEST_POSTCODE = "00000";
 
   @Value("${feature.multitenancy.with.single.domain.enabled:false}")
   private boolean multitenancyWithSingleDomain;
@@ -528,10 +526,10 @@ public class CreateUserFacade {
       return true;
     }
 
-    // The app can also register an anonymous chat through /users/askers/new. Detect that by its
-    // synthetic postcode, never by the User-ID text (#1697), so the first in-chat privacy gate is
-    // shown and persisted only after explicit acceptance.
-    return StringUtils.equals(GUEST_POSTCODE, userDTO.getPostcode());
+    // The app can also register an anonymous-style chat through /users/askers/new. Only the
+    // request's own field says so, never the postcode (#1050) or the User-ID text (#1697), so the
+    // first in-chat privacy gate is shown and persisted only after explicit acceptance.
+    return AnonymousSessionRegistration.isRequestedBy(userDTO);
   }
 
   /**
