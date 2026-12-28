@@ -717,7 +717,8 @@ public final class FakeSynapseHomeserver extends RestTemplate {
 
   private void putPowerLevels(Room room, String sender, Map<String, Object> content) {
     int senderPower = room.users.getOrDefault(sender, room.usersDefault);
-    if (senderPower < POWER_LEVELS_EVENT_LEVEL) {
+    // Like every state event: the level of its own type decides, when the room names one.
+    if (senderPower < room.events.getOrDefault("m.room.power_levels", POWER_LEVELS_EVENT_LEVEL)) {
       throw error(
           HttpStatus.FORBIDDEN, "M_FORBIDDEN", "You don't have permission to change power levels");
     }
