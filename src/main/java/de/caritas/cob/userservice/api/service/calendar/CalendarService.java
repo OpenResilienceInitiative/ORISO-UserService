@@ -374,9 +374,10 @@ public class CalendarService {
               ? List.of(CalendarEntryAction.CANCEL)
               : List.of();
         }
-        // An unopened direct invitation has no conversation yet and moves with its invitation.
+        // An unopened direct invitation has no conversation yet: it moves with its invitation
+        // and is cancelled through its own path (UserService#2035).
         if (entry.sessionId() == null) {
-          yield List.of();
+          yield List.of(CalendarEntryAction.CANCEL);
         }
         yield movable
             ? List.of(CalendarEntryAction.MOVE, CalendarEntryAction.CANCEL)

@@ -1043,6 +1043,8 @@ public class SecurityConfig {
                     "/service/users/calendar/proposals/{proposalId}/accept",
                     "/users/calendar/proposals/{proposalId}/decline",
                     "/service/users/calendar/proposals/{proposalId}/decline",
+                    "/users/calendar/invitation-appointments/{appointmentId}",
+                    "/service/users/calendar/invitation-appointments/{appointmentId}",
                     "/users/calendar/colleague-appointments",
                     "/service/users/calendar/colleague-appointments",
                     "/users/calendar/colleague-appointments/{appointmentId}",
