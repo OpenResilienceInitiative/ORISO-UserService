@@ -183,4 +183,28 @@ class MatrixRoomWriteClosureTest {
     assertThat(gateway.closeRoomForDeletion("!nowhere:oriso.test")).isFalse();
     assertThat(gateway.reopenRoomAfterDeletionUndo("!nowhere:oriso.test")).isFalse();
   }
+
+  /** CodeRabbit on #2025: state events need 50, so a moderator could replace the only snapshot. */
+  @Test
+  void aModeratorCannotReplaceTheSnapshotWhileTheRoomIsClosed() {
+    var before = homeserver.powerLevels(room);
+    homeserver.stateIsOverwrittenBy(MODERATOR);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+    assertThat(gateway.reopenRoomAfterDeletionUndo(room)).isTrue();
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
+  }
+
+  /** An owner still holds 100 when the snapshot is written; nobody else can prevent that. */
+  @Test
+  void anOwnerWhoReplacesTheSnapshotStopsTheClosureAndEverybodyKeepsTheirLevel() {
+    var before = homeserver.powerLevels(room);
+    homeserver.stateIsOverwrittenBy(FORMER);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isFalse();
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
+    assertThat(homeserver.canSend(room, OWNER, "m.room.message")).isTrue();
+  }
 }

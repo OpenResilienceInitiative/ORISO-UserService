@@ -393,4 +393,42 @@ public class DeleteUserAccountServiceTest {
           .thenReturn(Optional.of(consultant));
     }
   }
+
+  /** CodeRabbit on #2025: one long account must not work on beside the nightly run. */
+  @Test
+  void deleteDueConsultants_Should_stopWithinTheAccount_andKeepTheClaim_When_theLeaseIsLost() {
+    givenDueConsultants("long", "next");
+    when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
+        .thenReturn(
+            this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
+    // The account, its login, its Matrix account; then the nightly run has the lease.
+    var held = java.util.List.of(true, true, true, false).iterator();
+
+    deleteUserAccountService.deleteDueConsultants(held::next);
+
+    verify(this.commandMockProvider.getActionMock(DeleteMatrixConsultantAction.class))
+        .execute(any());
+    verify(
+            this.commandMockProvider.getActionMock(DeleteDatabaseConsultantAction.class),
+            org.mockito.Mockito.never())
+        .execute(any());
+    verify(consultantHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
+    verify(consultantHardDeleteClaimService, org.mockito.Mockito.never()).claim("next");
+  }
+
+  @Test
+  void deleteDueAdviceSeekers_Should_stopWithinTheAccount_andKeepTheClaim_When_theLeaseIsLost() {
+    givenDue("long");
+    when(this.actionsRegistry.buildContainerForType(AskerDeletionWorkflowDTO.class))
+        .thenReturn(this.commandMockProvider.getActionContainer(AskerDeletionWorkflowDTO.class));
+    var held = java.util.List.of(true, true, false).iterator();
+
+    deleteUserAccountService.deleteDueAdviceSeekers(held::next);
+
+    verify(
+            this.commandMockProvider.getActionMock(DeleteDatabaseAskerAction.class),
+            org.mockito.Mockito.never())
+        .execute(any());
+    verify(userHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
+  }
 }

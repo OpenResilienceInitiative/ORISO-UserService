@@ -42,6 +42,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import lombok.NonNull;
@@ -81,9 +82,10 @@ public class DeleteUserAccountService {
    * goes when the setting says and not only the night after. An account whose deletion failed once
    * is no longer due here: the nightly run retries it, so its errors are mailed once a night.
    *
-   * @param runStillOwned asked before each account; false ends the run
+   * @param leaseHeld asked before each account and each step of its deletion; false ends the run
    */
-  public void deleteDueAdviceSeekers(BooleanSupplier runStillOwned) {
+  public void deleteDueAdviceSeekers(BooleanSupplier leaseHeld) {
+    var runStillOwned = untilLost(leaseHeld);
     var workflowErrors = new ArrayList<DeletionWorkflowError>();
     var dueUserIds =
         userRepository.findIdsWithElapsedReadWindow(
@@ -95,7 +97,7 @@ public class DeleteUserAccountService {
       try {
         userHardDeleteClaimService
             .claim(userId)
-            .map(this::performClaimedUserDeletion)
+            .map(user -> performClaimedUserDeletion(user, runStillOwned))
             .ifPresent(workflowErrors::addAll);
       } catch (RuntimeException exception) {
         // One account must not keep the others waiting.
@@ -111,9 +113,10 @@ public class DeleteUserAccountService {
    * The same for counsellors: an account an admin deletes goes within about a minute (decided
    * 2026-12-23, ORISO-Frontend#2974).
    *
-   * @param runStillOwned asked before each account; false ends the run
+   * @param leaseHeld asked before each account and each step of its deletion; false ends the run
    */
-  public void deleteDueConsultants(BooleanSupplier runStillOwned) {
+  public void deleteDueConsultants(BooleanSupplier leaseHeld) {
+    var runStillOwned = untilLost(leaseHeld);
     var workflowErrors = new ArrayList<DeletionWorkflowError>();
     var dueConsultantIds =
         consultantRepository.findIdsWithElapsedReadWindow(
@@ -125,7 +128,7 @@ public class DeleteUserAccountService {
       try {
         consultantHardDeleteClaimService
             .claim(consultantId)
-            .map(this::performClaimedConsultantDeletion)
+            .map(consultant -> performClaimedConsultantDeletion(consultant, runStillOwned))
             .ifPresent(workflowErrors::addAll);
       } catch (RuntimeException exception) {
         // One account must not keep the others waiting.
@@ -137,26 +140,50 @@ public class DeleteUserAccountService {
     }
   }
 
+  /** A lost lease never comes back to this run, so it is not asked for again. */
+  private static BooleanSupplier untilLost(BooleanSupplier leaseHeld) {
+    var held = new AtomicBoolean(true);
+    return () -> {
+      if (held.get() && !leaseHeld.getAsBoolean()) {
+        held.set(false);
+      }
+      return held.get();
+    };
+  }
+
   private List<DeletionWorkflowError> deleteAskersAndCollectPossibleErrors() {
     return this.userRepository.findAllByDeleteDateNotNull().stream()
         .map(User::getUserId)
         .map(userHardDeleteClaimService::claim)
         .flatMap(java.util.Optional::stream)
-        .map(this::performClaimedUserDeletion)
+        .map(user -> performClaimedUserDeletion(user, () -> true))
         .flatMap(Collection::stream)
         .collect(Collectors.toList());
   }
 
-  private List<DeletionWorkflowError> performClaimedUserDeletion(User user) {
+  /**
+   * A run that lost its lease leaves the account as it is, still claimed: the nightly run gives
+   * interrupted claims free and may already have claimed the account itself, so releasing it here
+   * could take the claim from that run.
+   */
+  private List<DeletionWorkflowError> performClaimedUserDeletion(
+      User user, BooleanSupplier runStillOwned) {
+    var target = new AskerDeletionWorkflowDTO(user, new ArrayList<>(), runStillOwned);
+    var finished = new AtomicBoolean(true);
     try {
-      var errors = performUserDeletion(user);
+      finished.set(executeUserDeletion(target));
+      var errors = target.getDeletionWorkflowErrors();
       recordFailure(user, errors);
       return errors;
     } finally {
       // If the final database action deleted the row this is a no-op. Otherwise at least one
       // irreversible step may already have completed, so the retained row is retryable for hard
       // deletion but can never become reactivation-eligible again.
-      userHardDeleteClaimService.release(user.getUserId());
+      if (finished.get()) {
+        userHardDeleteClaimService.release(user.getUserId());
+      } else {
+        log.warn("Stopped deleting advice seeker {}: another run took over", user.getUserId());
+      }
     }
   }
 
@@ -177,8 +204,12 @@ public class DeleteUserAccountService {
   List<DeletionWorkflowError> performUserDeletion(User user) {
 
     var deletionWorkflowDTO = new AskerDeletionWorkflowDTO(user, new ArrayList<>());
+    executeUserDeletion(deletionWorkflowDTO);
+    return deletionWorkflowDTO.getDeletionWorkflowErrors();
+  }
 
-    this.actionsRegistry
+  private boolean executeUserDeletion(AskerDeletionWorkflowDTO target) {
+    return this.actionsRegistry
         .buildContainerForType(AskerDeletionWorkflowDTO.class)
         .addActionToExecute(DeleteKeycloakAskerAction.class)
         .addActionToExecute(DeleteMatrixAskerAction.class)
@@ -194,9 +225,7 @@ public class DeleteUserAccountService {
         .addActionToExecute(DeleteDatabaseAskerAction.class)
         // Last: announces user.deleted to add-ons (ADR-034) once the account row is gone.
         .addActionToExecute(PublishAskerDeletedEventAction.class)
-        .executeActions(deletionWorkflowDTO);
-
-    return deletionWorkflowDTO.getDeletionWorkflowErrors();
+        .executeActions(target, target.getRunStillOwned());
   }
 
   private List<DeletionWorkflowError> deleteConsultantsAndCollectPossibleErrors() {
@@ -204,26 +233,39 @@ public class DeleteUserAccountService {
         .map(Consultant::getId)
         .map(consultantHardDeleteClaimService::claim)
         .flatMap(java.util.Optional::stream)
-        .map(this::performClaimedConsultantDeletion)
+        .map(consultant -> performClaimedConsultantDeletion(consultant, () -> true))
         .flatMap(Collection::stream)
         .collect(Collectors.toList());
   }
 
-  private List<DeletionWorkflowError> performClaimedConsultantDeletion(Consultant consultant) {
+  /** Leaves the claim alone after a lost lease, as for askers. */
+  private List<DeletionWorkflowError> performClaimedConsultantDeletion(
+      Consultant consultant, BooleanSupplier runStillOwned) {
+    var target = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>(), runStillOwned);
+    var finished = new AtomicBoolean(true);
     try {
-      return performConsultantDeletion(consultant);
+      finished.set(executeConsultantDeletion(target));
+      return target.getDeletionWorkflowErrors();
     } finally {
       // As for askers: a retained row may already have lost its login or Matrix account, so it
       // stays retryable for hard deletion and can no longer be cancelled.
-      consultantHardDeleteClaimService.release(consultant.getId());
+      if (finished.get()) {
+        consultantHardDeleteClaimService.release(consultant.getId());
+      } else {
+        log.warn("Stopped deleting counsellor {}: another run took over", consultant.getId());
+      }
     }
   }
 
   public List<DeletionWorkflowError> performConsultantDeletion(Consultant consultant) {
 
     var deletionWorkflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
+    executeConsultantDeletion(deletionWorkflowDTO);
+    return deletionWorkflowDTO.getDeletionWorkflowErrors();
+  }
 
-    this.actionsRegistry
+  private boolean executeConsultantDeletion(ConsultantDeletionWorkflowDTO target) {
+    return this.actionsRegistry
         .buildContainerForType(ConsultantDeletionWorkflowDTO.class)
         .addActionToExecute(DeleteKeycloakConsultantAction.class)
         .addActionToExecute(DeleteMatrixConsultantAction.class)
@@ -243,8 +285,6 @@ public class DeleteUserAccountService {
         .addActionToExecute(DeleteDatabaseConsultantAction.class)
         // Last: announces user.deleted to add-ons (ADR-034) once the account row is gone.
         .addActionToExecute(PublishConsultantDeletedEventAction.class)
-        .executeActions(deletionWorkflowDTO);
-
-    return deletionWorkflowDTO.getDeletionWorkflowErrors();
+        .executeActions(target, target.getRunStillOwned());
   }
 }

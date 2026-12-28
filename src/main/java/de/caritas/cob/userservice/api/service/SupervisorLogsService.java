@@ -68,13 +68,11 @@ public class SupervisorLogsService {
     // replaces_session_supervisor_id) is listed as REPLACED with the previous supervisor; the
     // removal half of the old row is not listed on its own. Removals name who made them
     // (removed_by_consultant_id; NULL for rows recorded before, shown as unknown).
-    // A row that lost a name to an account deletion (ORISO-Frontend#2974) is not listed, so it
-    // cannot stand for the removal of the supervisor it replaced either.
+    // The log outlives the people in it (ORISO-Frontend#2974): a supervision whose supervisor or
+    // whose adder was deleted stays listed, without that person's ID and name.
     final String notReplaced =
         "NOT EXISTS (SELECT 1 FROM session_supervisor nx"
-            + " WHERE nx.replaces_session_supervisor_id = ss.id"
-            + " AND nx.supervisor_consultant_id IS NOT NULL"
-            + " AND nx.added_by_consultant_id IS NOT NULL)";
+            + " WHERE nx.replaces_session_supervisor_id = ss.id)";
 
     final String events =
         "(\n"
@@ -103,8 +101,8 @@ public class SupervisorLogsService {
             + "    ss.notes AS notes\n"
             + "  FROM session_supervisor ss\n"
             + "  JOIN session s ON s.id = ss.session_id\n"
-            + "  JOIN consultant sup ON sup.consultant_id = ss.supervisor_consultant_id\n"
-            + "  JOIN consultant act ON act.consultant_id = ss.added_by_consultant_id\n"
+            + "  LEFT JOIN consultant sup ON sup.consultant_id = ss.supervisor_consultant_id\n"
+            + "  LEFT JOIN consultant act ON act.consultant_id = ss.added_by_consultant_id\n"
             + "  LEFT JOIN session_supervisor pss ON pss.id = ss.replaces_session_supervisor_id\n"
             + "  LEFT JOIN consultant prev ON prev.consultant_id = pss.supervisor_consultant_id\n"
             + "  WHERE 1 = 1"
@@ -136,7 +134,7 @@ public class SupervisorLogsService {
             + "    ss.notes AS notes\n"
             + "  FROM session_supervisor ss\n"
             + "  JOIN session s ON s.id = ss.session_id\n"
-            + "  JOIN consultant sup ON sup.consultant_id = ss.supervisor_consultant_id\n"
+            + "  LEFT JOIN consultant sup ON sup.consultant_id = ss.supervisor_consultant_id\n"
             + "  LEFT JOIN consultant rem ON rem.consultant_id = ss.removed_by_consultant_id\n"
             + "  WHERE ss.removed_date IS NOT NULL\n"
             + "    AND "

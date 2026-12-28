@@ -68,6 +68,10 @@ public class DeleteChatAction implements ActionCommand<ConsultantDeletionWorkflo
     var workflowErrors = new ArrayList<DeletionWorkflowError>();
     var chatsWithoutRooms = new ArrayList<Chat>();
     for (var chat : chatsByChatOwner) {
+      if (!actionTarget.getRunStillOwned().getAsBoolean()) {
+        // Another run took over: it finds the chats again, and a purged room counts as gone there.
+        return;
+      }
       // Every room is tried: one that cannot be purged must not keep the others readable.
       var unpurged = roomsOf(chat).stream().filter(room -> !isPurged(room)).toList();
       if (unpurged.isEmpty()) {

@@ -81,6 +81,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private boolean adminJoinFailsAfterInvite;
   private boolean leavesAreRefused;
   private String powerLevelWritesFailFor;
+  private String stateOverwriter;
   private final List<String> impersonated = new ArrayList<>();
 
   private static final class Room {
@@ -175,6 +176,12 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     if (power != 0) {
       room.users.put(mxid, power);
     }
+    return this;
+  }
+
+  /** This person writes over every ORISO state event right after it, if their level allows it. */
+  public FakeSynapseHomeserver stateIsOverwrittenBy(String mxid) {
+    stateOverwriter = mxid;
     return this;
   }
 
@@ -671,10 +678,13 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     }
     if (method == HttpMethod.PUT && action.equals("state") && path.get(6).startsWith("org.")) {
       requireJoined(room, caller);
-      if (room.users.getOrDefault(caller, room.usersDefault) < room.stateDefault) {
+      if (!maySendState(room, caller, path.get(6))) {
         throw error(HttpStatus.FORBIDDEN, "M_FORBIDDEN", "You may not send state events");
       }
       customState(roomId, path.get(6), caller, asMap(body));
+      if (stateOverwriter != null && maySendState(room, stateOverwriter, path.get(6))) {
+        customState(roomId, path.get(6), stateOverwriter, Map.of());
+      }
       return ResponseEntity.ok(Map.of());
     }
     if (method == HttpMethod.PUT && action.equals("state") && path.get(6).equals("m.room.member")) {
@@ -686,6 +696,11 @@ public final class FakeSynapseHomeserver extends RestTemplate {
       return ResponseEntity.ok(Map.of());
     }
     throw new IllegalStateException("FakeSynapseHomeserver has no room route for " + path);
+  }
+
+  private static boolean maySendState(Room room, String sender, String type) {
+    return room.users.getOrDefault(sender, room.usersDefault)
+        >= room.events.getOrDefault(type, room.stateDefault);
   }
 
   private void putPowerLevels(Room room, String sender, Map<String, Object> content) {

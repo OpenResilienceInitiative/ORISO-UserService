@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.service.archive.ChatRoomStateRepair;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingCircleDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingSessionDeletionPurgeService;
@@ -39,6 +40,7 @@ class PendingSessionDeletionSchedulerTest {
 
   @Mock private PendingSessionDeletionPurgeService purgeService;
   @Mock private PendingCircleDeletionPurgeService circlePurgeService;
+  @Mock private ChatRoomStateRepair roomStateRepair;
   @Mock private ScheduledTaskClaimService claims;
 
   private final List<Long> tried = new ArrayList<>();
@@ -48,7 +50,9 @@ class PendingSessionDeletionSchedulerTest {
 
   @BeforeEach
   void setUp() {
-    scheduler = new PendingSessionDeletionScheduler(purgeService, circlePurgeService, claims);
+    scheduler =
+        new PendingSessionDeletionScheduler(
+            purgeService, circlePurgeService, roomStateRepair, claims);
     ReflectionTestUtils.setField(scheduler, "claimDuration", Duration.ofMinutes(2));
     lenient()
         .when(
@@ -205,5 +209,15 @@ class PendingSessionDeletionSchedulerTest {
     when(purgeService.dueSessionIds()).thenReturn(List.of(due));
     scheduler.purgeDue();
     return List.copyOf(tried);
+  }
+
+  /** CodeRabbit on #2025: a deletion that did not commit must not leave its room read-only. */
+  @Test
+  void purgeDue_repairsTheRoomsOfChangesThatDidNotCommit() {
+    when(roomStateRepair.waitingRooms()).thenReturn(List.of("!stuck:oriso.test"));
+
+    assertThat(runWith(1L)).containsExactly(1L);
+
+    verify(roomStateRepair).repair("!stuck:oriso.test");
   }
 }

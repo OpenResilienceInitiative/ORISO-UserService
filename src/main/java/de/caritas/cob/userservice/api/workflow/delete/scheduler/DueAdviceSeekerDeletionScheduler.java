@@ -45,8 +45,10 @@ public class DueAdviceSeekerDeletionScheduler {
     var lease = new AtomicReference<>(acquired.get());
     try {
       tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
-      // Each account starts with the full claim duration, however long the run already takes: the
-      // nightly run recovers interrupted claims as soon as this lease has expired. The deletion
+      // Each account, each step of its deletion and each chat in it starts with the full claim
+      // duration, however long the run already takes: the nightly run recovers interrupted claims
+      // as
+      // soon as this lease has expired, and this run then stops. The deletion
       // itself must not run inside the lease's transaction: it commits step by step.
       BooleanSupplier runStillOwned =
           () -> {

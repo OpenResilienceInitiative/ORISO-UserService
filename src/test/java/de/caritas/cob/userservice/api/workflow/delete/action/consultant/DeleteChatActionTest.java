@@ -187,4 +187,20 @@ public class DeleteChatActionTest {
     verify(this.matrixSynapseService).purgeRoom(chat.getMatrixRoomId());
     verify(this.chatService, never()).deleteChatRecords(any());
   }
+
+  /** CodeRabbit on #2025: an account with many rooms must not work on beside the nightly run. */
+  @Test
+  void execute_Should_stopBeforeTheNextChat_When_anotherRunTookOver() {
+    var chats = new EasyRandom().objects(Chat.class, 2).collect(Collectors.toList());
+    when(this.chatRepository.findByChatOwner(any())).thenReturn(chats);
+    var held = List.of(true, false).iterator();
+
+    this.deleteChatAction.execute(
+        new ConsultantDeletionWorkflowDTO(new Consultant(), new ArrayList<>(), held::next));
+
+    verify(this.matrixSynapseService).purgeRoom(chats.get(0).getMatrixRoomId());
+    verify(this.matrixSynapseService, org.mockito.Mockito.never())
+        .purgeRoom(chats.get(1).getMatrixRoomId());
+    verifyNoInteractions(this.chatService);
+  }
 }
