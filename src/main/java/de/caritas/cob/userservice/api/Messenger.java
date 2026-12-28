@@ -19,6 +19,7 @@ import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.availability.ConsultantActivityRegistry;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
@@ -103,6 +104,8 @@ public class Messenger implements Messaging {
   public boolean banUserFromChat(String adviceSeekerId, long chatId) {
     var adviceSeeker = userRepository.findByUserIdAndDeleteDateIsNull(adviceSeekerId).orElseThrow();
     var chat = chatRepository.findById(chatId).orElseThrow();
+    // A ban takes the archived conversation away from the member.
+    CircleDeletionGuard.requireNotDeleted(chat);
 
     var matrixRoomId = groupChatMembershipService.resolveMatrixRoomId(chat);
     if (StringUtils.isNotBlank(matrixRoomId)) {

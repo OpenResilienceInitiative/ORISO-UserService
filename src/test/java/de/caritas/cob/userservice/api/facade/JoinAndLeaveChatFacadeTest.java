@@ -76,6 +76,15 @@ class JoinAndLeaveChatFacadeTest {
               java.util.function.Function<Chat, ?> work = invocation.getArgument(1);
               return work.apply(invocation.getArgument(0));
             });
+    org.mockito.Mockito.lenient()
+        .when(
+            recurringStops.withLockedCircle(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+        .thenAnswer(
+            invocation -> {
+              java.util.function.Function<Chat, ?> work = invocation.getArgument(1);
+              return work.apply(invocation.getArgument(0));
+            });
     org.springframework.test.util.ReflectionTestUtils.setField(
         facade,
         "groupCounsellingDpaPolicy",
@@ -89,14 +98,13 @@ class JoinAndLeaveChatFacadeTest {
     when(observed.getConversationType())
         .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
     Chat locked = mock(Chat.class);
-    when(groupChatMembershipService.resolveMatrixRoomId(locked)).thenReturn("!locked:oriso.test");
     org.mockito.Mockito.doAnswer(
             invocation -> {
               java.util.function.Function<Chat, ?> work = invocation.getArgument(1);
               return work.apply(locked);
             })
         .when(recurringStops)
-        .withLockedOccurrence(
+        .withLockedCircle(
             org.mockito.ArgumentMatchers.eq(observed), org.mockito.ArgumentMatchers.any());
     User user = matrixUser();
     when(userService.getUserViaAuthenticatedUser(authenticatedUser)).thenReturn(Optional.of(user));
@@ -117,7 +125,7 @@ class JoinAndLeaveChatFacadeTest {
         .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
     org.mockito.Mockito.doThrow(new ConflictException("deleted meanwhile"))
         .when(recurringStops)
-        .withLockedOccurrence(
+        .withLockedCircle(
             org.mockito.ArgumentMatchers.eq(observed), org.mockito.ArgumentMatchers.any());
 
     assertThrows(ConflictException.class, () -> facade.leaveChat(CHAT_ID, authenticatedUser));
@@ -149,6 +157,29 @@ class JoinAndLeaveChatFacadeTest {
     verify(groupChatMembershipService, never())
         .addMemberToRoom(
             org.mockito.ArgumentMatchers.<Chat>any(), org.mockito.ArgumentMatchers.any());
+  }
+
+  // FE#2730: a deletion also stops the circle, and the client has to learn that it is gone.
+  @Test
+  void joinAndLeaveShouldNameTheDeletionOfADeletedCircle() {
+    var chat = new Chat();
+    chat.setId(CHAT_ID);
+    chat.setActive(false);
+    chat.setDeletionDueAt(java.time.LocalDateTime.now().plusDays(14));
+    when(chatService.getChat(CHAT_ID)).thenReturn(Optional.of(chat));
+
+    for (org.junit.jupiter.api.function.Executable request :
+        java.util.List.<org.junit.jupiter.api.function.Executable>of(
+            () -> facade.joinChat(CHAT_ID, authenticatedUser),
+            () -> facade.leaveChat(CHAT_ID, authenticatedUser))) {
+      var refusal =
+          assertThrows(
+              de.caritas.cob.userservice.api.exception.httpresponses
+                  .CustomValidationHttpStatusException.class,
+              request);
+      assertEquals(
+          "GROUP_CHAT_DELETION_PENDING", refusal.getCustomHttpHeaders().getFirst("X-Reason"));
+    }
   }
 
   // Live circle, 4 Dec 2026: a guest let in from the waiting room before the start pressed
@@ -528,6 +559,7 @@ class JoinAndLeaveChatFacadeTest {
     Chat observed = activeMatrixChat();
     when(observed.getConversationType())
         .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+    when(observed.isRepetitive()).thenReturn(true);
     Chat locked = mock(Chat.class);
     when(locked.isDeletionPending()).thenReturn(true);
     org.mockito.Mockito.doAnswer(

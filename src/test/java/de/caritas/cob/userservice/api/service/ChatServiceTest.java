@@ -32,8 +32,10 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Chat.ChatInterval;
 import de.caritas.cob.userservice.api.model.Chat.ChatModality;
 import de.caritas.cob.userservice.api.model.ChatAgency;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.GroupAppointmentMailOutbox.RecipientRole;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserChat;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
@@ -63,6 +65,9 @@ class ChatServiceTest {
 
   @Mock
   private de.caritas.cob.userservice.api.service.chat.MembersOnlyRevocation membersOnlyRevocation;
+
+  @Mock
+  private de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService matrixCleanup;
 
   @Mock private ChatRepository chatRepository;
 
@@ -408,7 +413,7 @@ class ChatServiceTest {
 
   @Test
   void saveUserChatRelation_Should_saveUserChatInRepository() {
-    UserChat chatUser = new UserChat();
+    UserChat chatUser = UserChat.builder().chat(new Chat()).user(new User()).build();
 
     chatService.saveUserChatRelation(chatUser);
 
@@ -468,7 +473,7 @@ class ChatServiceTest {
 
   @Test
   void saveUserChatRelation_Should_ThrowConflictException_WhenUserAlreadyAssigned() {
-    UserChat userChat = new UserChat();
+    UserChat userChat = UserChat.builder().chat(new Chat()).user(new User()).build();
     when(chatUserRepository.findByChatAndUser(Mockito.any(), Mockito.any()))
         .thenReturn(Optional.of(userChat));
 
@@ -554,5 +559,32 @@ class ChatServiceTest {
     var order = org.mockito.Mockito.inOrder(callIdentityErasure, chatRepository);
     order.verify(callIdentityErasure).eraseChatCalls(78L);
     order.verify(chatRepository).delete(chat);
+  }
+
+  @Test
+  void openChatActivatesTheLockedCircle() {
+    var observed = new Chat();
+    observed.setConversationType(ConversationType.SELF_HELP);
+    var current = new Chat();
+    Mockito.doReturn(current).when(matrixCleanup).lockUndeleted(Mockito.same(observed));
+    when(chatRepository.save(Mockito.same(current))).thenReturn(current);
+
+    assertSame(current, chatService.openChat(observed));
+
+    assertTrue(current.isActive());
+    assertFalse(observed.isActive());
+  }
+
+  @Test
+  void openChatRefusesACircleThatWasOpenedMeanwhile() {
+    var observed = new Chat();
+    observed.setConversationType(ConversationType.SELF_HELP);
+    var current = new Chat();
+    current.setActive(true);
+    Mockito.doReturn(current).when(matrixCleanup).lockUndeleted(Mockito.same(observed));
+
+    assertThrows(ConflictException.class, () -> chatService.openChat(observed));
+
+    verify(chatRepository, Mockito.never()).save(Mockito.any());
   }
 }
