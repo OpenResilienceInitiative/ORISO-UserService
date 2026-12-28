@@ -121,8 +121,11 @@ public class GroupAppointmentSeriesEventProducer {
     var notify = true;
     for (var indexes : upcoming.values()) {
       for (int index : indexes) {
-        queue.cancelOccurrence(series, index, notify);
-        notify = false;
+        // Only a cancellation that really went out ends the asking: a date that has started in
+        // the meantime sends none, and the next date must not stay silent because of it.
+        if (queue.cancelOccurrence(series, index, notify)) {
+          notify = false;
+        }
       }
     }
     return !upcoming.isEmpty();

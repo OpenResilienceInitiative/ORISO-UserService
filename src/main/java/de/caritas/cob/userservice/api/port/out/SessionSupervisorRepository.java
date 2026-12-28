@@ -12,6 +12,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface SessionSupervisorRepository extends JpaRepository<SessionSupervisor, Long> {
 
@@ -134,6 +135,8 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
    */
   long countBySessionIdAndIsActiveTrue(Long sessionId);
 
+  /** Joins the caller's transaction; the account deletion has none and gets its own. */
+  @Transactional
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query("delete from SessionSupervisor supervisor where supervisor.session.id = :sessionId")
   int deleteAllBySessionId(@Param("sessionId") Long sessionId);

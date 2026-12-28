@@ -196,7 +196,8 @@ class DeletionSettingsControllerIT {
         .andExpect(
             header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")))
         .andExpect(jsonPath("$.sessionReadWindow").value("PT1M"))
-        .andExpect(jsonPath("$.groupChatReadWindow").value("P14D"));
+        .andExpect(jsonPath("$.groupChatReadWindow").value("P14D"))
+        .andExpect(jsonPath("$.accountReadWindow").value("P2D"));
 
     org.assertj.core.api.Assertions.assertThat(service.readWindowForAdviceSeekerDeletion(null))
         .isEqualTo(Duration.ofMinutes(1));
@@ -250,6 +251,33 @@ class DeletionSettingsControllerIT {
     mvc.perform(putJson(change(MAIL_WINDOW, "OFF", null)).with(platformAdmin()))
         .andExpect(status().isBadRequest());
     mvc.perform(get(LOG).with(platformAdmin())).andExpect(jsonPath("$.total").value(3));
+  }
+
+  /** ORISO-Frontend#2974: the delete-account dialog names the window the deletion then uses. */
+  @Test
+  void thePlatformAdminSetsTheWindowAfterAnAccountDeletion() throws Exception {
+    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
+    var key = "deletion.adviceSeekerAccount.readWindow";
+    var account = "$.settings[?(@.key=='" + key + "')]";
+    mvc.perform(get(SETTINGS).with(platformAdmin()))
+        .andExpect(jsonPath(account + ".value").value("P2D"))
+        .andExpect(jsonPath(account + ".max").value("P30D"))
+        .andExpect(jsonPath(account + ".appliesTo").value("NEW_ADVICE_SEEKERS"))
+        .andExpect(jsonPath(account + ".inEffect").value(true))
+        .andExpect(jsonPath(account + ".offAllowed").value(false));
+
+    mvc.perform(putJson(change(key, "PT72H", null)).with(platformAdmin()))
+        .andExpect(status().isOk());
+
+    mvc.perform(get(WINDOWS).with(roles(7, "user")))
+        .andExpect(jsonPath("$.accountReadWindow").value("P3D"))
+        .andExpect(jsonPath("$.sessionReadWindow").value("P14D"));
+    org.assertj.core.api.Assertions.assertThat(service.readWindowForAdviceSeekerAccountDeletion())
+        .isEqualTo(Duration.ofDays(3));
+    for (var refused : List.of("OFF", "P31D")) {
+      mvc.perform(putJson(change(key, refused, null)).with(platformAdmin()))
+          .andExpect(status().isBadRequest());
+    }
   }
 
   @Test

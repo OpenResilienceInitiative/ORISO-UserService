@@ -3,12 +3,16 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,14 +23,20 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 class DeletionLifecycleServiceTest {
 
-  private final DeletionLifecycleService service = new DeletionLifecycleService();
+  private final DeletionSettingsService deletionSettings = mock(DeletionSettingsService.class);
+  private final DeletionLifecycleService service = new DeletionLifecycleService(deletionSettings);
 
   @BeforeEach
   void setUp() {
+    givenTheAccountReadWindow(Duration.ofHours(48));
     ReflectionTestUtils.setField(service, "globalReadOnlyHours", 48L);
     ReflectionTestUtils.setField(service, "tenantOverrideConfig", "");
     ReflectionTestUtils.setField(service, "defaultPauseMonths", 3);
     ReflectionTestUtils.setField(service, "maxPauseMonths", 12);
+  }
+
+  private void givenTheAccountReadWindow(Duration window) {
+    when(deletionSettings.readWindowForAdviceSeekerAccountDeletion()).thenReturn(window);
   }
 
   private User newUser() {
@@ -91,6 +101,71 @@ class DeletionLifecycleServiceTest {
     service.beginUserDeletion(user, "actor-1");
 
     assertThat(user.getDeletionReadOnlyUntil()).isEqualTo(existing);
+  }
+
+  // ORISO-Frontend#2974: the account's read window is a value of the "Löschen" card
+
+  @Test
+  void beginUserDeletion_Should_useTheWindowOfTheDeletionSettings() {
+    givenTheAccountReadWindow(Duration.ofDays(7));
+    User user = newUser();
+    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
+
+    service.beginUserDeletion(user, "actor-1");
+
+    assertThat(user.getDeletionReadOnlyUntil())
+        .isBetween(before.plusDays(7), LocalDateTime.now(ZoneOffset.UTC).plusDays(7));
+    assertThat(service.isReadyForHardDelete(user)).isFalse();
+  }
+
+  @Test
+  void beginUserDeletion_Should_beDueAtOnce_When_theWindowIsImmediately() {
+    givenTheAccountReadWindow(Duration.ZERO);
+    User user = newUser();
+
+    service.beginUserDeletion(user, "actor-1");
+
+    assertThat(service.isReadyForHardDelete(user)).isTrue();
+  }
+
+  @Test
+  void normalizeUserLifecycle_Should_keepThePromisedDate_When_theSettingChangesLater() {
+    User user = newUser();
+    service.beginUserDeletion(user, "actor-1");
+    LocalDateTime promised = user.getDeletionReadOnlyUntil();
+    givenTheAccountReadWindow(Duration.ZERO);
+
+    service.normalizeUserLifecycle(user);
+    service.beginUserDeletion(user, "actor-1");
+
+    assertThat(user.getDeletionReadOnlyUntil()).isEqualTo(promised);
+    assertThat(service.isReadyForHardDelete(user)).isFalse();
+  }
+
+  @Test
+  void beginUserDeletion_Should_keepTheFixedWindow_When_theUserIsATechnicalGroupChatAccount() {
+    // They are no person and go with their Träger; a long window must not hold the Träger up.
+    givenTheAccountReadWindow(Duration.ofDays(30));
+    User technical = newUser();
+    technical.setUserId("group-chat-system-5");
+    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
+
+    service.beginUserDeletion(technical, null);
+
+    assertThat(technical.getDeletionReadOnlyUntil())
+        .isBetween(before.plusHours(48), LocalDateTime.now(ZoneOffset.UTC).plusHours(48));
+  }
+
+  @Test
+  void beginConsultantDeletion_Should_notUseTheAdviceSeekersWindow() {
+    givenTheAccountReadWindow(Duration.ZERO);
+    Consultant consultant = newConsultant();
+    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
+
+    service.beginConsultantDeletion(consultant, "actor-1");
+
+    assertThat(consultant.getDeletionReadOnlyUntil())
+        .isBetween(before.plusHours(48), LocalDateTime.now(ZoneOffset.UTC).plusHours(48));
   }
 
   @Test
@@ -376,70 +451,82 @@ class DeletionLifecycleServiceTest {
   }
 
   @Test
-  void normalizeUserLifecycle_Should_useTenantOverride_When_configuredForTenant() {
-    ReflectionTestUtils.setField(service, "tenantOverrideConfig", "5:12,6:24");
-    User user = newUser();
-    user.setDeleteDate(LocalDateTime.now(ZoneOffset.UTC));
-    user.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
-    user.setDeletionReadOnlyUntil(null);
-    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
-
-    service.normalizeUserLifecycle(user);
-
-    assertThat(user.getDeletionReadOnlyUntil()).isAfter(before.plusHours(11));
-    assertThat(user.getDeletionReadOnlyUntil()).isBefore(before.plusHours(13));
-  }
-
-  @Test
-  void normalizeUserLifecycle_Should_fallBackToGlobal_When_tenantNotInOverrideConfig() {
-    ReflectionTestUtils.setField(service, "tenantOverrideConfig", "6:24");
-    User user = newUser();
-    user.setDeleteDate(LocalDateTime.now(ZoneOffset.UTC));
-    user.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
-    user.setDeletionReadOnlyUntil(null);
-    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
-
-    service.normalizeUserLifecycle(user);
-
-    assertThat(user.getDeletionReadOnlyUntil()).isAfter(before.plusHours(47));
-  }
-
-  @Test
-  void normalizeUserLifecycle_Should_ignoreMalformedOverrideEntries() {
-    ReflectionTestUtils.setField(service, "tenantOverrideConfig", "malformed,5:notanumber,,6");
-    User user = newUser();
-    user.setDeleteDate(LocalDateTime.now(ZoneOffset.UTC));
-    user.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
-    user.setDeletionReadOnlyUntil(null);
-    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
-
-    service.normalizeUserLifecycle(user);
-
-    // "5:notanumber" parses tenant key 5 fine, but value falls back to globalReadOnlyHours (48)
-    assertThat(user.getDeletionReadOnlyUntil()).isAfter(before.plusHours(47));
-  }
-
-  @Test
-  void normalizeUserLifecycle_Should_useGlobal_When_tenantIdNull() {
-    User user =
-        User.builder()
-            .userId("user-2")
-            .username("user-2")
-            .email("user-2@example.com")
-            .tenantId(null)
-            .build();
-    user.setDeleteDate(LocalDateTime.now(ZoneOffset.UTC));
-    user.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
-    user.setDeletionReadOnlyUntil(null);
+  void normalizeUserLifecycle_Should_backfillFromTheDeletionSettings() {
+    // The per-Träger override is a counsellor value; the card has one value for the platform.
     ReflectionTestUtils.setField(service, "tenantOverrideConfig", "5:12");
+    givenTheAccountReadWindow(Duration.ofDays(3));
+    User user = newUser();
+    user.setDeleteDate(LocalDateTime.now(ZoneOffset.UTC));
+    user.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
+    user.setDeletionReadOnlyUntil(null);
     LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
 
     service.normalizeUserLifecycle(user);
 
-    assertThat(user.getDeletionReadOnlyUntil()).isAfter(before.plusHours(47));
+    assertThat(user.getDeletionReadOnlyUntil())
+        .isBetween(before.plusDays(3), LocalDateTime.now(ZoneOffset.UTC).plusDays(3));
   }
 
   // normalizeConsultantLifecycle
+
+  @Test
+  void normalizeConsultantLifecycle_Should_useTenantOverride_When_configuredForTenant() {
+    ReflectionTestUtils.setField(service, "tenantOverrideConfig", "5:12,6:24");
+    Consultant consultant = newConsultant();
+    consultant.setDeleteDate(LocalDateTime.now(ZoneOffset.UTC));
+    consultant.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
+    consultant.setDeletionReadOnlyUntil(null);
+    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
+
+    service.normalizeConsultantLifecycle(consultant);
+
+    assertThat(consultant.getDeletionReadOnlyUntil()).isAfter(before.plusHours(11));
+    assertThat(consultant.getDeletionReadOnlyUntil()).isBefore(before.plusHours(13));
+  }
+
+  @Test
+  void normalizeConsultantLifecycle_Should_fallBackToGlobal_When_tenantNotInOverrideConfig() {
+    ReflectionTestUtils.setField(service, "tenantOverrideConfig", "6:24");
+    Consultant consultant = newConsultant();
+    consultant.setDeleteDate(LocalDateTime.now(ZoneOffset.UTC));
+    consultant.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
+    consultant.setDeletionReadOnlyUntil(null);
+    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
+
+    service.normalizeConsultantLifecycle(consultant);
+
+    assertThat(consultant.getDeletionReadOnlyUntil()).isAfter(before.plusHours(47));
+  }
+
+  @Test
+  void normalizeConsultantLifecycle_Should_ignoreMalformedOverrideEntries() {
+    ReflectionTestUtils.setField(service, "tenantOverrideConfig", "malformed,5:notanumber,,6");
+    Consultant consultant = newConsultant();
+    consultant.setDeleteDate(LocalDateTime.now(ZoneOffset.UTC));
+    consultant.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
+    consultant.setDeletionReadOnlyUntil(null);
+    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
+
+    service.normalizeConsultantLifecycle(consultant);
+
+    // "5:notanumber" parses tenant key 5 fine, but value falls back to globalReadOnlyHours (48)
+    assertThat(consultant.getDeletionReadOnlyUntil()).isAfter(before.plusHours(47));
+  }
+
+  @Test
+  void normalizeConsultantLifecycle_Should_useGlobal_When_tenantIdNull() {
+    Consultant consultant = newConsultant();
+    consultant.setTenantId(null);
+    consultant.setDeleteDate(LocalDateTime.now(ZoneOffset.UTC));
+    consultant.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
+    consultant.setDeletionReadOnlyUntil(null);
+    ReflectionTestUtils.setField(service, "tenantOverrideConfig", "5:12");
+    LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC);
+
+    service.normalizeConsultantLifecycle(consultant);
+
+    assertThat(consultant.getDeletionReadOnlyUntil()).isAfter(before.plusHours(47));
+  }
 
   @Test
   void normalizeConsultantLifecycle_Should_returnNull_When_consultantNull() {

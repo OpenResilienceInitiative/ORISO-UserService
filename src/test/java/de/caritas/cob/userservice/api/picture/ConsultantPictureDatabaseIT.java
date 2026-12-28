@@ -58,6 +58,11 @@ import org.springframework.transaction.support.TransactionTemplate;
   de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure.class
 })
 class ConsultantPictureDatabaseIT {
+
+  @org.springframework.test.context.bean.override.mockito.MockitoBean
+  private de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService
+      deletionSettings;
+
   @org.springframework.test.context.bean.override.mockito.MockitoBean
   private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
       teamSessionReadOnly;

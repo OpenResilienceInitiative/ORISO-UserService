@@ -92,6 +92,14 @@ class MatrixRoomWriteClosureTest {
     assertThat(homeserver.canSend(room, OWNER, "m.room.message")).isFalse();
   }
 
+  /** The level of the marker's own event type decides, not state_default (#2019). */
+  @Test
+  void aMarkerLevelAboveTheAdminKeepsTheRoomFromBeingConfirmedClosed() {
+    homeserver.eventLevel(room, MatrixRoomWriteClosure.MARKER_EVENT, 101);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isFalse();
+  }
+
   @Test
   void aSnapshotSomebodyElseWroteIsIgnored() {
     homeserver.customState(
@@ -154,6 +162,31 @@ class MatrixRoomWriteClosureTest {
 
     gateway.reopenRoomAfterDeletionUndo(room);
     assertThat(gateway.makeRoomAdmin(room, OWNER)).isTrue();
+  }
+
+  /** The deletion closes the room after the gateway's check and before Synapse grants (#2019). */
+  @Test
+  void aGrantThatRacesTheClosureIsWithdrawn() {
+    homeserver.beforeNextMakeRoomAdmin(() -> gateway.closeRoomForDeletion(room));
+
+    assertThat(gateway.makeRoomAdmin(room, MEMBER)).isFalse();
+
+    assertThat(homeserver.powerOf(room, MEMBER)).isZero();
+    for (var type : CONTENT) {
+      assertThat(homeserver.canSend(room, MEMBER, type)).as(type).isFalse();
+    }
+  }
+
+  @Test
+  void aRacingGrantToAPersonWhoWasNotInIsWithdrawn() {
+    var outsider = FakeSynapseHomeserver.mxid("outsider2019");
+    homeserver.account(outsider);
+    homeserver.beforeNextMakeRoomAdmin(() -> gateway.closeRoomForDeletion(room));
+
+    assertThat(gateway.makeRoomAdmin(room, outsider)).isFalse();
+
+    assertThat(homeserver.powerOf(room, outsider)).isZero();
+    assertThat(homeserver.canSend(room, outsider, "m.room.message")).isFalse();
   }
 
   @Test

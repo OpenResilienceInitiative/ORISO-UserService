@@ -14,6 +14,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface CaseHandoverRequestRepository extends JpaRepository<CaseHandoverRequest, Long> {
 
@@ -158,6 +159,8 @@ public interface CaseHandoverRequestRepository extends JpaRepository<CaseHandove
   List<CaseHandoverRequest> findBySessionIdAndStatusAndAccessType(
       Long sessionId, CaseHandoverRequest.Status status, CaseHandoverRequest.AccessType accessType);
 
+  /** Joins the caller's transaction; the account deletion has none and gets its own. */
+  @Transactional
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query("delete from CaseHandoverRequest request where request.session.id = :sessionId")
   int deleteAllBySessionId(@Param("sessionId") Long sessionId);

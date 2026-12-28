@@ -1,23 +1,36 @@
 package de.caritas.cob.userservice.api.workflow.delete.service;
 
+import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.stream.Collectors;
+import lombok.NonNull;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-/** Security-05 lifecycle state machine and pause governance. */
+/**
+ * Security-05 lifecycle state machine and pause governance. An advice seeker's account stays
+ * readable for the period set in Admin &gt; Global settings &gt; Löschen (ORISO-Frontend#2974); its
+ * end is fixed when the deletion starts, so a later change of the setting does not move it (ADR-049
+ * D2). Counsellor accounts keep the fixed window configured under {@code deletion.readOnlyWindow}.
+ */
 @Service
 @Slf4j
+@RequiredArgsConstructor
 public class DeletionLifecycleService {
+
+  private final @NonNull DeletionSettingsService deletionSettingsService;
 
   @Value("${deletion.readOnlyWindow.hours:48}")
   private long globalReadOnlyHours;
@@ -118,8 +131,7 @@ public class DeletionLifecycleService {
     // Backfill: records migrated directly into READ_ONLY_SAFEGUARD may have no window set.
     if (user.getDeletionLifecycleState() == DeletionLifecycleState.READ_ONLY_SAFEGUARD
         && user.getDeletionReadOnlyUntil() == null) {
-      user.setDeletionReadOnlyUntil(
-          LocalDateTime.now(ZoneOffset.UTC).plusHours(resolveReadOnlyHours(user.getTenantId())));
+      user.setDeletionReadOnlyUntil(LocalDateTime.now(ZoneOffset.UTC).plus(readWindowOf(user)));
       log.info(
           "Backfilled deletionReadOnlyUntil for userId={} tenantId={}",
           user.getUserId(),
@@ -209,7 +221,7 @@ public class DeletionLifecycleService {
   private void transitionToReadOnlySafeguard(User user, String actorId) {
     LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
     if (user.getDeletionReadOnlyUntil() == null) {
-      user.setDeletionReadOnlyUntil(now.plusHours(resolveReadOnlyHours(user.getTenantId())));
+      user.setDeletionReadOnlyUntil(now.plus(readWindowOf(user)));
     }
     user.setDeletionPausedBy(actorId);
     user.setDeletionLifecycleState(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
@@ -276,6 +288,16 @@ public class DeletionLifecycleService {
     if (reason == null || reason.trim().isEmpty()) {
       throw new BadRequestException("A pause reason is required.");
     }
+  }
+
+  /**
+   * The technical group-chat accounts are no person and nobody reads their chats: they keep the
+   * fixed window, so that a long setting does not hold up the deletion of their Träger.
+   */
+  private Duration readWindowOf(User user) {
+    return GroupChatSystemAccounts.isTechnical(user.getUserId())
+        ? Duration.ofHours(resolveReadOnlyHours(user.getTenantId()))
+        : deletionSettingsService.readWindowForAdviceSeekerAccountDeletion();
   }
 
   private long resolveReadOnlyHours(Long tenantId) {
