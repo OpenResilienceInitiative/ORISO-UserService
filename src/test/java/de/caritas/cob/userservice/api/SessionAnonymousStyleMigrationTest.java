@@ -53,7 +53,8 @@ class SessionAnonymousStyleMigrationTest {
         assertThat(count(c, "anonymous_style = FALSE AND id IN (5, 6, 7, 8)")).isEqualTo(4);
 
         try (var sql = c.createStatement()) {
-          // An application that does not know the column yet still inserts, and stays unmarked.
+          // An insert without the column still works. H2 has the plain default; the default for
+          // older writers is MariaDB only, see SessionAnonymousStyleMigrationMariaDbIT.
           sql.execute("INSERT INTO session (id, postcode) VALUES (9, '00000')");
         }
         assertThat(count(c, "anonymous_style = FALSE AND id = 9")).isEqualTo(1);

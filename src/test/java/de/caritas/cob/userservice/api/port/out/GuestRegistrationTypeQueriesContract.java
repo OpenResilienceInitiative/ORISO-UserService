@@ -320,6 +320,12 @@ abstract class GuestRegistrationTypeQueriesContract {
                 sessionRepository.findVisibleAnonymousLiveChatEnquiriesForConsultantByIds(
                     Set.of(ordinary.getId()), topics, NEW, ANONYMOUS)))
         .isEmpty();
+    // Nor is it a stale guest chat: the hourly clean-up must not deactivate its account.
+    assertThat(
+            ids(
+                sessionRepository.findLiveChatSessionsByStatusIn(
+                    Set.of(NEW, IN_PROGRESS), ANONYMOUS)))
+        .doesNotContain(ordinary.getId());
   }
 
   private void withStatistics(Consumer<Statistics> check) {

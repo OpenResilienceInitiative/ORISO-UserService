@@ -860,14 +860,16 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);
 
   /**
-   * Returns anonymous and live-chat-style sessions (REGISTERED with postcode {@code 00000}) for
-   * deactivation workflows, whatever the guest's User-ID looks like (ORISO-UserService#1697).
+   * Returns anonymous and anonymous-style sessions (REGISTERED with the stored mark) for
+   * deactivation workflows, whatever the guest's User-ID looks like (ORISO-UserService#1697). The
+   * postcode decides nothing (#1050): an ordinary enquiry that carries {@code 00000} keeps its
+   * account.
    */
   @Query(
       "SELECT s FROM Session s "
           + "JOIN s.user u "
           + "WHERE s.status IN :statuses "
-          + "AND (s.registrationType = :anonymousRegistrationType OR s.postcode = '00000')")
+          + "AND (s.registrationType = :anonymousRegistrationType OR s.anonymousStyle = true)")
   List<Session> findLiveChatSessionsByStatusIn(
       @Param("statuses") Set<SessionStatus> statuses,
       @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);

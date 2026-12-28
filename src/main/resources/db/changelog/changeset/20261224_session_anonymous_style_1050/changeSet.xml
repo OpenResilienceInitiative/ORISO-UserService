@@ -8,6 +8,8 @@
     used to be read off the placeholder postcode 00000, so any registration that ended up with
     that postcode was offered to every counsellor of the topic.
     Additive with a default: an older application ignores the column and its inserts still work.
+    The changesets run in this order on purpose: column, then the default for older writers, then
+    the backfill, so that no row written during the rollout is left out.
   -->
   <changeSet id="20261224-session-anonymous-style-1050" author="oriso">
     <preConditions onFail="MARK_RAN" onError="HALT">
@@ -18,6 +20,31 @@
         <constraints nullable="false"/>
       </column>
     </addColumn>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+  <!--
+    During a rolling update the previous version still creates conversations and does not know the
+    column. Such an insert leaves the column out, so its default applies the rule that version
+    relied on (registered as anonymous, or the placeholder postcode; never a group chat's technical
+    session). An invite-link conversation created by an old pod therefore stays in the topic queue.
+    The current version always writes the column itself, so its explicit "false" is never touched.
+    IFNULL keeps the insert valid when registration_type is NULL. MariaDB only: H2 does not allow a
+    default that reads other columns, and no older writer runs against it.
+    A later release may set the default back to FALSE once no older version is deployed anywhere.
+  -->
+  <changeSet id="20261224-session-anonymous-style-legacy-default-1050" author="oriso"
+    dbms="mariadb">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <columnExists tableName="session" columnName="anonymous_style"/>
+    </preConditions>
+    <sql>
+      ALTER TABLE session ALTER COLUMN anonymous_style SET DEFAULT (
+        IFNULL(
+          (registration_type = 'ANONYMOUS' OR postcode = '00000')
+          AND (conversation_type IS NULL
+            OR conversation_type NOT IN ('INTERNAL_GROUP', 'SELF_HELP')),
+          FALSE))
+    </sql>
     <rollback><sql>SELECT 1</sql></rollback>
   </changeSet>
   <!--
