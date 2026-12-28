@@ -510,16 +510,31 @@ class DirectLinkTemporaryAccountCleanupTest {
             de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService.class);
     when(settings.readWindowForAdviceSeekerDeletion(any()))
         .thenReturn(java.time.Duration.ofDays(14));
-    return new de.caritas.cob.userservice.api.service.archive.PendingSessionDeletionService(
-        sessionRepository,
-        userRepository,
-        org.mockito.Mockito.mock(
-            de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService.class),
-        settings,
-        org.mockito.Mockito.mock(
-            de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod.class),
-        org.mockito.Mockito.mock(
-            de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart.class),
-        java.time.Clock.fixed(NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
+    var known =
+        List.of(
+            sessionRepository,
+            userRepository,
+            settings,
+            java.time.Clock.fixed(NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
+    // Built by parameter type: one collaborator is package-private to the archive package.
+    var constructor =
+        de.caritas.cob.userservice.api.service.archive.PendingSessionDeletionService.class
+            .getConstructors()[0];
+    var arguments =
+        java.util.Arrays.stream(constructor.getParameterTypes())
+            .map(
+                type ->
+                    known.stream()
+                        .filter(type::isInstance)
+                        .map(Object.class::cast)
+                        .findFirst()
+                        .orElseGet(() -> org.mockito.Mockito.mock(type)))
+            .toArray();
+    try {
+      return (de.caritas.cob.userservice.api.service.archive.PendingSessionDeletionService)
+          constructor.newInstance(arguments);
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException(e);
+    }
   }
 }

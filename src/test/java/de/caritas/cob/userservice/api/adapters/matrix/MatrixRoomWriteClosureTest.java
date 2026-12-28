@@ -1,0 +1,174 @@
+package de.caritas.cob.userservice.api.adapters.matrix;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * ORISO-Frontend#2974 and #2730, ADR-049: after a deletion no person writes into the room any more,
+ * and the undo gives everybody back exactly what they had. The homeserver is a stateful double that
+ * refuses what Synapse refuses.
+ */
+class MatrixRoomWriteClosureTest {
+
+  private static final String OWNER = FakeSynapseHomeserver.mxid("owner2730");
+  private static final String FORMER = FakeSynapseHomeserver.mxid("former2730");
+  private static final String MODERATOR = FakeSynapseHomeserver.mxid("mod2730");
+  private static final String MEMBER = FakeSynapseHomeserver.mxid("member2730");
+  private static final String ADMIN = FakeSynapseHomeserver.adminMxid();
+  private static final List<String> CONTENT =
+      List.of("m.room.message", "m.room.encrypted", "m.reaction", "m.room.redaction", "m.sticker");
+
+  private FakeSynapseHomeserver homeserver;
+  private MatrixSynapseService gateway;
+  private String room;
+
+  @BeforeEach
+  void setUp() {
+    homeserver = new FakeSynapseHomeserver();
+    gateway = new FakeSynapseWithSelfLeave(homeserver).gateway();
+    room = homeserver.createRoom(OWNER);
+    homeserver.member(room, FORMER, 100).member(room, MODERATOR, 50).member(room, MEMBER, 0);
+  }
+
+  @Test
+  void noOwnerFormerOwnerModeratorOrMemberWritesAnyMore() {
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+
+    for (var person : List.of(OWNER, FORMER, MODERATOR, MEMBER)) {
+      for (var type : CONTENT) {
+        assertThat(homeserver.canSend(room, person, type)).as(person + " " + type).isFalse();
+      }
+      assertThat(homeserver.isMember(room, person)).isTrue();
+    }
+    assertThat(homeserver.canSend(room, ADMIN, "m.room.message")).isTrue();
+  }
+
+  @Test
+  void anExplicitEventLevelDoesNotBypassTheClosure() {
+    homeserver.eventLevel(room, "m.room.message", 0).eventLevel(room, "m.sticker", 0);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+
+    assertThat(homeserver.canSend(room, MEMBER, "m.room.message")).isFalse();
+    assertThat(homeserver.canSend(room, MEMBER, "m.sticker")).isFalse();
+  }
+
+  @Test
+  void theUndoRestoresThePreviousLevels() {
+    homeserver.eventLevel(room, "m.sticker", 0);
+    var before = homeserver.powerLevels(room);
+
+    gateway.closeRoomForDeletion(room);
+    assertThat(gateway.reopenRoomAfterDeletionUndo(room)).isTrue();
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
+    assertThat(homeserver.canSend(room, OWNER, "m.room.message")).isTrue();
+    assertThat(homeserver.canSend(room, MEMBER, "m.sticker")).isTrue();
+  }
+
+  /** A retry after a crash must not take the closed levels for the original ones. */
+  @Test
+  void closingTwiceStillRestoresTheOriginalLevels() {
+    var before = homeserver.powerLevels(room);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+    gateway.reopenRoomAfterDeletionUndo(room);
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
+  }
+
+  @Test
+  void aSecondDeletionAfterAnUndoClosesAgain() {
+    gateway.closeRoomForDeletion(room);
+    gateway.reopenRoomAfterDeletionUndo(room);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+
+    assertThat(homeserver.canSend(room, OWNER, "m.room.message")).isFalse();
+  }
+
+  @Test
+  void aSnapshotSomebodyElseWroteIsIgnored() {
+    homeserver.customState(
+        room,
+        MatrixRoomWriteClosure.MARKER_EVENT,
+        MODERATOR,
+        Map.of("previous", Map.of("users", Map.of(MODERATOR, 100))));
+
+    gateway.closeRoomForDeletion(room);
+    gateway.reopenRoomAfterDeletionUndo(room);
+
+    assertThat(homeserver.powerOf(room, MODERATOR)).isEqualTo(50);
+    assertThat(homeserver.powerOf(room, OWNER)).isEqualTo(100);
+  }
+
+  @Test
+  void anInvitedOwnerIsDemotedAsWell() {
+    var invited = FakeSynapseHomeserver.mxid("invited2730");
+    homeserver.invited(room, invited, 100);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+
+    assertThat(homeserver.powerOf(room, invited)).isZero();
+  }
+
+  @Test
+  void anOwnerWhoLeftCannotBeBroughtBackByAMember() {
+    homeserver.memberLeaves(room, FORMER);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+
+    assertThat(homeserver.powerLevels(room).get("invite")).isEqualTo(100);
+  }
+
+  @Test
+  void aCreatorWhoLeftDoesNotKeepTheRoomFromBeingClosed() {
+    homeserver.memberLeaves(room, OWNER);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+
+    assertThat(homeserver.canSend(room, FORMER, "m.room.message")).isFalse();
+  }
+
+  @Test
+  void whenOneOwnerCannotBeDemotedNothingIsConfirmedAndNobodyLosesTheirLevel() {
+    var before = homeserver.powerLevels(room);
+    homeserver.powerLevelWritesFailFor(OWNER);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isFalse();
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
+  }
+
+  @Test
+  void noRoomPowerIsHandedOutInAClosedRoom() {
+    gateway.closeRoomForDeletion(room);
+
+    assertThat(gateway.makeRoomAdmin(room, OWNER)).isFalse();
+    assertThat(homeserver.canSend(room, OWNER, "m.room.message")).isFalse();
+
+    gateway.reopenRoomAfterDeletionUndo(room);
+    assertThat(gateway.makeRoomAdmin(room, OWNER)).isTrue();
+  }
+
+  @Test
+  void aRoomThatWasNeverClosedHasNothingToRestore() {
+    var before = homeserver.powerLevels(room);
+
+    assertThat(gateway.reopenRoomAfterDeletionUndo(room)).isTrue();
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
+  }
+
+  @Test
+  void withoutARoomNothingIsConfirmed() {
+    assertThat(gateway.closeRoomForDeletion(" ")).isFalse();
+    assertThat(gateway.closeRoomForDeletion("!nowhere:oriso.test")).isFalse();
+    assertThat(gateway.reopenRoomAfterDeletionUndo("!nowhere:oriso.test")).isFalse();
+  }
+}

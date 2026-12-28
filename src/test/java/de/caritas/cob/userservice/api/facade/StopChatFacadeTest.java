@@ -4,6 +4,7 @@ import static de.caritas.cob.userservice.api.testHelper.TestConstants.ACTIVE_CHA
 import static de.caritas.cob.userservice.api.testHelper.TestConstants.CONSULTANT;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -16,6 +17,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.service.chat.GroupChatPermissionService;
 import de.caritas.cob.userservice.api.service.chat.RecurringGroupStopCoordinator;
+import java.util.function.Function;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -44,6 +46,12 @@ class StopChatFacadeTest {
   void setup() {
     when(this.actionsRegistry.buildContainerForType(Chat.class))
         .thenReturn(mockProvider.getActionContainer(Chat.class));
+    when(recurringStops.withLockedOccurrence(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              Function<Chat, ?> work = invocation.getArgument(1);
+              return work.apply(invocation.getArgument(0));
+            });
   }
 
   @Test

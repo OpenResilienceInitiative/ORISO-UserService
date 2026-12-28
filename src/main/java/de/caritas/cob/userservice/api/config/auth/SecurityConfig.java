@@ -383,6 +383,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET, "/users/addon-context", "/users/addon-context/client-profile")
                 .hasAuthority(TECHNICAL_DEFAULT)
+                // ORISO-Frontend#2730: ahead of the shared chat matcher below; ownership is checked
+                // in
+                // the service.
+                .requestMatchers(HttpMethod.DELETE, "/users/chat/{chatId:[0-9]+}")
+                .hasAuthority(UPDATE_CHAT)
                 .requestMatchers(
                     "/users/email",
                     "/users/drafts",
@@ -646,6 +651,8 @@ public class SecurityConfig {
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors",
+                    "/users/sessions/{sessionId:[0-9]+}/supervisors/history",
+                    "/service/users/sessions/{sessionId:[0-9]+}/supervisors/history",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
@@ -1041,6 +1048,8 @@ public class SecurityConfig {
                     "/service/users/calendar/proposals/{proposalId}/accept",
                     "/users/calendar/proposals/{proposalId}/decline",
                     "/service/users/calendar/proposals/{proposalId}/decline",
+                    "/users/calendar/invitation-appointments/{appointmentId}",
+                    "/service/users/calendar/invitation-appointments/{appointmentId}",
                     "/users/calendar/colleague-appointments",
                     "/service/users/calendar/colleague-appointments",
                     "/users/calendar/colleague-appointments/{appointmentId}",

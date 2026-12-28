@@ -80,6 +80,10 @@ class AgencyInviteLinkServiceTest {
 
   @Mock private de.caritas.cob.userservice.api.service.botprotection.AltchaService altchaService;
 
+  @Mock
+  private org.springframework.beans.factory.ObjectProvider<DirectInvitationService>
+      directInvitations;
+
   @InjectMocks private AgencyInviteLinkService service;
 
   @Mock private AdminScope adminScope;
@@ -627,6 +631,38 @@ class AgencyInviteLinkServiceTest {
     assertThatThrownBy(() -> service.getContext("direct"))
         .isInstanceOf(DirectLinkInactiveException.class);
     verify(repository, org.mockito.Mockito.never()).save(any());
+  }
+
+  /** #2035: neither the date nor a calendar entry is offered for a cancelled appointment. */
+  @Test
+  void cancelledAppointment_Should_RefuseTheContextAndTheRedeem() {
+    var link =
+        AgencyInviteLink.builder()
+            .token("direct")
+            .status(InviteLinkStatus.ACTIVE.name())
+            .tenantId(1L)
+            .linkKind(InviteLinkKind.COUNSELLOR.name())
+            .chatType(InviteLinkChatType.VIDEO.name())
+            .agencyId(5L)
+            .appointmentId(java.util.UUID.randomUUID())
+            .expiresAt(LocalDateTime.now().plusDays(1))
+            .build();
+    var invitations = Mockito.mock(DirectInvitationService.class);
+    when(directInvitations.getIfAvailable()).thenReturn(invitations);
+    Mockito.doThrow(new DirectLinkAppointmentCancelledException())
+        .when(invitations)
+        .requireAppointmentNotCancelled(link);
+    when(repository.findByToken("direct")).thenReturn(Optional.of(link));
+    when(repository.findByTokenAndStatus("direct", InviteLinkStatus.ACTIVE.name()))
+        .thenReturn(Optional.of(link));
+    Mockito.lenient()
+        .when(directInvitePolicy.allows(1L, 5L, InviteLinkChatType.VIDEO))
+        .thenReturn(true);
+
+    assertThatThrownBy(() -> service.getContext("direct"))
+        .isInstanceOf(DirectLinkAppointmentCancelledException.class);
+    assertThatThrownBy(() -> service.redeem("direct"))
+        .isInstanceOf(DirectLinkAppointmentCancelledException.class);
   }
 
   @Test

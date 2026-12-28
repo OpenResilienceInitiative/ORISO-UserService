@@ -1,5 +1,7 @@
 package de.caritas.cob.userservice.api.admin.service.asker;
 
+import de.caritas.cob.userservice.api.model.Session;
+
 /**
  * The technical {@code group-chat-system} and {@code group-chat-system-<tenantId>} users (see
  * {@code CreateChatFacade}) own every group session of their Träger, group circles and internal
@@ -15,5 +17,10 @@ public final class GroupChatSystemAccounts {
 
   public static boolean isTechnical(String userId) {
     return userId != null && userId.startsWith(PREFIX);
+  }
+
+  /** The session that stands next to a group chat in the same Matrix room; no counselling case. */
+  public static boolean isTechnicalSession(Session session) {
+    return session.getUser() != null && isTechnical(session.getUser().getUserId());
   }
 }

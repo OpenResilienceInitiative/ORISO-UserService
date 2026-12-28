@@ -214,8 +214,7 @@ public class ConsultantSessionListService {
         .total(total);
   }
 
-  private static void attachChat(
-      ConsultantSessionResponseDTO session, ConsultantSessionResponseDTO chat) {
+  static void attachChat(ConsultantSessionResponseDTO session, ConsultantSessionResponseDTO chat) {
     if (chat != null) {
       // The technical session retains its original assignment after group ownership transfers.
       session.setChat(chat.getChat());

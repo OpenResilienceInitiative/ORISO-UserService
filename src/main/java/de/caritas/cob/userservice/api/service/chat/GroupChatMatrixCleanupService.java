@@ -66,6 +66,24 @@ public class GroupChatMatrixCleanupService {
       throw new ConflictException("Group owner changed tenant");
   }
 
+  /**
+   * The owner row, then the chat row, like every writer and like the deletion itself; a circle that
+   * was deleted before the lock is refused with 409 (#2019).
+   *
+   * @return the locked chat in its committed state
+   */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public Chat lockUndeleted(Chat observed) {
+    lockOwner(observed.getChatOwner());
+    var current =
+        chats
+            .findByIdForUpdate(observed.getId())
+            .orElseThrow(() -> new ConflictException("Group no longer exists"));
+    entityManager.refresh(current, LockModeType.PESSIMISTIC_WRITE);
+    de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard.requireNotDeleted(current);
+    return current;
+  }
+
   @Transactional(propagation = Propagation.MANDATORY)
   public void lockGroup(Chat expected) {
     var ownerId = expected.getChatOwner().getId();
@@ -78,6 +96,8 @@ public class GroupChatMatrixCleanupService {
             .findByIdForUpdate(expected.getId())
             .orElseThrow(() -> new ConflictException("Group no longer exists"));
     entityManager.refresh(current, LockModeType.PESSIMISTIC_WRITE);
+    // A deleted circle is inactive too, so the checks below would let it pass (#2019).
+    de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard.requireNotDeleted(current);
     if (!Objects.equals(current.getChatOwner().getId(), ownerId)
         || !Objects.equals(current.getMatrixRoomId(), room)
         || current.getCurrentOccurrenceIndex() != occurrence

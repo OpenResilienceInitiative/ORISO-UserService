@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.Optional;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 /**
@@ -29,6 +30,7 @@ public class TemporaryAccountLinkResolver {
   private final @NonNull DirectInvitePolicy directInvitePolicy;
   private final @NonNull CallShareLinkService callShareLinks;
   private final @NonNull GuestAccountModePolicy guestAccountModes;
+  private final @NonNull ObjectProvider<DirectInvitationService> directInvitations;
 
   /**
    * The link a registration came through and the guest account mode it admits the guest under
@@ -72,6 +74,10 @@ public class TemporaryAccountLinkResolver {
     }
     // The one expiry decision, in UTC (410 DIRECT_LINK_EXPIRED); here only the status is left.
     CounsellorDirectLinkService.requireNotExpired(link);
+    var invitations = directInvitations == null ? null : directInvitations.getIfAvailable();
+    if (invitations != null) {
+      invitations.requireAppointmentNotCancelled(link);
+    }
     if (!InviteLinkStatus.ACTIVE.name().equals(link.getStatus())) {
       throw new BadRequestException("Invite link expired");
     }

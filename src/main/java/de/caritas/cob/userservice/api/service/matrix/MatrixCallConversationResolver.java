@@ -48,6 +48,8 @@ public class MatrixCallConversationResolver {
   private Optional<MatrixCallConversation> resolve(String room, boolean retainedRead) {
     var session = sessions.findByMatrixRoomId(room);
     var chat = chats.findByMatrixRoomId(room);
+    // ORISO-Frontend#2730: no new call in a deleted circle; its call history stays readable.
+    if (!retainedRead && chat.filter(Chat::isDeletionPending).isPresent()) return Optional.empty();
     if (session.isPresent() && chat.isPresent()) {
       // US#1628: every group chat has a technical shadow session in the same room. That pair is
       // the group chat. Any other session plus chat in one room stays ambiguous (fail closed).

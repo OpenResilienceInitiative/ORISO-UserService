@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.IdentityDeactivator;
 import de.caritas.cob.userservice.api.port.out.IdentityReactivator;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import java.time.LocalDateTime;
@@ -55,6 +56,7 @@ class IdentityReactivationSagaMariaDbIT {
   @Autowired private PlatformTransactionManager transactionManager;
   @MockitoBean private IdentityReactivator identityReactivator;
   @MockitoBean private IdentityDeactivator identityDeactivator;
+  @MockitoBean private DeletionNoticeService deletionNoticeService;
 
   private TransactionTemplate transactionTemplate;
 
