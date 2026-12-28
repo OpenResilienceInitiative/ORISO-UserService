@@ -3472,6 +3472,45 @@ paths:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
       security:
         - Bearer: [ ]
+  /users/sessions/{sessionId}/supervisors/history:
+    get:
+      tags:
+        - session-supervisor-controller
+      summary: 'Returns the side rooms of ended supervisions of a session, oldest first, to be read
+        only. For the counsellor on the case and its active supervisors.
+        [Authorization: Role: consultant]'
+      operationId: getSupervisionHistory
+      # The endpoint is implemented by the dedicated handwritten SessionSupervisorController.
+      # Do not add its mapping to the generated UsersApi implemented by UserController as well.
+      x-internal: true
+      parameters:
+        - name: sessionId
+          in: path
+          description: Session id
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        200:
+          description: OK - successful operation
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EndedSupervisionRoomDTO'
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - the caller is an advice seeker, or neither the counsellor on the
+            case nor one of its active supervisors
+        404:
+          description: NOT FOUND - a session with such an ID does not exist
+        500:
+          description: INTERNAL SERVER ERROR - server encountered unexpected condition
+      security:
+        - Bearer: [ ]
   /users/sessions/{sessionId}/case-handover/reclaim:
     post:
       tags:
@@ -5184,6 +5223,19 @@ components:
           type: boolean
           nullable: false
           description: Stored per-conversation preference; defaults to false
+    EndedSupervisionRoomDTO:
+      type: object
+      description: A side room whose supervisions have all ended.
+      required:
+        - matrixRoomId
+      properties:
+        matrixRoomId:
+          type: string
+        endedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the last supervision in the room ended; null for old records.
     SessionSupervisorResponseDTO:
       type: object
       description: An active supervision assignment for a session.
