@@ -76,10 +76,65 @@ class JoinAndLeaveChatFacadeTest {
               java.util.function.Function<Chat, ?> work = invocation.getArgument(1);
               return work.apply(invocation.getArgument(0));
             });
+    org.mockito.Mockito.lenient()
+        .when(
+            recurringStops.withLockedCircle(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+        .thenAnswer(
+            invocation -> {
+              java.util.function.Function<Chat, ?> work = invocation.getArgument(1);
+              return work.apply(invocation.getArgument(0));
+            });
     org.springframework.test.util.ReflectionTestUtils.setField(
         facade,
         "groupCounsellingDpaPolicy",
         de.caritas.cob.userservice.api.testHelper.PermittingDpaOwnerFixture.groupPolicy());
+  }
+
+  // #2019: a circle that does not repeat is left under the lock the deletion takes.
+  @Test
+  void leavingACircleThatDoesNotRepeatWorksOnTheLockedChat() {
+    Chat observed = activeMatrixChat();
+    when(observed.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+    Chat locked = mock(Chat.class);
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              java.util.function.Function<Chat, ?> work = invocation.getArgument(1);
+              return work.apply(locked);
+            })
+        .when(recurringStops)
+        .withLockedCircle(
+            org.mockito.ArgumentMatchers.eq(observed), org.mockito.ArgumentMatchers.any());
+    User user = matrixUser();
+    when(userService.getUserViaAuthenticatedUser(authenticatedUser)).thenReturn(Optional.of(user));
+    when(groupChatMembershipService.hasRemainingHumanMembers(locked, MATRIX_USER_ID))
+        .thenReturn(true);
+
+    facade.leaveChat(CHAT_ID, authenticatedUser);
+
+    verify(groupChatMembershipService).removeLeavingMemberFromRoom(locked, MATRIX_USER_ID);
+    verify(groupChatMembershipService, never())
+        .removeLeavingMemberFromRoom(observed, MATRIX_USER_ID);
+  }
+
+  @Test
+  void leavingACircleThatWasDeletedBeforeTheLockChangesNothing() {
+    Chat observed = activeMatrixChat();
+    when(observed.getConversationType())
+        .thenReturn(de.caritas.cob.userservice.api.model.ConversationType.SELF_HELP);
+    org.mockito.Mockito.doThrow(new ConflictException("deleted meanwhile"))
+        .when(recurringStops)
+        .withLockedCircle(
+            org.mockito.ArgumentMatchers.eq(observed), org.mockito.ArgumentMatchers.any());
+
+    assertThrows(ConflictException.class, () -> facade.leaveChat(CHAT_ID, authenticatedUser));
+
+    verify(groupChatMembershipService, never())
+        .removeLeavingMemberFromRoom(
+            org.mockito.ArgumentMatchers.<Chat>any(), org.mockito.ArgumentMatchers.any());
+    org.mockito.Mockito.verifyNoInteractions(groupChatRoleService);
+    verify(chatService, never()).deleteChat(org.mockito.ArgumentMatchers.any());
   }
 
   @Test

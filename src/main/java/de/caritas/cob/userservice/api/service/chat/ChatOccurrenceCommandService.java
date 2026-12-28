@@ -31,15 +31,12 @@ public class ChatOccurrenceCommandService {
   private final GroupChatLifecycleNotificationService lifecycleNotificationService;
   private final GroupChatNotificationRecipientService notificationRecipientService;
   private final GroupAppointmentMailQueue appointmentMailQueue;
+  private final GroupChatMatrixCleanupService matrixCleanup;
 
   @Transactional
   public void skip(Long seriesId, String actingConsultantId, LocalDateTime originalStartUtc) {
     assertCanModerate(seriesId, actingConsultantId);
-    var series =
-        chatRepository
-            .findById(seriesId)
-            .orElseThrow(() -> new NotFoundException("Chat Series not found"));
-    CircleDeletionGuard.requireNotDeleted(series);
+    var series = lockUndeleted(seriesId);
     int index = requireOccurrenceIndex(series, originalStartUtc);
     var existingException =
         exceptionRepository.findBySeries_IdAndOriginalOccurrenceStartUtc(
@@ -75,11 +72,7 @@ public class ChatOccurrenceCommandService {
       ChatModality overrideModality) {
     assertCanModerate(seriesId, actingConsultantId);
     validateOverride(overrideStartUtc, overrideDuration, overrideCapacity, overrideModality);
-    var series =
-        chatRepository
-            .findById(seriesId)
-            .orElseThrow(() -> new NotFoundException("Chat Series not found"));
-    CircleDeletionGuard.requireNotDeleted(series);
+    var series = lockUndeleted(seriesId);
     int index = requireOccurrenceIndex(series, originalStartUtc);
     var exception =
         exceptionRepository
@@ -103,6 +96,16 @@ public class ChatOccurrenceCommandService {
         index,
         originalStartUtc,
         overrideStartUtc == null ? originalStartUtc : overrideStartUtc);
+  }
+
+  /** Locked before the first write, so that a deletion is either seen here or waits (#2019). */
+  private Chat lockUndeleted(Long seriesId) {
+    var observed =
+        chatRepository
+            .findById(seriesId)
+            .orElseThrow(() -> new NotFoundException("Chat Series not found"));
+    CircleDeletionGuard.requireNotDeleted(observed);
+    return matrixCleanup.lockUndeleted(observed);
   }
 
   private void assertCanModerate(Long seriesId, String actingConsultantId) {
