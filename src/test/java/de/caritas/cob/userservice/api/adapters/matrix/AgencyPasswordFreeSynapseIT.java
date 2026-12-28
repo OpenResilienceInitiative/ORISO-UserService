@@ -228,6 +228,7 @@ class AgencyPasswordFreeSynapseIT {
     silentMembership =
         new AgencySilentMembershipService(
             consultants,
+            mock(de.caritas.cob.userservice.api.port.out.UserRepository.class),
             gateway,
             mock(UserHelper.class),
             mock(UsernameTranscoder.class),
