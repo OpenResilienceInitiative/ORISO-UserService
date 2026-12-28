@@ -313,6 +313,37 @@ class GroupChatMatrixCleanupServiceTest {
     locks.verify(entityManager).refresh(group, LockModeType.PESSIMISTIC_WRITE);
   }
 
+  @Test
+  void theUndeletedLockTakesTheOwnerThenTheChatAndReturnsItsCommittedState() {
+    var group = chat(7L);
+    when(chats.findByIdForUpdate(7L)).thenReturn(Optional.of(group));
+
+    org.assertj.core.api.Assertions.assertThat(service.lockUndeleted(group)).isSameAs(group);
+
+    var locks = inOrder(consultants, chats, entityManager);
+    locks.verify(consultants).findPictureOwnerForUpdate("owner");
+    locks.verify(chats).findByIdForUpdate(7L);
+    locks.verify(entityManager).refresh(group, LockModeType.PESSIMISTIC_WRITE);
+  }
+
+  @Test
+  void theUndeletedLockRefusesACircleDeletedBeforeTheLock() {
+    var group = chat(7L);
+    when(chats.findByIdForUpdate(7L)).thenReturn(Optional.of(group));
+    doAnswer(
+            invocation -> {
+              group.setDeletionDueAt(java.time.LocalDateTime.now().plusDays(1));
+              return null;
+            })
+        .when(entityManager)
+        .refresh(group, LockModeType.PESSIMISTIC_WRITE);
+
+    assertThatThrownBy(() -> service.lockUndeleted(group))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses
+                .CustomValidationHttpStatusException.class);
+  }
+
   /** #2019: the roster of a circle that was deleted before the lock is not changed any more. */
   @Test
   void groupLockRejectsACircleDeletedBeforeTheLock() {

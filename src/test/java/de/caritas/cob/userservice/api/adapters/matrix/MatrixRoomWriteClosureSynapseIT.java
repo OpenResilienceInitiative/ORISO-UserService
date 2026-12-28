@@ -200,6 +200,47 @@ class MatrixRoomWriteClosureSynapseIT {
     assertThat(send(owner)).containsKey("event_id");
   }
 
+  /** The account of a deleted counsellor is closed right after the commit, and it may repeat. */
+  @Test
+  void aClosedAccountIsOutOfTheRoomAndItsSessionsEnd() {
+    var password = UUID.randomUUID().toString();
+    call(
+        HttpMethod.PUT,
+        "/_synapse/admin/v2/users/" + owner,
+        adminToken,
+        Map.of("password", password));
+    // The person's own session, not a token the server took for itself.
+    var session =
+        (String)
+            call(
+                    HttpMethod.POST,
+                    "/_matrix/client/v3/login",
+                    null,
+                    Map.of(
+                        "type",
+                        "m.login.password",
+                        "identifier",
+                        Map.of("type", "m.id.user", "user", owner),
+                        "password",
+                        password))
+                .get("access_token");
+
+    assertThat(matrix.deactivateWithoutErasure(owner)).isTrue();
+    assertThat(matrix.deactivateWithoutErasure(owner)).isTrue();
+
+    org.awaitility.Awaitility.await()
+        .atMost(Duration.ofSeconds(30))
+        .untilAsserted(
+            () -> assertThat(joinedMembers()).contains(moderator, member).doesNotContain(owner));
+    assertThatThrownBy(
+            () -> call(HttpMethod.GET, "/_matrix/client/v3/account/whoami", session, null))
+        .isInstanceOfSatisfying(
+            HttpClientErrorException.class,
+            error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED));
+    assertThat(matrix.isUsableAccount(owner)).isFalse();
+    assertThat(send(member)).containsKey("event_id");
+  }
+
   @Test
   void aClosedRoomCanBePurged() {
     assertThat(matrix.closeRoomForDeletion(room)).isTrue();
@@ -238,6 +279,12 @@ class MatrixRoomWriteClosureSynapseIT {
 
   private Map<String, Object> levels() {
     return new HashMap<>(rooms.getPowerLevels(room, loginOf(owner)).orElseThrow());
+  }
+
+  private List<String> joinedMembers() {
+    var joined =
+        (Map<?, ?>) callInRoom(HttpMethod.GET, "/joined_members", member, null).get("joined");
+    return joined.keySet().stream().map(String::valueOf).toList();
   }
 
   private static String loginOf(String person) {

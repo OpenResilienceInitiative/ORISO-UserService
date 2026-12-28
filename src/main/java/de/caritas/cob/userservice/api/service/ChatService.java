@@ -187,6 +187,10 @@ public class ChatService {
               chatId));
     }
 
+    // Before the first write: a deletion that committed after the read above is seen here, and one
+    // that comes later waits for this edit.
+    participantReconciliationService.lockForEdit(chat);
+
     int oldRepeatCount = appointmentEvents.seedBeforeEdit(chat);
     Set<String> oldCounselorIds =
         groupChatParticipantRepository.findBySeriesId(chatId).stream()
