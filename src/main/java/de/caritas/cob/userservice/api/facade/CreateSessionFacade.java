@@ -62,6 +62,9 @@ public class CreateSessionFacade {
   private final @NonNull CaseSharingGate caseSharingGate;
   private final @NonNull de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
       teamSessionReadOnly;
+  private final @NonNull de.caritas.cob.userservice.api.admin.service.agency
+          .ConsultantAgencyAdminService
+      consultantAgencyAdminService;
 
   /**
    * Creates a new session for the provided user.
@@ -168,6 +171,7 @@ public class CreateSessionFacade {
     // Direct creation commences counselling immediately; check before persisting it.
     CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     dpaPolicy.requireForAgency(agencyDTO);
+    markCounsellorsOfTeamCentre(agencyDTO);
     // FE#2494 *4: the model is part of the first insert, so no separate stamp write joins a
     // surrounding transaction (direct appointment) and can mark it rollback-only.
     var session =
@@ -203,6 +207,7 @@ public class CreateSessionFacade {
   private Session initializeSession(UserDTO userDTO, User user, AgencyDTO agencyDTO) {
     var sessionData = fromUserDTO(userDTO);
     var isTeaming = isTrue(agencyDTO.getTeamAgency());
+    markCounsellorsOfTeamCentre(agencyDTO);
     boolean initialized = false;
     Long sessionId = null;
 
@@ -235,6 +240,27 @@ public class CreateSessionFacade {
       var stepWord = initialized ? "save session data" : "initialize session";
       var message = String.format("Could not %s for user %s.", stepWord, user.getUsername());
       throw new InternalServerErrorException(message, ex);
+    }
+  }
+
+  /**
+   * #2056: a centre can be on team counselling through a rule of its Träger or the platform, and
+   * then nobody ran the centre's type change that marks its counsellors. A team case needs that
+   * mark for its room members and for the team case list, so the centre's counsellors get it before
+   * the case exists. Counsellors who have it are left alone. A failure never refuses the
+   * registration: the next team case of the centre marks them.
+   */
+  private void markCounsellorsOfTeamCentre(AgencyDTO agencyDTO) {
+    if (!isTrue(agencyDTO.getTeamAgency()) || isNull(agencyDTO.getId())) {
+      return;
+    }
+    try {
+      consultantAgencyAdminService.markAllAssignedConsultantsAsTeamConsultant(agencyDTO.getId());
+    } catch (RuntimeException failure) {
+      log.warn(
+          "Counsellors of team agency {} could not be marked as team counsellors ({})",
+          agencyDTO.getId(),
+          failure.getClass().getSimpleName());
     }
   }
 
