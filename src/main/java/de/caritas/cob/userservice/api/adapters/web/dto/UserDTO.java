@@ -125,6 +125,15 @@ public class UserDTO implements UserRegistrationDTO {
   @JsonProperty("temporary")
   private boolean temporary;
 
+  /**
+   * ORISO-UserService#1050: the registration asks for an anonymous-style conversation, one that is
+   * offered by topic across counselling centres and asks for the privacy consent in the chat. Only
+   * this field says so; the postcode, placeholder or not, decides nothing.
+   */
+  @ApiModelProperty(required = false, example = "true")
+  @JsonProperty("anonymousStyle")
+  private boolean anonymousStyle;
+
   @ApiModelProperty(required = false, example = "\"1\"", position = 12)
   @JsonProperty("tenantId")
   private Long tenantId;

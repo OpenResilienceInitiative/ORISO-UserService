@@ -5,6 +5,8 @@ import static org.apache.commons.lang3.StringUtils.isBlank;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.CaseHandoverMatrixRepairTask;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverMatrixRepairTaskRepository;
 import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
@@ -149,9 +151,9 @@ public class CaseHandoverMatrixRepairService {
   }
 
   /**
-   * Queues the removal of a former supervisor from a Matrix room through the caller's own
-   * transaction (no new one): the kick is queued exactly when the supervision ends, and not at all
-   * when that transaction rolls back.
+   * Queues the removal of a former supervisor, or of the former owner of a supervised case, from a
+   * Matrix room through the caller's own transaction (no new one): the kick is queued exactly when
+   * the supervision or the ownership ends, and not at all when that transaction rolls back.
    */
   public void enqueueRemovalInCurrentTransaction(
       String roomId, String memberId, String operatorId, Long sessionId) {
@@ -521,7 +523,7 @@ public class CaseHandoverMatrixRepairService {
       boolean leave = task.getAction() == CaseHandoverMatrixRepairAction.LEAVE;
       boolean activeAccess = !leave && hasActiveAccess(task);
       if (task.getAction() == CaseHandoverMatrixRepairAction.REMOVE
-          && (activeAccess || supervisorIsActiveAgain(task))) {
+          && (activeAccess || belongsInRoomAgain(task))) {
         return true;
       }
       String loginId =
@@ -534,11 +536,10 @@ public class CaseHandoverMatrixRepairService {
         // supervision removal: the supervisor can still leave with their own token.
         return task.getAction() == CaseHandoverMatrixRepairAction.REMOVE
             && SUPERVISION_REMOVAL_REQUESTER.equals(task.getRequesterConsultantId())
-            && removeOrConfirmAbsent(task, null);
+            && removeThenRestoreIfReAdded(task, null);
       }
       // Re-checked after the login round trip: never kick on the strength of a stale check.
-      if (task.getAction() == CaseHandoverMatrixRepairAction.REMOVE
-          && supervisorIsActiveAgain(task)) {
+      if (task.getAction() == CaseHandoverMatrixRepairAction.REMOVE && belongsInRoomAgain(task)) {
         return true;
       }
       return switch (task.getAction()) {
@@ -724,40 +725,96 @@ public class CaseHandoverMatrixRepairService {
   }
 
   /**
-   * A queued supervision kick is void once the supervisor is authorised again: the active
-   * supervision row is the truth, not the task that was queued for an earlier removal.
+   * A queued supervision kick is void once the member is authorised again, as an active supervisor
+   * or as the counsellor who owns the case: the current rows are the truth, not the task that was
+   * queued for an earlier removal or handover. That holds only for a room the case still uses: the
+   * room of an ended supervision, or a client room the case has moved out of, is not reopened.
    */
-  private boolean supervisorIsActiveAgain(CaseHandoverMatrixRepairTask task) {
+  private boolean belongsInRoomAgain(CaseHandoverMatrixRepairTask task) {
     return SUPERVISION_REMOVAL_REQUESTER.equals(task.getRequesterConsultantId())
-        && sessionSupervisorRepository
-            .existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserId(
-                task.getSessionId(), task.getMemberId());
+        && (supervisorIsActive(task)
+            || sessionRepository.existsByIdAndConsultantMatrixUserId(
+                task.getSessionId(), task.getMemberId()))
+        && (isClientRoom(task) || isUsedByActiveSupervision(task));
+  }
+
+  private boolean isClientRoom(CaseHandoverMatrixRepairTask task) {
+    return sessionRepository
+        .findById(task.getSessionId())
+        .filter(session -> task.getRoomId().equals(session.getMatrixRoomId()))
+        .isPresent();
+  }
+
+  private boolean isUsedByActiveSupervision(CaseHandoverMatrixRepairTask task) {
+    return sessionSupervisorRepository.findBySessionIdAndIsActiveTrue(task.getSessionId()).stream()
+        .anyMatch(supervision -> task.getRoomId().equals(supervision.getMatrixRoomId()));
   }
 
   /**
-   * A re-add can commit between the last active-supervision check and the remote kick. After the
-   * kick the database is therefore checked once more; if the supervisor is active again they are
-   * invited and joined again, using the same steps as the add path.
+   * A re-add or a take-back can commit between the last check and the remote kick. After the kick
+   * the database is therefore checked once more; a member who belongs in the room again is let back
+   * in. A failed restore is not repeated by this task, because the next run finds the member
+   * authorised and is done. A supervisor of the client room is handed to the observation instead;
+   * the owner is synced into the rooms of running supervisions when they open the case.
    */
   private boolean removeThenRestoreIfReAdded(CaseHandoverMatrixRepairTask task, String token) {
     if (!removeOrConfirmAbsent(task, token)) {
       return false;
     }
-    if (!supervisorIsActiveAgain(task)) {
+    if (!belongsInRoomAgain(task)) {
       return true;
     }
     log.info(
-        "Supervisor of session {} was re-added during removal from room {}; restoring membership",
+        "Member of session {} was authorised again during removal from room {}; restoring membership",
         task.getSessionId(),
         task.getRoomId());
+    boolean restored = restoreMembership(task, token);
+    // The case can be handed on while the restore is in flight. When this run outlived the
+    // scheduler lease, another instance may even have finished that newer removal and deleted the
+    // task. Never keep a membership on the earlier check, nor after a join whose answer was lost.
+    if (!belongsInRoomAgain(task)) {
+      return handOverToSupervisionRemoval(task);
+    }
+    return restored || handOverToObservation(task);
+  }
+
+  /**
+   * Queues the read-only client-room access of a supervisor who is active again, invited by the
+   * counsellor who owns the case now. Not for the owner, whom the observation would make read-only.
+   *
+   * @return whether the observation took over
+   */
+  private boolean handOverToObservation(CaseHandoverMatrixRepairTask task) {
+    if (!isClientRoom(task) || !supervisorIsActive(task)) {
+      return false;
+    }
+    String ownerId =
+        sessionRepository
+            .findById(task.getSessionId())
+            .map(Session::getConsultant)
+            .map(Consultant::getMatrixUserId)
+            .orElse(null);
+    if (task.getMemberId().equals(ownerId)) {
+      return false;
+    }
+    enqueueSupervisorObservation(
+        task.getRoomId(),
+        task.getMemberId(),
+        task.getSessionId(),
+        isBlank(ownerId) ? task.getOperatorId() : ownerId);
+    return true;
+  }
+
+  private boolean restoreMembership(CaseHandoverMatrixRepairTask task, String token) {
     try {
-      if (!isBlank(token)) {
-        try {
-          matrixSynapseService.inviteUserToRoom(task.getRoomId(), task.getMemberId(), token);
-        } catch (Exception exception) {
-          // "already in the room" or a failed invite: joining below decides.
-          log.debug("Re-invite of supervisor skipped: {}", exception.getClass().getSimpleName());
-        }
+      if (isBlank(token)) {
+        return joinSideRoomThroughAdmin(task);
+      }
+      try {
+        matrixSynapseService.inviteUserToRoom(task.getRoomId(), task.getMemberId(), token);
+      } catch (Exception exception) {
+        // "already in the room" or a failed invite: joining below decides.
+        log.debug("Re-invite of supervisor skipped: {}", exception.getClass().getSimpleName());
       }
       String memberToken = matrixSynapseService.loginAsUserAccessToken(task.getMemberId());
       return !isBlank(memberToken) && matrixSynapseService.joinRoom(task.getRoomId(), memberToken);
@@ -768,6 +825,24 @@ public class CaseHandoverMatrixRepairService {
           exception.getClass().getSimpleName());
       return false;
     }
+  }
+
+  /**
+   * The rooms are invite-only, so without an operator who can invite, the technical admin lets the
+   * member back in, the same way the owner is synced into the side rooms. Only for the side room of
+   * a running supervision, where all members are staff: one of them is impersonated to admit the
+   * admin, which must never happen to an advice seeker in a current or former client room.
+   */
+  private boolean joinSideRoomThroughAdmin(CaseHandoverMatrixRepairTask task) {
+    if (isClientRoom(task) || !isUsedByActiveSupervision(task)) {
+      return false;
+    }
+    var otherMembers =
+        matrixSynapseService.getRoomMembers(task.getRoomId()).orElse(List.of()).stream()
+            .filter(member -> !member.equals(task.getMemberId()))
+            .toList();
+    return matrixSynapseService.forceJoinUserToRoom(
+        task.getRoomId(), task.getMemberId(), otherMembers);
   }
 
   private boolean removeOrConfirmAbsent(CaseHandoverMatrixRepairTask task, String token) {
@@ -783,7 +858,7 @@ public class CaseHandoverMatrixRepairService {
     if (SUPERVISION_REMOVAL_REQUESTER.equals(task.getRequesterConsultantId())) {
       String memberToken = matrixSynapseService.loginAsUserAccessToken(task.getMemberId());
       if (!isBlank(memberToken)
-          && !supervisorIsActiveAgain(task)
+          && !belongsInRoomAgain(task)
           && matrixSynapseService.leaveRoom(task.getRoomId(), memberToken)) {
         return true;
       }

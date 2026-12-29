@@ -113,9 +113,11 @@ public class SessionToConsultantVerifier {
       return;
     }
 
-    // Topic-based external-inbound enquiries are routed by topic, not agency. An eligible
-    // consultant may have the session's topic without sharing its (deprecated/fallback) agency.
-    if (this.conditionProvider.isConsultantAssignedToSessionTopic(consultant, session)) {
+    // Only an anonymous-style enquiry is offered by topic across centres. An ordinary enquiry
+    // stays with its centre until it is accepted (#1050); once in progress, a colleague with the
+    // topic may take it over as before.
+    if ((session.isAnonymousStyle() || this.conditionProvider.isSessionInProgress(session))
+        && this.conditionProvider.isConsultantAssignedToSessionTopic(consultant, session)) {
       return;
     }
 
