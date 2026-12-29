@@ -28,6 +28,11 @@ public interface GroupAppointmentMailOutboxRepository
           String recipientId,
           List<GroupAppointmentMailOutbox.EventType> eventTypes);
 
+  boolean existsBySeriesIdAndEventTypeAndStatusIn(
+      Long seriesId,
+      GroupAppointmentMailOutbox.EventType eventType,
+      List<GroupAppointmentMailOutbox.Status> statuses);
+
   List<GroupAppointmentMailOutbox>
       findTop100ByStatusAndDueAtUtcLessThanEqualAndNextAttemptAtUtcLessThanEqualOrderByDueAtUtcAsc(
           GroupAppointmentMailOutbox.Status status,

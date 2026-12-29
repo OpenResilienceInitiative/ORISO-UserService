@@ -20,6 +20,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpS
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.IdentityDeactivator;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.service.AskerEnquiryCloser;
@@ -43,6 +44,7 @@ public class AskerUserAdminFacade {
   private final @NonNull UserService userService;
   private final @NonNull UsernameTranscoder usernameTranscoder;
   private final @NonNull DeletionLifecycleService deletionLifecycleService;
+  private final @NonNull DeletionNoticeService deletionNoticeService;
   private final @NonNull AdminScope adminScope;
   private final @NonNull AskerAdminSearchService askerAdminSearchService;
   private final @NonNull AskerEnquiryCloser askerEnquiryCloser;
@@ -71,6 +73,7 @@ public class AskerUserAdminFacade {
     this.deletionLifecycleService.beginUserDeletion(user, null);
     this.userService.saveUser(user);
     this.askerEnquiryCloser.closeOpenEnquiries(user);
+    this.deletionNoticeService.accountDeletionScheduled(user);
   }
 
   /** A group-chat system account owns its Träger's group chats and only goes with the Träger. */
