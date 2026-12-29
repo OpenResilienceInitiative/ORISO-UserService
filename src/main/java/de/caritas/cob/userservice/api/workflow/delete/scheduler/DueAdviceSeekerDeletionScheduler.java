@@ -6,7 +6,6 @@ import de.caritas.cob.userservice.api.workflow.delete.service.DeleteUserAccountS
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletedCounsellorMatrixAccountService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import java.time.Duration;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -42,20 +41,14 @@ public class DueAdviceSeekerDeletionScheduler {
     if (acquired.isEmpty()) {
       return;
     }
-    var lease = new AtomicReference<>(acquired.get());
+    var lease = new KeptLease(claims, acquired.get(), claimDuration);
     try {
       tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
       // Each account, each step of its deletion and each chat in it starts with the full claim
-      // duration, however long the run already takes: the nightly run recovers interrupted claims
-      // as
-      // soon as this lease has expired, and this run then stops. The deletion
-      // itself must not run inside the lease's transaction: it commits step by step.
-      BooleanSupplier runStillOwned =
-          () -> {
-            var renewed = claims.renew(lease.get(), claimDuration);
-            renewed.ifPresent(lease::set);
-            return renewed.isPresent();
-          };
+      // duration, and a step that takes longer keeps it: the nightly run recovers interrupted
+      // claims as soon as this lease has expired. The deletion itself must not run inside the
+      // lease's transaction: it commits step by step.
+      BooleanSupplier runStillOwned = lease::isStillHeld;
       // First: until this has worked, a deleted counsellor may still read in Matrix.
       matrixAccounts.closeOpenAccounts(runStillOwned);
       deleteUserAccountService.deleteDueAdviceSeekers(runStillOwned);
@@ -63,7 +56,7 @@ public class DueAdviceSeekerDeletionScheduler {
     } finally {
       TenantContext.clear();
       try {
-        claims.release(lease.get());
+        lease.close();
       } catch (RuntimeException exception) {
         log.warn(
             "Could not release the due account deletion claim ({})",

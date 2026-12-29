@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 
 import de.caritas.cob.userservice.api.service.archive.ChatRoomStateRepair;
+import de.caritas.cob.userservice.api.service.archive.CircleCancellationNotices;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingCircleDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingSessionDeletionPurgeService;
@@ -22,7 +23,8 @@ import org.springframework.stereotype.Component;
  * D1): a due chat goes with the next run, so at most about a minute later. Deleted self-help
  * circles go the same way (ORISO-Frontend#2730). One replica at a time: each chat is purged only
  * while this run still holds its lease, so a long run is never overlapped by the next one. It also
- * repairs the rooms of chats whose deletion or undo did not go through.
+ * repairs the rooms of chats whose deletion or undo did not go through, and writes the cancellation
+ * notices of deleted circles that could not be written at once.
  */
 @Slf4j
 @Component
@@ -34,6 +36,7 @@ public class PendingSessionDeletionScheduler {
   private final @NonNull PendingSessionDeletionPurgeService purgeService;
   private final @NonNull PendingCircleDeletionPurgeService circlePurgeService;
   private final @NonNull ChatRoomStateRepair roomStateRepair;
+  private final @NonNull CircleCancellationNotices cancellationNotices;
   private final @NonNull ScheduledTaskClaimService claims;
 
   @Value("${session.deletion.purge.claim.duration:PT2M}")
@@ -59,6 +62,12 @@ public class PendingSessionDeletionScheduler {
       var waitingRooms = roomStateRepair.waitingRooms();
       if (!repairWhileHeld(lease.get(), waitingRooms.stream().limit(1).toList())) {
         return;
+      }
+      // Before the circles go: the notices are written from their rows.
+      for (var chatId : cancellationNotices.owedCircles()) {
+        if (!claims.runIfHeld(lease.get(), () -> cancellationNotices.publishOwed(chatId))) {
+          return;
+        }
       }
       for (var due : failedLast(allDue())) {
         if (!claims.runIfHeld(lease.get(), () -> purge(due))) {

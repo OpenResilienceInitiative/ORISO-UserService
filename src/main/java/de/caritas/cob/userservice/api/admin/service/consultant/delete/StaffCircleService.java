@@ -9,7 +9,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpS
 import de.caritas.cob.userservice.api.facade.ChatConverter;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Chat;
-import de.caritas.cob.userservice.api.model.ChatAgency;
+import de.caritas.cob.userservice.api.model.ChatOccurrenceException;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
@@ -34,6 +34,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,6 +44,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -134,11 +136,16 @@ public class StaffCircleService {
   @Transactional(readOnly = true)
   public Preview preview(String consultantId) {
     var owned = chatRepository.findByChatOwnerId(consultantId);
-    var circles =
+    var owners = eligibleOwnersOf(owned);
+    var live =
         owned.stream()
-            .filter(this::needsDecision)
+            .filter(owners::needDecision)
             .sorted(Comparator.comparing(Chat::getId))
-            .map(this::view)
+            .toList();
+    var exceptions = exceptionsOf(live);
+    var circles =
+        live.stream()
+            .map(circle -> view(circle, owners, exceptions.getOrDefault(circle.getId(), List.of())))
             .toList();
     var archived = owned.stream().filter(StaffCircleService::isArchivedCircle).toList();
     return new Preview(
@@ -159,9 +166,11 @@ public class StaffCircleService {
   @Transactional(propagation = Propagation.MANDATORY)
   public Consultant lockForDeletionWithoutDecision(String consultantId) {
     var leaving = consultantRows.lockActiveConsultant(consultantId);
-    if (deletionSettingsService.circleRuleForStaffDeletion() == StaffCircleRule.TAKEOVER_REQUIRED
-        && lockCirclesOf(consultantId).stream().anyMatch(this::needsDecision)) {
-      throw conflict(HttpStatusExceptionReason.CIRCLE_TAKEOVER_REQUIRED);
+    if (deletionSettingsService.circleRuleForStaffDeletion() == StaffCircleRule.TAKEOVER_REQUIRED) {
+      var owned = lockCirclesOf(consultantId);
+      if (owned.stream().anyMatch(eligibleOwnersOf(owned)::needDecision)) {
+        throw conflict(HttpStatusExceptionReason.CIRCLE_TAKEOVER_REQUIRED);
+      }
     }
     return leaving;
   }
@@ -180,7 +189,8 @@ public class StaffCircleService {
     var accounts = lockAccounts(consultantId, decisions);
     var leaving = accounts.get(consultantId);
     var owned = lockCirclesOf(consultantId);
-    var live = owned.stream().filter(this::needsDecision).toList();
+    var owners = eligibleOwnersOf(owned);
+    var live = owned.stream().filter(owners::needDecision).toList();
     var archived = owned.stream().filter(StaffCircleService::isArchivedCircle).toList();
 
     if (!live.stream().map(Chat::getId).collect(Collectors.toSet()).equals(decisions.keySet())) {
@@ -197,7 +207,7 @@ public class StaffCircleService {
         deletions.add(circle.getId());
         continue;
       }
-      if (eligibleOwnersOf(circle).stream()
+      if (owners.of(circle).stream()
           .noneMatch(candidate -> candidate.getId().equals(decision.newOwnerId()))) {
         throw conflict(HttpStatusExceptionReason.CIRCLE_NEW_OWNER_NOT_ELIGIBLE);
       }
@@ -320,30 +330,74 @@ public class StaffCircleService {
     return accounts;
   }
 
-  private CircleView view(Chat circle) {
-    var eligible = eligibleOwnersOf(circle);
+  private CircleView view(
+      Chat circle, EligibleOwners owners, List<ChatOccurrenceException> exceptions) {
+    var eligible = owners.of(circle);
     return new CircleView(
         circle.getId(),
         kindOf(circle),
         circle.getTopic(),
-        nextDateOf(circle),
-        proposalFor(circle, eligible),
+        nextDateOf(circle, exceptions),
+        proposalFor(eligible, owners.rosterOf(circle)),
         eligible.stream()
             .map(owner -> new NewOwner(owner.getId(), owner.getFirstName(), owner.getLastName()))
             .toList());
   }
 
+  /** Who may take over each chat, and who takes part in it, by chat id. */
+  private record EligibleOwners(
+      Map<Long, List<Consultant>> byChat, Map<Long, List<GroupChatParticipant>> rosters) {
+
+    private List<Consultant> of(Chat chat) {
+      return byChat.getOrDefault(chat.getId(), List.of());
+    }
+
+    private List<GroupChatParticipant> rosterOf(Chat chat) {
+      return rosters.getOrDefault(chat.getId(), List.of());
+    }
+
+    private boolean needDecision(Chat chat) {
+      if (chat.isDeletionPending()) {
+        return false;
+      }
+      return isCircle(chat) || (isTeamChat(chat) && (!chat.isMembersOnly() || !of(chat).isEmpty()));
+    }
+  }
+
   /**
-   * Active counsellors of the circle's own counselling centres; for a members-only team chat, the
+   * Active counsellors of each circle's own counselling centres; for a members-only team chat, the
    * active colleagues who take part in it. An agency admin only sees and picks colleagues of the
-   * centres they administer.
+   * centres they administer. The rows of all chats are read together, but every chat is decided
+   * from its own centres or participants only.
    */
-  private List<Consultant> eligibleOwnersOf(Chat circle) {
+  private EligibleOwners eligibleOwnersOf(List<Chat> owned) {
+    var open =
+        owned.stream()
+            .filter(chat -> !chat.isDeletionPending())
+            .filter(chat -> isCircle(chat) || isTeamChat(chat))
+            .toList();
+    if (open.isEmpty()) {
+      return new EligibleOwners(Map.of(), Map.of());
+    }
+    var ownCentres =
+        adminScope.current() instanceof AdminScope.Agencies own ? Set.copyOf(own.ids()) : null;
+    var rosters =
+        participantRepository.findBySeriesIdInOrderById(idsOf(open)).stream()
+            .collect(Collectors.groupingBy(GroupChatParticipant::getSeriesId));
+    var candidates = colleaguesAt(open.stream().filter(chat -> !isPrivate(chat)), ownCentres);
+    candidates.putAll(
+        participantsOf(open.stream().filter(StaffCircleService::isPrivate), rosters, ownCentres));
+    var byChat = new HashMap<Long, List<Consultant>>();
+    open.forEach(
+        chat ->
+            byChat.put(
+                chat.getId(),
+                eligibleAmong(candidates.getOrDefault(chat.getId(), List.of()), chat)));
+    return new EligibleOwners(byChat, rosters);
+  }
+
+  private static List<Consultant> eligibleAmong(List<ConsultantAgency> candidates, Chat circle) {
     var leaving = circle.getChatOwner();
-    var candidates =
-        isTeamChat(circle) && circle.isMembersOnly()
-            ? participantsOf(circle)
-            : colleaguesAt(circle);
     return candidates.stream()
         .map(ConsultantAgency::getConsultant)
         .filter(candidate -> !candidate.getId().equals(leaving.getId()))
@@ -363,32 +417,69 @@ public class StaffCircleService {
         .toList();
   }
 
-  private List<ConsultantAgency> participantsOf(Chat teamChat) {
-    var ids =
-        participantRepository.findBySeriesId(teamChat.getId()).stream()
-            .map(GroupChatParticipant::getConsultantId)
-            .collect(Collectors.toSet());
-    if (ids.isEmpty()) {
-      return List.of();
+  /**
+   * @param ownCentres the centres an agency admin administers; null for everybody else
+   */
+  private Map<Long, List<ConsultantAgency>> participantsOf(
+      Stream<Chat> privateChats,
+      Map<Long, List<GroupChatParticipant>> rosters,
+      Set<Long> ownCentres) {
+    var memberIds = new HashMap<Long, Set<String>>();
+    privateChats.forEach(
+        chat ->
+            memberIds.put(
+                chat.getId(),
+                rosters.getOrDefault(chat.getId(), List.of()).stream()
+                    .map(GroupChatParticipant::getConsultantId)
+                    .collect(Collectors.toSet())));
+    var everyone = memberIds.values().stream().flatMap(Set::stream).collect(Collectors.toSet());
+    if (everyone.isEmpty()) {
+      return Map.of();
     }
-    var relations = consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(ids);
-    return adminScope.current() instanceof AdminScope.Agencies own
-        ? relations.stream().filter(relation -> own.ids().contains(relation.getAgencyId())).toList()
-        : relations;
+    var relations =
+        consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(everyone).stream()
+            .filter(relation -> ownCentres == null || ownCentres.contains(relation.getAgencyId()))
+            .collect(Collectors.groupingBy(relation -> relation.getConsultant().getId()));
+    return relationsByChat(memberIds, relations);
   }
 
-  private List<ConsultantAgency> colleaguesAt(Chat circle) {
-    Set<Long> agencyIds =
-        chatAgencyRepository.findByChat_Id(circle.getId()).stream()
-            .map(ChatAgency::getAgencyId)
-            .collect(Collectors.toCollection(HashSet::new));
-    if (adminScope.current() instanceof AdminScope.Agencies own) {
-      agencyIds.retainAll(own.ids());
+  private Map<Long, List<ConsultantAgency>> colleaguesAt(
+      Stream<Chat> openChats, Set<Long> ownCentres) {
+    var chatIds = idsOf(openChats.toList());
+    if (chatIds.isEmpty()) {
+      return new HashMap<>();
     }
-    if (agencyIds.isEmpty()) {
-      return List.of();
+    var centres = new HashMap<Long, Set<Long>>();
+    chatAgencyRepository.findAgencyIdsByChatIds(chatIds).stream()
+        .filter(row -> ownCentres == null || ownCentres.contains(row.agencyId()))
+        .forEach(
+            row ->
+                centres.computeIfAbsent(row.chatId(), id -> new HashSet<>()).add(row.agencyId()));
+    var everyCentre = centres.values().stream().flatMap(Set::stream).collect(Collectors.toSet());
+    if (everyCentre.isEmpty()) {
+      return new HashMap<>();
     }
-    return consultantAgencyRepository.findByAgencyIdInAndDeleteDateIsNull(agencyIds);
+    var relations =
+        consultantAgencyRepository.findByAgencyIdInAndDeleteDateIsNull(everyCentre).stream()
+            .collect(Collectors.groupingBy(ConsultantAgency::getAgencyId));
+    return relationsByChat(centres, relations);
+  }
+
+  private static <K> Map<Long, List<ConsultantAgency>> relationsByChat(
+      Map<Long, Set<K>> keysByChat, Map<K, List<ConsultantAgency>> relations) {
+    var byChat = new HashMap<Long, List<ConsultantAgency>>();
+    keysByChat.forEach(
+        (chatId, keys) ->
+            byChat.put(
+                chatId,
+                keys.stream()
+                    .flatMap(key -> relations.getOrDefault(key, List.of()).stream())
+                    .toList()));
+    return byChat;
+  }
+
+  private static List<Long> idsOf(List<Chat> chats) {
+    return chats.stream().map(Chat::getId).toList();
   }
 
   private static boolean isActive(Consultant candidate) {
@@ -399,13 +490,13 @@ public class StaffCircleService {
   }
 
   /** The deleting admin where eligible, else who already moderates the circle, else the first. */
-  private String proposalFor(Chat circle, List<Consultant> eligible) {
+  private String proposalFor(List<Consultant> eligible, List<GroupChatParticipant> roster) {
     var ids = eligible.stream().map(Consultant::getId).toList();
     var admin = authenticatedUser.getUserId();
     if (ids.contains(admin)) {
       return admin;
     }
-    return participantRepository.findBySeriesId(circle.getId()).stream()
+    return roster.stream()
         .filter(member -> member.getRole() != ParticipantRole.PARTICIPANT)
         .filter(member -> ids.contains(member.getConsultantId()))
         .min(
@@ -417,19 +508,20 @@ public class StaffCircleService {
         .orElseGet(() -> ids.isEmpty() ? null : ids.getFirst());
   }
 
-  private LocalDateTime nextDateOf(Chat circle) {
+  private Map<Long, List<ChatOccurrenceException>> exceptionsOf(List<Chat> chats) {
+    var dated = chats.stream().filter(Chat::hasDates).toList();
+    return dated.isEmpty()
+        ? Map.of()
+        : occurrenceExceptions.findBySeries_IdIn(idsOf(dated)).stream()
+            .collect(Collectors.groupingBy(exception -> exception.getSeries().getId()));
+  }
+
+  private LocalDateTime nextDateOf(Chat circle, List<ChatOccurrenceException> exceptions) {
     if (!circle.hasDates()) {
       return null;
     }
     var now = LocalDateTime.now(clock);
-    return projector
-        .project(
-            circle,
-            occurrenceExceptions.findBySeries_Id(circle.getId()),
-            now,
-            now.plusYears(DATE_HORIZON_YEARS),
-            1)
-        .stream()
+    return projector.project(circle, exceptions, now, now.plusYears(DATE_HORIZON_YEARS), 1).stream()
         .map(ChatOccurrence::start)
         .findFirst()
         .orElse(null);
@@ -465,12 +557,8 @@ public class StaffCircleService {
     return isCircle(chat) ? CircleKind.CIRCLE : CircleKind.TEAM_CHAT;
   }
 
-  private boolean needsDecision(Chat chat) {
-    if (chat.isDeletionPending()) {
-      return false;
-    }
-    return isCircle(chat)
-        || (isTeamChat(chat) && (!chat.isMembersOnly() || !eligibleOwnersOf(chat).isEmpty()));
+  private static boolean isPrivate(Chat chat) {
+    return isTeamChat(chat) && chat.isMembersOnly();
   }
 
   private static boolean isArchivedCircle(Chat chat) {

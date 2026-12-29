@@ -8,11 +8,13 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface ChatRepository extends CrudRepository<Chat, Long> {
 
@@ -75,6 +77,41 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
       "update Chat c set c.deletionDueAt = :dueAt, c.active = false"
           + " where c.id = :chatId and c.deletionDueAt is null")
   int markDeletionPending(@Param("chatId") Long chatId, @Param("dueAt") LocalDateTime dueAt);
+
+  /** The cancellation notices of a circle that is being deleted have to be written. */
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "update Chat c set c.cancellationNoticeOwedBy = :deletedBy,"
+          + " c.cancellationNoticeOwedSince = :since where c.id = :chatId")
+  int oweCancellationNotice(
+      @Param("chatId") Long chatId,
+      @Param("deletedBy") String deletedBy,
+      @Param("since") LocalDateTime since);
+
+  /** All of them are written. */
+  @Transactional
+  @Modifying
+  @Query(
+      "update Chat c set c.cancellationNoticeOwedBy = null, c.cancellationNoticeOwedSince = null"
+          + " where c.id = :chatId")
+  int settleCancellationNotice(@Param("chatId") Long chatId);
+
+  @Query(
+      "select c.id from Chat c where c.cancellationNoticeOwedSince >= :since"
+          + " order by c.cancellationNoticeOwedSince desc, c.id")
+  List<Long> findIdsOwingCancellationNoticeSince(
+      @Param("since") LocalDateTime since, Pageable page);
+
+  /**
+   * Locks the chat for a write that must not land in a deleted one, and reads its latest committed
+   * state, whatever this transaction read before. Waits for a deletion that still runs.
+   *
+   * @return one entry when the chat exists and is not deleted, else none
+   */
+  @Query(
+      value = "SELECT id FROM chat WHERE id = :chatId AND deletion_due_at IS NULL FOR UPDATE",
+      nativeQuery = true)
+  List<Object> lockUndeleted(@Param("chatId") Long chatId);
 
   /** Deleted circles whose window has passed, as candidates; each is checked again when purged. */
   @Query("select c.id from Chat c where c.deletionDueAt <= :now order by c.deletionDueAt, c.id")

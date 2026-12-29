@@ -45,8 +45,7 @@ public class MatrixCallBindingService {
     var existing = existing(proposed);
     if (existing.isPresent()) return matches(existing.get(), proposed);
     try {
-      writer.insert(proposed);
-      return true;
+      return writer.insert(proposed);
     } catch (DataIntegrityViolationException collision) {
       // Read the committed winner; unrelated database errors must still propagate.
       return existing(proposed).map(value -> matches(value, proposed)).orElseThrow(() -> collision);
@@ -59,8 +58,7 @@ public class MatrixCallBindingService {
   public boolean registerWhileSourceLocked(MatrixCallBinding proposed) {
     var existing = existing(proposed);
     if (existing.isPresent()) return matches(existing.get(), proposed);
-    bindings.saveAndFlush(proposed);
-    return true;
+    return writer.insertWhileUndeleted(proposed);
   }
 
   public java.util.Set<String> invitedMembers(String sourceRoom, String callId) {

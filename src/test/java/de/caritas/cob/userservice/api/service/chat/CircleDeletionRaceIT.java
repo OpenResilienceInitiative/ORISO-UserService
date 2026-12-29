@@ -26,16 +26,19 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
+import de.caritas.cob.userservice.api.model.MatrixCallBinding;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ChatOccurrenceExceptionRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
+import de.caritas.cob.userservice.api.port.out.MatrixCallBindingRepository;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
 import de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService;
+import de.caritas.cob.userservice.api.service.matrix.MatrixCallBindingService;
 import de.caritas.cob.userservice.api.service.notification.GroupAppointmentMailQueue;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -79,6 +82,8 @@ class CircleDeletionRaceIT {
   @Autowired private PlatformTransactionManager transactions;
 
   @Autowired private ChatService chatService;
+  @Autowired private MatrixCallBindingService callBindings;
+  @Autowired private MatrixCallBindingRepository bindings;
   @Autowired private StartChatFacade startChat;
   @Autowired private AssignChatFacade assignChat;
   @Autowired private GroupInviteRegistration inviteRegistration;
@@ -291,6 +296,38 @@ class CircleDeletionRaceIT {
             })
         .when((GroupAppointmentMailQueue) AopTestUtils.getUltimateTargetObject(appointmentMails))
         .seedOccurrence(any(), anyInt(), any(), any());
+  }
+
+  /** The call was looked up in Matrix while the owner deleted the circle: it is not bound. */
+  @org.junit.jupiter.api.Test
+  void noCallIsBoundToACircleDeletedMeanwhile() {
+    circle = circle(1, 0);
+    assertThat(callBindings.register(call("before"))).isTrue();
+
+    commitDeletion();
+
+    assertThat(callBindings.register(call("after"))).isFalse();
+    var transaction = new TransactionTemplate(transactions);
+    assertThat(
+            transaction.<Boolean>execute(
+                status -> callBindings.registerWhileSourceLocked(call("locked"))))
+        .isFalse();
+    assertThat(bindings.findRunningIds("!deletion-race:matrix.test")).hasSize(1);
+    bindings.deleteAll(bindings.findAllById(bindings.findRunningIds("!deletion-race:matrix.test")));
+  }
+
+  private MatrixCallBinding call(String id) {
+    return MatrixCallBinding.builder()
+        .sourceRoomId("!deletion-race:matrix.test")
+        .callId(id)
+        .mediaRoomId("!media-" + id + ":matrix.test")
+        .callerMatrixId(owner.getMatrixUserId())
+        .chatId(circle.getId())
+        .tenantId(1L)
+        .invitedAt(1L)
+        .inviteExpiresAt(2L)
+        .invitedMatrixIds(Set.of())
+        .build();
   }
 
   private User asker() {

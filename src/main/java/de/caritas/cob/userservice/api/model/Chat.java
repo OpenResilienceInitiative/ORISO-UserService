@@ -211,6 +211,22 @@ public class Chat {
   }
 
   /**
+   * ORISO-Frontend#2974: who deleted the circle, while its cancellation notices are not all
+   * written. Like the deletion date, written only by {@code ChatRepository}.
+   */
+  @JsonIgnore
+  @Column(name = "cancellation_notice_owed_by", length = 36, updatable = false, insertable = false)
+  private String cancellationNoticeOwedBy;
+
+  @JsonIgnore
+  @Column(name = "cancellation_notice_owed_since", updatable = false, insertable = false)
+  private LocalDateTime cancellationNoticeOwedSince;
+
+  public boolean owesCancellationNotice() {
+    return cancellationNoticeOwedSince != null;
+  }
+
+  /**
    * Fills what every new chat needs. create_date and update_date are NOT NULL in MariaDB, and
    * Hibernate writes an explicit NULL for an unset field, so the column default never applies; a
    * group appointment room (#1845) was saved without them and could not be opened.

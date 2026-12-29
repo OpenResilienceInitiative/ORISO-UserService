@@ -155,6 +155,16 @@ class PendingCircleDeletionPurgeServiceTest {
     verifyNothingDeleted();
   }
 
+  /** The notices are written from the circle's rows; but not for ever, like the mails. */
+  @Test
+  void purge_waitsForTheCancellationNotices_forAnHour() {
+    circle.setCancellationNoticeOwedSince(NOW_UTC);
+    assertThat(service.purge(42L)).isFalse();
+
+    circle.setDeletionDueAt(NOW_UTC.minusHours(1));
+    assertThat(service.purge(42L)).isTrue();
+  }
+
   @Test
   void purge_waitsForTheCancellationMails() {
     when(mailOutbox.existsBySeriesIdAndEventTypeAndStatusIn(42L, EventType.CANCELLED, UNSENT))

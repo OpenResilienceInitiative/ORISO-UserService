@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.service.archive.ChatRoomStateRepair;
+import de.caritas.cob.userservice.api.service.archive.CircleCancellationNotices;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingCircleDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingSessionDeletionPurgeService;
@@ -41,6 +42,7 @@ class PendingSessionDeletionSchedulerTest {
   @Mock private PendingSessionDeletionPurgeService purgeService;
   @Mock private PendingCircleDeletionPurgeService circlePurgeService;
   @Mock private ChatRoomStateRepair roomStateRepair;
+  @Mock private CircleCancellationNotices cancellationNotices;
   @Mock private ScheduledTaskClaimService claims;
 
   private final List<Long> tried = new ArrayList<>();
@@ -52,7 +54,7 @@ class PendingSessionDeletionSchedulerTest {
   void setUp() {
     scheduler =
         new PendingSessionDeletionScheduler(
-            purgeService, circlePurgeService, roomStateRepair, claims);
+            purgeService, circlePurgeService, roomStateRepair, cancellationNotices, claims);
     ReflectionTestUtils.setField(scheduler, "claimDuration", Duration.ofMinutes(2));
     lenient()
         .when(
@@ -122,6 +124,19 @@ class PendingSessionDeletionSchedulerTest {
     runWith(2L);
 
     assertThat(runWith(1L, 3L)).containsExactly(1L, 3L);
+  }
+
+  /** They are written from the circle's rows, which the purge removes. */
+  @Test
+  void purgeDue_writesOwedNoticesBeforeTheCirclesGo() {
+    when(cancellationNotices.owedCircles()).thenReturn(List.of(42L));
+    when(circlePurgeService.dueCircleIds()).thenReturn(List.of(42L));
+
+    scheduler.purgeDue();
+
+    var order = inOrder(cancellationNotices, circlePurgeService);
+    order.verify(cancellationNotices).publishOwed(42L);
+    order.verify(circlePurgeService).purge(42L);
   }
 
   /** ORISO-Frontend#2730: chats and deleted circles leave the archive in the same run. */

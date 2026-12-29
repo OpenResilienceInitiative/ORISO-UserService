@@ -1,20 +1,14 @@
 package de.caritas.cob.userservice.api.facade;
 
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.service.archive.CircleCancellationNotices;
 import de.caritas.cob.userservice.api.service.archive.PendingCircleDeletionService;
-import de.caritas.cob.userservice.api.service.notification.GroupChatLifecycleNotificationService;
-import de.caritas.cob.userservice.api.service.notification.GroupChatNotificationRecipientService;
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,8 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class DeleteCircleFacadeTest {
 
   @Mock PendingCircleDeletionService pendingCircleDeletionService;
-  @Mock GroupChatNotificationRecipientService notificationRecipientService;
-  @Mock GroupChatLifecycleNotificationService lifecycleNotificationService;
+  @Mock CircleCancellationNotices cancellationNotices;
   @InjectMocks DeleteCircleFacade facade;
 
   private final Consultant owner = new Consultant();
@@ -47,15 +40,12 @@ class DeleteCircleFacadeTest {
   }
 
   @Test
-  void deleteCircle_tellsEverybodyButTheOwner() {
+  void deleteCircle_publishesTheNoticesForEverybodyButTheOwner() {
     when(pendingCircleDeletionService.schedule(42L, owner)).thenReturn(Optional.of(circle));
-    when(notificationRecipientService.resolveRecipientIds(circle))
-        .thenReturn(List.of("owner", "member"));
 
     facade.deleteCircle(42L, owner);
 
-    verify(lifecycleNotificationService)
-        .createCancelledNotifications(42L, null, null, "!room", null, false, List.of("member"));
+    verify(cancellationNotices).publish(circle, "owner");
   }
 
   @Test
@@ -64,17 +54,6 @@ class DeleteCircleFacadeTest {
 
     facade.deleteCircle(42L, owner);
 
-    verifyNoInteractions(notificationRecipientService, lifecycleNotificationService);
-  }
-
-  @Test
-  void deleteCircle_staysDeleted_whenANoticeFails() {
-    when(pendingCircleDeletionService.schedule(42L, owner)).thenReturn(Optional.of(circle));
-    when(notificationRecipientService.resolveRecipientIds(circle)).thenReturn(List.of("member"));
-    doThrow(new IllegalStateException("down"))
-        .when(lifecycleNotificationService)
-        .createCancelledNotifications(any(), any(), any(), any(), any(), anyBoolean(), any());
-
-    assertThatCode(() -> facade.deleteCircle(42L, owner)).doesNotThrowAnyException();
+    verifyNoInteractions(cancellationNotices);
   }
 }

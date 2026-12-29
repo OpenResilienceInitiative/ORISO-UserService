@@ -71,7 +71,10 @@ public class GroupChatLifecycleNotificationService {
         recipientUserIds);
   }
 
-  public void createCancelledNotifications(
+  /**
+   * @return whether every recipient has the notice; a repeat writes only what is missing
+   */
+  public boolean createCancelledNotifications(
       Long seriesId,
       Integer occurrenceIndex,
       LocalDateTime occurrenceStart,
@@ -79,7 +82,7 @@ public class GroupChatLifecycleNotificationService {
       String callRoomId,
       Boolean isVideo,
       Collection<String> recipientUserIds) {
-    createNotifications(
+    return createNotifications(
         LifecycleEvent.CANCELLED,
         seriesId,
         occurrenceIndex,
@@ -90,7 +93,7 @@ public class GroupChatLifecycleNotificationService {
         recipientUserIds);
   }
 
-  private void createNotifications(
+  private boolean createNotifications(
       LifecycleEvent event,
       Long seriesId,
       Integer occurrenceIndex,
@@ -100,22 +103,23 @@ public class GroupChatLifecycleNotificationService {
       Boolean isVideo,
       Collection<String> recipientUserIds) {
     if (seriesId == null || recipientUserIds == null || recipientUserIds.isEmpty()) {
-      return;
+      return true;
     }
 
     String params =
         serializeParams(buildParams(seriesId, occurrenceIndex, roomRef, callRoomId, isVideo));
     String deduplicationKey =
         buildDeduplicationKey(event, seriesId, occurrenceIndex, occurrenceStart);
-    recipientUserIds.stream()
-        .filter(id -> id != null && !id.isBlank())
-        .distinct()
-        .forEach(
-            recipientUserId ->
-                createForRecipient(event, seriesId, params, deduplicationKey, recipientUserId));
+    var everyoneTold = true;
+    for (var recipientUserId :
+        recipientUserIds.stream().filter(id -> id != null && !id.isBlank()).distinct().toList()) {
+      everyoneTold &=
+          createForRecipient(event, seriesId, params, deduplicationKey, recipientUserId);
+    }
+    return everyoneTold;
   }
 
-  private void createForRecipient(
+  private boolean createForRecipient(
       LifecycleEvent event,
       Long seriesId,
       String params,
@@ -125,7 +129,7 @@ public class GroupChatLifecycleNotificationService {
       if (event == LifecycleEvent.REMINDER) {
         eventNotificationService.createGroupReminderOnce(
             deduplicationKey, recipientUserId, event.title, event.text, params, seriesId);
-        return;
+        return true;
       }
       eventNotificationService.createEventOnce(
           deduplicationKey,
@@ -138,6 +142,7 @@ public class GroupChatLifecycleNotificationService {
           null,
           seriesId,
           null);
+      return true;
     } catch (RuntimeException ex) {
       // Each recipient's insert commits independently, so an already written event stays visible.
       log.warn(
@@ -146,6 +151,7 @@ public class GroupChatLifecycleNotificationService {
           recipientUserId,
           seriesId,
           ex);
+      return false;
     }
   }
 

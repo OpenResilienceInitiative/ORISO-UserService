@@ -61,6 +61,7 @@ class PendingCircleDeletionServiceTest {
   @Mock GroupChatMatrixCleanupService matrixCleanup;
   @Mock GroupAppointmentSeriesEventProducer appointmentEvents;
   @Mock CircleEndService circleCalls;
+  @Mock CircleCancellationNotices cancellationNotices;
   @Mock DeletionSettingsService deletionSettingsService;
   @Mock DeletionAuditService deletionAuditService;
   @Mock EntityManager entityManager;
@@ -99,6 +100,7 @@ class PendingCircleDeletionServiceTest {
             roomHistory,
             appointmentEvents,
             circleCalls,
+            cancellationNotices,
             deletionSettingsService,
             deletionAuditService,
             entityManager,
@@ -122,6 +124,8 @@ class PendingCircleDeletionServiceTest {
 
     assertThat(service.deleteWithOwnerAccount(42L, owner)).contains(circle);
 
+    verify(cancellationNotices, never()).owe(any(), any());
+
     verify(chatRepository).markDeletionPending(42L, NOW_UTC);
     verify(deletedChatRooms).close(ROOM);
   }
@@ -138,6 +142,7 @@ class PendingCircleDeletionServiceTest {
   void schedule_cancelsTheDates_closesTheChat_andFixesTheDeletionDate() {
     assertThat(service.schedule(42L, owner)).contains(circle);
 
+    verify(cancellationNotices).owe(42L, "owner");
     var order = inOrder(matrixCleanup, chatRepository, appointmentEvents, deletedChatRooms);
     order.verify(matrixCleanup).lockOwner(owner);
     order.verify(chatRepository).findByIdForUpdate(42L);

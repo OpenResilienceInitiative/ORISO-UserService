@@ -56,6 +56,7 @@ public class PendingCircleDeletionService {
   private final ChatMatrixRoomHistory roomHistory;
   private final GroupAppointmentSeriesEventProducer appointmentEvents;
   private final CircleEndService circleCalls;
+  private final CircleCancellationNotices cancellationNotices;
   private final DeletionSettingsService deletionSettingsService;
   private final DeletionAuditService deletionAuditService;
   private final EntityManager entityManager;
@@ -99,6 +100,10 @@ public class PendingCircleDeletionService {
     appointmentEvents.recordSeriesDeleted(circle);
     var due = LocalDateTime.now(clock).plus(readWindow);
     chatRepository.markDeletionPending(chatId, due);
+    // An internal team chat has no dates to cancel, so nobody gets a notice about it.
+    if (ChatConverter.conversationTypeOf(circle) == ConversationType.SELF_HELP) {
+      cancellationNotices.owe(chatId, caller.getId());
+    }
     entityManager.refresh(circle);
     if (StringUtils.isNotBlank(circle.getMatrixRoomId())) {
       archiveTechnicalSession(circle.getMatrixRoomId());

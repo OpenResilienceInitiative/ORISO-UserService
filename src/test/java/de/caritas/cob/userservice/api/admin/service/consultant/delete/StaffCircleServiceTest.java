@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.admin.service.consultant.delete;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -22,7 +23,6 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.Chat;
-import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
@@ -31,6 +31,7 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import de.caritas.cob.userservice.api.picture.ConsultantPictureStore;
 import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ChatAgencyRow;
 import de.caritas.cob.userservice.api.port.out.ChatOccurrenceExceptionRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
@@ -47,10 +48,10 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -86,6 +87,9 @@ class StaffCircleServiceTest {
   private final Consultant admin = consultant("z-admin", "Zoe", TENANT);
   private final Consultant anna = consultant("a-anna", "Anna", TENANT);
   private final List<Chat> owned = new ArrayList<>();
+  private final List<GroupChatParticipant> roster = new ArrayList<>();
+  private final List<ConsultantAgency> relations = new ArrayList<>();
+  private final List<ChatAgencyRow> centres = new ArrayList<>();
   private StaffCircleService service;
 
   @BeforeEach
@@ -100,6 +104,30 @@ class StaffCircleServiceTest {
     for (var consultant : List.of(leaving, admin, anna)) {
       lenient().when(rows.lockActiveConsultant(consultant.getId())).thenReturn(consultant);
     }
+    lenient()
+        .when(participants.findBySeriesIdInOrderById(anyCollection()))
+        .thenAnswer(
+            call ->
+                roster.stream()
+                    .filter(
+                        row -> call.<Collection<Long>>getArgument(0).contains(row.getSeriesId()))
+                    .toList());
+    lenient()
+        .when(chatAgencies.findAgencyIdsByChatIds(anyCollection()))
+        .thenAnswer(
+            call ->
+                centres.stream()
+                    .filter(row -> call.<Collection<Long>>getArgument(0).contains(row.chatId()))
+                    .toList());
+    lenient()
+        .when(consultantAgencies.findByConsultantIdInAndDeleteDateIsNull(anySet()))
+        .thenAnswer(
+            call ->
+                relations.stream()
+                    .filter(
+                        row ->
+                            call.<Set<String>>getArgument(0).contains(row.getConsultant().getId()))
+                    .toList());
     service =
         new StaffCircleService(
             rows,
@@ -157,6 +185,31 @@ class StaffCircleServiceTest {
     assertThat(teamChat.newOwners()).hasSize(2);
   }
 
+  /** Review of ORISO-UserService#2025: read together, but decided for each chat on its own. */
+  @Test
+  void preview_readsOnceForAllChats_andKeepsTheirCandidatesApart() {
+    var berta = consultant("b-berta", "Berta", TENANT);
+    circle(1L);
+    circle(2L);
+    centres.set(1, new ChatAgencyRow(2L, 12L));
+    privateTeamChat(3L, leaving, anna);
+    privateTeamChat(4L, leaving, berta);
+    var elsewhere = atTheCentre(berta);
+    elsewhere.setAgencyId(12L);
+    when(consultantAgencies.findByAgencyIdInAndDeleteDateIsNull(Set.of(11L, 12L)))
+        .thenReturn(List.of(atTheCentre(anna), elsewhere));
+
+    var circles = service.preview(leaving.getId()).circles();
+
+    assertThat(circles.stream().map(circle -> circle.newOwners().getFirst().id()))
+        .containsExactly(anna.getId(), berta.getId(), anna.getId(), berta.getId());
+    assertThat(circles).allSatisfy(circle -> assertThat(circle.newOwners()).hasSize(1));
+    verify(chatAgencies).findAgencyIdsByChatIds(anyCollection());
+    verify(participants).findBySeriesIdInOrderById(anyCollection());
+    verify(consultantAgencies).findByConsultantIdInAndDeleteDateIsNull(anySet());
+    verify(occurrenceExceptions).findBySeries_IdIn(List.of(1L, 2L));
+  }
+
   /** Private: neither the deleting admin nor a colleague of the centre gets into it this way. */
   @Test
   void preview_offersAPrivateTeamChatOnlyToThoseWhoTakePart() {
@@ -210,11 +263,8 @@ class StaffCircleServiceTest {
     circle(7L);
     var berta = consultant("b-berta", "Berta", TENANT);
     colleagues(leaving, anna, berta);
-    when(participants.findBySeriesId(7L))
-        .thenReturn(
-            List.of(
-                participant(1L, anna, ParticipantRole.PARTICIPANT),
-                participant(2L, berta, ParticipantRole.CO_MODERATOR)));
+    roster.add(participant(7L, 1L, anna, ParticipantRole.PARTICIPANT));
+    roster.add(participant(7L, 2L, berta, ParticipantRole.CO_MODERATOR));
 
     assertThat(service.preview(leaving.getId()).circles().getFirst().proposedNewOwnerId())
         .isEqualTo(berta.getId());
@@ -519,24 +569,16 @@ class StaffCircleServiceTest {
 
   private void privateTeamChat(Long id, Consultant... members) {
     teamChat(id).setMembersOnly(true);
-    var ids = Arrays.stream(members).map(Consultant::getId).collect(Collectors.toSet());
-    lenient()
-        .when(participants.findBySeriesId(id))
-        .thenReturn(
-            Arrays.stream(members)
-                .map(member -> participant(1L, member, ParticipantRole.CO_MODERATOR))
-                .toList());
-    lenient()
-        .when(consultantAgencies.findByConsultantIdInAndDeleteDateIsNull(ids))
-        .thenReturn(Arrays.stream(members).map(StaffCircleServiceTest::atTheCentre).toList());
+    for (var member : members) {
+      roster.add(participant(id, 1L, member, ParticipantRole.CO_MODERATOR));
+      relations.add(atTheCentre(member));
+    }
   }
 
   private Chat owned(Chat chat) {
     chat.setMatrixRoomId("!room-" + chat.getId());
     owned.add(chat);
-    lenient()
-        .when(chatAgencies.findByChat_Id(chat.getId()))
-        .thenReturn(List.of(new ChatAgency(chat, 11L)));
+    centres.add(new ChatAgencyRow(chat.getId(), 11L));
     return chat;
   }
 
@@ -564,9 +606,10 @@ class StaffCircleServiceTest {
   }
 
   private static GroupChatParticipant participant(
-      Long id, Consultant consultant, ParticipantRole role) {
+      Long seriesId, Long id, Consultant consultant, ParticipantRole role) {
     var participant = new GroupChatParticipant();
     participant.setId(id);
+    participant.setSeriesId(seriesId);
     participant.setConsultantId(consultant.getId());
     participant.setRole(role);
     return participant;
