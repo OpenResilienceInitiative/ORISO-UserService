@@ -209,4 +209,70 @@ class SessionToConsultantVerifierTest {
         ForbiddenException.class,
         () -> sessionToConsultantVerifier.verifyPreconditionsForAssignment(consultantSessionDTO));
   }
+
+  private ConsultantSessionDTO registeredEnquiryOfAnotherCentre(Session session) {
+    when(session.getRegistrationType()).thenReturn(RegistrationType.REGISTERED);
+    when(sessionToConsultantConditionProvider.isSessionsAgencyNotAvailableInConsultantAgencies(
+            any(), any()))
+        .thenReturn(true);
+    return ConsultantSessionDTO.builder()
+        .consultant(mock(Consultant.class))
+        .session(session)
+        .build();
+  }
+
+  @Test
+  void
+      verifyPreconditionsForAssignment_Should_refuse_When_anOrdinaryNewEnquiryOnlySharesTheTopic() {
+    Session session = mock(Session.class);
+    var dto = registeredEnquiryOfAnotherCentre(session);
+    when(session.isAnonymousStyle()).thenReturn(false);
+    when(sessionToConsultantConditionProvider.isSessionInProgress(session)).thenReturn(false);
+    org.mockito.Mockito.lenient()
+        .when(sessionToConsultantConditionProvider.isConsultantAssignedToSessionTopic(any(), any()))
+        .thenReturn(true);
+
+    // #1050: an ordinary enquiry stays with its centre until it is accepted.
+    assertThrows(
+        ForbiddenException.class,
+        () -> sessionToConsultantVerifier.verifyPreconditionsForAssignment(dto));
+  }
+
+  @Test
+  void verifyPreconditionsForAssignment_Should_allow_When_anAnonymousStyleEnquirySharesTheTopic() {
+    Session session = mock(Session.class);
+    var dto = registeredEnquiryOfAnotherCentre(session);
+    when(session.isAnonymousStyle()).thenReturn(true);
+    when(sessionToConsultantConditionProvider.isConsultantAssignedToSessionTopic(any(), any()))
+        .thenReturn(true);
+
+    assertDoesNotThrow(() -> sessionToConsultantVerifier.verifyPreconditionsForAssignment(dto));
+  }
+
+  @Test
+  void
+      verifyPreconditionsForAssignment_Should_allow_When_anOrdinarySessionInProgressSharesTheTopic() {
+    Session session = mock(Session.class);
+    var dto = registeredEnquiryOfAnotherCentre(session);
+    when(session.isAnonymousStyle()).thenReturn(false);
+    when(sessionToConsultantConditionProvider.isSessionInProgress(session)).thenReturn(true);
+    when(sessionToConsultantConditionProvider.isConsultantAssignedToSessionTopic(any(), any()))
+        .thenReturn(true);
+
+    assertDoesNotThrow(() -> sessionToConsultantVerifier.verifyPreconditionsForAssignment(dto));
+  }
+
+  @Test
+  void
+      verifyPreconditionsForAssignment_Should_refuse_When_anAnonymousStyleEnquiryHasAnotherTopic() {
+    Session session = mock(Session.class);
+    var dto = registeredEnquiryOfAnotherCentre(session);
+    when(session.isAnonymousStyle()).thenReturn(true);
+    when(sessionToConsultantConditionProvider.isConsultantAssignedToSessionTopic(any(), any()))
+        .thenReturn(false);
+
+    assertThrows(
+        ForbiddenException.class,
+        () -> sessionToConsultantVerifier.verifyPreconditionsForAssignment(dto));
+  }
 }

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-Frontend#2974: when the account of the one who added a supervision is deleted, the case
+    owner takes their place. The supervisor log must not say that the owner had added it.
+  -->
+  <changeSet id="20261228-supervision-adder-replaced-2974" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="session_supervisor"/>
+      <not><columnExists tableName="session_supervisor" columnName="added_by_replaced"/></not>
+    </preConditions>
+    <addColumn tableName="session_supervisor">
+      <column name="added_by_replaced" type="BOOLEAN" defaultValueBoolean="false">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+    <rollback><dropColumn tableName="session_supervisor" columnName="added_by_replaced"/></rollback>
+  </changeSet>
+</databaseChangeLog>

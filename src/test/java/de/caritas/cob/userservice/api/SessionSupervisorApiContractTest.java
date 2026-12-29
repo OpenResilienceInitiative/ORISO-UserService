@@ -64,6 +64,21 @@ class SessionSupervisorApiContractTest {
     assertThat(map(properties.get("addedDate"))).containsEntry("format", "date-time");
   }
 
+  /** ORISO-Frontend#2974: the room and its end only; who supervised is not part of the answer. */
+  @Test
+  void supervisionHistoryNamesNobody() throws IOException {
+    Map<String, Object> spec = new Yaml().load(Files.readString(Path.of("api/userservice.yaml")));
+    var operation =
+        map(
+            map(map(spec.get("paths")).get("/users/sessions/{sessionId}/supervisors/history"))
+                .get("get"));
+    assertThat(operation.get("operationId")).isEqualTo("getSupervisionHistory");
+    assertThat(operation.get("x-internal")).isEqualTo(true);
+    var room = map(map(map(spec.get("components")).get("schemas")).get("EndedSupervisionRoomDTO"));
+    assertThat(map(room.get("properties")).keySet())
+        .containsExactlyInAnyOrder("matrixRoomId", "endedAt");
+  }
+
   @Test
   void pendingReturnDisplayNameIsRequiredAndNullable() throws IOException {
     Map<String, Object> spec = new Yaml().load(Files.readString(Path.of("api/userservice.yaml")));

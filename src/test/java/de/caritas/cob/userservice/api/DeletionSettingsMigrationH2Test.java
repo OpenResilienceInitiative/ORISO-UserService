@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKey;
 import java.sql.DriverManager;
-import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
@@ -25,7 +24,9 @@ class DeletionSettingsMigrationH2Test {
   private static final List<String> FILES =
       List.of(
           "db/changelog/changeset/20261211_deletion_settings_config_log_adr049/changeSet.xml",
-          "db/changelog/changeset/20261222_case_handover_retention_setting_1115/changeSet.xml");
+          "db/changelog/changeset/20261222_case_handover_retention_setting_1115/changeSet.xml",
+          "db/changelog/changeset/20261223_account_read_window_setting_2974/changeSet.xml",
+          "db/changelog/changeset/20261223_staff_account_deletion_2974/changeSet.xml");
 
   @Test
   void seedsEveryKeyWithItsDefault_andCreatesTheLog() throws Exception {
@@ -55,9 +56,9 @@ class DeletionSettingsMigrationH2Test {
       }
       assertThat(seeded).hasSize(DeletionSettingKey.values().length);
       for (var key : DeletionSettingKey.values()) {
-        assertThat(Duration.parse(seeded.get(key.getKey())))
+        assertThat(key.normalize(seeded.get(key.getKey())))
             .as(key.getKey())
-            .isEqualTo(key.getDefaultValue());
+            .contains(key.defaultText());
       }
       c.createStatement()
           .execute(

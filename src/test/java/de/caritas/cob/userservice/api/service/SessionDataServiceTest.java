@@ -141,6 +141,8 @@ public class SessionDataServiceTest {
     Session session = easyRandom.nextObject(Session.class);
     session.setConversationType(ConversationType.AGENCY_COUNSELLING);
     session.getUser().setUserId("asker");
+    // Random otherwise, and every new column of an entity shifts the sequence.
+    session.getUser().setTemporaryAccount(false);
     session.setTenantId(42L);
     when(sessionService.assertAskerHasAccess(any(), any())).thenReturn(session);
 
@@ -156,6 +158,8 @@ public class SessionDataServiceTest {
     Session session = easyRandom.nextObject(Session.class);
     session.setConversationType(ConversationType.AGENCY_COUNSELLING);
     session.getUser().setUserId("asker");
+    // Random otherwise, and every new column of an entity shifts the sequence.
+    session.getUser().setTemporaryAccount(false);
     session.setTenantId(42L);
     when(sessionService.assertAskerHasAccess(any(), any())).thenReturn(session);
     org.mockito.Mockito.doThrow(
@@ -176,6 +180,8 @@ public class SessionDataServiceTest {
     Session session = easyRandom.nextObject(Session.class);
     session.setConversationType(ConversationType.AGENCY_COUNSELLING);
     session.getUser().setUserId("asker");
+    // Random otherwise, and every new column of an entity shifts the sequence.
+    session.getUser().setTemporaryAccount(false);
     session.setTenantId(42L);
     when(sessionService.assertAskerHasAccess(any(), any())).thenReturn(session);
 

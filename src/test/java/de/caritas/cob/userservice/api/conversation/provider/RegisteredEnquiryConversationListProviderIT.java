@@ -234,6 +234,8 @@ public class RegisteredEnquiryConversationListProviderIT {
           session.setConversationType(null);
           session.setSessionData(null);
           session.setPostcode("12345");
+          // Ordinary enquiries of the agency; a random mark would move them to the topic rule.
+          session.setAnonymousStyle(false);
           session.setAgencyId(1L);
           session.setStatus(SessionStatus.NEW);
           session.setConsultingTypeId(random.nextInt(127));

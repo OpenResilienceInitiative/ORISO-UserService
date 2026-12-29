@@ -259,12 +259,71 @@ class AssignEnquiryFacadeTest {
     // The homeserver confirms an active account under the id; only then may the probe bind it.
     when(sessionRoomGateway.isUsableAccount("@asker:matrix.example.com")).thenReturn(true);
     when(sessionRoomGateway.loginAsUser("@asker:matrix.example.com")).thenReturn(MATRIX_TOKEN);
+    when(sessionRoomGateway.updateUserDisplayName("@asker:matrix.example.com", "asker"))
+        .thenReturn(true);
 
     assignEnquiryFacade.assignRegisteredEnquiry(SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY);
 
     verify(userRepository).save(USER_WITH_MATRIX_ID);
     assertEquals("@asker:matrix.example.com", USER_WITH_MATRIX_ID.getMatrixUserId());
     verify(sessionRoomGateway, times(1)).createUser(eq("asker"), anyString(), eq("asker"));
+    // ORISO-UserService#1203: the account found by localpart may still show an earlier holder's
+    // name, so it is renamed before it is attached.
+    verify(sessionRoomGateway).updateUserDisplayName("@asker:matrix.example.com", "asker");
+  }
+
+  @Test
+  void assignEnquiry_Should_NotAdoptAnExistingMatrixAccount_WhoseNameCannotBeSet()
+      throws MatrixCreateUserException {
+    TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
+    USER_WITH_MATRIX_ID.setMatrixUserId(null);
+    USER_WITH_MATRIX_ID.setUsername("asker");
+    when(sessionRoomGateway.createUser(eq("asker"), anyString(), eq("asker")))
+        .thenThrow(new MatrixCreateUserException("User ID already taken"));
+    when(sessionRoomGateway.isUsableAccount("@asker:matrix.example.com")).thenReturn(true);
+    when(sessionRoomGateway.loginAsUser("@asker:matrix.example.com")).thenReturn(MATRIX_TOKEN);
+    when(sessionRoomGateway.updateUserDisplayName("@asker:matrix.example.com", "asker"))
+        .thenReturn(false);
+
+    // Fails closed: the assignment does not proceed without a usable account for the asker.
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                assignEnquiryFacade.assignRegisteredEnquiry(
+                    SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException
+                .class);
+
+    assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(userRepository, never()).save(USER_WITH_MATRIX_ID);
+  }
+
+  @Test
+  void assignEnquiry_Should_LeaveAnExistingMatrixAccountAlone_ThatAnotherPersonHolds()
+      throws MatrixCreateUserException {
+    TenantContext.setCurrentTenant(CURRENT_TENANT_ID);
+    USER_WITH_MATRIX_ID.setMatrixUserId(null);
+    USER_WITH_MATRIX_ID.setUsername("asker");
+    when(sessionRoomGateway.createUser(eq("asker"), anyString(), eq("asker")))
+        .thenThrow(new MatrixCreateUserException("User ID already taken"));
+    when(sessionRoomGateway.isUsableAccount("@asker:matrix.example.com")).thenReturn(true);
+    when(sessionRoomGateway.loginAsUser("@asker:matrix.example.com")).thenReturn(MATRIX_TOKEN);
+    // Only a lookup across every Träger finds the holder; the asker's own row does not count.
+    when(userRepository.existsByMatrixUserIdAndUserIdNot(
+            "@asker:matrix.example.com", USER_WITH_MATRIX_ID.getUserId()))
+        .thenAnswer(lookup -> TenantContext.isTechnicalOrSuperAdminContext());
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () ->
+                assignEnquiryFacade.assignRegisteredEnquiry(
+                    SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY))
+        .isInstanceOf(
+            de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException
+                .class);
+
+    assertThat(USER_WITH_MATRIX_ID.getMatrixUserId()).isNull();
+    verify(sessionRoomGateway, never()).updateUserDisplayName(anyString(), anyString());
+    assertThat(TenantContext.getCurrentTenant()).isEqualTo(CURRENT_TENANT_ID);
   }
 
   @Test
@@ -284,6 +343,8 @@ class AssignEnquiryFacadeTest {
     // Force the create path to fail so the MXID-construction fallback branch runs.
     when(sessionRoomGateway.createUser(eq("probeuser"), anyString(), eq("probeuser")))
         .thenThrow(new MatrixCreateUserException("User ID already taken"));
+    when(sessionRoomGateway.updateUserDisplayName("@probeuser:test.example.org", "probeuser"))
+        .thenReturn(true);
 
     assignEnquiryFacade.assignRegisteredEnquiry(SESSION_WITHOUT_CONSULTANT, CONSULTANT_WITH_AGENCY);
 

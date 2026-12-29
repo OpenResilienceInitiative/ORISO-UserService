@@ -28,6 +28,7 @@ import de.caritas.cob.userservice.api.service.conversationfeature.ConversationFe
 import de.caritas.cob.userservice.api.supervision.SupervisionConsent;
 import de.caritas.cob.userservice.api.supervision.SupervisionNotes;
 import de.caritas.cob.userservice.api.supervision.SupervisionReason;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -1520,6 +1521,24 @@ class SessionSupervisorFacadeTest {
     assertThat(returns.get(0).standInName()).isEqualTo(expected);
   }
 
+  /** ORISO-Frontend#2974: the row of a deleted supervisor stays with the case, without a name. */
+  @Test
+  void nobodyMayAnswerForADeletedOriginal() {
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    var original = activeSupervisorRow(1L);
+    original.setIsActive(false);
+    original.setSupervisorConsultant(null);
+    var cover = activeSupervisorRow(2L);
+    cover.setReplacesSessionSupervisorId(1L);
+    cover.setTemporary(true);
+    when(sessionSupervisorRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(cover));
+    when(sessionSupervisorRepository.findById(1L)).thenReturn(Optional.of(original));
+
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> facade.answerReturn(SESSION_ID, 2L, supervisor, "keep_permanent"))
+        .isInstanceOf(NotFoundException.class);
+  }
+
   @Test
   void onlyOriginalMayResolvePendingReturnAndLaterLeavesItOpen() {
     session.setStatus(Session.SessionStatus.IN_PROGRESS);
@@ -1989,5 +2008,108 @@ class SessionSupervisorFacadeTest {
 
     verify(matrixSynapseService, never()).getRoomMembers(any());
     verify(matrixSynapseService, never()).forceJoinUserToRoom(any(), any(), any());
+  }
+
+  @Test
+  void queueFormerOwnerRemoval_Should_queueEachSideRoomOnce_andNeverTheClientRoom() {
+    var ended = activeRow("!ended:oriso");
+    ended.setIsActive(false);
+    when(sessionSupervisorRepository.findBySessionId(SESSION_ID))
+        .thenReturn(
+            List.of(
+                activeRow(SIDE_ROOM),
+                activeRow(SIDE_ROOM),
+                ended,
+                activeRow(CLIENT_ROOM),
+                activeRow(null)));
+
+    facade.queueFormerOwnerRemoval(session, addedBy, newOwner());
+
+    verify(repairs)
+        .enqueueRemovalInCurrentTransaction(SIDE_ROOM, CONSULTANT_MXID, NEW_OWNER_MXID, SESSION_ID);
+    verify(repairs)
+        .enqueueRemovalInCurrentTransaction(
+            "!ended:oriso", CONSULTANT_MXID, NEW_OWNER_MXID, SESSION_ID);
+    org.mockito.Mockito.verifyNoMoreInteractions(repairs);
+  }
+
+  @Test
+  void queueFormerOwnerRemoval_Should_removeNobody_whenThereWasNoOwnerOrTheOwnerStays() {
+    when(sessionSupervisorRepository.findBySessionId(SESSION_ID))
+        .thenReturn(List.of(activeRow(SIDE_ROOM)));
+
+    facade.queueFormerOwnerRemoval(session, null, newOwner());
+    facade.queueFormerOwnerRemoval(session, addedBy, addedBy);
+
+    org.mockito.Mockito.verifyNoInteractions(repairs);
+  }
+
+  // --- ORISO-Frontend#2974: the history of ended supervisions ---
+
+  private static final LocalDateTime ENDED = LocalDateTime.of(2026, 12, 1, 9, 0);
+
+  private SessionSupervisor endedRow(String roomId, LocalDateTime removedDate) {
+    var row = activeRow(roomId);
+    row.setIsActive(false);
+    row.setRemovedDate(removedDate);
+    return row;
+  }
+
+  @Test
+  void endedSupervisionRooms_Should_listEachKeptRoomOnce_oldestFirst() {
+    var ofADeletedAccount = endedRow("!old:oriso", ENDED);
+    ofADeletedAccount.setSupervisorConsultant(null);
+    ofADeletedAccount.setAddedByConsultant(null);
+    when(sessionSupervisorRepository.findBySessionId(SESSION_ID))
+        .thenReturn(
+            List.of(
+                endedRow(SIDE_ROOM, ENDED.plusDays(3)),
+                ofADeletedAccount,
+                endedRow("!old:oriso", ENDED.plusDays(1))));
+
+    assertThat(facade.getEndedSupervisionRooms(SESSION_ID, addedBy))
+        .containsExactly(
+            new SessionSupervisorFacade.EndedSupervisionRoom("!old:oriso", ENDED.plusDays(1)),
+            new SessionSupervisorFacade.EndedSupervisionRoom(SIDE_ROOM, ENDED.plusDays(3)));
+  }
+
+  @Test
+  void endedSupervisionRooms_Should_leaveOutTheClientRoomAndRoomsStillInUse() {
+    when(sessionSupervisorRepository.findBySessionId(SESSION_ID))
+        .thenReturn(
+            List.of(
+                endedRow(session.getMatrixRoomId(), ENDED),
+                endedRow(null, ENDED),
+                endedRow(SIDE_ROOM, ENDED),
+                activeRow(SIDE_ROOM)));
+
+    assertThat(facade.getEndedSupervisionRooms(SESSION_ID, addedBy)).isEmpty();
+  }
+
+  @Test
+  void endedSupervisionRooms_Should_beEmpty_forAnAnonymousCase() {
+    session.setPostcode("00000");
+
+    assertThat(facade.getEndedSupervisionRooms(SESSION_ID, addedBy)).isEmpty();
+  }
+
+  /** Reading must not open a room to somebody who was not in it. */
+  @Test
+  void endedSupervisionRooms_Should_notTouchMatrix() {
+    when(sessionSupervisorRepository.findBySessionId(SESSION_ID))
+        .thenReturn(List.of(endedRow(SIDE_ROOM, ENDED)));
+
+    facade.getEndedSupervisionRooms(SESSION_ID, addedBy);
+
+    org.mockito.Mockito.verifyNoInteractions(matrixSynapseService);
+  }
+
+  @Test
+  void endedSupervisionRooms_Should_refuseAFormerSupervisorAndUnrelatedColleagues() {
+    for (var stranger : List.of(supervisor, sameAgencyButNotAssignedConsultant())) {
+      assertThatThrownBy(() -> facade.getEndedSupervisionRooms(SESSION_ID, stranger))
+          .isInstanceOf(ForbiddenException.class);
+    }
+    verify(sessionSupervisorRepository, never()).findBySessionId(SESSION_ID);
   }
 }

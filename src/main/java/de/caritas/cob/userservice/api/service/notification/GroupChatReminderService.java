@@ -60,6 +60,7 @@ public class GroupChatReminderService {
     var series = chatRepository.findByIdForUpdate(seriesId).orElse(null);
     if (series == null
         || series.isActive()
+        || series.isDeletionPending()
         || series.getCurrentOccurrenceIndex() >= series.getRepeatCount()) {
       return;
     }
