@@ -6,7 +6,6 @@ import static de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseServic
 import static de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.RoomDeletionStatus.RUNNING;
 import static de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService.RoomDeletionStatus.UNKNOWN;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.inOrder;
@@ -76,76 +75,12 @@ class SupervisionRoomPurgeTest {
     session.setMatrixRoomId(CLIENT_ROOM);
   }
 
-  private static SessionSupervisorRepository.RoomRowRef roomRow(Long id, String room) {
-    return new SessionSupervisorRepository.RoomRowRef() {
-      @Override
-      public Long getId() {
-        return id;
-      }
-
-      @Override
-      public String getMatrixRoomId() {
-        return room;
-      }
-    };
-  }
-
   private SessionSupervisor row(long id, String room) {
     var row = new SessionSupervisor();
     row.setId(id);
     row.setSession(session);
     row.setMatrixRoomId(room);
     return row;
-  }
-
-  private static SessionSupervisorRepository.SupervisionRoomRef ref(
-      Long id, String room, String clientRoom) {
-    return ref(id, room, clientRoom, "c1", false);
-  }
-
-  private static SessionSupervisorRepository.SupervisionRoomRef ref(
-      Long id, String room, String clientRoom, String supervisorId, boolean active) {
-    return ref(id, room, clientRoom, supervisorId, active, SESSION_ID);
-  }
-
-  private static SessionSupervisorRepository.SupervisionRoomRef ref(
-      Long id,
-      String room,
-      String clientRoom,
-      String supervisorId,
-      boolean active,
-      Long sessionId) {
-    return new SessionSupervisorRepository.SupervisionRoomRef() {
-      @Override
-      public Long getSessionId() {
-        return sessionId;
-      }
-
-      @Override
-      public String getSupervisorConsultantId() {
-        return supervisorId;
-      }
-
-      @Override
-      public Boolean getIsActive() {
-        return active;
-      }
-
-      @Override
-      public Long getId() {
-        return id;
-      }
-
-      @Override
-      public String getMatrixRoomId() {
-        return room;
-      }
-
-      @Override
-      public String getClientRoomId() {
-        return clientRoom;
-      }
-    };
   }
 
   @Test
@@ -382,54 +317,6 @@ class SupervisionRoomPurgeTest {
     verify(repository).deleteAllBySessionId(SESSION_ID);
   }
 
-  /**
-   * Counsellor deletion: the rows of the deleted counsellor go while the session stays. A side room
-   * left without any row is purged first, so it is never left behind unreachable.
-   */
-  @Test
-  void prepareConsultantDeletion_Should_purgeARoomNoOtherRowPointsAt() {
-    when(repository.findRoomRefsByConsultantId("c1"))
-        .thenReturn(List.of(ref(1L, SIDE_ROOM, CLIENT_ROOM)));
-    when(repository.findRoomRowsByMatrixRoomIdIn(List.of(SIDE_ROOM)))
-        .thenReturn(List.of(roomRow(1L, SIDE_ROOM)));
-    when(matrixSynapseService.roomDeletionStatus(SIDE_ROOM)).thenReturn(NO_TASK, COMPLETE);
-    when(matrixSynapseService.purgeRoomOrConfirmGone(SIDE_ROOM))
-        .thenReturn(RoomPurgeOutcome.PURGED);
-
-    assertThat(purge.prepareConsultantDeletion("c1", errors)).isTrue();
-
-    verify(matrixSynapseService).purgeRoomOrConfirmGone(SIDE_ROOM);
-    // The rows themselves are the counsellor deletion's own step.
-    verify(repository, never()).deleteAllBySessionId(anyLong());
-  }
-
-  /**
-   * Another supervision of the case still uses the room, e.g. a temporary stand-in whose original
-   * was the deleted counsellor: the room stays with the remaining row.
-   */
-  @Test
-  void prepareConsultantDeletion_Should_keepARoomAnotherSupervisionStillUses() {
-    when(repository.findRoomRefsByConsultantId("c1"))
-        .thenReturn(List.of(ref(1L, SIDE_ROOM, CLIENT_ROOM)));
-    when(repository.findRoomRowsByMatrixRoomIdIn(List.of(SIDE_ROOM)))
-        .thenReturn(List.of(roomRow(1L, SIDE_ROOM), roomRow(2L, SIDE_ROOM)));
-
-    assertThat(purge.prepareConsultantDeletion("c1", errors)).isTrue();
-
-    verify(matrixSynapseService, never()).purgeRoomOrConfirmGone(anyString());
-  }
-
-  @Test
-  void prepareConsultantDeletion_Should_neverPurgeTheClientRoomOfALegacyRow() {
-    when(repository.findRoomRefsByConsultantId("c1"))
-        .thenReturn(List.of(ref(1L, CLIENT_ROOM, CLIENT_ROOM), ref(2L, null, CLIENT_ROOM)));
-
-    assertThat(purge.prepareConsultantDeletion("c1", errors)).isTrue();
-
-    verify(matrixSynapseService, never()).roomDeletionStatus(anyString());
-    verify(matrixSynapseService, never()).purgeRoomOrConfirmGone(anyString());
-  }
-
   /** Right after the delete the task may not be listed yet: keep asking while the room exists. */
   @Test
   void purgeForSession_Should_keepPolling_When_noTaskIsListedYetAndTheRoomStillExists() {
@@ -444,92 +331,33 @@ class SupervisionRoomPurgeTest {
     verify(repository).deleteAllBySessionId(SESSION_ID);
   }
 
-  /**
-   * CodeRabbit on #1913: a supervision the deleted counsellor only added loses its row with them.
-   * Its supervisor, who still reads along, is taken out of the chat and of a side room that stays.
-   */
+  /** The caller deletes the rows and purges the side rooms itself, after its commit. */
   @Test
-  void prepareConsultantDeletion_Should_releaseAnotherSupervisorTheyAdded_FromBothRooms() {
-    when(repository.findRoomRefsByConsultantId("c1"))
-        .thenReturn(List.of(ref(5L, SIDE_ROOM, CLIENT_ROOM, "other", true)));
-    when(repository.findRoomRowsByMatrixRoomIdIn(List.of(SIDE_ROOM)))
-        .thenReturn(List.of(roomRow(5L, SIDE_ROOM), roomRow(6L, SIDE_ROOM)));
-    when(supervisorFacade.releaseBeforeRowDeletion(5L, true)).thenReturn(true);
+  void releaseSupervisors_Should_onlyTakeActiveSupervisorsOutOfTheClientRoom() {
+    var active = row(1, SIDE_ROOM);
+    active.setIsActive(true);
+    var ended = row(2, SIDE_ROOM);
+    ended.setIsActive(false);
+    when(repository.findBySessionId(SESSION_ID)).thenReturn(List.of(active, ended));
+    when(supervisorFacade.releaseObservedRoomBeforeDeletion(1L)).thenReturn(true);
 
-    assertThat(purge.prepareConsultantDeletion("c1", errors)).isTrue();
+    assertThat(purge.releaseSupervisors(session, errors)).isTrue();
 
-    verify(supervisorFacade).releaseBeforeRowDeletion(5L, true);
+    assertThat(errors).isEmpty();
+    verify(supervisorFacade, never()).releaseObservedRoomBeforeDeletion(2L);
     verify(matrixSynapseService, never()).purgeRoomOrConfirmGone(anyString());
-  }
-
-  /** The side room is purged anyway: only the chat is left to take them out of. */
-  @Test
-  void prepareConsultantDeletion_Should_releaseFromTheChatOnly_When_theSideRoomIsPurged() {
-    when(repository.findRoomRefsByConsultantId("c1"))
-        .thenReturn(List.of(ref(5L, SIDE_ROOM, CLIENT_ROOM, "other", true)));
-    when(repository.findRoomRowsByMatrixRoomIdIn(List.of(SIDE_ROOM)))
-        .thenReturn(List.of(roomRow(5L, SIDE_ROOM)));
-    when(matrixSynapseService.roomDeletionStatus(SIDE_ROOM)).thenReturn(COMPLETE);
-    when(supervisorFacade.releaseBeforeRowDeletion(5L, false)).thenReturn(true);
-
-    assertThat(purge.prepareConsultantDeletion("c1", errors)).isTrue();
-
-    verify(supervisorFacade).releaseBeforeRowDeletion(5L, false);
+    verify(repository, never()).deleteAllBySessionId(anyLong());
   }
 
   @Test
-  void prepareConsultantDeletion_Should_keepEverything_When_theReleaseFails() {
-    when(repository.findRoomRefsByConsultantId("c1"))
-        .thenReturn(List.of(ref(5L, SIDE_ROOM, CLIENT_ROOM, "other", true)));
-    when(repository.findRoomRowsByMatrixRoomIdIn(List.of(SIDE_ROOM)))
-        .thenReturn(List.of(roomRow(5L, SIDE_ROOM), roomRow(6L, SIDE_ROOM)));
-    when(supervisorFacade.releaseBeforeRowDeletion(5L, true)).thenReturn(false);
+  void releaseSupervisors_Should_report_When_aSupervisorCannotBeTakenOut() {
+    var active = row(1, SIDE_ROOM);
+    active.setIsActive(true);
+    when(repository.findBySessionId(SESSION_ID)).thenReturn(List.of(active));
+    when(supervisorFacade.releaseObservedRoomBeforeDeletion(1L)).thenReturn(false);
 
-    assertThat(purge.prepareConsultantDeletion("c1", errors)).isFalse();
+    assertThat(purge.releaseSupervisors(session, errors)).isFalse();
 
     assertThat(errors).hasSize(1);
-    assertThat(errors.get(0).getDeletionSourceType()).isEqualTo(DeletionSourceType.CONSULTANT);
-  }
-
-  /** A row whose session no longer exists has no chat to leave; it must not block the deletion. */
-  @Test
-  void prepareConsultantDeletion_Should_skipTheRelease_When_theSessionIsGone() {
-    when(repository.findRoomRefsByConsultantId("c1"))
-        .thenReturn(List.of(ref(5L, SIDE_ROOM, null, "other", true, null)));
-    when(repository.findRoomRowsByMatrixRoomIdIn(List.of(SIDE_ROOM)))
-        .thenReturn(List.of(roomRow(5L, SIDE_ROOM), roomRow(6L, SIDE_ROOM)));
-
-    assertThat(purge.prepareConsultantDeletion("c1", errors)).isTrue();
-
-    verify(supervisorFacade, never()).releaseBeforeRowDeletion(anyLong(), anyBoolean());
-  }
-
-  /** The deleted counsellor's own supervisions: their Matrix account is removed with them. */
-  @Test
-  void prepareConsultantDeletion_Should_notReleaseTheDeletedCounsellorThemselves() {
-    when(repository.findRoomRefsByConsultantId("c1"))
-        .thenReturn(List.of(ref(5L, SIDE_ROOM, CLIENT_ROOM, "c1", true)));
-    when(repository.findRoomRowsByMatrixRoomIdIn(List.of(SIDE_ROOM)))
-        .thenReturn(List.of(roomRow(5L, SIDE_ROOM), roomRow(6L, SIDE_ROOM)));
-
-    assertThat(purge.prepareConsultantDeletion("c1", errors)).isTrue();
-
-    verify(supervisorFacade, never()).releaseBeforeRowDeletion(anyLong(), anyBoolean());
-  }
-
-  @Test
-  void prepareConsultantDeletion_Should_reportACounsellorFailure_When_thePurgeIsNotDone() {
-    when(repository.findRoomRefsByConsultantId("c1"))
-        .thenReturn(List.of(ref(1L, SIDE_ROOM, CLIENT_ROOM)));
-    when(repository.findRoomRowsByMatrixRoomIdIn(List.of(SIDE_ROOM)))
-        .thenReturn(List.of(roomRow(1L, SIDE_ROOM)));
-    when(matrixSynapseService.roomDeletionStatus(SIDE_ROOM)).thenReturn(NO_TASK);
-    when(matrixSynapseService.purgeRoomOrConfirmGone(SIDE_ROOM))
-        .thenReturn(RoomPurgeOutcome.FAILED);
-
-    assertThat(purge.prepareConsultantDeletion("c1", errors)).isFalse();
-
-    assertThat(errors).hasSize(1);
-    assertThat(errors.get(0).getDeletionSourceType()).isEqualTo(DeletionSourceType.CONSULTANT);
   }
 }

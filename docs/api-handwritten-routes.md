@@ -85,6 +85,8 @@ POST /matrix/sync/register/{sessionId}
 POST /useradmin/admins/{adminId}/grant-consultant-identity
 POST /useradmin/askers/deletion/reactivate
 POST /useradmin/askers/{askerId}/deletion/pause
+GET /useradmin/consultants/{consultantId}/deletion
+POST /useradmin/consultants/{consultantId}/deletion
 POST /useradmin/consultants/{consultantId}/deletion/cancel
 POST /useradmin/consultants/{consultantId}/deletion/pause
 GET /useradmin/configuration-changes

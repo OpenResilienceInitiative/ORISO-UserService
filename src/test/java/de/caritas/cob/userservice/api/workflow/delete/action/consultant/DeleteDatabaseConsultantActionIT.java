@@ -1,9 +1,8 @@
 package de.caritas.cob.userservice.api.workflow.delete.action.consultant;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.neovisionaries.i18n.LanguageCode;
@@ -12,6 +11,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
 import de.caritas.cob.userservice.api.model.ConsultantTopic;
 import de.caritas.cob.userservice.api.model.Language;
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityTombstoneRepository;
 import de.caritas.cob.userservice.api.service.matrix.InquiryAcceptanceNoticeStore;
@@ -54,7 +54,7 @@ import org.springframework.transaction.annotation.Transactional;
   InquiryAcceptanceNoticeStore.class,
   IdentityTombstoneService.class,
   de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver.class,
-  // #1117: real, so its projection queries run against the schema; Matrix is mocked.
+  // Real, so the deletion of the case runs against the schema; Matrix is mocked.
   de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge.class
 })
 class DeleteDatabaseConsultantActionIT {
@@ -76,6 +76,11 @@ class DeleteDatabaseConsultantActionIT {
   private de.caritas.cob.userservice.api.service.session.AgencyEnquiryRoomDecisions roomDecisions;
 
   @Autowired private DeleteDatabaseConsultantAction action;
+
+  @Autowired
+  private de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge
+      supervisionRoomPurge;
+
   @Autowired private ConsultantRepository consultantRepository;
   @Autowired private IdentityTombstoneRepository tombstoneRepository;
   @Autowired private JdbcTemplate jdbc;
@@ -157,98 +162,65 @@ class DeleteDatabaseConsultantActionIT {
         .isNull();
   }
 
-  // --- #1117: supervision side rooms ------------------------------------------------------------
+  // --- ADR-049 D10: the supervision side room belongs to the case ------------------------------
 
-  /** A side room only the deleted counsellor's row points at is purged, then the row goes. */
+  /** The supervisor's account goes, their room and its record stay, and go with the case. */
   @Test
-  void aSideRoomLeftWithoutRows_Should_BePurged_AndTheRowDeleted() {
-    Consultant consultant = markedCounsellor();
-    Long sessionId = borrowSessionFor(consultant, 3 /* DONE */);
-    supervisionRow(FIXTURE_ROW_ID, sessionId, consultant.getId(), consultant.getId(), "!a:x");
+  void theSideRoomOfADeletedSupervisor_Should_Stay_AndGoWithTheCase() {
+    Consultant supervisor = markedCounsellor();
+    Consultant owner = markedCounsellor();
+    Long sessionId = borrowSessionFor(owner, 3 /* DONE */);
+    activeSupervisionRow(FIXTURE_ROW_ID, sessionId, supervisor.getId(), owner.getId(), "!a:x");
+
+    List<DeletionWorkflowError> errors = run(supervisor);
+
+    assertThat(errors).isEmpty();
+    assertThat(consultantRepository.findById(supervisor.getId())).isEmpty();
+    verifyNoInteractions(matrixSynapseService, supervisorFacade);
+    var row =
+        jdbc.queryForMap("SELECT * FROM session_supervisor WHERE id = ?", (Object) FIXTURE_ROW_ID);
+    assertThat(row.get("MATRIX_ROOM_ID")).isEqualTo("!a:x");
+    assertThat(row.get("SUPERVISOR_CONSULTANT_ID")).isNull();
+    assertThat(row.get("REMOVED_DATE")).isNotNull();
+
+    // The case goes: only now is the room purged, found through the row that was kept.
     when(matrixSynapseService.roomDeletionStatus("!a:x"))
-        .thenReturn(MatrixSynapseService.RoomDeletionStatus.COMPLETE);
+        .thenReturn(
+            MatrixSynapseService.RoomDeletionStatus.NO_TASK,
+            MatrixSynapseService.RoomDeletionStatus.COMPLETE);
+    when(matrixSynapseService.purgeRoomOrConfirmGone("!a:x"))
+        .thenReturn(MatrixSynapseService.RoomPurgeOutcome.PURGED);
+    var session = new Session();
+    session.setId(sessionId);
 
-    List<DeletionWorkflowError> errors = run(consultant);
+    assertThat(supervisionRoomPurge.purgeForSession(session, errors)).isTrue();
 
     assertThat(errors).isEmpty();
-    assertThat(consultantRepository.findById(consultant.getId())).isEmpty();
+    verify(matrixSynapseService).purgeRoomOrConfirmGone("!a:x");
     assertThat(supervisionRows(sessionId)).isZero();
-    verify(matrixSynapseService).roomDeletionStatus("!a:x");
   }
 
-  /** Another counsellor's supervision still uses the room: it stays, and so does their row. */
+  /** The deleted counsellor only added it: the supervision goes on, nobody leaves a room. */
   @Test
-  void aSideRoomAnotherCounsellorStillUses_Should_BeKept() {
-    Consultant consultant = markedCounsellor();
-    Consultant colleague = markedCounsellor();
-    Long sessionId = borrowSessionFor(consultant, 3 /* DONE */);
-    supervisionRow(FIXTURE_ROW_ID, sessionId, consultant.getId(), consultant.getId(), "!b:x");
-    supervisionRow(FIXTURE_ROW_ID + 1, sessionId, colleague.getId(), colleague.getId(), "!b:x");
-
-    List<DeletionWorkflowError> errors = run(consultant);
-
-    assertThat(errors).isEmpty();
-    assertThat(consultantRepository.findById(consultant.getId())).isEmpty();
-    assertThat(supervisionRows(sessionId)).isEqualTo(1);
-    verify(matrixSynapseService, never()).roomDeletionStatus("!b:x");
-    verify(matrixSynapseService, never()).purgeRoomOrConfirmGone(any());
-  }
-
-  /** Synapse has not finished: the counsellor and their supervision rows stay for the next run. */
-  @Test
-  void anUnfinishedPurge_Should_KeepTheCounsellorAndTheirSupervisionRows() {
-    Consultant consultant = markedCounsellor();
-    Long sessionId = borrowSessionFor(consultant, 3 /* DONE */);
-    supervisionRow(FIXTURE_ROW_ID, sessionId, consultant.getId(), consultant.getId(), "!c:x");
-    when(matrixSynapseService.roomDeletionStatus("!c:x"))
-        .thenReturn(MatrixSynapseService.RoomDeletionStatus.RUNNING);
-
-    List<DeletionWorkflowError> errors = run(consultant);
-
-    assertThat(errors).hasSize(1);
-    assertThat(consultantRepository.findById(consultant.getId())).isPresent();
-    assertThat(supervisionRows(sessionId)).isEqualTo(1);
-  }
-
-  /**
-   * A colleague's supervision the deleted counsellor only added, still active: the colleague is
-   * taken out of the rooms before the row goes.
-   */
-  @Test
-  void anActiveSupervisionTheCounsellorAdded_Should_ReleaseTheSupervisor_ThenDeleteTheRows() {
+  void aSupervisionTheDeletedCounsellorOnlyAdded_Should_GoOn() {
     Consultant consultant = markedCounsellor();
     Consultant colleague = markedCounsellor();
     Long sessionId = borrowSessionFor(consultant, 3 /* DONE */);
     activeSupervisionRow(FIXTURE_ROW_ID, sessionId, colleague.getId(), consultant.getId(), "!d:x");
-    when(matrixSynapseService.roomDeletionStatus("!d:x"))
-        .thenReturn(MatrixSynapseService.RoomDeletionStatus.COMPLETE);
-    when(supervisorFacade.releaseBeforeRowDeletion(FIXTURE_ROW_ID, false)).thenReturn(true);
 
     List<DeletionWorkflowError> errors = run(consultant);
 
     assertThat(errors).isEmpty();
-    verify(supervisorFacade).releaseBeforeRowDeletion(FIXTURE_ROW_ID, false);
     assertThat(consultantRepository.findById(consultant.getId())).isEmpty();
-    assertThat(supervisionRows(sessionId)).isZero();
-  }
-
-  /** The colleague could not be taken out: the counsellor and the row stay for the next run. */
-  @Test
-  void aFailedSupervisorRelease_Should_KeepTheCounsellorAndTheSupervisionRow() {
-    Consultant consultant = markedCounsellor();
-    Consultant colleague = markedCounsellor();
-    Long sessionId = borrowSessionFor(consultant, 3 /* DONE */);
-    activeSupervisionRow(FIXTURE_ROW_ID, sessionId, colleague.getId(), consultant.getId(), "!e:x");
-    when(matrixSynapseService.roomDeletionStatus("!e:x"))
-        .thenReturn(MatrixSynapseService.RoomDeletionStatus.COMPLETE);
-    when(supervisorFacade.releaseBeforeRowDeletion(FIXTURE_ROW_ID, false)).thenReturn(false);
-
-    List<DeletionWorkflowError> errors = run(consultant);
-
-    assertThat(errors).hasSize(1);
-    verify(supervisorFacade).releaseBeforeRowDeletion(FIXTURE_ROW_ID, false);
-    assertThat(consultantRepository.findById(consultant.getId())).isPresent();
-    assertThat(supervisionRows(sessionId)).isEqualTo(1);
+    verifyNoInteractions(matrixSynapseService, supervisorFacade);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT COUNT(*) FROM session_supervisor WHERE id = ? AND is_active = 1"
+                    + " AND supervisor_consultant_id = ? AND matrix_room_id = '!d:x'",
+                Integer.class,
+                FIXTURE_ROW_ID,
+                colleague.getId()))
+        .isEqualTo(1);
   }
 
   private void activeSupervisionRow(
@@ -262,21 +234,6 @@ class DeleteDatabaseConsultantActionIT {
         supervisorId,
         addedById,
         LocalDateTime.now().minusDays(1),
-        room);
-  }
-
-  private void supervisionRow(
-      long id, Long sessionId, String supervisorId, String addedById, String room) {
-    jdbc.update(
-        "INSERT INTO session_supervisor (id, session_id, supervisor_consultant_id,"
-            + " added_by_consultant_id, added_date, removed_date, is_active, matrix_room_id,"
-            + " is_temporary) VALUES (?, ?, ?, ?, ?, ?, 0, ?, false)",
-        id,
-        sessionId,
-        supervisorId,
-        addedById,
-        LocalDateTime.now().minusDays(10),
-        LocalDateTime.now().minusDays(5),
         room);
   }
 

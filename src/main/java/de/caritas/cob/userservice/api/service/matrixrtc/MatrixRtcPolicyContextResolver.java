@@ -7,7 +7,9 @@ import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -27,9 +29,12 @@ class MatrixRtcPolicyContextResolver {
 
   @Transactional(readOnly = true)
   public Optional<MatrixRtcPolicyContext> resolve(String sourceRoomId) {
-    var supervision = sessionSupervisorRepository.findByMatrixRoomId(sourceRoomId);
+    var supervision =
+        sessionSupervisorRepository.findFirstByMatrixRoomIdAndIsActiveTrueOrderByIdDesc(
+            sourceRoomId);
     if (supervision.isPresent()) {
-      if (supervision.get().getSession().getStatus() == Session.SessionStatus.REJECTED)
+      if (supervision.get().getSession().getStatus() == Session.SessionStatus.REJECTED
+          || isOfDeletedCircle(sourceRoomId, supervision.get().getSession()))
         return Optional.empty();
       return Optional.of(
           new MatrixRtcPolicyContext(
@@ -39,9 +44,15 @@ class MatrixRtcPolicyContextResolver {
               false));
     }
 
+    // ORISO-Frontend#2730: a deleted circle is only read; its technical session is no way around.
+    if (!chatRepository.findDeletionPendingRoomIds(Set.of(sourceRoomId)).isEmpty()) {
+      return Optional.empty();
+    }
+
     var session = sessionRepository.findByMatrixRoomId(sourceRoomId);
     if (session.isPresent()) {
-      if (session.get().getStatus() == Session.SessionStatus.REJECTED) return Optional.empty();
+      if (session.get().getStatus() == Session.SessionStatus.REJECTED
+          || session.get().isDeletionPending()) return Optional.empty();
       return Optional.of(contextForSession(session.get()));
     }
 
@@ -81,6 +92,15 @@ class MatrixRtcPolicyContextResolver {
                       parent.map(Session::getConsultingTypeId).orElse(null),
                       parent.isPresent()));
             });
+  }
+
+  /** An older supervision row names the room of the circle itself instead of a side room. */
+  private boolean isOfDeletedCircle(String supervisionRoomId, Session session) {
+    var rooms = new HashSet<>(Set.of(supervisionRoomId));
+    if (session.getMatrixRoomId() != null) {
+      rooms.add(session.getMatrixRoomId());
+    }
+    return !chatRepository.findDeletionPendingRoomIds(rooms).isEmpty();
   }
 
   private MatrixRtcPolicyContext contextForSession(Session session) {

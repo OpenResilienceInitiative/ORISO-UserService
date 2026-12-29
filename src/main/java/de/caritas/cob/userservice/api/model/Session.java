@@ -348,6 +348,17 @@ public class Session implements TenantAware, SessionRoom {
   private boolean directInvitationConversation = false;
 
   /**
+   * ORISO-UserService#1050: the conversation was registered anonymous-style (a live-chat guest, or
+   * a registered account that asked for a guest-style chat), so it may be offered by topic across
+   * counselling centres. Decided once when the conversation is created and never derived from the
+   * postcode afterwards: an ordinary registration stays with its centre whatever postcode it has.
+   */
+  @org.hibernate.annotations.ColumnDefault("false")
+  @Column(name = "anonymous_style", nullable = false, updatable = false)
+  @Builder.Default
+  private boolean anonymousStyle = false;
+
+  /**
    * ORISO-Frontend#1315: when the advice seeker was told in her room that a supervisor of the
    * counselling centre reads along (standing supervision, ADR-008 addendum 2026-09-05); null while
    * she was not. At most one such notice per session: a re-assignment or a case handover finds it

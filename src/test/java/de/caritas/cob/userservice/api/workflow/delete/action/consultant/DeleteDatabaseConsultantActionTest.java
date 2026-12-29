@@ -9,7 +9,6 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -51,10 +50,6 @@ public class DeleteDatabaseConsultantActionTest {
 
   @Mock private SessionSupervisorRepository sessionSupervisorRepository;
 
-  @Mock
-  private de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge
-      supervisionRoomPurge;
-
   @Mock private ConsultantMobileTokenRepository consultantMobileTokenRepository;
 
   @Mock private SessionOwnershipService sessionOwnershipService;
@@ -71,9 +66,6 @@ public class DeleteDatabaseConsultantActionTest {
 
   @BeforeEach
   public void setup() {
-    org.mockito.Mockito.lenient()
-        .when(supervisionRoomPurge.prepareConsultantDeletion(any(), any()))
-        .thenReturn(true);
     // The step deletes the row it loads inside its transaction; equality is by id.
     org.mockito.Mockito.lenient()
         .when(consultantRepository.findById(any()))
@@ -254,7 +246,7 @@ public class DeleteDatabaseConsultantActionTest {
   }
 
   @Test
-  public void execute_Should_deleteSupervisionsAndMobileTokensBeforeConsultant() {
+  public void execute_Should_detachSupervisionsAndDeleteMobileTokensBeforeConsultant() {
     var consultant = new Consultant();
     consultant.setId("consultant id");
     var mobileToken = new ConsultantMobileToken();
@@ -266,74 +258,28 @@ public class DeleteDatabaseConsultantActionTest {
 
     var inOrder =
         inOrder(
-            this.supervisionRoomPurge,
             this.sessionSupervisorRepository,
             this.consultantMobileTokenRepository,
             this.consultantRepository);
-    // #1117: a side room no other supervision points at is purged before its last rows go.
-    inOrder.verify(this.supervisionRoomPurge).prepareConsultantDeletion(eq("consultant id"), any());
-    inOrder.verify(this.sessionSupervisorRepository).deleteAllByConsultantId("consultant id");
+    inOrder
+        .verify(this.sessionSupervisorRepository)
+        .handAddedSupervisionsToCaseOwner("consultant id");
+    inOrder
+        .verify(this.sessionSupervisorRepository)
+        .detachSupervisor(
+            org.mockito.ArgumentMatchers.eq("consultant id"), any(java.time.LocalDateTime.class));
     inOrder.verify(this.consultantMobileTokenRepository).deleteAll(List.of(mobileToken));
     inOrder.verify(this.consultantRepository).delete(consultant);
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
   }
 
-  /**
-   * #1117: while Synapse has not finished purging a side room that would be left without any row,
-   * the counsellor row and their supervision rows stay, so the next deletion run retries.
-   */
   @Test
-  public void execute_Should_keepConsultantAndSupervisions_When_aSideRoomIsNotPurgedYet() {
-    var consultant = new Consultant();
-    consultant.setId("consultant id");
-    var workflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
-    when(supervisionRoomPurge.prepareConsultantDeletion(eq("consultant id"), any()))
-        .thenAnswer(
-            call -> {
-              List<de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError>
-                  errors = call.getArgument(1);
-              errors.add(
-                  de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError
-                      .builder()
-                      .deletionSourceType(CONSULTANT)
-                      .reason("Supervision side room not purged yet")
-                      .build());
-              return false;
-            });
-
-    this.deleteDatabaseConsultantAction.execute(workflowDTO);
-
-    verify(this.sessionSupervisorRepository, never()).deleteAllByConsultantId(any());
-    verify(this.consultantRepository, never()).delete(any(Consultant.class));
-    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
-  }
-
-  /** One counsellor's failing side-room lookup must not end the whole nightly run. */
-  @Test
-  public void execute_Should_reportAndKeepTheRow_When_theSideRoomStepThrows() {
-    var consultant = new Consultant();
-    consultant.setId("consultant id");
-    var workflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
-    when(supervisionRoomPurge.prepareConsultantDeletion(eq("consultant id"), any()))
-        .thenThrow(new RuntimeException("db hiccup"));
-
-    this.deleteDatabaseConsultantAction.execute(workflowDTO);
-
-    verify(this.sessionSupervisorRepository, never()).deleteAllByConsultantId(any());
-    verify(this.consultantRepository, never()).delete(any(Consultant.class));
-    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
-    assertThat(
-        workflowDTO.getDeletionWorkflowErrors().get(0).getReason(),
-        is("Unable to purge the counsellor's supervision side rooms"));
-  }
-
-  @Test
-  public void execute_Should_reportWorkflowError_When_supervisionDeletionFails() {
+  public void execute_Should_reportWorkflowError_When_supervisionsCannotBeDetached() {
     var consultant = new Consultant();
     consultant.setId("consultant id");
     doThrow(new RuntimeException())
         .when(this.sessionSupervisorRepository)
-        .deleteAllByConsultantId("consultant id");
+        .detachSupervisor(any(), any());
     var workflowDTO = new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>());
 
     this.deleteDatabaseConsultantAction.execute(workflowDTO);
@@ -341,7 +287,7 @@ public class DeleteDatabaseConsultantActionTest {
     var workflowErrors = workflowDTO.getDeletionWorkflowErrors();
     assertThat(workflowErrors, hasSize(1));
     assertThat(
-        workflowErrors.get(0).getReason(), is("Unable to delete the counsellor's supervisions"));
+        workflowErrors.get(0).getReason(), is("Unable to end the counsellor's supervisions"));
     assertThat(workflowErrors.get(0).getDeletionSourceType(), is(CONSULTANT));
     assertThat(workflowErrors.get(0).getDeletionTargetType(), is(DATABASE));
   }
@@ -452,8 +398,37 @@ public class DeleteDatabaseConsultantActionTest {
     verify(consultantRepository, never()).releaseUsernameOfDeletedConsultant(any(), any());
   }
 
+  /** With the chat server away, leaving the supervision rooms fails together with the account. */
   @Test
-  public void execute_Should_KeepTheUsername_When_theMatrixAccountCouldNotBeDeactivated() {
+  public void execute_Should_LetTheMinuteRunCloseTheAccount_When_supervisionRoomsFailedToo() {
+    var consultant = consultantInHardDeletion("c-both-failed");
+    consultant.setMatrixUserId("@old:matrix.example");
+    consultant.setMatrixAccountClosed(true);
+    var matrixError =
+        DeletionWorkflowError.builder()
+            .deletionSourceType(CONSULTANT)
+            .deletionTargetType(
+                de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType.MATRIX)
+            .identifier("@old:matrix.example")
+            .build();
+    var roomError =
+        DeletionWorkflowError.builder()
+            .deletionSourceType(CONSULTANT)
+            .deletionTargetType(USER_CONTENT)
+            .identifier("!side:matrix.example")
+            .build();
+
+    this.deleteDatabaseConsultantAction.execute(
+        new ConsultantDeletionWorkflowDTO(
+            consultant, new ArrayList<>(List.of(matrixError, roomError))));
+
+    verify(consultantRepository).reopenMatrixAccountClosing("c-both-failed");
+    verify(consultantRepository, never()).releaseUsernameOfDeletedConsultant(any(), any());
+    verify(consultantRepository, never()).delete(any(Consultant.class));
+  }
+
+  @Test
+  public void execute_Should_KeepTheRowAndTheUsername_When_theMatrixAccountCouldNotBeDeactivated() {
     var consultant = consultantInHardDeletion("c-matrix-failed");
     consultant.setMatrixUserId("@old:matrix.example");
     var matrixError =
@@ -469,6 +444,9 @@ public class DeleteDatabaseConsultantActionTest {
         new ConsultantDeletionWorkflowDTO(consultant, new ArrayList<>(List.of(matrixError))));
 
     verify(consultantRepository, never()).releaseUsernameOfDeletedConsultant(any(), any());
+    // The row is all that is left to find the open account with (ORISO-Frontend#2974).
+    verify(consultantRepository, never()).delete(any(Consultant.class));
+    org.mockito.Mockito.verifyNoInteractions(deletionAuditService);
   }
 
   @Test

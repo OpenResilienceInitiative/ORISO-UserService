@@ -16,6 +16,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.ToString;
+import org.hibernate.annotations.ColumnDefault;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
@@ -42,13 +43,20 @@ public class SessionSupervisor {
   @JoinColumn(name = "session_id", nullable = false)
   private Session session;
 
+  /** Null once the supervisor's account is deleted: the row keeps the side room with the case. */
   @ManyToOne
-  @JoinColumn(name = "supervisor_consultant_id", nullable = false)
+  @JoinColumn(name = "supervisor_consultant_id")
   private Consultant supervisorConsultant;
 
+  /** Null when that account is deleted and the case has no other owner to name. */
   @ManyToOne
-  @JoinColumn(name = "added_by_consultant_id", nullable = false)
+  @JoinColumn(name = "added_by_consultant_id")
   private Consultant addedByConsultant;
+
+  /** The one who really added it was deleted; the log must not name their replacement. */
+  @Column(name = "added_by_replaced", nullable = false)
+  @ColumnDefault("false")
+  private boolean addedByReplaced;
 
   @Column(name = "added_date", nullable = false)
   private LocalDateTime addedDate;

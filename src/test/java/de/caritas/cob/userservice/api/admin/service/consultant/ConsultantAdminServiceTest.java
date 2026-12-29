@@ -10,6 +10,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.AccountManager;
@@ -18,6 +19,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.ConsultantDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CreateConsultantDTO;
 import de.caritas.cob.userservice.api.admin.service.consultant.create.CreateConsultantSaga;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.ConsultantPreDeletionService;
+import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService;
 import de.caritas.cob.userservice.api.admin.service.consultant.update.ConsultantUpdateService;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
@@ -27,6 +29,7 @@ import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
 import de.caritas.cob.userservice.api.service.session.SessionOwnershipService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
@@ -72,9 +75,13 @@ public class ConsultantAdminServiceTest {
 
   @Mock private CaseHandoverRequestRepository caseHandoverRequestRepository;
 
+  @Mock private SessionSupervisorRepository sessionSupervisorRepository;
+
+  @Mock private StaffCircleService staffCircleService;
+
   @Mock
-  private de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge
-      supervisionRoomPurge;
+  private de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService
+      roomCleanupService;
 
   @Mock private AuthenticatedUser authenticatedUser;
 
@@ -352,20 +359,18 @@ public class ConsultantAdminServiceTest {
     when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any(List.class)))
         .thenReturn(List.of(session))
         .thenReturn(List.of());
-    when(supervisionRoomPurge.purgeForSession(eq(session), any())).thenReturn(true);
 
     consultantAdminService.markConsultantForDeletion("c-1", true);
 
     var deletionOrder =
         inOrder(
             caseHandoverRequestRepository,
-            supervisionRoomPurge,
+            sessionSupervisorRepository,
             callIdentityErasure,
             sessionRepository,
             lifecycleEventPublisher);
-    // #1117: supervision first; until it is done the session is not touched.
-    deletionOrder.verify(supervisionRoomPurge).purgeForSession(eq(session), any());
     deletionOrder.verify(caseHandoverRequestRepository).deleteAllBySessionId(session.getId());
+    deletionOrder.verify(sessionSupervisorRepository).deleteAllBySessionId(session.getId());
     deletionOrder.verify(callIdentityErasure).eraseSessionCalls(List.of(77L));
     deletionOrder.verify(sessionRepository).delete(session);
     deletionOrder
@@ -395,36 +400,8 @@ public class ConsultantAdminServiceTest {
     verify(membersOnlyRevocation).keepCaseOnDeletionOf(session, consultant);
     verify(sessionRepository, org.mockito.Mockito.never()).delete(session);
     verify(lifecycleEventPublisher, org.mockito.Mockito.never()).sessionDeleted(any());
-    verify(supervisionRoomPurge, org.mockito.Mockito.never()).purgeForSession(any(), any());
-  }
-
-  /**
-   * #1117: the supervision side room goes with the session. A session whose side room Synapse has
-   * not finished purging is kept (with its supervision), as Matrix changes cannot be rolled back;
-   * the other sessions are deleted and the counsellor is marked as usual.
-   */
-  @Test
-  @SuppressWarnings("unchecked")
-  void markConsultantForDeletion_Should_KeepASession_When_ItsSupervisionRoomIsNotPurgedYet() {
-    var consultant = new Consultant();
-    consultant.setId("c-1");
-    var first = new de.caritas.cob.userservice.api.model.Session();
-    first.setId(76L);
-    var kept = new de.caritas.cob.userservice.api.model.Session();
-    kept.setId(77L);
-    when(pictureStore.lockActiveConsultant("c-1")).thenReturn(consultant);
-    when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any(List.class)))
-        .thenReturn(List.of(first, kept))
-        .thenReturn(List.of());
-    when(supervisionRoomPurge.purgeForSession(eq(first), any())).thenReturn(true);
-    when(supervisionRoomPurge.purgeForSession(eq(kept), any())).thenReturn(false);
-
-    consultantAdminService.markConsultantForDeletion("c-1", true);
-
-    verify(sessionRepository).delete(first);
-    verify(sessionRepository, never()).delete(kept);
-    verify(caseHandoverRequestRepository, never()).deleteAllBySessionId(77L);
-    verify(deletionLifecycleService).beginConsultantDeletion(any(), any());
+    verify(sessionSupervisorRepository, org.mockito.Mockito.never())
+        .deleteAllBySessionId(session.getId());
   }
 
   @Test
@@ -615,5 +592,119 @@ public class ConsultantAdminServiceTest {
     verify(consultantPreDeletionService, never()).activateIdentity(any());
     verify(consultantRepository, never()).save(any());
     verify(deletionAuditService, never()).recordAsCurrentActor(any(), any(), any(), any());
+  }
+
+  // ORISO-Frontend#2974: the account goes at once, with a decision for every circle
+
+  @Test
+  void deleteConsultantNow_Should_settleTheCircles_BeforeTheAccountIsMarkedAndTheLoginGoes() {
+    var consultant = new Consultant();
+    consultant.setId("c-1");
+    var archivedUntil = java.time.LocalDateTime.of(2027, 1, 5, 12, 0);
+    var plan =
+        new StaffCircleService.Plan(
+            consultant, java.util.Map.of(7L, "c-2"), List.of(8L), archivedUntil);
+    var deletedCircle = mock(de.caritas.cob.userservice.api.model.Chat.class);
+    var rule =
+        de.caritas.cob.userservice.api.service.deletionsettings.StaffCircleRule.TAKEOVER_PROPOSED;
+    when(staffCircleService.prepare("c-1", rule, List.of())).thenReturn(plan);
+    var outcome = new StaffCircleService.Outcome(List.of(deletedCircle), List.of());
+    when(staffCircleService.carryOut(plan)).thenReturn(outcome);
+    when(authenticatedUser.getUserId()).thenReturn("admin-1");
+
+    assertThat(consultantAdminService.deleteConsultantNow("c-1", false, rule, List.of()))
+        .isSameAs(outcome);
+
+    var order =
+        inOrder(
+            staffCircleService,
+            consultantPreDeletionService,
+            deletionLifecycleService,
+            consultantRepository);
+    order.verify(staffCircleService).prepare("c-1", rule, List.of());
+    // The open cases are checked before anything happens in Matrix.
+    order.verify(consultantPreDeletionService).performPreDeletionSteps(any(), any(), any());
+    order.verify(staffCircleService).carryOut(plan);
+    order
+        .verify(deletionLifecycleService)
+        .beginImmediateConsultantDeletion(consultant, "admin-1", archivedUntil);
+    order.verify(consultantRepository).save(consultant);
+    order.verify(consultantPreDeletionService).deactivateIdentity(consultant);
+    verify(deletionLifecycleService, org.mockito.Mockito.never())
+        .beginConsultantDeletion(any(), any());
+  }
+
+  @Test
+  void markConsultantForDeletionWithoutDecision_Should_changeNothing_When_ATakeoverIsRequired() {
+    when(staffCircleService.lockForDeletionWithoutDecision("c-1"))
+        .thenThrow(new IllegalStateException("takeover required"));
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> consultantAdminService.markConsultantForDeletionWithoutDecision("c-1", true));
+
+    org.mockito.Mockito.verifyNoInteractions(
+        consultantPreDeletionService, deletionLifecycleService, consultantRepository);
+  }
+
+  @Test
+  void markConsultantForDeletionWithoutDecision_Should_LeaveTheTimeToCancel() {
+    var consultant = new Consultant();
+    consultant.setId("c-1");
+    when(staffCircleService.lockForDeletionWithoutDecision("c-1")).thenReturn(consultant);
+    when(authenticatedUser.getUserId()).thenReturn("admin-1");
+
+    consultantAdminService.markConsultantForDeletionWithoutDecision("c-1", false);
+
+    verify(deletionLifecycleService).beginConsultantDeletion(consultant, "admin-1");
+  }
+
+  /** The purge cannot be undone: it is only written down here and runs once this has committed. */
+  @Test
+  void markConsultantForDeletion_Should_leaveThePurgeOfTheCasesRoomsUntilTheCommit() {
+    givenACaseWithSupervisionRooms("!side:matrix", "!side:matrix", "!client:matrix", null);
+
+    consultantAdminService.markConsultantForDeletion("c-1", true);
+
+    var order = inOrder(roomCleanupService, consultantPreDeletionService);
+    order.verify(roomCleanupService).purgeAfterCommit(77L, "!client:matrix");
+    order.verify(roomCleanupService).purgeAfterCommit(77L, "!side:matrix");
+    order.verify(consultantPreDeletionService).deactivateIdentity(any());
+    verifyNoMoreInteractions(roomCleanupService);
+  }
+
+  /** The room of a group chat goes with that chat, not with its technical session. */
+  @Test
+  void markConsultantForDeletion_Should_notPurgeTheRoomOfAGroupChatWithItsTechnicalSession() {
+    givenACaseWithSupervisionRooms().getUser().setUserId("group-chat-system-5");
+
+    consultantAdminService.markConsultantForDeletion("c-1", true);
+
+    org.mockito.Mockito.verifyNoInteractions(roomCleanupService);
+  }
+
+  private de.caritas.cob.userservice.api.model.Session givenACaseWithSupervisionRooms(
+      String... rooms) {
+    var consultant = new Consultant();
+    consultant.setId("c-1");
+    var session = new de.caritas.cob.userservice.api.model.Session();
+    session.setId(77L);
+    session.setMatrixRoomId("!client:matrix");
+    session.setUser(new de.caritas.cob.userservice.api.model.User());
+    when(pictureStore.lockActiveConsultant("c-1")).thenReturn(consultant);
+    when(sessionRepository.findByConsultantAndStatusIn(any(Consultant.class), any()))
+        .thenReturn(List.of(session));
+    when(sessionSupervisorRepository.findBySessionIdIn(List.of(77L)))
+        .thenReturn(
+            java.util.Arrays.stream(rooms)
+                .map(
+                    room -> {
+                      var row = new de.caritas.cob.userservice.api.model.SessionSupervisor();
+                      row.setMatrixRoomId(room);
+                      row.setSession(session);
+                      return row;
+                    })
+                .toList());
+    return session;
   }
 }

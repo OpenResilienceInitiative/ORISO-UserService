@@ -470,4 +470,17 @@ class DeleteAskerRoomsAndSessionsActionTest {
         workflowDTO.getDeletionWorkflowErrors().get(0).getDeletionTargetType(),
         is(de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType.USER_CONTENT));
   }
+
+  @Test
+  void execute_Should_stopBeforeTheNextSession_When_anotherRunTookOver() {
+    var sessions = new EasyRandom().objects(Session.class, 2).toList();
+    when(this.sessionRepository.findByUser(any())).thenReturn(sessions);
+    var held = List.of(true, false).iterator();
+
+    this.deleteAskerRoomsAndSessionsAction.execute(
+        new AskerDeletionWorkflowDTO(new User(), new ArrayList<>(), held::next));
+
+    verify(this.sessionRepository).delete(sessions.get(0));
+    verify(this.sessionRepository, org.mockito.Mockito.never()).delete(sessions.get(1));
+  }
 }

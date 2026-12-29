@@ -32,6 +32,7 @@ class SessionDeleteServiceTest {
   @InjectMocks SessionDeleteService sessionDeleteService;
 
   @Mock ActionsRegistry actionsRegistry;
+  @Mock CaseSideRooms caseSideRooms;
   @Mock de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService claims;
 
   @org.junit.jupiter.api.BeforeEach
@@ -65,6 +66,16 @@ class SessionDeleteServiceTest {
   @Mock
   de.caritas.cob.userservice.api.service.agencyinvitelink.DirectInvitationExpiryService
       invitationEnd;
+
+  @Mock
+  de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge supervisionRoomPurge;
+
+  @org.junit.jupiter.api.BeforeEach
+  void supervisorsCanLeave() {
+    org.mockito.Mockito.lenient()
+        .when(supervisionRoomPurge.releaseSupervisors(any(), any()))
+        .thenReturn(true);
+  }
 
   @Mock PendingSessionDeletionService pendingSessionDeletionService;
 
@@ -333,7 +344,7 @@ class SessionDeleteServiceTest {
 
     verify(pendingSessionDeletionService).schedule(session);
     org.mockito.Mockito.verifyNoInteractions(actionsRegistry);
-    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService, caseSideRooms);
   }
 
   /** Scheduling changes nothing else: nobody leaves the room and no "ended" card is posted. */
@@ -660,5 +671,46 @@ class SessionDeleteServiceTest {
     // The purge run reads an empty list as "deleted".
     org.assertj.core.api.Assertions.assertThat(errors).hasSize(1);
     org.mockito.Mockito.verifyNoInteractions(draftMessageRepository, deletedAskerSessionService);
+  }
+
+  /** Review of #2025: a side room Matrix never purges must not keep the chat for good. */
+  @Test
+  void deleteSession_Should_leaveTheSideRoomsToTheCleanup_beforeTheActionLooksForThem() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    var order = org.mockito.Mockito.inOrder(supervisionRoomPurge, caseSideRooms, delete);
+    // #1117: the client room outlives this deletion; without the rows nobody could take them out.
+    order.verify(supervisionRoomPurge).releaseSupervisors(any(Session.class), any());
+    order.verify(caseSideRooms).deleteWith(any(Session.class));
+    order.verify(delete).executeActions(any(SessionDeletionWorkflowDTO.class));
+  }
+
+  @Test
+  void deleteSession_Should_failAndKeepTheRows_When_aSupervisorCannotLeaveTheChat() {
+    var sessionId = givenAPresentSession(true);
+    when(supervisionRoomPurge.releaseSupervisors(any(Session.class), any())).thenReturn(false);
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
+
+    org.mockito.Mockito.verifyNoInteractions(
+        caseSideRooms, actionsRegistry, matrixSessionSystemMessageService);
+  }
+
+  /** The minute run comes back by itself, so it keeps the chat until its side rooms are gone. */
+  @Test
+  void purgeArchivedChat_Should_notLeaveTheSideRoomsToTheCleanup() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId(null);
+    givenActionRegistryDeletesSession();
+
+    sessionDeleteService.purgeArchivedChat(session);
+
+    org.mockito.Mockito.verifyNoInteractions(caseSideRooms);
   }
 }
