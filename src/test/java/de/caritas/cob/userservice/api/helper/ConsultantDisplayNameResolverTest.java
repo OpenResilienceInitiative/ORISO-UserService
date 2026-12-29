@@ -64,10 +64,8 @@ class ConsultantDisplayNameResolverTest {
     assertThat(resolver.resolveMatrixDisplayName(null)).isNull();
   }
 
-  // ---------------------------------------------------------------------------
   // resolveMatrixDisplayName(String, String) — consultant CREATION has no persisted entity yet
   // (#1200). Same rule, same class: the saga must not re-decide.
-  // ---------------------------------------------------------------------------
 
   @Test
   @DisplayName("the creation-input overload prefers the public display name")

@@ -16,7 +16,6 @@ import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
-/** Provider for {@link SessionData}. */
 @Component
 @RequiredArgsConstructor
 public class SessionDataProvider {
@@ -111,12 +110,6 @@ public class SessionDataProvider {
     return isEmpty(sessionData.getState()) ? null : sessionData.getState();
   }
 
-  /**
-   * Returns the {@link SessionDataDTO} for the given {@link UserDTO}.
-   *
-   * @param userDTO {@link UserDTO}
-   * @return {@link SessionDataDTO}
-   */
   public static SessionDataDTO fromUserDTO(UserDTO userDTO) {
     String alias = StringUtils.stripToNull(userDTO.getDisplayName());
     return new SessionDataDTO()

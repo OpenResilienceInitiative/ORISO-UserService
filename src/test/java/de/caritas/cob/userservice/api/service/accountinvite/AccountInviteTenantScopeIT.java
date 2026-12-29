@@ -135,7 +135,7 @@ class AccountInviteTenantScopeIT {
     accountInviteRepository.deleteAll();
   }
 
-  // --- Träger admin (tenant admin of tenant 1) ---------------------------------------------
+  // Träger admin (tenant admin of tenant 1)
 
   @Test
   void listInvites_Should_ReturnOnlyOwnTenant_When_TenantAdminListsWithoutTenantFilter() {
@@ -310,7 +310,7 @@ class AccountInviteTenantScopeIT {
         .isEqualTo(statusBefore);
   }
 
-  // --- Beratungsstellen admin (restricted agency admin of agency 1) ---------------------------
+  // Beratungsstellen admin (restricted agency admin of agency 1)
 
   @Test
   void listInvites_Should_ReturnOnlyOwnAgencyCounsellors_When_AgencyAdminLists() {
@@ -395,7 +395,7 @@ class AccountInviteTenantScopeIT {
         .isInstanceOf(ForbiddenException.class);
   }
 
-  // --- Platform admin (tenant 0) ---------------------------------------------------------------
+  // Platform admin (tenant 0)
 
   @Test
   void listInvites_Should_ReturnEveryTenant_When_PlatformAdminLists() {
@@ -421,7 +421,7 @@ class AccountInviteTenantScopeIT {
     assertThat(revoked.getStatus()).isEqualTo(AccountInviteStatus.REVOKED);
   }
 
-  // --- helpers ---------------------------------------------------------------------------------
+  // helpers
 
   private void actAsTenantAdmin() {
     Tenants.actAs(

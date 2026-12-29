@@ -262,7 +262,7 @@ class MoveThenTakeoverMatrixMariaDbIT {
     assertThat(homeserver.powerOf(room, COLLEAGUE_MXID)).isEqualTo(100);
   }
 
-  // ── world building ────────────────────────────────────────────────────────
+  // world building
 
   /**
    * An accepted case owned by the previous counsellor, with the Matrix room as ORISO provisions it:

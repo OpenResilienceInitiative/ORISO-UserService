@@ -172,7 +172,7 @@ class GrantConsultantIdentityTenantScopeIT {
     otherAgencyAdmin = fixtures.admin(OWN_TENANT, AdminType.AGENCY, OTHER_AGENCY_OF_OWN_TENANT);
   }
 
-  // --- Träger admin (tenant admin of tenant 1) ---------------------------------------------
+  // Träger admin (tenant admin of tenant 1)
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.USER_ADMIN})
@@ -218,7 +218,7 @@ class GrantConsultantIdentityTenantScopeIT {
     assertThat(agenciesOfConsultant(ownTenantAdmin)).containsOnly(OWN_AGENCY);
   }
 
-  // --- Beratungsstellen admin (restricted agency admin of agency OWN_AGENCY) -------------------
+  // Beratungsstellen admin (restricted agency admin of agency OWN_AGENCY)
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.USER_ADMIN})
@@ -270,7 +270,7 @@ class GrantConsultantIdentityTenantScopeIT {
     assertThat(agenciesOfConsultant(ownAgencyAdmin)).containsOnly(OWN_AGENCY);
   }
 
-  // --- Platform admin (tenant 0) ---------------------------------------------------------------
+  // Platform admin (tenant 0)
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.USER_ADMIN})

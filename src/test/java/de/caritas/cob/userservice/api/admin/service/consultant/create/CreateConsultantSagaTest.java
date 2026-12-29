@@ -822,10 +822,8 @@ class CreateConsultantSagaTest {
     verify(rollbackFacade).rollbackConsultantAccount(any(Consultant.class));
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1200: the Matrix displayname is never the counsellor's real name.
   // The advice seeker shares the room and reads every member's displayname from /joined_members.
-  // ---------------------------------------------------------------------------
 
   @Test
   void createNewConsultant_Should_provisionMatrixWithThePublicDisplayName() throws Exception {

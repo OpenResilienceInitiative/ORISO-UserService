@@ -2697,11 +2697,9 @@ public class KeycloakServiceTest {
         () -> keycloakService.setUpOtpCredential(USERNAME, "123456", "secret"));
   }
 
-  // ---------------------------------------------------------------------------
   // Every Keycloak user update must keep the attributes Keycloak already holds. The userId
   // attribute feeds the custom userId JWT claim the AgencyService scopes restricted admins by;
   // losing it turned every agency list of an edited Beratungsstellen-Admin into a 403.
-  // ---------------------------------------------------------------------------
 
   private UserRepresentation givenStoredUserWithAttributes(String email) {
     var existing = new UserRepresentation();

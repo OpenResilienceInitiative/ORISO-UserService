@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.session;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -61,6 +62,35 @@ class CaseSharingModelSnapshotSchedulerTest {
     verify(sessions, never()).findById(any());
   }
 
+  /** #2056: a scan that started after id 0 never reached the session with that id. */
+  @Test
+  void theSessionWithIdZeroIsStampedLikeAnyOther() {
+    givenUnstamped(case_(0L, 5L, false));
+    when(gate.currentModel(5L, 1L)).thenReturn(Optional.of(CaseSharingModel.CASE_HANDOVER));
+
+    scheduler.snapshot();
+
+    verify(sessions).stampCaseSharingModel(0L, CaseSharingModel.CASE_HANDOVER);
+  }
+
+  /** #2056: each new pass starts before every id again, not after id 0. */
+  @Test
+  void aNewPassStartsBeforeEveryIdAgain() {
+    givenUnstamped(case_(3L, 5L, false));
+    when(gate.currentModel(5L, 1L)).thenReturn(Optional.of(CaseSharingModel.CASE_HANDOVER));
+
+    scheduler.snapshot(); // stamps the case
+    scheduler.snapshot(); // finds nothing after it: the pass ends
+    scheduler.snapshot(); // the next pass
+
+    verify(sessions, times(2))
+        .findUnstampedCases(
+            CaseSharingModelSnapshotScheduler.BEFORE_FIRST_ID,
+            RegistrationType.ANONYMOUS,
+            CaseSharingModelSnapshotScheduler.BATCH);
+    verify(sessions, never()).findUnstampedCases(eq(0L), any(), any());
+  }
+
   @Test
   void aRunningCaseIsNotTurnedIntoATeamCaseByATeamCentreNorGivenAHandoverRight() {
     givenUnstamped(case_(1L, 5L, false));
@@ -103,7 +133,9 @@ class CaseSharingModelSnapshotSchedulerTest {
     var first = case_(1L, 5L, false);
     var second = case_(2L, 5L, false);
     when(sessions.findUnstampedCases(
-            0L, RegistrationType.ANONYMOUS, CaseSharingModelSnapshotScheduler.BATCH))
+            CaseSharingModelSnapshotScheduler.BEFORE_FIRST_ID,
+            RegistrationType.ANONYMOUS,
+            CaseSharingModelSnapshotScheduler.BATCH))
         .thenReturn(List.of(first));
     when(sessions.findUnstampedCases(
             1L, RegistrationType.ANONYMOUS, CaseSharingModelSnapshotScheduler.BATCH))
@@ -159,7 +191,9 @@ class CaseSharingModelSnapshotSchedulerTest {
     // the cursor did not move past the unprocessed row
     verify(sessions, times(2))
         .findUnstampedCases(
-            0L, RegistrationType.ANONYMOUS, CaseSharingModelSnapshotScheduler.BATCH);
+            CaseSharingModelSnapshotScheduler.BEFORE_FIRST_ID,
+            RegistrationType.ANONYMOUS,
+            CaseSharingModelSnapshotScheduler.BATCH);
     verify(sessions).stampCaseSharingModel(1L, CaseSharingModel.CASE_HANDOVER);
   }
 
@@ -226,7 +260,9 @@ class CaseSharingModelSnapshotSchedulerTest {
 
   private void givenUnstamped(UnstampedCase... cases) {
     when(sessions.findUnstampedCases(
-            0L, RegistrationType.ANONYMOUS, CaseSharingModelSnapshotScheduler.BATCH))
+            CaseSharingModelSnapshotScheduler.BEFORE_FIRST_ID,
+            RegistrationType.ANONYMOUS,
+            CaseSharingModelSnapshotScheduler.BATCH))
         .thenReturn(List.of(cases));
     when(sessions.findUnstampedCases(
             cases[cases.length - 1].getId(),

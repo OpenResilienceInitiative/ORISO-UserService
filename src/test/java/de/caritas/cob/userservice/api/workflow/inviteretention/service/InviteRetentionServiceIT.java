@@ -122,7 +122,7 @@ class InviteRetentionServiceIT {
     assertThat(invites.count()).isZero();
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private AccountInvite revoked(LocalDateTime when) {
     return invites.save(row(AccountInviteStatus.REVOKED, when).revokedAt(when).build());

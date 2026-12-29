@@ -18,11 +18,6 @@ public class LogService {
 
   private LogService() {}
 
-  /**
-   * Logs a database error.
-   *
-   * @param exception the exception
-   */
   public static void logDatabaseError(Exception exception) {
     LOGGER.error("{}{}", DB_ERROR_TEXT, getStackTrace(exception));
   }
@@ -45,11 +40,6 @@ public class LogService {
     LOGGER.warn("{}", getStackTrace(exception));
   }
 
-  /**
-   * Log internal server error.
-   *
-   * @param exception the exception
-   */
   public static void logInternalServerError(Exception exception) {
     LOGGER.error(
         "UserService Api: {}, {}, {}",
@@ -58,21 +48,11 @@ public class LogService {
         nonNull(exception.getCause()) ? getStackTrace(exception.getCause()) : "No Cause");
   }
 
-  /**
-   * Warning from AssignSessionFacade.
-   *
-   * @param exception the exception
-   */
   public static void logAssignSessionFacadeWarning(Exception exception) {
     LOGGER.warn("{}{}", ASSIGN_SESSION_FACADE_WARNING_TEXT, exception.getMessage());
     LOGGER.warn("{}", getStackTrace(exception));
   }
 
-  /**
-   * Error from AssignSessionFacade.
-   *
-   * @param exception the exception
-   */
   public static void logAssignSessionFacadeError(Exception exception) {
     LOGGER.error("{}{}", ASSIGN_SESSION_FACADE_ERROR_TEXT, exception.getMessage());
     LOGGER.error("{}", getStackTrace(exception));
@@ -87,11 +67,6 @@ public class LogService {
     LOGGER.info(msg);
   }
 
-  /**
-   * Logs an info exception.
-   *
-   * @param exception the exception
-   */
   public static void logInfo(Exception exception) {
     LOGGER.info(getStackTrace(exception));
   }

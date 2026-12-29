@@ -32,6 +32,10 @@ public class ChatOccurrenceQueryService {
             .findByIdWithPermissionRelations(seriesId)
             .orElseThrow(() -> new NotFoundException("Chat Series not found"));
     chatPermissionVerifier.verifyPermissionForChatOccurrences(series);
+    // ORISO-Frontend#2730: every date of a deleted circle is cancelled.
+    if (series.isDeletionPending()) {
+      return List.of();
+    }
     return projector.project(
         series, exceptionRepository.findBySeries_Id(seriesId), from, to, limit);
   }

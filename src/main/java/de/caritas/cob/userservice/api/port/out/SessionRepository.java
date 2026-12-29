@@ -35,11 +35,12 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   long countAnyTenantByMatrixRoomId(@Param("room") String room);
 
   // A known modality is authoritative; the older markers only identify pre-modality rows. Guests
-  // are recognised by stored facts, never by the User-ID text (ORISO-UserService#1697).
+  // are recognised by stored facts, never by the User-ID text (ORISO-UserService#1697) and never
+  // by the placeholder postcode (ORISO-UserService#1050).
   String LIVE_CHAT_MODALITY =
       " AND (s.conversationType = de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT"
           + " OR (s.conversationType IS NULL"
-          + " AND (s.registrationType = :anonymousRegistrationType OR s.postcode = '00000')))";
+          + " AND (s.registrationType = :anonymousRegistrationType OR s.anonymousStyle = true)))";
 
   interface AgencyConsultingTypeProjection {
 
@@ -311,16 +312,17 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       Consultant consultant, List<SessionStatus> statuses);
 
   // Ordinary enquiries need a submitted message and an agency match. A guest created through
-  // a registration link has type REGISTERED and postcode 00000. Only a consented guest can match
-  // by topic here. Keeping a single Session root prevents double counting overlapping grants.
+  // a registration link has type REGISTERED and is marked anonymous-style. Only a consented guest
+  // can match by topic here; the postcode decides nothing (ORISO-UserService#1050).
+  // Keeping a single Session root prevents double counting overlapping grants.
   String REGISTERED_ENQUIRIES =
       """
        from Session s join s.user u
        where s.status = de.caritas.cob.userservice.api.model.Session.SessionStatus.NEW
          and s.registrationType = REGISTERED and s.consultant is null
-         and ((s.postcode = '00000' and u.dataPrivacyConfirmation is not null
+         and ((s.anonymousStyle = true and u.dataPrivacyConfirmation is not null
                  and (s.agencyId in :agencyIds or s.mainTopicId in :topicIds))
-           or (s.postcode <> '00000' and s.enquiryMessageDate is not null
+           or (s.anonymousStyle = false and s.enquiryMessageDate is not null
                  and s.agencyId in :agencyIds))
       """;
 
@@ -531,12 +533,6 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    */
   Page<Session> findByUserUserId(String userId, Pageable pageable);
 
-  /**
-   * Find the {@link Session} by Matrix room ID.
-   *
-   * @param matrixRoomId the Matrix room ID
-   * @return an {@link Optional} of the session
-   */
   Optional<Session> findByMatrixRoomId(String matrixRoomId);
 
   @Query(DIRECT_SESSIONS + "s.matrixRoomId in :rooms")
@@ -864,14 +860,16 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);
 
   /**
-   * Returns anonymous and live-chat-style sessions (REGISTERED with postcode {@code 00000}) for
-   * deactivation workflows, whatever the guest's User-ID looks like (ORISO-UserService#1697).
+   * Returns anonymous and anonymous-style sessions (REGISTERED with the stored mark) for
+   * deactivation workflows, whatever the guest's User-ID looks like (ORISO-UserService#1697). The
+   * postcode decides nothing (#1050): an ordinary enquiry that carries {@code 00000} keeps its
+   * account.
    */
   @Query(
       "SELECT s FROM Session s "
           + "JOIN s.user u "
           + "WHERE s.status IN :statuses "
-          + "AND (s.registrationType = :anonymousRegistrationType OR s.postcode = '00000')")
+          + "AND (s.registrationType = :anonymousRegistrationType OR s.anonymousStyle = true)")
   List<Session> findLiveChatSessionsByStatusIn(
       @Param("statuses") Set<SessionStatus> statuses,
       @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);
@@ -1093,4 +1091,11 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       WHERE ss.matrixRoomId IS NOT NULL AND ss.session.agencyId IN :agencyIds
       """)
   List<SessionRoomRow> findSideRoomsOfAgencies(@Param("agencyIds") Collection<Long> agencyIds);
+
+  /**
+   * Whether the Matrix account belongs to the counsellor who owns the session now, and who was not
+   * deleted at once: that cannot be undone, so they never come back (ORISO-Frontend#2974).
+   */
+  boolean existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+      Long id, String matrixUserId);
 }

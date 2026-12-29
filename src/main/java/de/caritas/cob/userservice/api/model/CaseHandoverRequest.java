@@ -71,8 +71,12 @@ public class CaseHandoverRequest implements TenantAware {
   private Session session;
 
   @ManyToOne
-  @JoinColumn(name = "requester_consultant_id", nullable = false)
+  @JoinColumn(name = "requester_consultant_id")
   private Consultant requesterConsultant;
+
+  /** The requester's id once their account is deleted; the reference is then empty (FE#2974). */
+  @Column(name = "deleted_requester_id", length = 36)
+  private String deletedRequesterId;
 
   @ManyToOne
   @JoinColumn(name = "initiator_consultant_id")
@@ -81,6 +85,10 @@ public class CaseHandoverRequest implements TenantAware {
   @ManyToOne
   @JoinColumn(name = "previous_consultant_id")
   private Consultant previousConsultant;
+
+  /** The previous counsellor's id once their account is deleted (ORISO-Frontend#2974). */
+  @Column(name = "deleted_previous_consultant_id", length = 36)
+  private String deletedPreviousConsultantId;
 
   @Enumerated(EnumType.STRING)
   @Column(name = "direction", nullable = false, length = 8)

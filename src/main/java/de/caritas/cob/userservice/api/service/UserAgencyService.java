@@ -31,12 +31,6 @@ public class UserAgencyService {
     }
   }
 
-  /**
-   * Get a list of the user agencies.
-   *
-   * @param user {@link User}
-   * @return a list with the user agencies
-   */
   public List<UserAgency> getUserAgenciesByUser(User user) {
     try {
       return userAgencyRepository.findByUser(user);

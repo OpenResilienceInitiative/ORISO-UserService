@@ -27,6 +27,7 @@ import de.caritas.cob.userservice.api.exception.identity.IdentityReactivationUps
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.IdentityDeactivator;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.service.AskerEnquiryCloser;
@@ -57,6 +58,7 @@ class AskerUserAdminFacadeTest {
   @Mock private UserService userService;
   @Mock private UsernameTranscoder usernameTranscoder;
   @Mock private DeletionLifecycleService deletionLifecycleService;
+  @Mock private DeletionNoticeService deletionNoticeService;
   @Mock private AdminScope adminScope;
   @Mock private AskerAdminSearchService askerAdminSearchService;
   @Mock private AskerEnquiryCloser askerEnquiryCloser;

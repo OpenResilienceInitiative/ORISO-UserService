@@ -170,7 +170,7 @@ class MagicLinkLoginServiceTest {
     assertThat(result).isEmpty();
   }
 
-  // ── isMagicLinkAllowedForAccount paths ────────────────────────────────────
+  // isMagicLinkAllowedForAccount paths
 
   @Test
   void requestMagicLink_Should_ReturnAccepted_When_EmailIsBlankOnUser() {
@@ -216,9 +216,9 @@ class MagicLinkLoginServiceTest {
     assertThat(result).isEqualTo(MagicLinkRequestResult.ACCEPTED);
   }
 
-  // ── resolveGlobalSmtpSettings paths ──────────────────────────────────────
+  // resolveGlobalSmtpSettings paths
 
-  // ── consumeMagicLink — shared token store ─────────────────────────────────
+  // consumeMagicLink — shared token store
 
   @Test
   void consumeMagicLink_Should_ReturnEmpty_When_TokenIsExpired() {
@@ -236,7 +236,7 @@ class MagicLinkLoginServiceTest {
     verify(oneTimeTokenStore).restore("magic-login", "valid-token", claim, false);
   }
 
-  // ── NPE guard: emailDummySuffix = null ───────────────────────────────────
+  // NPE guard: emailDummySuffix = null
 
   @Test
   void requestMagicLink_Should_NotThrowNPE_When_EmailDummySuffixIsNull() {
@@ -257,7 +257,7 @@ class MagicLinkLoginServiceTest {
         .isEqualTo(MagicLinkRequestResult.ACCEPTED);
   }
 
-  // ── Token single-use ─────────────────────────────────────────────────────
+  // Token single-use
 
   @Test
   void consumeMagicLink_Should_RestoreToken_When_ExchangeThrowsException() {
@@ -272,7 +272,7 @@ class MagicLinkLoginServiceTest {
     verify(oneTimeTokenStore).restore("magic-login", "valid-token", claim, false);
   }
 
-  // ── Token restore on transient exchange failure ───────────────────────────
+  // Token restore on transient exchange failure
 
   @Test
   void consumeMagicLink_Should_RestoreToken_When_ExchangeReturnsNull() {
@@ -287,7 +287,7 @@ class MagicLinkLoginServiceTest {
     verify(oneTimeTokenStore).restore("magic-login", "retry-token", claim, false);
   }
 
-  // ── Redis failure boundary ────────────────────────────────────────────────
+  // Redis failure boundary
 
   @Test
   void consumeMagicLink_Should_FailClosed_When_TokenStoreIsUnavailable() {
@@ -297,7 +297,7 @@ class MagicLinkLoginServiceTest {
     assertThat(magicLinkLoginService.consumeMagicLink("token")).isEmpty();
   }
 
-  // ── resolveAccount — username encoding fallback ───────────────────────────
+  // resolveAccount — username encoding fallback
 
   @Test
   void requestMagicLink_Should_ReturnNotEnabled_When_UserFoundByEncodedUsername() {
@@ -337,9 +337,9 @@ class MagicLinkLoginServiceTest {
         .isEqualTo(MagicLinkRequestResult.NOT_ENABLED);
   }
 
-  // ── asBooleanSettingValue — string "true" ────────────────────────────────
+  // asBooleanSettingValue — string "true"
 
-  // ── sendMagicLinkEmailSafely — happy path entered ────────────────────────
+  // sendMagicLinkEmailSafely — happy path entered
 
   @Test
   void requestMagicLink_UsesAdviceSeekersSavedFrenchForTheDispatchedMail() {
@@ -515,7 +515,7 @@ class MagicLinkLoginServiceTest {
     verify(emailRenderer, never()).render(anyString(), any(), any());
   }
 
-  // ── consumeMagicLink — happy path returns provider-neutral session ────────
+  // consumeMagicLink — happy path returns provider-neutral session
 
   @Test
   void consumeMagicLink_Should_ReturnDto_When_TokenValidAndExchangeSucceeds() {
@@ -548,7 +548,7 @@ class MagicLinkLoginServiceTest {
     verify(oneTimeTokenStore).restore("magic-login", "exchange-fail-token", claim, false);
   }
 
-  // ── resolveAccount — decoded username fallback (lines 128-130) ───────────
+  // resolveAccount — decoded username fallback (lines 128-130)
 
   @Test
   void requestMagicLink_Should_ReturnNotEnabled_When_UserFoundByDecodedUsername() {

@@ -4,7 +4,6 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Getter;
 import lombok.Setter;
 
-/** DTO for Matrix user creation response. */
 @Getter
 @Setter
 public class MatrixCreateUserResponseDTO {

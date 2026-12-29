@@ -32,7 +32,6 @@ public class UserAgencyServiceTest {
   @Mock private LogService logService;
   @Mock private UserAgencyRepository userAgencyRepository;
 
-  /** Method: saveUserAgency */
   @Test
   public void saveUserAgency_Should_ThrowInternalServerErrorException_When_DatabaseFails() {
 
@@ -59,7 +58,6 @@ public class UserAgencyServiceTest {
     assertEquals(USER_AGENCY, result);
   }
 
-  /** Method: getUserAgenciesByUser */
   @Test
   public void getUserAgenciesByUser_Should_ReturnInternalServerErrorException_When_RepositoryFails()
       throws Exception {
@@ -87,7 +85,6 @@ public class UserAgencyServiceTest {
     assertThat(result, everyItem(instanceOf(UserAgency.class)));
   }
 
-  /** Method: deleteUser */
   @Test
   public void deleteUserAgency_Should_ThrowInternalServerErrorException_When_DatabaseFails() {
 

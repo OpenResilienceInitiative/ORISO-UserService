@@ -24,11 +24,6 @@ public class ConsultantResponseDTOBuilder implements HalLinkBuilder {
 
   private ConsultantResponseDTOBuilder() {}
 
-  /**
-   * Creates an {@link ConsultantResponseDTOBuilder} instance.
-   *
-   * @return a instance of {@link ConsultantResponseDTOBuilder}
-   */
   public static ConsultantResponseDTOBuilder getInstance() {
     return new ConsultantResponseDTOBuilder();
   }

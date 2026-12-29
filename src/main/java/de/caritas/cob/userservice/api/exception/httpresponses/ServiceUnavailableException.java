@@ -10,11 +10,6 @@ public class ServiceUnavailableException extends CustomHttpStatusException {
 
   private static final long serialVersionUID = 1L;
 
-  /**
-   * Service unavailable exception.
-   *
-   * @param message the message
-   */
   public ServiceUnavailableException(String message) {
     super(message, LogService::logWarn);
   }

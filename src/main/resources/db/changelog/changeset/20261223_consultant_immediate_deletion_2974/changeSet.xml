@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-Frontend#2974: an account an admin deleted at once cannot be brought back, also while a
+    circle in the archive still keeps its row. Every deletion already running keeps its window.
+  -->
+  <changeSet id="20261223-consultant-immediate-deletion-2974" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="consultant"/>
+      <not><columnExists tableName="consultant" columnName="deletion_immediate"/></not>
+    </preConditions>
+    <addColumn tableName="consultant">
+      <column name="deletion_immediate" type="BOOLEAN" defaultValueBoolean="false">
+        <constraints nullable="false"/>
+      </column>
+    </addColumn>
+    <rollback><dropColumn tableName="consultant" columnName="deletion_immediate"/></rollback>
+  </changeSet>
+</databaseChangeLog>

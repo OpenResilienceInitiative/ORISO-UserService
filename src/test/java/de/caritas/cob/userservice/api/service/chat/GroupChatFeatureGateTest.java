@@ -204,7 +204,7 @@ class GroupChatFeatureGateTest {
     verify(effectiveAgencySettingsLookup, never()).findEffectiveSettings(anyLong(), anyLong());
   }
 
-  // --- Traeger (tenant) level, unchanged behaviour -------------------------------------------
+  // Traeger (tenant) level, unchanged behaviour
 
   @Test
   void enabledTenantMayCreateSelfHelpGroupSeries() {
@@ -231,7 +231,7 @@ class GroupChatFeatureGateTest {
         .isInstanceOf(ForbiddenException.class);
   }
 
-  // --- no multitenancy: the consultant has no tenant, the single tenant decides ----------------
+  // no multitenancy: the consultant has no tenant, the single tenant decides
 
   @Test
   void withoutMultitenancyATenantlessConsultantFollowsTheSingleTenantsSetting() {
@@ -262,7 +262,7 @@ class GroupChatFeatureGateTest {
     verify(tenantService, never()).getSingleTenancyTenantDataFresh();
   }
 
-  // --- Beratungsstelle (agency) level, effective values from the AgencyService ---------------
+  // Beratungsstelle (agency) level, effective values from the AgencyService
 
   @Test
   void agencyWithCirclesOffRefusesCircleCreation() {
@@ -388,7 +388,7 @@ class GroupChatFeatureGateTest {
     verify(effectiveAgencySettingsLookup, never()).findEffectiveSettings(anyLong(), anyLong());
   }
 
-  // --- helpers ---------------------------------------------------------------------------------
+  // helpers
 
   private void givenTenantPolicies(
       boolean oldMaster, Map<String, BooleanPermissionPolicy> policies) {

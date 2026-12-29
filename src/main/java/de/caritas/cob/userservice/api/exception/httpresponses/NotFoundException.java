@@ -7,11 +7,6 @@ public class NotFoundException extends CustomHttpStatusException {
 
   private static final long serialVersionUID = -4160810917274267037L;
 
-  /**
-   * Not found exception.
-   *
-   * @param message the message
-   */
   public NotFoundException(String message) {
     super(message, LogService::logWarn);
   }

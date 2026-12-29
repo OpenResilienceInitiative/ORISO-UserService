@@ -143,7 +143,7 @@ public class CreateAnonymousEnquiryFacadeTest {
     verifyNoInteractions(createUserFacade, usernameRegistry);
   }
 
-  // --- the password the guest rolled (FE#2988) ------------------------------------------------
+  // the password the guest rolled (FE#2988)
 
   /** Exactly the platform minimum ({@code PasswordPolicy.MIN_LENGTH} = 16). */
   private static final String ROLLED_PASSWORD = "Mond-Eule-7-Wald";
@@ -262,7 +262,7 @@ public class CreateAnonymousEnquiryFacadeTest {
         .getConsultingTypeSettings(anonymousEnquiryDTO.getConsultingType());
   }
 
-  // --- which tenant the enquiry is written in ---------------------------------------------------
+  // which tenant the enquiry is written in
 
   @AfterEach
   void clearTenant() {
