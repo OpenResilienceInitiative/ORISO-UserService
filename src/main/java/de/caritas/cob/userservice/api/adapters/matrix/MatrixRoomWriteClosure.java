@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -17,10 +18,15 @@ import lombok.extern.slf4j.Slf4j;
  * previous owner included, still posts, and a lower entry in {@code events} bypasses the default.
  * So every person who holds 100 is demoted with their own token (Matrix lets nobody else demote a
  * peer), every content, state and event level goes to 100, and only the technical admin keeps it.
+ * Removing and banning have thresholds of their own and go to 100 as well: a moderator could
+ * otherwise still take the chat away from its readers, with a reason that everybody sees.
  *
  * <p>The power levels as they were are kept in the room itself, in a state event only the admin's
  * copy of which counts. So an undo restores them, and a closure that is repeated after a crash
- * never takes the closed levels for the original ones.
+ * never takes the closed levels for the original ones. Before the marker is written, its event type
+ * goes to the owner level, so that a moderator cannot write over it while the closure still runs.
+ * An owner still can until they are demoted; so it is written once more after that, before anything
+ * is closed for the others.
  */
 @Slf4j
 final class MatrixRoomWriteClosure {
@@ -34,6 +40,8 @@ final class MatrixRoomWriteClosure {
   private static final String EVENTS_DEFAULT = "events_default";
   private static final String STATE_DEFAULT = "state_default";
   private static final String INVITE = "invite";
+  private static final String KICK = "kick";
+  private static final String BAN = "ban";
   private static final int CLOSED = 100;
 
   private final MatrixSynapseService synapse;
@@ -60,7 +68,7 @@ final class MatrixRoomWriteClosure {
     if (state.isEmpty()) {
       return false;
     }
-    boolean marked = false;
+    Map<String, Object> changedFrom = null;
     try {
       var memberships = memberships(state.get());
       if (nobodyButTheAdminIsIn(memberships)) {
@@ -78,10 +86,11 @@ final class MatrixRoomWriteClosure {
       if (adminToken == null || !adminTakesTheOwnerLevel(roomId, memberships, original)) {
         return false;
       }
-      rooms.putRoomState(
-          roomId, MARKER_EVENT, Map.of(PREVIOUS, stored != null ? stored : original), adminToken);
-      marked = true;
+      changedFrom = stored != null ? stored : original;
+      reserveTheMarker(roomId, adminToken);
+      rooms.putRoomState(roomId, MARKER_EVENT, Map.of(PREVIOUS, changedFrom), adminToken);
       demoteEveryOtherOwner(roomId, memberships, original);
+      rooms.putRoomState(roomId, MARKER_EVENT, Map.of(PREVIOUS, changedFrom), adminToken);
       raiseEveryLevel(roomId, memberships, adminToken);
       if (isClosed(roomId)) {
         return true;
@@ -90,8 +99,9 @@ final class MatrixRoomWriteClosure {
     } catch (RuntimeException failure) {
       log.warn("A room could not be closed for writing ({})", failure.getClass().getSimpleName());
     }
-    if (marked) {
-      reopen(roomId);
+    if (changedFrom != null) {
+      // An owner may have written over the marker before losing the owner level.
+      reopen(roomId, changedFrom);
     }
     return false;
   }
@@ -102,21 +112,29 @@ final class MatrixRoomWriteClosure {
    * @return true when nothing is left to restore
    */
   boolean reopen(String roomId) {
+    return reopen(roomId, null);
+  }
+
+  /**
+   * @param known the levels before the closure, when the room no longer has them; else null
+   */
+  private boolean reopen(String roomId, Map<String, Object> known) {
     var state = synapse.readRoomState(roomId);
     if (state.isEmpty()) {
       return false;
     }
     try {
-      var previous = previousLevels(state.get());
+      var stored = previousLevels(state.get());
+      var previous = stored != null ? stored : known;
       if (previous == null) {
-        return true;
+        return !hasLostItsMarker(state.get());
       }
       var adminToken = synapse.getAdminToken();
       if (adminToken == null) {
         return false;
       }
       var current = read(roomId, adminToken);
-      for (var key : List.of(EVENTS_DEFAULT, STATE_DEFAULT, INVITE, USERS_DEFAULT)) {
+      for (var key : List.of(EVENTS_DEFAULT, STATE_DEFAULT, INVITE, KICK, BAN, USERS_DEFAULT)) {
         int closedValue = key.equals(USERS_DEFAULT) ? 0 : CLOSED;
         var before = previous.get(key);
         if (current.containsKey(key)
@@ -130,13 +148,17 @@ final class MatrixRoomWriteClosure {
         }
       }
       var events = map(current.get(EVENTS));
-      map(previous.get(EVENTS))
-          .forEach(
-              (type, before) -> {
-                if (events.containsKey(type) && level(events.get(type), 0) == CLOSED) {
-                  events.put(type, before);
-                }
-              });
+      var previousEvents = map(previous.get(EVENTS));
+      if (!previousEvents.containsKey(MARKER_EVENT)
+          && level(events.get(MARKER_EVENT), 0) == CLOSED) {
+        events.remove(MARKER_EVENT);
+      }
+      previousEvents.forEach(
+          (type, before) -> {
+            if (events.containsKey(type) && level(events.get(type), 0) == CLOSED) {
+              events.put(type, before);
+            }
+          });
       current.put(EVENTS, events);
       var users = map(current.get(USERS));
       var previousUsers = map(previous.get(USERS));
@@ -148,6 +170,16 @@ final class MatrixRoomWriteClosure {
               users.put(user, before);
             }
           });
+      if (level(previous.get(USERS_DEFAULT), 0) >= CLOSED) {
+        // These owners had no entry of their own; the closure gave them one with level 0.
+        users
+            .entrySet()
+            .removeIf(
+                entry ->
+                    !adminId.equals(entry.getKey())
+                        && !previousUsers.containsKey(entry.getKey())
+                        && level(entry.getValue(), 0) == 0);
+      }
       current.put(USERS, users);
       rooms.putPowerLevels(roomId, current, adminToken);
       // The marker goes while the admin may still write state; the admin's own level goes last.
@@ -269,6 +301,20 @@ final class MatrixRoomWriteClosure {
         && rooms.findUserPowerLevel(roomId, adminId, adminToken).orElse(0) >= CLOSED;
   }
 
+  /**
+   * State events need 50 by default, so any moderator could replace the only copy of the levels.
+   */
+  private void reserveTheMarker(String roomId, String adminToken) {
+    var current = read(roomId, adminToken);
+    var events = map(current.get(EVENTS));
+    if (level(events.get(MARKER_EVENT), 0) >= CLOSED) {
+      return;
+    }
+    events.put(MARKER_EVENT, CLOSED);
+    current.put(EVENTS, events);
+    rooms.putPowerLevels(roomId, current, adminToken);
+  }
+
   private void demoteEveryOtherOwner(
       String roomId, Map<String, String> memberships, Map<String, Object> levels) {
     var owners = new ArrayList<String>();
@@ -297,11 +343,17 @@ final class MatrixRoomWriteClosure {
   private void raiseEveryLevel(String roomId, Map<String, String> memberships, String adminToken) {
     var current = read(roomId, adminToken);
     current.put(EVENTS_DEFAULT, Math.max(CLOSED, level(current.get(EVENTS_DEFAULT), 0)));
-    current.put(STATE_DEFAULT, Math.max(CLOSED, level(current.get(STATE_DEFAULT), 50)));
+    for (var key : List.of(STATE_DEFAULT, KICK, BAN)) {
+      current.put(key, Math.max(CLOSED, level(current.get(key), 50)));
+    }
     var events = map(current.get(EVENTS));
     events.replaceAll((type, value) -> level(value, 0) < CLOSED ? CLOSED : value);
     current.put(EVENTS, events);
     if (level(current.get(USERS_DEFAULT), 0) >= CLOSED) {
+      // The admin may hold the owner level only by this default and must keep it for the undo.
+      var users = map(current.get(USERS));
+      users.putIfAbsent(adminId, CLOSED);
+      current.put(USERS, users);
       current.put(USERS_DEFAULT, 0);
     }
     // A former owner who has left keeps the entry: nobody but the admin may bring them back.
@@ -323,13 +375,30 @@ final class MatrixRoomWriteClosure {
     }
     var levels = MatrixSynapseService.powerLevelsOf(state.get());
     var memberships = memberships(state.get());
-    return level(levels.get(EVENTS_DEFAULT), 0) >= CLOSED
-        && level(levels.get(STATE_DEFAULT), 50) >= CLOSED
+    // Without the marker there would be no way back.
+    return previousLevels(state.get()) != null
+        && level(levels.get(EVENTS_DEFAULT), 0) >= CLOSED
+        && Stream.of(STATE_DEFAULT, KICK, BAN).allMatch(key -> level(levels.get(key), 50) >= CLOSED)
         && level(levels.get(USERS_DEFAULT), 0) < CLOSED
         && map(levels.get(EVENTS)).values().stream().allMatch(value -> level(value, 0) >= CLOSED)
         && memberships.keySet().stream()
             .filter(id -> !adminId.equals(id) && present(memberships, id))
             .allMatch(id -> levelOf(levels, id) < CLOSED);
+  }
+
+  /**
+   * A closure stopped halfway and an owner had written over the levels it kept: nobody knows what
+   * to put back, so the room must not count as opened.
+   */
+  private boolean hasLostItsMarker(List<Map<?, ?>> state) {
+    var events = map(MatrixSynapseService.powerLevelsOf(state).get(EVENTS));
+    return level(events.get(MARKER_EVENT), 0) >= CLOSED
+        && state.stream()
+            .anyMatch(
+                event ->
+                    MARKER_EVENT.equals(event.get("type"))
+                        && "".equals(event.get("state_key"))
+                        && !adminId.equals(event.get("sender")));
   }
 
   private Map<String, Object> previousLevels(List<Map<?, ?>> state) {

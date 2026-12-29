@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.service.deletionsettings.ConfigurationChangeService;
@@ -49,7 +50,8 @@ public class DeletionSettingsController {
       boolean inEffect,
       String min,
       String max,
-      boolean offAllowed) {}
+      boolean offAllowed,
+      @JsonInclude(JsonInclude.Include.NON_NULL) List<String> allowedValues) {}
 
   public record SettingsDTO(List<SettingDTO> settings) {}
 
@@ -147,7 +149,8 @@ public class DeletionSettingsController {
                                 v.inEffect(),
                                 v.min(),
                                 v.max(),
-                                v.offAllowed()))
+                                v.offAllowed(),
+                                v.allowedValues()))
                     .toList()));
   }
 }

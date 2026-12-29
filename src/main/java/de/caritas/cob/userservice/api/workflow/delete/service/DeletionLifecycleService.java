@@ -23,7 +23,9 @@ import org.springframework.stereotype.Service;
  * Security-05 lifecycle state machine and pause governance. An advice seeker's account stays
  * readable for the period set in Admin &gt; Global settings &gt; Löschen (ORISO-Frontend#2974); its
  * end is fixed when the deletion starts, so a later change of the setting does not move it (ADR-049
- * D2). Counsellor accounts keep the fixed window configured under {@code deletion.readOnlyWindow}.
+ * D2). A counsellor's account that an admin deletes with the delete dialog has no window (decided
+ * 2026-12-23); the fixed window configured under {@code deletion.readOnlyWindow} stays for a
+ * deletion together with the Träger or Beratungsstelle and for clients without that dialog.
  */
 @Service
 @Slf4j
@@ -56,6 +58,34 @@ public class DeletionLifecycleService {
     transitionToReadOnlySafeguard(user, actorId);
   }
 
+  /**
+   * ORISO-Frontend#2974 (decided 2026-12-23): an admin deletes a counsellor's account at once.
+   * There is no window to cancel; the next minute run deletes the account. Only circles the
+   * counsellor had deleted before keep their promised date, and the account's data with them.
+   *
+   * @param notBefore the last date of such a circle; {@code null} when there is none
+   */
+  public void beginImmediateConsultantDeletion(
+      Consultant consultant, String actorId, LocalDateTime notBefore) {
+    if (consultant == null) {
+      return;
+    }
+    var now = LocalDateTime.now(ZoneOffset.UTC);
+    consultant.setDeletionImmediate(true);
+    consultant.setDeletionReadOnlyUntil(
+        notBefore != null && notBefore.isAfter(now) ? notBefore : now);
+    // An earlier pause would hold up the runs while the login is already off.
+    consultant.setDeletionPausedUntil(null);
+    consultant.setDeletionPauseReason(null);
+    consultant.setDeletionPauseCreatedAt(null);
+    beginConsultantDeletion(consultant, actorId);
+  }
+
+  /** When the ordinary window of a counsellor's deletion ends, whatever its own date says. */
+  LocalDateTime endOfOrdinaryWindow(Consultant consultant) {
+    return consultant.getDeleteDate().plusHours(resolveReadOnlyHours(consultant.getTenantId()));
+  }
+
   public void beginConsultantDeletion(Consultant consultant, String actorId) {
     if (consultant == null) {
       return;
@@ -75,7 +105,8 @@ public class DeletionLifecycleService {
   /**
    * Cancels a consultant deletion by clearing the complete lifecycle state. Only possible while the
    * deletion is still in its soft stage (pending or read-only safeguard, paused or not): once a
-   * reactivation or hard delete has started, the row is no longer ours to put back.
+   * reactivation or hard delete has started, the row is no longer ours to put back. A deletion at
+   * once has no soft stage, even while a circle in the archive still keeps the row.
    */
   public void cancelConsultantDeletion(Consultant consultant) {
     if (consultant == null) {
@@ -83,6 +114,9 @@ public class DeletionLifecycleService {
     }
     if (consultant.getDeleteDate() == null) {
       throw new ConflictException("Consultant is not marked for deletion");
+    }
+    if (consultant.isDeletionImmediate()) {
+      throw new ConflictException("Consultant was deleted at once and cannot be brought back");
     }
     DeletionLifecycleState state = consultant.getDeletionLifecycleState();
     // A delete date with no state (or ACTIVE) is a record from before the lifecycle existed; the
@@ -200,10 +234,18 @@ public class DeletionLifecycleService {
     }
   }
 
+  /**
+   * Keeps a deletion in its window from being carried out for some months. A deletion at once has
+   * no window (ADR-049 D10): its circles are handed over or gone, so there is nothing left to
+   * pause.
+   */
   public void pauseConsultantDeletion(
       Consultant consultant, String reason, Integer requestedMonths, String pausedBy) {
     if (consultant == null) {
       return;
+    }
+    if (consultant.isDeletionImmediate()) {
+      throw new ConflictException("Consultant was deleted at once; there is nothing to pause");
     }
     ensurePauseReason(reason);
     int months = normalizedPauseMonths(requestedMonths);

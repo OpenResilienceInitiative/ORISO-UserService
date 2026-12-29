@@ -91,23 +91,29 @@ public class DeleteUserAccountSchedulerTest {
 
     deleteUserAccountScheduler.performDeletionWorkflow();
 
-    var inOrder = inOrder(taskClaimService, userHardDeleteClaimService, deleteUserAccountService);
+    var inOrder =
+        inOrder(
+            taskClaimService,
+            userHardDeleteClaimService,
+            consultantHardDeleteClaimService,
+            deleteUserAccountService);
     inOrder.verify(taskClaimService).tryClaimLease(DUE_RUN, Duration.ofHours(1));
     inOrder.verify(userHardDeleteClaimService).releaseInterruptedClaims();
+    inOrder.verify(consultantHardDeleteClaimService).releaseInterruptedClaims();
     inOrder.verify(taskClaimService).release(DUE_RUN_LEASE);
     inOrder.verify(deleteUserAccountService).deleteUserAccounts();
   }
 
   @Test
-  void performDeletionWorkflow_Should_leaveAdviceSeekerClaimsAlone_When_theMinuteRunIsDeleting() {
+  void performDeletionWorkflow_Should_leaveInterruptedClaimsAlone_When_theMinuteRunIsDeleting() {
     // ORISO-Frontend#2974: its claims are live. Taking one back would delete an account twice.
     when(taskClaimService.tryClaim("account-deletion", Duration.ofHours(12))).thenReturn(true);
     when(taskClaimService.tryClaimLease(DUE_RUN, Duration.ofHours(1))).thenReturn(Optional.empty());
 
     deleteUserAccountScheduler.performDeletionWorkflow();
 
-    verifyNoInteractions(userHardDeleteClaimService);
-    verify(consultantHardDeleteClaimService).releaseInterruptedClaims();
+    // Both kinds of account are deleted by the minute run (ORISO-Frontend#2974).
+    verifyNoInteractions(userHardDeleteClaimService, consultantHardDeleteClaimService);
     verify(deleteUserAccountService).deleteUserAccounts();
   }
 

@@ -383,6 +383,49 @@ class ChatRepositoryIT {
             .noneMatch(row -> chat.getId().equals(row.id())));
   }
 
+  /** Review of ORISO-UserService#2025: owed until they are written, and not by a stale save. */
+  @Test
+  void cancellationNoticesAreOwedUntilTheyAreSettled() {
+    givenAConsultant();
+    givenAValidChat();
+    chat = underTest.save(chat);
+    entityManager.flush();
+    entityManager.detach(chat);
+    var since = java.time.LocalDateTime.parse("2027-01-05T10:00:00");
+    var page = org.springframework.data.domain.PageRequest.of(0, 20);
+
+    underTest.oweCancellationNotice(chat.getId(), "deleter", since);
+    chat.setTopic("edited meanwhile");
+    underTest.save(chat);
+    entityManager.flush();
+    entityManager.clear();
+
+    var owing = underTest.findById(chat.getId()).orElseThrow();
+    assertTrue(owing.owesCancellationNotice());
+    assertEquals("deleter", owing.getCancellationNoticeOwedBy());
+    assertTrue(underTest.findIdsOwingCancellationNoticeSince(since, page).contains(chat.getId()));
+    assertTrue(underTest.findIdsOwingCancellationNoticeSince(since.plusDays(1), page).isEmpty());
+
+    underTest.settleCancellationNotice(chat.getId());
+
+    assertTrue(underTest.findIdsOwingCancellationNoticeSince(since, page).isEmpty());
+  }
+
+  @Test
+  void onlyAChatThatIsNotDeletedIsLockedForNewCalls() {
+    givenAConsultant();
+    givenAValidChat();
+    chat = underTest.save(chat);
+    entityManager.flush();
+
+    assertEquals(1, underTest.lockUndeleted(chat.getId()).size());
+    underTest.markDeletionPending(
+        chat.getId(), java.time.LocalDateTime.parse("2027-01-05T10:00:00"));
+
+    assertTrue(underTest.lockUndeleted(chat.getId()).isEmpty());
+    assertTrue(underTest.lockUndeleted(-1L).isEmpty());
+  }
+
   /** A stale entity saved by another request must not bring a deleted circle back. */
   @Test
   void savingAStaleCircleKeepsItsDeletionDate() {

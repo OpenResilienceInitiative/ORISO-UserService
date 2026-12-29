@@ -36,9 +36,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * PendingSessionDeletionPurgeService}: a transaction per circle, read again under its lock, kept
  * for the next run when anything fails, and logged as EXECUTED only once it is gone.
  *
- * <p>The cancellation mails hang on the circle's row. With a very short window they may still be
- * queued when it is due, so the purge waits for them, for {@link #MAIL_GRACE} at the longest: a
- * mail server that is down must not keep a deleted circle.
+ * <p>The cancellation mails and notices hang on the circle's row. With a very short window they may
+ * still be queued when it is due, so the purge waits for them, for {@link #MAIL_GRACE} at the
+ * longest: a mail server that is down must not keep a deleted circle.
  */
 @Slf4j
 @Service
@@ -126,7 +126,7 @@ public class PendingCircleDeletionPurgeService {
     if (circle == null
         || !circle.isDeletionPending()
         || circle.getDeletionDueAt().isAfter(now())
-        || waitsForCancellationMails(circle)) {
+        || waitsForCancellations(circle)) {
       return null;
     }
     var tenantId = Optional.ofNullable(circle.getChatOwner().getTenantId());
@@ -151,10 +151,11 @@ public class PendingCircleDeletionPurgeService {
     return tenantId;
   }
 
-  private boolean waitsForCancellationMails(Chat circle) {
+  private boolean waitsForCancellations(Chat circle) {
     return circle.getDeletionDueAt().plus(MAIL_GRACE).isAfter(now())
-        && mailOutbox.existsBySeriesIdAndEventTypeAndStatusIn(
-            circle.getId(), EventType.CANCELLED, List.of(Status.PENDING, Status.SENDING));
+        && (circle.owesCancellationNotice()
+            || mailOutbox.existsBySeriesIdAndEventTypeAndStatusIn(
+                circle.getId(), EventType.CANCELLED, List.of(Status.PENDING, Status.SENDING)));
   }
 
   private Set<String> roomsOf(Chat circle) {

@@ -431,7 +431,7 @@ class CaseHandoverMatrixRepairServiceTest {
 
   private void supervisorActive(Boolean first, Boolean... next) {
     when(sessionSupervisorRepository
-            .existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserId(
+            .existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserIdAndSupervisorConsultantDeletionImmediateFalse(
                 123L, "@sup:matrix"))
         .thenReturn(first, next);
   }
@@ -637,7 +637,7 @@ class CaseHandoverMatrixRepairServiceTest {
     when(repository.findById(11L)).thenReturn(Optional.of(task));
     when(repository.findByIdForUpdate(11L)).thenReturn(Optional.of(task));
     when(sessionSupervisorRepository
-            .existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserId(
+            .existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserIdAndSupervisorConsultantDeletionImmediateFalse(
                 123L, "@sup:matrix"))
         .thenReturn(true);
 
@@ -658,7 +658,7 @@ class CaseHandoverMatrixRepairServiceTest {
     when(matrixSynapseService.loginAsUserAccessToken("@creator:matrix")).thenReturn("tok-op");
     when(matrixSynapseService.loginAsUserAccessToken("@sup:matrix")).thenReturn("tok-sup");
     when(sessionSupervisorRepository
-            .existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserId(
+            .existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserIdAndSupervisorConsultantDeletionImmediateFalse(
                 123L, "@sup:matrix"))
         .thenReturn(false, false, true);
     when(matrixSynapseService.removeUserFromRoom("!side:matrix", "@sup:matrix", "tok-op"))
@@ -1026,7 +1026,8 @@ class CaseHandoverMatrixRepairServiceTest {
   void staleRemovalNeverKicksAFormerOwnerWhoOwnsTheCaseAgain() {
     var task = processing(supervisionRemoval());
     activeSupervisionUses("!side:matrix");
-    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+    when(sessionRepository.existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+            123L, "@sup:matrix"))
         .thenReturn(true);
 
     service.process(11L);
@@ -1041,7 +1042,8 @@ class CaseHandoverMatrixRepairServiceTest {
     activeSupervisionUses("!side:matrix");
     when(matrixSynapseService.loginAsUserAccessToken("@creator:matrix")).thenReturn("tok-op");
     when(matrixSynapseService.loginAsUserAccessToken("@sup:matrix")).thenReturn("tok-sup");
-    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+    when(sessionRepository.existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+            123L, "@sup:matrix"))
         .thenReturn(false, false, true);
     when(matrixSynapseService.removeUserFromRoom("!side:matrix", "@sup:matrix", "tok-op"))
         .thenReturn(true);
@@ -1069,7 +1071,8 @@ class CaseHandoverMatrixRepairServiceTest {
         .thenReturn(Optional.empty());
     when(matrixSynapseService.loginAsUserAccessToken("@creator:matrix")).thenReturn("tok-op");
     when(matrixSynapseService.loginAsUserAccessToken("@sup:matrix")).thenReturn("tok-sup");
-    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+    when(sessionRepository.existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+            123L, "@sup:matrix"))
         .thenReturn(false, false, true, false);
     when(matrixSynapseService.removeUserFromRoom("!side:matrix", "@sup:matrix", "tok-op"))
         .thenReturn(true);
@@ -1097,7 +1100,8 @@ class CaseHandoverMatrixRepairServiceTest {
         .thenReturn(Optional.of(task));
     when(matrixSynapseService.loginAsUserAccessToken("@creator:matrix")).thenReturn("tok-op");
     when(matrixSynapseService.loginAsUserAccessToken("@sup:matrix")).thenReturn("tok-sup");
-    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+    when(sessionRepository.existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+            123L, "@sup:matrix"))
         .thenReturn(false, false, true, false);
     when(matrixSynapseService.removeUserFromRoom("!side:matrix", "@sup:matrix", "tok-op"))
         .thenReturn(true);
@@ -1138,7 +1142,8 @@ class CaseHandoverMatrixRepairServiceTest {
     var task = processing(supervisionRemoval());
     clientRoomIs("!client:matrix", "@sup:matrix");
     activeSupervisionUses("!newside:matrix");
-    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+    when(sessionRepository.existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+            123L, "@sup:matrix"))
         .thenReturn(true);
     when(matrixSynapseService.loginAsUserAccessToken("@creator:matrix")).thenReturn("tok-op");
     when(matrixSynapseService.removeUserFromRoom("!side:matrix", "@sup:matrix", "tok-op"))
@@ -1163,7 +1168,10 @@ class CaseHandoverMatrixRepairServiceTest {
     when(matrixSynapseService.isOutOfRoom("!side:matrix", "@sup:matrix"))
         .thenReturn(Optional.of(true));
     var ownsTheCase =
-        when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"));
+        when(
+            sessionRepository
+                .existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+                    123L, "@sup:matrix"));
     if (operatorHasToken) {
       ownsTheCase.thenReturn(false, false, true);
     } else {
@@ -1266,7 +1274,8 @@ class CaseHandoverMatrixRepairServiceTest {
     when(matrixSynapseService.loginAsUserAccessToken("@sup:matrix")).thenReturn("tok-sup");
     when(matrixSynapseService.isOutOfRoom("!side:matrix", "@sup:matrix"))
         .thenReturn(Optional.of(false));
-    when(sessionRepository.existsByIdAndConsultantMatrixUserId(123L, "@sup:matrix"))
+    when(sessionRepository.existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+            123L, "@sup:matrix"))
         .thenReturn(false, false, true);
     when(matrixSynapseService.leaveRoom("!side:matrix", "tok-sup")).thenReturn(true);
   }

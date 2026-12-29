@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.workflow.delete.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class DeletionLifecycleServiceTest {
@@ -58,6 +60,55 @@ class DeletionLifecycleServiceTest {
         .email("consultant-1@example.com")
         .tenantId(5L)
         .build();
+  }
+
+  // beginImmediateConsultantDeletion (ORISO-Frontend#2974)
+
+  @Test
+  void beginImmediateConsultantDeletion_Should_leaveNoWindow() {
+    var consultant = newConsultant();
+
+    service.beginImmediateConsultantDeletion(consultant, "admin", null);
+
+    assertThat(consultant.getDeleteDate()).isNotNull();
+    assertThat(consultant.getDeletionLifecycleState())
+        .isEqualTo(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
+    assertThat(service.isReadyForHardDelete(consultant)).isTrue();
+  }
+
+  /** An account can be paused before anybody deletes it. */
+  @Test
+  void beginImmediateConsultantDeletion_Should_notWaitForAnEarlierPause() {
+    var consultant = newConsultant();
+    service.pauseConsultantDeletion(consultant, "reason", 3, "admin-2");
+
+    service.beginImmediateConsultantDeletion(consultant, "admin", null);
+
+    assertThat(consultant.getDeletionPausedUntil()).isNull();
+    assertThat(consultant.getDeletionPauseReason()).isNull();
+    assertThat(service.isReadyForHardDelete(consultant)).isTrue();
+  }
+
+  @Test
+  void beginImmediateConsultantDeletion_Should_waitForTheCirclesInTheArchive() {
+    var consultant = newConsultant();
+    var promised = LocalDateTime.now(java.time.ZoneOffset.UTC).plusDays(3);
+
+    service.beginImmediateConsultantDeletion(consultant, "admin", promised);
+
+    assertThat(consultant.getDeletionReadOnlyUntil()).isEqualTo(promised);
+    assertThat(service.isReadyForHardDelete(consultant)).isFalse();
+  }
+
+  @Test
+  void beginConsultantDeletion_Should_keepFortyEightHours_When_NoDecisionWasAskedFor() {
+    var consultant = newConsultant();
+
+    service.beginConsultantDeletion(consultant, "admin");
+
+    assertThat(consultant.getDeletionReadOnlyUntil())
+        .isAfter(LocalDateTime.now(java.time.ZoneOffset.UTC).plusHours(47));
+    assertThat(service.isReadyForHardDelete(consultant)).isFalse();
   }
 
   // beginUserDeletion
@@ -224,6 +275,36 @@ class DeletionLifecycleServiceTest {
     assertThat(consultant.getDeletionPauseReason()).isNull();
     assertThat(consultant.getDeletionPausedBy()).isNull();
     assertThat(consultant.getDeletionPauseCreatedAt()).isNull();
+  }
+
+  /** ORISO-Frontend#2974: an archived circle can keep the account for days; that is no window. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 5})
+  void cancelConsultantDeletion_Should_refuseAndKeepState_When_theAccountWasDeletedAtOnce(
+      int daysUntilTheArchivedCircleIsDue) {
+    Consultant consultant = newConsultant();
+    LocalDateTime promised =
+        LocalDateTime.now(ZoneOffset.UTC).plusDays(daysUntilTheArchivedCircleIsDue);
+    service.beginImmediateConsultantDeletion(consultant, "admin", promised);
+    LocalDateTime deleteDate = consultant.getDeleteDate();
+
+    assertThatThrownBy(() -> service.cancelConsultantDeletion(consultant))
+        .isInstanceOf(ConflictException.class);
+
+    assertThat(consultant.getDeleteDate()).isEqualTo(deleteDate);
+    assertThat(consultant.getDeletionReadOnlyUntil()).isNotNull();
+    assertThat(consultant.getDeletionLifecycleState())
+        .isEqualTo(DeletionLifecycleState.READ_ONLY_SAFEGUARD);
+  }
+
+  @Test
+  void cancelConsultantDeletion_Should_beAllowed_When_theAccountHasTheOrdinaryWindow() {
+    Consultant consultant = newConsultant();
+    service.beginConsultantDeletion(consultant, "admin");
+
+    service.cancelConsultantDeletion(consultant);
+
+    assertThat(consultant.getDeleteDate()).isNull();
   }
 
   @Test
@@ -799,6 +880,22 @@ class DeletionLifecycleServiceTest {
   @Test
   void pauseConsultantDeletion_Should_doNothing_When_consultantNull() {
     service.pauseConsultantDeletion(null, "reason", 2, "admin");
+  }
+
+  /** ORISO-Frontend#2974, ADR-049 D10: a deletion at once has no window to pause. */
+  @Test
+  void pauseConsultantDeletion_Should_refuseAndKeepState_When_theAccountWasDeletedAtOnce() {
+    Consultant consultant = newConsultant();
+    service.beginImmediateConsultantDeletion(
+        consultant, "admin", LocalDateTime.now(ZoneOffset.UTC).plusDays(5));
+    LocalDateTime dueAt = consultant.getDeletionReadOnlyUntil();
+
+    assertThatThrownBy(() -> service.pauseConsultantDeletion(consultant, "reason", 3, "admin-2"))
+        .isInstanceOf(ConflictException.class);
+
+    assertThat(consultant.getDeletionPausedUntil()).isNull();
+    assertThat(consultant.getDeletionPauseReason()).isNull();
+    assertThat(consultant.getDeletionReadOnlyUntil()).isEqualTo(dueAt);
   }
 
   @Test

@@ -57,6 +57,14 @@ class MatrixRoomWriteClosureTest {
     assertThat(homeserver.canSend(room, MEMBER, "m.sticker")).isFalse();
   }
 
+  /** CodeRabbit on #2025: removing and banning do not follow state_default. */
+  @Test
+  void nobodyIsRemovedOrBannedByAModeratorAnyMore() {
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+
+    assertThat(homeserver.powerLevels(room)).containsEntry("kick", 100).containsEntry("ban", 100);
+  }
+
   @Test
   void theUndoRestoresThePreviousLevels() {
     homeserver.eventLevel(room, "m.sticker", 0);
@@ -68,6 +76,18 @@ class MatrixRoomWriteClosureTest {
     assertThat(homeserver.powerLevels(room)).isEqualTo(before);
     assertThat(homeserver.canSend(room, OWNER, "m.room.message")).isTrue();
     assertThat(homeserver.canSend(room, MEMBER, "m.sticker")).isTrue();
+  }
+
+  @Test
+  void theUndoRestoresOwnersWhoOnlyHadTheDefaultLevel() {
+    homeserver.usersDefault(room, 100);
+    var before = homeserver.powerLevels(room);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+    assertThat(homeserver.canSend(room, MEMBER, "m.room.message")).isFalse();
+    assertThat(gateway.reopenRoomAfterDeletionUndo(room)).isTrue();
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
   }
 
   /** A retry after a crash must not take the closed levels for the original ones. */
@@ -203,5 +223,56 @@ class MatrixRoomWriteClosureTest {
     assertThat(gateway.closeRoomForDeletion(" ")).isFalse();
     assertThat(gateway.closeRoomForDeletion("!nowhere:oriso.test")).isFalse();
     assertThat(gateway.reopenRoomAfterDeletionUndo("!nowhere:oriso.test")).isFalse();
+  }
+
+  /** CodeRabbit on #2025: state events need 50, so a moderator could replace the only snapshot. */
+  @Test
+  void aModeratorCannotReplaceTheSnapshotWhileTheRoomIsClosed() {
+    var before = homeserver.powerLevels(room);
+    homeserver.stateIsOverwrittenBy(MODERATOR);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+    assertThat(gateway.reopenRoomAfterDeletionUndo(room)).isTrue();
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
+  }
+
+  /** An owner still holds 100 when the snapshot is written first; it is written again after. */
+  @Test
+  void anOwnerWhoReplacesTheSnapshotDoesNotStopTheClosure() {
+    var before = homeserver.powerLevels(room);
+    homeserver.stateIsOverwrittenBy(FORMER);
+
+    assertThat(gateway.closeRoomForDeletion(room)).isTrue();
+    assertThat(gateway.reopenRoomAfterDeletionUndo(room)).isTrue();
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
+  }
+
+  /** CodeRabbit on #2025: Matrix fails after the owners lost their level, also for the restore. */
+  @Test
+  void afterAnOverwriteAndAFailedRestoreALaterRetryStillRestoresTheLevels() {
+    var before = homeserver.powerLevels(room);
+    homeserver
+        .stateIsOverwrittenBy(FORMER)
+        .afterStateWrites(2, () -> homeserver.powerLevelWritesFailFor(ADMIN));
+
+    assertThat(gateway.closeRoomForDeletion(room)).isFalse();
+    assertThat(homeserver.powerOf(room, OWNER)).isZero();
+
+    homeserver.powerLevelWritesFailFor(null);
+    assertThat(gateway.reopenRoomAfterDeletionUndo(room)).isTrue();
+
+    assertThat(homeserver.powerLevels(room)).isEqualTo(before);
+  }
+
+  /** The process died among the demotions, after an owner had written over the levels. */
+  @Test
+  void aRoomWhoseLevelsAreLostDoesNotCountAsOpened() {
+    homeserver
+        .eventLevel(room, MatrixRoomWriteClosure.MARKER_EVENT, 100)
+        .customState(room, MatrixRoomWriteClosure.MARKER_EVENT, FORMER, Map.of());
+
+    assertThat(gateway.reopenRoomAfterDeletionUndo(room)).isFalse();
   }
 }

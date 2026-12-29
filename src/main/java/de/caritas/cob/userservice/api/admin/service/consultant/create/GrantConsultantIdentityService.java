@@ -123,6 +123,13 @@ public class GrantConsultantIdentityService {
         consultantTopicAgencyCompatibilityValidator.validateGrantTopicsAgainstSelectedAgencies(
             dto.getTopicIds(), dto.getAgencyIds(), admin.getTenantId());
 
+    // A deleted counsellor's chat account may not be erased yet although their login is gone. It
+    // would be reactivated for this admin, with every room that person was in.
+    if (consultantService.isUsernameHeldByDeletedConsultant(encodedUsername)) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.USERNAME_IN_DELETION, HttpStatus.CONFLICT);
+    }
+
     // The chat account behind this username was erased and is never reactivated (Frank's decision
     // of 21 Dec 2026). An admin cannot take another username, so the grant is refused like a taken
     // name instead of reporting a counsellor that can never chat.

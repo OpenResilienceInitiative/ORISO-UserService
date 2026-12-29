@@ -49,6 +49,7 @@ import de.caritas.cob.userservice.api.adapters.web.mapping.AdminDtoMapper;
 import de.caritas.cob.userservice.api.admin.facade.AdminUserFacade;
 import de.caritas.cob.userservice.api.admin.facade.AskerUserAdminFacade;
 import de.caritas.cob.userservice.api.admin.facade.ConsultantAdminFacade;
+import de.caritas.cob.userservice.api.admin.facade.ConsultantDeletionFacade;
 import de.caritas.cob.userservice.api.admin.hallink.RootDTOBuilder;
 import de.caritas.cob.userservice.api.admin.report.service.ViolationReportGenerator;
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyDeletionCascadeService;
@@ -110,6 +111,7 @@ public class UserAdminController implements UseradminApi {
   private final @NonNull SessionAdminService sessionAdminService;
   private final @NonNull ViolationReportGenerator violationReportGenerator;
   private final @NonNull ConsultantAdminFacade consultantAdminFacade;
+  private final @NonNull ConsultantDeletionFacade consultantDeletionFacade;
   private final @NonNull AskerUserAdminFacade askerUserAdminFacade;
   private final @NonNull AdminUserFacade adminUserFacade;
   private final @NonNull AdminDtoMapper adminDtoMapper;
@@ -330,7 +332,8 @@ public class UserAdminController implements UseradminApi {
   }
 
   /**
-   * Entry point to mark a consultant for deletion.
+   * Entry point to mark a consultant for deletion, with 48 hours to cancel. The delete dialog
+   * deletes at once with {@link ConsultantDeletionController}.
    *
    * @param consultantId consultant id (required)
    */
@@ -343,7 +346,7 @@ public class UserAdminController implements UseradminApi {
   public ResponseEntity<Void> markConsultantForDeletion(
       @PathVariable String consultantId,
       @RequestParam(required = false, defaultValue = "false") Boolean forceDeleteSessions) {
-    this.consultantAdminFacade.markConsultantForDeletion(consultantId, forceDeleteSessions);
+    consultantDeletionFacade.deleteWithTimeToCancel(consultantId, forceDeleteSessions);
     return new ResponseEntity<>(HttpStatus.OK);
   }
 

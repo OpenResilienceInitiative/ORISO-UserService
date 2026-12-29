@@ -252,7 +252,7 @@ public class DeleteUserAccountServiceTest {
 
     verify(this.commandMockProvider.getActionMock(DeleteDatabaseAskerAction.class)).execute(any());
     verify(userHardDeleteClaimService).release("due-user");
-    // Counsellors and the sessions of deleted Beratungsstellen stay with the nightly run.
+    // Counsellors have their own call; the sessions of deleted Beratungsstellen wait for the night.
     verifyNoInteractions(
         consultantRepository,
         consultantHardDeleteClaimService,
@@ -332,5 +332,157 @@ public class DeleteUserAccountServiceTest {
                     .READ_ONLY_SAFEGUARD),
             any()))
         .thenReturn(java.util.List.of(userIds));
+  }
+
+  // ORISO-Frontend#2974: a counsellor whose account an admin deleted
+
+  @Test
+  void deleteDueConsultants_Should_deleteTheDueCounsellors_andLeaveAdviceSeekersAlone() {
+    givenDueConsultants("due-counsellor");
+    when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
+        .thenReturn(
+            this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
+
+    deleteUserAccountService.deleteDueConsultants(() -> true);
+
+    verify(this.commandMockProvider.getActionMock(DeleteDatabaseConsultantAction.class))
+        .execute(any());
+    verify(consultantHardDeleteClaimService).release("due-counsellor");
+    verifyNoInteractions(
+        userRepository,
+        userHardDeleteClaimService,
+        markedSessionPurgeService,
+        workflowErrorMailService);
+  }
+
+  @Test
+  void deleteDueConsultants_Should_goOnWithTheNext_When_oneClaimFails() {
+    givenDueConsultants("locked", "due");
+    when(consultantHardDeleteClaimService.claim("locked"))
+        .thenThrow(new org.springframework.dao.CannotAcquireLockException("lock wait timeout"));
+    when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
+        .thenReturn(
+            this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
+
+    deleteUserAccountService.deleteDueConsultants(() -> true);
+
+    verify(consultantHardDeleteClaimService).release("due");
+  }
+
+  @Test
+  void deleteDueConsultants_Should_stop_When_theLeaseIsLost() {
+    givenDueConsultants("due");
+
+    deleteUserAccountService.deleteDueConsultants(() -> false);
+
+    verifyNoInteractions(consultantHardDeleteClaimService, actionsRegistry);
+  }
+
+  private void givenDueConsultants(String... ids) {
+    when(consultantRepository.findIdsWithElapsedReadWindow(
+            org.mockito.ArgumentMatchers.eq(
+                de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState
+                    .READ_ONLY_SAFEGUARD),
+            any()))
+        .thenReturn(java.util.List.of(ids));
+    for (var id : ids) {
+      var consultant = new Consultant();
+      consultant.setId(id);
+      org.mockito.Mockito.lenient()
+          .when(consultantHardDeleteClaimService.claim(id))
+          .thenReturn(Optional.of(consultant));
+    }
+  }
+
+  /** CodeRabbit on #2025: one long account must not work on beside the nightly run. */
+  @Test
+  void deleteDueConsultants_Should_stopWithinTheAccount_andKeepTheClaim_When_theLeaseIsLost() {
+    givenDueConsultants("long", "next");
+    when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
+        .thenReturn(
+            this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
+    // The account, its login, its Matrix account; then the nightly run has the lease.
+    var held = java.util.List.of(true, true, true, false).iterator();
+
+    deleteUserAccountService.deleteDueConsultants(held::next);
+
+    verify(this.commandMockProvider.getActionMock(DeleteMatrixConsultantAction.class))
+        .execute(any());
+    verify(
+            this.commandMockProvider.getActionMock(DeleteDatabaseConsultantAction.class),
+            org.mockito.Mockito.never())
+        .execute(any());
+    verify(consultantHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
+    verify(consultantHardDeleteClaimService, org.mockito.Mockito.never()).claim("next");
+  }
+
+  @Test
+  void deleteDueAdviceSeekers_Should_stopWithinTheAccount_andKeepTheClaim_When_theLeaseIsLost() {
+    givenDue("long");
+    when(this.actionsRegistry.buildContainerForType(AskerDeletionWorkflowDTO.class))
+        .thenReturn(this.commandMockProvider.getActionContainer(AskerDeletionWorkflowDTO.class));
+    var held = java.util.List.of(true, true, false).iterator();
+
+    deleteUserAccountService.deleteDueAdviceSeekers(held::next);
+
+    verify(
+            this.commandMockProvider.getActionMock(DeleteDatabaseAskerAction.class),
+            org.mockito.Mockito.never())
+        .execute(any());
+    verify(userHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
+  }
+
+  /** CodeRabbit on #2025: nobody knows whether the lease is still held, so the claim stays. */
+  @Test
+  void deleteDueAccounts_Should_keepTheClaim_When_theLeaseCannotBeConfirmed() {
+    givenDueConsultants("counsellor");
+    givenDue("asker");
+    when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
+        .thenReturn(
+            this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
+    when(this.actionsRegistry.buildContainerForType(AskerDeletionWorkflowDTO.class))
+        .thenReturn(this.commandMockProvider.getActionContainer(AskerDeletionWorkflowDTO.class));
+
+    deleteUserAccountService.deleteDueConsultants(failingAfter(2));
+    deleteUserAccountService.deleteDueAdviceSeekers(failingAfter(2));
+
+    verify(consultantHardDeleteClaimService).claim("counsellor");
+    verify(userHardDeleteClaimService).claim("asker");
+    verify(consultantHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
+    verify(userHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
+  }
+
+  /** The last step outlived the lease, and the nightly run may have claimed the account. */
+  @Test
+  void deleteDueConsultants_Should_keepTheClaim_When_theLeaseIsLostInTheLastStep() {
+    givenDueConsultants("counsellor");
+    when(this.actionsRegistry.buildContainerForType(ConsultantDeletionWorkflowDTO.class))
+        .thenReturn(
+            this.commandMockProvider.getActionContainer(ConsultantDeletionWorkflowDTO.class));
+    var lost = new java.util.concurrent.atomic.AtomicBoolean();
+    doAnswer(
+            call -> {
+              lost.set(true);
+              return null;
+            })
+        .when(
+            this.commandMockProvider.getActionMock(
+                de.caritas.cob.userservice.api.workflow.delete.action.consultant
+                    .PublishConsultantDeletedEventAction.class))
+        .execute(any());
+
+    deleteUserAccountService.deleteDueConsultants(() -> !lost.get());
+
+    verify(consultantHardDeleteClaimService, org.mockito.Mockito.never()).release(any());
+  }
+
+  private static java.util.function.BooleanSupplier failingAfter(int answers) {
+    var left = new java.util.concurrent.atomic.AtomicInteger(answers);
+    return () -> {
+      if (left.getAndDecrement() <= 0) {
+        throw new org.springframework.dao.QueryTimeoutException("database");
+      }
+      return true;
+    };
   }
 }

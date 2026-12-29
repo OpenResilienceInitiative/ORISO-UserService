@@ -82,6 +82,9 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   private boolean adminJoinFailsAfterInvite;
   private boolean leavesAreRefused;
   private String powerLevelWritesFailFor;
+  private String stateOverwriter;
+  private Runnable afterStateWritesByTheAdmin;
+  private int stateWritesUntilThen;
   private final List<String> impersonated = new ArrayList<>();
 
   private static final class Room {
@@ -93,6 +96,8 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     private int eventsDefault;
     private int stateDefault = 50;
     private int inviteLevel = INVITE_LEVEL;
+    private int kickLevel = KICK_LEVEL;
+    private int banLevel = KICK_LEVEL;
     private final Map<String, Integer> events =
         new HashMap<>(Map.of("m.room.power_levels", POWER_LEVELS_EVENT_LEVEL));
     private final Map<String, Map<String, Object>> customState = new HashMap<>();
@@ -179,6 +184,21 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     return this;
   }
 
+  /** This person writes over every ORISO state event right after it, if their level allows it. */
+  public FakeSynapseHomeserver stateIsOverwrittenBy(String mxid) {
+    stateOverwriter = mxid;
+    return this;
+  }
+
+  /**
+   * Runs right after the given number of ORISO state events, e.g. to let Matrix fail from there.
+   */
+  public FakeSynapseHomeserver afterStateWrites(int writes, Runnable action) {
+    stateWritesUntilThen = writes;
+    afterStateWritesByTheAdmin = action;
+    return this;
+  }
+
   /** The member leaves on their own, like the repair queue's LEAVE task does. */
   public FakeSynapseHomeserver memberLeaves(String roomId, String mxid) {
     var room = room(roomId);
@@ -222,6 +242,12 @@ public final class FakeSynapseHomeserver extends RestTemplate {
   /** An explicit event level, like a client or an earlier feature may have left one. */
   public FakeSynapseHomeserver eventLevel(String roomId, String type, int level) {
     room(roomId).events.put(type, level);
+    return this;
+  }
+
+  /** The level of everybody without an entry of their own. */
+  public FakeSynapseHomeserver usersDefault(String roomId, int level) {
+    room(roomId).usersDefault = level;
     return this;
   }
 
@@ -677,12 +703,16 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     }
     if (method == HttpMethod.PUT && action.equals("state") && path.get(6).startsWith("org.")) {
       requireJoined(room, caller);
-      // Matrix asks the level of the event type first and state_default only without one.
-      if (room.users.getOrDefault(caller, room.usersDefault)
-          < room.events.getOrDefault(path.get(6), room.stateDefault)) {
+      if (!maySendState(room, caller, path.get(6))) {
         throw error(HttpStatus.FORBIDDEN, "M_FORBIDDEN", "You may not send state events");
       }
       customState(roomId, path.get(6), caller, asMap(body));
+      if (stateOverwriter != null && maySendState(room, stateOverwriter, path.get(6))) {
+        customState(roomId, path.get(6), stateOverwriter, Map.of());
+      }
+      if (afterStateWritesByTheAdmin != null && --stateWritesUntilThen == 0) {
+        afterStateWritesByTheAdmin.run();
+      }
       return ResponseEntity.ok(Map.of());
     }
     if (method == HttpMethod.PUT && action.equals("state") && path.get(6).equals("m.room.member")) {
@@ -696,9 +726,15 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     throw new IllegalStateException("FakeSynapseHomeserver has no room route for " + path);
   }
 
+  private static boolean maySendState(Room room, String sender, String type) {
+    return room.users.getOrDefault(sender, room.usersDefault)
+        >= room.events.getOrDefault(type, room.stateDefault);
+  }
+
   private void putPowerLevels(Room room, String sender, Map<String, Object> content) {
     int senderPower = room.users.getOrDefault(sender, room.usersDefault);
-    if (senderPower < POWER_LEVELS_EVENT_LEVEL) {
+    // Like every state event: the level of its own type decides, when the room names one.
+    if (senderPower < room.events.getOrDefault("m.room.power_levels", POWER_LEVELS_EVENT_LEVEL)) {
       throw error(
           HttpStatus.FORBIDDEN, "M_FORBIDDEN", "You don't have permission to change power levels");
     }
@@ -726,6 +762,9 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     requireNotAbove(senderPower, room.eventsDefault, level(content, "events_default", 0));
     requireNotAbove(senderPower, room.stateDefault, level(content, "state_default", 50));
     requireNotAbove(senderPower, room.inviteLevel, level(content, "invite", INVITE_LEVEL));
+    requireNotAbove(senderPower, room.kickLevel, level(content, "kick", KICK_LEVEL));
+    requireNotAbove(senderPower, room.banLevel, level(content, "ban", KICK_LEVEL));
+    requireNotAbove(senderPower, room.usersDefault, level(content, "users_default", 0));
     var types = new LinkedHashSet<>(events.keySet());
     types.addAll(room.events.keySet());
     types.forEach(type -> requireNotAbove(senderPower, room.events.get(type), events.get(type)));
@@ -736,6 +775,9 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     room.eventsDefault = level(content, "events_default", 0);
     room.stateDefault = level(content, "state_default", 50);
     room.inviteLevel = level(content, "invite", INVITE_LEVEL);
+    room.kickLevel = level(content, "kick", KICK_LEVEL);
+    room.banLevel = level(content, "ban", KICK_LEVEL);
+    room.usersDefault = level(content, "users_default", 0);
   }
 
   private static int level(Map<String, Object> content, String key, int fallback) {
@@ -762,7 +804,7 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     requireJoined(room, sender);
     int senderPower = room.users.getOrDefault(sender, room.usersDefault);
     int targetPower = room.users.getOrDefault(target, room.usersDefault);
-    if (senderPower < KICK_LEVEL || senderPower <= targetPower) {
+    if (senderPower < room.kickLevel || senderPower <= targetPower) {
       throw error(HttpStatus.FORBIDDEN, "M_FORBIDDEN", "You cannot kick this user");
     }
     room.joined.remove(target);
@@ -777,8 +819,8 @@ public final class FakeSynapseHomeserver extends RestTemplate {
     content.put("events_default", room.eventsDefault);
     content.put("state_default", room.stateDefault);
     content.put("invite", room.inviteLevel);
-    content.put("kick", KICK_LEVEL);
-    content.put("ban", KICK_LEVEL);
+    content.put("kick", room.kickLevel);
+    content.put("ban", room.banLevel);
     content.put("redact", 50);
     content.put("events", new HashMap<String, Object>(room.events));
     return content;

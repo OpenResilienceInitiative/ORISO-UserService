@@ -253,6 +253,24 @@ class DeletionSettingsControllerIT {
     mvc.perform(get(LOG).with(platformAdmin())).andExpect(jsonPath("$.total").value(3));
   }
 
+  /** ORISO-Frontend#2974: what happens to the circles of a deleted counsellor. */
+  @Test
+  void thePlatformAdminChoosesTheRuleForTheCirclesOfADeletedCounsellor() throws Exception {
+    when(authenticatedUser.isPlatformAdmin()).thenReturn(true);
+    var key = "deletion.staffAccount.circles";
+    var circles = "$.settings[?(@.key=='" + key + "')]";
+    mvc.perform(get(SETTINGS).with(platformAdmin()))
+        .andExpect(jsonPath(circles + ".value").value("TAKEOVER_PROPOSED"))
+        .andExpect(jsonPath(circles + ".allowedValues[0]").value("TAKEOVER_REQUIRED"))
+        .andExpect(jsonPath("$.settings[0].allowedValues").doesNotExist());
+
+    mvc.perform(putJson(change(key, "TAKEOVER_REQUIRED", null)).with(platformAdmin()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath(circles + ".value").value("TAKEOVER_REQUIRED"));
+    mvc.perform(putJson(change(key, "OFF", null)).with(platformAdmin()))
+        .andExpect(status().isBadRequest());
+  }
+
   /** ORISO-Frontend#2974: the delete-account dialog names the window the deletion then uses. */
   @Test
   void thePlatformAdminSetsTheWindowAfterAnAccountDeletion() throws Exception {

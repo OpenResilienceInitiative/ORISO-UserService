@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.matrix.CircleEndService;
+import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
 import de.caritas.cob.userservice.api.service.notification.GroupAppointmentSeriesEventProducer;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
@@ -22,9 +23,13 @@ import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditServi
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
@@ -48,8 +53,10 @@ public class PendingCircleDeletionService {
   private final SessionRepository sessionRepository;
   private final GroupChatMatrixCleanupService matrixCleanup;
   private final DeletedChatRooms deletedChatRooms;
+  private final ChatMatrixRoomHistory roomHistory;
   private final GroupAppointmentSeriesEventProducer appointmentEvents;
   private final CircleEndService circleCalls;
+  private final CircleCancellationNotices cancellationNotices;
   private final DeletionSettingsService deletionSettingsService;
   private final DeletionAuditService deletionAuditService;
   private final EntityManager entityManager;
@@ -63,22 +70,46 @@ public class PendingCircleDeletionService {
    */
   @Transactional
   public Optional<Chat> schedule(Long chatId, Consultant caller) {
-    var circle = lockedCircle(chatId, caller);
+    return delete(
+        chatId,
+        caller,
+        Set.of(ConversationType.SELF_HELP),
+        deletionSettingsService.readWindowForAdviceSeekerDeletion(ConversationType.SELF_HELP));
+  }
+
+  /**
+   * ORISO-Frontend#2974: an admin deletes the circle, or the internal team chat, on purpose
+   * together with its owner's account. The same path, so everybody in it gets the cancellation
+   * mail, but without a read window: the next minute run deletes it once the mails are out.
+   */
+  @Transactional
+  public Optional<Chat> deleteWithOwnerAccount(Long chatId, Consultant owner) {
+    return delete(
+        chatId,
+        owner,
+        Set.of(ConversationType.SELF_HELP, ConversationType.INTERNAL_GROUP),
+        Duration.ZERO);
+  }
+
+  private Optional<Chat> delete(
+      Long chatId, Consultant caller, Set<ConversationType> deletable, Duration readWindow) {
+    var circle = lockedCircle(chatId, caller, deletable);
     if (circle.isDeletionPending()) {
       return Optional.empty();
     }
     appointmentEvents.recordSeriesDeleted(circle);
-    var due =
-        LocalDateTime.now(clock)
-            .plus(
-                deletionSettingsService.readWindowForAdviceSeekerDeletion(
-                    ConversationType.SELF_HELP));
+    var due = LocalDateTime.now(clock).plus(readWindow);
     chatRepository.markDeletionPending(chatId, due);
+    // An internal team chat has no dates to cancel, so nobody gets a notice about it.
+    if (ChatConverter.conversationTypeOf(circle) == ConversationType.SELF_HELP) {
+      cancellationNotices.owe(chatId, caller.getId());
+    }
     entityManager.refresh(circle);
     if (StringUtils.isNotBlank(circle.getMatrixRoomId())) {
       archiveTechnicalSession(circle.getMatrixRoomId());
-      deletedChatRooms.close(circle.getMatrixRoomId());
-      circleCalls.endCallsOf(circle.getMatrixRoomId());
+      var rooms = roomsOf(circle);
+      rooms.forEach(deletedChatRooms::close);
+      rooms.forEach(circleCalls::endCallsOf);
     }
     deletionAuditService.recordAsCurrentActor(
         DeletionAuditTargetType.GROUP_CHAT,
@@ -88,10 +119,18 @@ public class PendingCircleDeletionService {
     return Optional.of(circle);
   }
 
+  /** The members are already in the room of the next date when a stop failed half-way. */
+  private List<String> roomsOf(Chat circle) {
+    return Stream.concat(
+            Stream.of(circle.getMatrixRoomId()), roomHistory.preparedNextRoom(circle).stream())
+        .distinct()
+        .toList();
+  }
+
   /** Owner row before the circle's, as every other group writer; then the latest committed row. */
-  private Chat lockedCircle(Long chatId, Consultant caller) {
+  private Chat lockedCircle(Long chatId, Consultant caller, Set<ConversationType> deletable) {
     var observed = chatRepository.findById(chatId).orElseThrow(() -> notFound(chatId));
-    requireOwnCircle(observed, caller);
+    requireOwnCircle(observed, caller, deletable);
     matrixCleanup.lockOwner(observed.getChatOwner());
     var circle = chatRepository.findByIdForUpdate(chatId).orElseThrow(() -> notFound(chatId));
     entityManager.refresh(circle, LockModeType.PESSIMISTIC_WRITE);
@@ -101,12 +140,12 @@ public class PendingCircleDeletionService {
     return circle;
   }
 
-  private static void requireOwnCircle(Chat chat, Consultant caller) {
+  private static void requireOwnCircle(
+      Chat chat, Consultant caller, Set<ConversationType> deletable) {
     if (!isOwner(chat, caller)) {
       throw new ForbiddenException("Only the owner can delete circle %s", chat.getId());
     }
-    if (chat.isAppointmentRoom()
-        || ChatConverter.conversationTypeOf(chat) != ConversationType.SELF_HELP) {
+    if (chat.isAppointmentRoom() || !deletable.contains(ChatConverter.conversationTypeOf(chat))) {
       throw new BadRequestException("Only a self-help circle is deleted through the archive");
     }
   }

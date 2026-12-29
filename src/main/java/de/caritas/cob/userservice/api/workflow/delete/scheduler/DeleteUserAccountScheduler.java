@@ -45,8 +45,7 @@ public class DeleteUserAccountScheduler {
     }
     tenantContextProvider.setTechnicalContextIfMultiTenancyIsEnabled();
     identityReactivationRepairService.retryOutstandingRepairs();
-    releaseInterruptedAdviceSeekerClaims();
-    consultantHardDeleteClaimService.releaseInterruptedClaims();
+    releaseInterruptedClaims();
     this.deleteUserAccountService.deleteUserAccounts();
     // Last: a Träger in deletion goes once the run above has removed everything in it (#1525).
     this.tenantDeletionFinisher.finishMarkedTenants();
@@ -56,16 +55,17 @@ public class DeleteUserAccountScheduler {
    * Not while the minute run ({@link DueAdviceSeekerDeletionScheduler}) is deleting: its claims are
    * live, not left behind by a crash. They are then recovered the next night.
    */
-  private void releaseInterruptedAdviceSeekerClaims() {
+  private void releaseInterruptedClaims() {
     var lease =
         taskClaimService.tryClaimLease(
             DueAdviceSeekerDeletionScheduler.TASK_NAME, dueRunClaimDuration);
     if (lease.isEmpty()) {
-      log.info("Interrupted advice seeker deletions stay until the next run: one is in progress");
+      log.info("Interrupted account deletions stay until the next run: one is in progress");
       return;
     }
     try {
       userHardDeleteClaimService.releaseInterruptedClaims();
+      consultantHardDeleteClaimService.releaseInterruptedClaims();
     } finally {
       taskClaimService.release(lease.get());
     }
