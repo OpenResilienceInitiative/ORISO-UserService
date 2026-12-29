@@ -1086,6 +1086,10 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       """)
   List<SessionRoomRow> findSideRoomsOfAgencies(@Param("agencyIds") Collection<Long> agencyIds);
 
-  /** Whether the Matrix account belongs to the counsellor who owns the session now. */
-  boolean existsByIdAndConsultantMatrixUserId(Long id, String matrixUserId);
+  /**
+   * Whether the Matrix account belongs to the counsellor who owns the session now, and who was not
+   * deleted at once: that cannot be undone, so they never come back (ORISO-Frontend#2974).
+   */
+  boolean existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+      Long id, String matrixUserId);
 }

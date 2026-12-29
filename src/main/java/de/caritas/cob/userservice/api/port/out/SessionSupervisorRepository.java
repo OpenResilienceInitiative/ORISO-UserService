@@ -129,11 +129,14 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
       @Param("sessionId") Long sessionId, @Param("consultantId") String consultantId);
 
   /**
-   * Whether the Matrix account currently supervises the session. A single boolean read that needs
-   * no lazy loading, so it is safe outside a transaction.
+   * Whether the Matrix account currently supervises the session. Not one whose counsellor was
+   * deleted at once: that cannot be undone, and the row still names them until the account goes
+   * (ORISO-Frontend#2974). A single boolean read that needs no lazy loading, so it is safe outside
+   * a transaction.
    */
-  boolean existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserId(
-      Long sessionId, String matrixUserId);
+  boolean
+      existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserIdAndSupervisorConsultantDeletionImmediateFalse(
+          Long sessionId, String matrixUserId);
 
   /**
    * Count active supervisors for a session.

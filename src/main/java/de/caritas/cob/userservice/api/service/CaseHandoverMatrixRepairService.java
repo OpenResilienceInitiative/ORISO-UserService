@@ -630,7 +630,7 @@ public class CaseHandoverMatrixRepairService {
 
   private boolean supervisorIsActive(CaseHandoverMatrixRepairTask task) {
     return sessionSupervisorRepository
-        .existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserId(
+        .existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserIdAndSupervisorConsultantDeletionImmediateFalse(
             task.getSessionId(), task.getMemberId());
   }
 
@@ -727,14 +727,17 @@ public class CaseHandoverMatrixRepairService {
   /**
    * A queued supervision kick is void once the member is authorised again, as an active supervisor
    * or as the counsellor who owns the case: the current rows are the truth, not the task that was
-   * queued for an earlier removal or handover. That holds only for a room the case still uses: the
-   * room of an ended supervision, or a client room the case has moved out of, is not reopened.
+   * queued for an earlier removal or handover. Nobody whose account was deleted at once is
+   * authorised, although the rows may still name them. That holds only for a room the case still
+   * uses: the room of an ended supervision, or a client room the case has moved out of, is not
+   * reopened.
    */
   private boolean belongsInRoomAgain(CaseHandoverMatrixRepairTask task) {
     return SUPERVISION_REMOVAL_REQUESTER.equals(task.getRequesterConsultantId())
         && (supervisorIsActive(task)
-            || sessionRepository.existsByIdAndConsultantMatrixUserId(
-                task.getSessionId(), task.getMemberId()))
+            || sessionRepository
+                .existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+                    task.getSessionId(), task.getMemberId()))
         && (isClientRoom(task) || isUsedByActiveSupervision(task));
   }
 
