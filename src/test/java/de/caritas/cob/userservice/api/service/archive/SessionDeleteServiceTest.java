@@ -32,6 +32,7 @@ class SessionDeleteServiceTest {
   @InjectMocks SessionDeleteService sessionDeleteService;
 
   @Mock ActionsRegistry actionsRegistry;
+  @Mock CaseSideRooms caseSideRooms;
   @Mock de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService claims;
 
   @org.junit.jupiter.api.BeforeEach
@@ -181,9 +182,26 @@ class SessionDeleteServiceTest {
         .when(container)
         .executeActions(any(SessionDeletionWorkflowDTO.class));
 
-    sessionDeleteService.deleteSession(sessionId);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.ServiceUnavailableException.class,
+        () -> sessionDeleteService.deleteSession(sessionId));
 
     verify(actionsRegistry, org.mockito.Mockito.never()).buildContainerForType(User.class);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+  }
+
+  /** A failed step keeps the chat, so the counsellor can try again and nothing is left behind. */
+  @Test
+  void deleteSession_Should_askToKeepTheChat_When_aCleanupStepFails() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    verify(delete)
+        .executeActions(
+            org.mockito.ArgumentMatchers.argThat(
+                SessionDeletionWorkflowDTO::isKeepSessionOnChildFailure));
   }
 
   @Test
@@ -266,7 +284,7 @@ class SessionDeleteServiceTest {
 
     verify(pendingSessionDeletionService).schedule(session);
     org.mockito.Mockito.verifyNoInteractions(actionsRegistry);
-    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+    org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService, caseSideRooms);
   }
 
   /**
@@ -653,5 +671,31 @@ class SessionDeleteServiceTest {
     sessionDeleteService.deleteSession(sessionId);
 
     org.mockito.Mockito.verifyNoInteractions(deletedAskerSessionService);
+  }
+
+  /** Review of #2025: a side room Matrix never purges must not keep the chat for good. */
+  @Test
+  void deleteSession_Should_leaveTheSideRoomsToTheCleanup_beforeTheActionLooksForThem() {
+    var sessionId = givenAPresentSession(false);
+    var delete = givenActionRegistryDeletesSession();
+
+    sessionDeleteService.deleteSession(sessionId);
+
+    var order = org.mockito.Mockito.inOrder(caseSideRooms, delete);
+    order.verify(caseSideRooms).deleteWith(any(Session.class));
+    order.verify(delete).executeActions(any(SessionDeletionWorkflowDTO.class));
+  }
+
+  /** The minute run comes back by itself, so it keeps the chat until its side rooms are gone. */
+  @Test
+  void purgeArchivedChat_Should_notLeaveTheSideRoomsToTheCleanup() {
+    var sessionId = givenAPresentSession(false);
+    var session = sessionService.getSession(sessionId).orElseThrow();
+    session.setMatrixRoomId(null);
+    givenActionRegistryDeletesSession();
+
+    sessionDeleteService.purgeArchivedChat(session);
+
+    org.mockito.Mockito.verifyNoInteractions(caseSideRooms);
   }
 }

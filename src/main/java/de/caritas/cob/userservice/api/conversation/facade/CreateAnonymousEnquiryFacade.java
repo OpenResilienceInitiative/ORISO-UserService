@@ -31,8 +31,6 @@ import org.springframework.stereotype.Service;
 public class CreateAnonymousEnquiryFacade {
 
   private final @NonNull CreateUserFacade createUserFacade;
-  private final @NonNull de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy
-      dpaPolicy;
   private final @NonNull AnonymousUsernameRegistry usernameRegistry;
   private final @NonNull UserHelper userHelper;
   private final @NonNull ConsultingTypeManager consultingTypeManager;
@@ -67,7 +65,6 @@ public class CreateAnonymousEnquiryFacade {
       checkIfConsultingTypeHasAnonymousConsulting(createAnonymousEnquiryDTO.getConsultingType());
     }
 
-    dpaPolicy.requireForTenant(TenantContext.getCurrentTenant());
     liveChatCentreGate.requireServingCentre(createAnonymousEnquiryDTO.getMainTopicId());
     var userDto = buildUserDto(createAnonymousEnquiryDTO, chosenUsername, chosenPassword);
     var guest =

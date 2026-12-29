@@ -170,11 +170,6 @@ public class ConsultantAgencyAdminService {
     return isNotBlank(stringToCheck) && !"null".equals(stringToCheck);
   }
 
-  /**
-   * Marks all assigned consultants of team agency as team consultants.
-   *
-   * @param agencyId the id of the agency
-   */
   public void markAllAssignedConsultantsAsTeamConsultant(Long agencyId) {
     this.consultantAgencyRepository.findByAgencyIdAndDeleteDateIsNull(agencyId).stream()
         .map(ConsultantAgency::getConsultant)

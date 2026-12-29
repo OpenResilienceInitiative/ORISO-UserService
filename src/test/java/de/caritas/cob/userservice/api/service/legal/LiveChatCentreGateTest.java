@@ -4,15 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.List;
 import java.util.Set;
@@ -21,8 +24,12 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
 
-/** ORISO-Frontend#3068: a guest does not queue for a topic only blocked centres could serve. */
+/**
+ * ORISO-Frontend#3068, #3076: a guest does not queue for a topic no centre may serve, and one
+ * centre that may is enough.
+ */
 @ExtendWith(MockitoExtension.class)
 class LiveChatCentreGateTest {
 
@@ -31,6 +38,7 @@ class LiveChatCentreGateTest {
   @Mock private ConsultantTopicRepository consultantTopicRepository;
   @Mock private ConsultantAgencyRepository consultantAgencyRepository;
   @Mock private AgencyService agencyService;
+  @Mock private NewCounsellingDpaPolicy dpaPolicy;
   @InjectMocks private LiveChatCentreGate gate;
 
   @Test
@@ -122,6 +130,70 @@ class LiveChatCentreGateTest {
     assertAllowed();
     assertThatCode(() -> gate.requireServingCentre(null)).doesNotThrowAnyException();
     verifyNoInteractions(agencyService);
+  }
+
+  @Test
+  void admitsWhenTheAgreementOfOneTraegerPermitsNewCounselling() {
+    givenCentres(centre(1L).tenantId(1L), centre(2L).tenantId(2L));
+    givenRefusedAgreement(1L);
+
+    assertAllowed();
+  }
+
+  @Test
+  void refusesWhenTheAgreementOfNoTraegerPermitsNewCounselling() {
+    givenCentres(centre(1L).tenantId(1L), centre(2L).tenantId(2L));
+    givenRefusedAgreement(1L);
+    givenRefusedAgreement(2L);
+
+    assertRefused("DPA_NEW_COUNSELLING_NOT_ALLOWED");
+  }
+
+  @Test
+  void refusesWhenTheOnlyTraegerWithAnAgreementHasNoReleasedCentre() {
+    givenCentres(centre(1L).tenantId(1L).legalTextsMissing(true), centre(2L).tenantId(2L));
+    givenRefusedAgreement(2L);
+
+    assertRefused("DPA_NEW_COUNSELLING_NOT_ALLOWED");
+  }
+
+  @Test
+  void admitsForACounsellorWhoseCentreDoesNotListTheTopic() {
+    // Accepting then binds no centre; the agreement of the counsellor's own Träger decides.
+    givenCentres(centre(1L).tenantId(1L), centre(2L).tenantId(2L).topicIds(List.of(99L)));
+    givenRefusedAgreement(1L);
+
+    assertAllowed();
+  }
+
+  @Test
+  void leavesTheDecisionToAcceptanceWhenAnAgreementIsNotReadable() {
+    givenCentres(centre(1L).tenantId(1L), centre(2L).tenantId(2L));
+    givenRefusedAgreement(1L);
+    givenAgreement(2L, HttpStatusExceptionReason.DPA_POLICY_UNAVAILABLE, HttpStatus.BAD_GATEWAY);
+
+    assertAllowed();
+  }
+
+  private void givenRefusedAgreement(Long tenantId) {
+    givenAgreement(
+        tenantId, HttpStatusExceptionReason.DPA_NEW_COUNSELLING_NOT_ALLOWED, HttpStatus.FORBIDDEN);
+  }
+
+  private void givenAgreement(Long tenantId, HttpStatusExceptionReason reason, HttpStatus status) {
+    doThrow(new CustomValidationHttpStatusException(reason, status))
+        .when(dpaPolicy)
+        .requireForTenant(tenantId);
+  }
+
+  private void assertRefused(String reason) {
+    assertThatThrownBy(() -> gate.requireServingCentre(TOPIC))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            refusal -> {
+              assertThat(refusal.getHttpStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+              assertThat(refusal.getCustomHttpHeaders().getFirst("X-Reason")).isEqualTo(reason);
+            });
   }
 
   private void assertAllowed() {

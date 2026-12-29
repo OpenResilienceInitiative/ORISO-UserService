@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.agency.AgencyMatrixCredentialClient;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import de.caritas.cob.userservice.api.service.conversationfeature.ConversationFeature;
 import de.caritas.cob.userservice.api.service.conversationfeature.ConversationFeatureGate;
 import de.caritas.cob.userservice.api.service.matrix.RedisMessageMirrorService;
@@ -49,6 +50,7 @@ public class MatrixMessageController {
   private final @NonNull AgencyMatrixCredentialClient matrixCredentialClient;
   private final @NonNull ChatPermissionVerifier chatPermissionVerifier;
   private final @NonNull ConversationFeatureGate conversationFeatureGate;
+  private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
   private final Optional<RedisMessageMirrorService> redisMessageMirrorService;
 
   /**
@@ -140,6 +142,9 @@ public class MatrixMessageController {
       return ResponseEntity.status(HttpStatus.CONFLICT)
           .body(Map.of("error", "Rejected conversation is read-only"));
     }
+    if (isDeleted(session)) {
+      return deletedIsReadOnly();
+    }
 
     try {
       if (session.getMatrixRoomId() == null) {
@@ -186,6 +191,20 @@ public class MatrixMessageController {
       return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
           .body(Map.of("error", "Internal server error"));
     }
+  }
+
+  /** ADR-049: a deleted chat waits for its deletion date and is only read meanwhile. */
+  /**
+   * A deleted circle marks only its chat. Its technical session carries no date of its own, but is
+   * read-only for the same time.
+   */
+  private boolean isDeleted(Session session) {
+    return session.isDeletionPending() || membersOnlyChatAccess.isCaseOfDeletedCircle(session);
+  }
+
+  private static ResponseEntity<?> deletedIsReadOnly() {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(Map.of("error", "Deleted conversation is read-only"));
   }
 
   /**
@@ -330,6 +349,10 @@ public class MatrixMessageController {
             .body(Map.of("error", "Session not found or has no Matrix room"));
       }
       var authorizedRoom = roomAccess.get();
+      if (authorizedRoom.isDeletionPending()
+          || (authorizedRoom.isSession() && isDeleted(authorizedRoom.getSession()))) {
+        return deletedIsReadOnly();
+      }
       if (authorizedRoom.isSession()
           && authorizedRoom.getSession().getStatus() == Session.SessionStatus.REJECTED) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
@@ -430,6 +453,10 @@ public class MatrixMessageController {
     boolean isSession() {
       return session != null;
     }
+
+    boolean isDeletionPending() {
+      return isSession() ? session.isDeletionPending() : chat.isDeletionPending();
+    }
   }
 
   /**
@@ -458,7 +485,6 @@ public class MatrixMessageController {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
       }
 
-      // Download file from Matrix
       byte[] fileBytes = matrixSynapseService.downloadFile(serverName, mediaId, adminToken);
 
       log.info("✅ File downloaded: {} bytes", fileBytes.length);

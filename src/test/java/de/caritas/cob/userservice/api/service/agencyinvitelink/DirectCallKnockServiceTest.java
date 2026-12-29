@@ -342,7 +342,7 @@ class DirectCallKnockServiceTest {
             eq("counsellor-1"), eq(Via.DIRECT_LINK), eq(Status.PENDING), any(), eq(SESSION_ID));
   }
 
-  // --- ORISO-Frontend#2356: counsellors who knock through a direct invitation's link ---------
+  // ORISO-Frontend#2356: counsellors who knock through a direct invitation's link
 
   @Test
   void staffKnock_Should_BeTheConversationsCounsellorsDecision() {
@@ -624,7 +624,7 @@ class DirectCallKnockServiceTest {
     verify(repository, never()).save(any());
   }
 
-  // --- Call share links (#1487) -------------------------------------------------------------
+  // Call share links (#1487)
 
   @Test
   void knockOnCallLink_Should_CreateACallLinkKnock_OnTheLinkNotTheConversation() {
@@ -1094,7 +1094,7 @@ class DirectCallKnockServiceTest {
     assertThat(service.cancelOwn(77L, asker).getStatus()).isEqualTo(Status.CANCELLED);
   }
 
-  // --- FE#2357: a person who closed the tab leaves the waiting list -------------------------
+  // FE#2357: a person who closed the tab leaves the waiting list
 
   /** QA 8 Dec 2026: the guest closed the tab; the knock was listed and let in for 8+ minutes. */
   @Test

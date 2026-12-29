@@ -99,7 +99,7 @@ public class ConsultantUpdateServiceIT extends ConsultantUpdateServiceBase {
     super.updateConsultant_Should_throwCustomResponseException_When_newEmailIsInvalid();
   }
 
-  // --- topic permission ---------------------------------------------------------------------
+  // topic permission
 
   @Autowired private AccountInviteRepository accountInviteRepository;
   @Autowired private ConsultantRepository consultantRepository;

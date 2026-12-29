@@ -85,8 +85,13 @@ POST /matrix/sync/register/{sessionId}
 POST /useradmin/admins/{adminId}/grant-consultant-identity
 POST /useradmin/askers/deletion/reactivate
 POST /useradmin/askers/{askerId}/deletion/pause
+GET /useradmin/consultants/{consultantId}/deletion
+POST /useradmin/consultants/{consultantId}/deletion
 POST /useradmin/consultants/{consultantId}/deletion/cancel
 POST /useradmin/consultants/{consultantId}/deletion/pause
+GET /useradmin/configuration-changes
+GET /useradmin/deletion-settings
+PUT /useradmin/deletion-settings
 POST /useradmin/dpa-invites/email
 POST /useradmin/dpa-invites/preview
 GET /useradmin/erstantwort/agencies/{agencyId}
@@ -145,6 +150,7 @@ PUT /users/admin/temporary-account-settings
 GET /users/altcha/challenge
 GET /users/availability/{username}
 GET /users/deletion-audit-logs
+GET /users/deletion-windows
 DELETE /users/drafts
 GET /users/drafts
 PATCH /users/drafts

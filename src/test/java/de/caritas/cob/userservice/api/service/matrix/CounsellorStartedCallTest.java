@@ -100,7 +100,7 @@ class CounsellorStartedCallTest {
     assertThat(calls.isRunning(SOURCE, " ", TENANT, NOW)).isFalse();
   }
 
-  // --- bound calls: the listener's observed MatrixRTC memberships ---------------------------
+  // bound calls: the listener's observed MatrixRTC memberships
 
   @Test
   void aCallWithTheCounsellorInItIsJoinable() {
@@ -219,7 +219,7 @@ class CounsellorStartedCallTest {
     assertThat(calls.isRunning(SOURCE, MEDIA, TENANT, NOW)).isFalse();
   }
 
-  // --- encrypted calls known through their creator's registration: live Matrix state -------
+  // encrypted calls known through their creator's registration: live Matrix state
 
   @Test
   void anObservedCallWithTheCounsellorInItIsJoinable() {
@@ -295,7 +295,7 @@ class CounsellorStartedCallTest {
     assertThat(calls.isRunning(SOURCE, MEDIA, TENANT, NOW)).isFalse();
   }
 
-  // --- fixtures ----------------------------------------------------------------------------
+  // fixtures
 
   private void bound(MatrixCallBinding call) {
     when(bindings.findByMediaRoomId(MEDIA)).thenReturn(Optional.of(call));

@@ -51,6 +51,8 @@ class CalendarBlockerServiceTest {
   private final List<CalendarBlocker> saved = new ArrayList<>();
   private CalendarBlockerService service;
 
+  @Mock CalendarConflictService conflicts;
+
   @BeforeEach
   void setUp() {
     caller.setUserId(ME);
@@ -58,7 +60,7 @@ class CalendarBlockerServiceTest {
     caller.setRoles(Set.of(UserRole.CONSULTANT.getValue()));
     service =
         new CalendarBlockerService(
-            caller, blockers, Clock.fixed(NOW, ZoneOffset.UTC), "Europe/Berlin");
+            caller, blockers, Clock.fixed(NOW, ZoneOffset.UTC), "Europe/Berlin", conflicts);
     lenient()
         .when(blockers.save(any()))
         .thenAnswer(
@@ -148,7 +150,7 @@ class CalendarBlockerServiceTest {
     var lateEvening = Instant.parse("2026-11-15T23:30:00Z");
     service =
         new CalendarBlockerService(
-            caller, blockers, Clock.fixed(lateEvening, ZoneOffset.UTC), "Europe/Berlin");
+            caller, blockers, Clock.fixed(lateEvening, ZoneOffset.UTC), "Europe/Berlin", conflicts);
 
     var created =
         service.create(

@@ -7,13 +7,14 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /** Exercises the same repository and admin entry points on the Liquibase-managed MariaDB schema. */
+@DirtiesContext(classMode = DirtiesContext.ClassMode.BEFORE_EACH_TEST_METHOD)
 @EnabledIfEnvironmentVariable(named = "LIQUIBASE_IT_DB_URL", matches = ".+")
 class ConsultantAgencyLateJoinerMembershipMariaDbIT extends ConsultantAgencyLateJoinerMembershipIT {
-  @Autowired private DataSource dataSource;
 
   @DynamicPropertySource
   static void database(DynamicPropertyRegistry registry) {
@@ -36,8 +37,10 @@ class ConsultantAgencyLateJoinerMembershipMariaDbIT extends ConsultantAgencyLate
     registry.add("spring.liquibase.contexts", () -> "dev,seed");
   }
 
+  // Liquibase owns this schema. Keep the per-method context and never apply the H2 reset.
+  @Override
   @BeforeEach
-  void usesMariaDb() throws SQLException {
+  protected void prepareAgencyDatabase(@Autowired DataSource dataSource) throws SQLException {
     try (var connection = dataSource.getConnection()) {
       assertThat(connection.getMetaData().getDatabaseProductName()).isEqualTo("MariaDB");
     }

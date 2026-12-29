@@ -14,6 +14,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 public interface CaseHandoverRequestRepository extends JpaRepository<CaseHandoverRequest, Long> {
 
@@ -111,11 +112,13 @@ public interface CaseHandoverRequestRepository extends JpaRepository<CaseHandove
 
   List<CaseHandoverRequest> findBySessionId(Long sessionId);
 
-  /** Cases holding a handover record created before the cutoff, for the retention job (#1115). */
+  /** Cases holding a record in one of the states created before the cutoff (retention, #1115). */
   @Query(
       "select distinct request.session.id from CaseHandoverRequest request"
-          + " where request.createdAt < :cutoff")
-  List<Long> findSessionIdsWithRequestsCreatedBefore(@Param("cutoff") LocalDateTime cutoff);
+          + " where request.createdAt < :cutoff and request.status in :statuses")
+  List<Long> findSessionIdsWithRequestsCreatedBefore(
+      @Param("cutoff") LocalDateTime cutoff,
+      @Param("statuses") Collection<CaseHandoverRequest.Status> statuses);
 
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select request from CaseHandoverRequest request where request.session.id = :sessionId")
@@ -156,6 +159,8 @@ public interface CaseHandoverRequestRepository extends JpaRepository<CaseHandove
   List<CaseHandoverRequest> findBySessionIdAndStatusAndAccessType(
       Long sessionId, CaseHandoverRequest.Status status, CaseHandoverRequest.AccessType accessType);
 
+  /** Joins the caller's transaction; the account deletion has none and gets its own. */
+  @Transactional
   @Modifying(flushAutomatically = true, clearAutomatically = true)
   @Query("delete from CaseHandoverRequest request where request.session.id = :sessionId")
   int deleteAllBySessionId(@Param("sessionId") Long sessionId);

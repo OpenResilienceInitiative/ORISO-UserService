@@ -39,6 +39,13 @@ public class CalendarBookingSetting {
   @Column(name = "slot_minutes", nullable = false)
   private int slotMinutes = DEFAULT_SLOT_MINUTES;
 
+  /**
+   * Minutes the counsellor has to resolve a blocker that overlaps a confirmed appointment before
+   * the appointment is cancelled (ORISO-UserService#1000); one week unless changed, at least 15.
+   */
+  @Column(name = "conflict_minutes", nullable = false)
+  private int conflictMinutes = CalendarConflict.DEFAULT_RESOLVE_WITHIN_MINUTES;
+
   /** The settings of a counsellor without a row. */
   public static CalendarBookingSetting defaults(String consultantId) {
     var setting = new CalendarBookingSetting();

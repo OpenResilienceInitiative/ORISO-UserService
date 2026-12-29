@@ -1,22 +1,26 @@
 package de.caritas.cob.userservice.api.service.legal;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 /**
- * ORISO-Frontend#3068: a live chat belongs to a topic, not to a centre, until a counsellor accepts
- * it. When every centre that could accept it is blocked, the guest is told so at the door instead
- * of waiting in a queue nobody may serve.
+ * ORISO-Frontend#3068, #3076: a live chat belongs to a topic, not to a centre, until a counsellor
+ * accepts it. When no centre may accept it, for want of its own legal texts or of its Träger's AVV,
+ * the guest is told so at the door instead of waiting in a queue nobody may serve. One centre that
+ * may is enough, whichever Träger the link belongs to.
  *
  * <p>Refuses only on a certain answer. Whatever cannot be read here is decided at acceptance, where
  * a blocked centre is never bound.
@@ -29,21 +33,59 @@ public class LiveChatCentreGate {
   private final ConsultantTopicRepository consultantTopicRepository;
   private final ConsultantAgencyRepository consultantAgencyRepository;
   private final AgencyService agencyService;
+  private final NewCounsellingDpaPolicy dpaPolicy;
 
   public void requireServingCentre(Long topicId) {
-    if (topicId != null && onlyBlockedCentresServe(topicId)) {
+    if (topicId == null) {
+      return;
+    }
+    var centres = centresOfTopicCounsellors(topicId);
+    var serving = centres.stream().filter(centre -> serves(centre, topicId)).toList();
+    var blocked =
+        serving.stream()
+            .filter(centre -> CentreLegalTextsPolicy.isBlocked(centre, topicId))
+            .toList();
+    if (!serving.isEmpty() && blocked.size() == serving.size()) {
       throw CentreLegalTextsPolicy.refusal();
+    }
+    // Not only the serving centres: a counsellor whose centre does not serve the topic accepts
+    // without a centre, under the AVV of the same Träger.
+    requireOneAgreement(
+        centres.stream()
+            .filter(centre -> !blocked.contains(centre))
+            .map(AgencyDTO::getTenantId)
+            .distinct()
+            .toList());
+  }
+
+  /** One Träger whose AVV permits new counselling is enough, or one whose AVV cannot be read. */
+  private void requireOneAgreement(List<Long> tenantIds) {
+    CustomValidationHttpStatusException refusal = null;
+    for (var tenantId : tenantIds) {
+      try {
+        dpaPolicy.requireForTenant(tenantId);
+        return;
+      } catch (CustomValidationHttpStatusException failure) {
+        if (!HttpStatus.FORBIDDEN.equals(failure.getHttpStatus())) {
+          return;
+        }
+        refusal = failure;
+      }
+    }
+    if (refusal != null) {
+      throw refusal;
     }
   }
 
-  private boolean onlyBlockedCentresServe(Long topicId) {
+  /** The centres of every counsellor of the topic; none when one of them cannot be read. */
+  private List<AgencyDTO> centresOfTopicCounsellors(Long topicId) {
     List<Long> agencyIds;
     List<AgencyDTO> agencies;
     try {
       // One topic queue is shared by all Träger, as in TopicConsultantRoutingService.
       agencyIds = TenantContext.supplyAcrossTenants(() -> agencyIdsServing(topicId));
       if (agencyIds.isEmpty()) {
-        return false;
+        return List.of();
       }
       var ids = agencyIds;
       // Across tenants too: AgencyService hides the centres of other Träger from the caller's.
@@ -51,23 +93,20 @@ public class LiveChatCentreGate {
           TenantContext.supplyAcrossTenants(() -> agencyService.getAgenciesWithoutCaching(ids));
     } catch (RuntimeException failure) {
       log.warn(
-          "Legal texts of the centres for topic {} not readable: {}",
-          topicId,
-          failure.getClass().getSimpleName());
-      return false;
+          "Centres for topic {} not readable: {}", topicId, failure.getClass().getSimpleName());
+      return List.of();
     }
     if (agencies == null || agencies.size() < agencyIds.size()) {
       // A centre missing from the answer might be a released one.
-      return false;
+      return List.of();
     }
-    var serving =
-        agencies.stream()
-            .filter(agency -> !Boolean.TRUE.equals(agency.getOffline()))
-            .filter(
-                agency -> agency.getTopicIds() != null && agency.getTopicIds().contains(topicId))
-            .toList();
-    return !serving.isEmpty()
-        && serving.stream().allMatch(agency -> CentreLegalTextsPolicy.isBlocked(agency, topicId));
+    return agencies;
+  }
+
+  private static boolean serves(AgencyDTO centre, Long topicId) {
+    return !Boolean.TRUE.equals(centre.getOffline())
+        && centre.getTopicIds() != null
+        && centre.getTopicIds().contains(topicId);
   }
 
   private List<Long> agencyIdsServing(Long topicId) {

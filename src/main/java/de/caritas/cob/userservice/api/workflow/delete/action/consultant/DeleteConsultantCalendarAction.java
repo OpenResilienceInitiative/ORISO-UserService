@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.port.out.CalendarAutoAcceptRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarBlockerRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarBookingSettingRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarColleagueAppointmentRepository;
+import de.caritas.cob.userservice.api.port.out.CalendarConflictRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarConsultationHoursRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarConsultationOnceRepository;
 import de.caritas.cob.userservice.api.port.out.CalendarMoveProposalRepository;
@@ -52,6 +53,7 @@ public class DeleteConsultantCalendarAction
   private final CalendarBookingSettingRepository calendarBookingSettingRepository;
   private final CalendarColleagueAppointmentRepository calendarColleagueAppointmentRepository;
   private final CalendarAutoAcceptRepository calendarAutoAcceptRepository;
+  private final CalendarConflictRepository calendarConflictRepository;
   private final TransactionTemplate transaction;
 
   public DeleteConsultantCalendarAction(
@@ -66,7 +68,9 @@ public class DeleteConsultantCalendarAction
       CalendarBookingSettingRepository calendarBookingSettingRepository,
       CalendarColleagueAppointmentRepository calendarColleagueAppointmentRepository,
       CalendarAutoAcceptRepository calendarAutoAcceptRepository,
+      CalendarConflictRepository calendarConflictRepository,
       PlatformTransactionManager transactionManager) {
+    this.calendarConflictRepository = calendarConflictRepository;
     this.calendarSyncRepository = calendarSyncRepository;
     this.calendarBlockerRepository = calendarBlockerRepository;
     this.calendarWorkingHoursRepository = calendarWorkingHoursRepository;
@@ -94,6 +98,7 @@ public class DeleteConsultantCalendarAction
           status -> {
             calendarSyncRepository.deleteByConsultantId(consultantId);
             calendarBlockerRepository.deleteByConsultantId(consultantId);
+            calendarConflictRepository.deleteByConsultantId(consultantId);
             calendarWorkingHoursRepository.deleteByConsultantId(consultantId);
             calendarWorkingDayExceptionRepository.deleteByConsultantId(consultantId);
             calendarWorkingHoursSettingRepository.deleteByConsultantId(consultantId);

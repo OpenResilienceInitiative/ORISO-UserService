@@ -169,7 +169,7 @@ class TopicServiceTest {
         .addDefaultHeader(org.mockito.ArgumentMatchers.eq(HttpHeaders.COOKIE), any());
   }
 
-  // ─── getAllTopics ──────────────────────────────────────────────────────────
+  // getAllTopics
 
   @Test
   void getAllTopics_Should_ReturnTopics_From_ControllerApi() {
@@ -191,7 +191,7 @@ class TopicServiceTest {
     assertThat(result).isEmpty();
   }
 
-  // ─── getAllActiveTopics ────────────────────────────────────────────────────
+  // getAllActiveTopics
 
   @Test
   void getAllActiveTopics_Should_ReturnActiveTopics_Without_SecurityHeaders() {
@@ -214,7 +214,7 @@ class TopicServiceTest {
     assertThat(result).isEmpty();
   }
 
-  // ─── getTopicById ─────────────────────────────────────────────────────────
+  // getTopicById
 
   @Test
   void getTopicById_Should_ReturnNull_When_TopicIdIsNull() {
@@ -244,7 +244,7 @@ class TopicServiceTest {
     assertThat(result).isNull();
   }
 
-  // ─── getAllTopicsMap ───────────────────────────────────────────────────────
+  // getAllTopicsMap
 
   @Test
   void getAllTopicsMap_Should_ReturnMapByTopicId() {
@@ -275,7 +275,7 @@ class TopicServiceTest {
     assertThat(result).isEmpty();
   }
 
-  // ─── getAllActiveTopicsMap ─────────────────────────────────────────────────
+  // getAllActiveTopicsMap
 
   @Test
   void getAllActiveTopicsMap_Should_ReturnMapByTopicId() {
@@ -296,7 +296,7 @@ class TopicServiceTest {
     assertThat(result).isEmpty();
   }
 
-  // ─── findTopicsInternalAttributes ─────────────────────────────────────────
+  // findTopicsInternalAttributes
 
   @Test
   void findTopicsInternalAttributes_Should_ReturnEmptyList_When_TopicsListIsNull() {
@@ -361,7 +361,7 @@ class TopicServiceTest {
     assertThat(result).containsExactly("A", "B");
   }
 
-  // ─── findTopicInternalIdentifier ──────────────────────────────────────────
+  // findTopicInternalIdentifier
 
   @Test
   void findTopicInternalIdentifier_Should_ReturnBlank_When_TopicIdIsNull() {
@@ -400,7 +400,7 @@ class TopicServiceTest {
     assertThat(result).isEmpty();
   }
 
-  // ─── helpers ──────────────────────────────────────────────────────────────
+  // helpers
 
   private TopicDTO buildTopic(Long id, String name) {
     return new TopicDTO().id(id).name(name);

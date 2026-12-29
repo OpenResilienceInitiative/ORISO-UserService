@@ -438,7 +438,7 @@ class AdminSelfAssignmentIT {
         .hasSize(1);
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private void actAsTenantAdmin(String userId) {
     Tenants.actAs(

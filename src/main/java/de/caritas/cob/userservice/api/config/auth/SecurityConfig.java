@@ -348,6 +348,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET, "/service/conversations/anonymous/{sessionId:[0-9]+}")
                 .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT)
+                // ADR-049 D1: the read windows the delete dialog names. Live chat guests keep the
+                // ADR-044 clean-up and never reach this deletion.
+                .requestMatchers(
+                    HttpMethod.GET, "/users/deletion-windows", "/service/users/deletion-windows")
+                .hasAnyAuthority(USER_DEFAULT, CONSULTANT_DEFAULT)
                 .requestMatchers("/users/data")
                 .access(
                     statisticsReaderOr(
@@ -378,6 +383,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET, "/users/addon-context", "/users/addon-context/client-profile")
                 .hasAuthority(TECHNICAL_DEFAULT)
+                // ORISO-Frontend#2730: ahead of the shared chat matcher below; ownership is checked
+                // in
+                // the service.
+                .requestMatchers(HttpMethod.DELETE, "/users/chat/{chatId:[0-9]+}")
+                .hasAuthority(UPDATE_CHAT)
                 .requestMatchers(
                     "/users/email",
                     "/users/drafts",
@@ -641,6 +651,8 @@ public class SecurityConfig {
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors",
+                    "/users/sessions/{sessionId:[0-9]+}/supervisors/history",
+                    "/service/users/sessions/{sessionId:[0-9]+}/supervisors/history",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
@@ -739,6 +751,18 @@ public class SecurityConfig {
                     HttpMethod.DELETE,
                     "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}",
                     "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}")
+                .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
+                // The delete dialog (ORISO-Frontend#2974): the same callers, the same scoping, in
+                // ConsultantDeletionFacade.
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion",
+                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion")
+                .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion",
+                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion")
                 .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
                 .requestMatchers(
                     HttpMethod.PUT,
@@ -931,6 +955,27 @@ public class SecurityConfig {
                     "/service/useradmin/tenants/{tenantId:[0-9]+}/contactperson",
                     "/service/useradmin/tenants/{tenantId:[0-9]+}/contactperson/candidates")
                 .hasAnyAuthority(USER_ADMIN, TENANT_ADMIN, SINGLE_TENANT_ADMIN)
+                // ADR-049: the "Löschen" values and the configuration log. Every admin role reads
+                // them (D4); only the platform admin changes a value.
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/useradmin/deletion-settings",
+                    "/service/useradmin/deletion-settings",
+                    "/useradmin/configuration-changes",
+                    "/service/useradmin/configuration-changes")
+                .hasAnyAuthority(
+                    USER_ADMIN,
+                    TENANT_ADMIN,
+                    SINGLE_TENANT_ADMIN,
+                    RESTRICTED_AGENCY_ADMIN,
+                    CONSULTANT_CREATE,
+                    GLOBAL_SUPPORT_ADMIN)
+                .requestMatchers(
+                    "/useradmin/deletion-settings",
+                    "/service/useradmin/deletion-settings",
+                    "/useradmin/configuration-changes",
+                    "/service/useradmin/configuration-changes")
+                .access(this::isPlatformAdmin)
                 .requestMatchers(
                     "/useradmin", "/useradmin/**", "/service/useradmin", "/service/useradmin/**")
                 .hasAnyAuthority(USER_ADMIN, TECHNICAL_DEFAULT)
@@ -1015,6 +1060,8 @@ public class SecurityConfig {
                     "/service/users/calendar/proposals/{proposalId}/accept",
                     "/users/calendar/proposals/{proposalId}/decline",
                     "/service/users/calendar/proposals/{proposalId}/decline",
+                    "/users/calendar/invitation-appointments/{appointmentId}",
+                    "/service/users/calendar/invitation-appointments/{appointmentId}",
                     "/users/calendar/colleague-appointments",
                     "/service/users/calendar/colleague-appointments",
                     "/users/calendar/colleague-appointments/{appointmentId}",

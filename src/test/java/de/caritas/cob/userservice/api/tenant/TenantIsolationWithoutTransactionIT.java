@@ -133,7 +133,7 @@ class TenantIsolationWithoutTransactionIT {
     fixtures.removeAll();
   }
 
-  // --- a query without a surrounding transaction ------------------------------------------------
+  // a query without a surrounding transaction
 
   @Test
   @WithMockUser(
@@ -158,7 +158,7 @@ class TenantIsolationWithoutTransactionIT {
     assertThat(body).contains(ownAgencyAdmin.getId());
   }
 
-  // --- a load by primary key --------------------------------------------------------------------
+  // a load by primary key
 
   @Test
   @WithMockUser(authorities = {AuthorityValue.ASSIGN_CONSULTANT_TO_SESSION})
@@ -260,7 +260,7 @@ class TenantIsolationWithoutTransactionIT {
     }
   }
 
-  // --- rows without a tenant -------------------------------------------------------------------
+  // rows without a tenant
 
   @Test
   void findById_Should_NotFindRowWithoutTenant_When_ListQueriesHideIt() {
@@ -299,7 +299,7 @@ class TenantIsolationWithoutTransactionIT {
         .isEmpty();
   }
 
-  // --- threads without a tenant -----------------------------------------------------------------
+  // threads without a tenant
 
   @Test
   void aThreadWithoutTenantReadsNoTenantRows() {
@@ -333,7 +333,7 @@ class TenantIsolationWithoutTransactionIT {
     assertThat(seen.get(10, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(OWN_TENANT);
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder
       removeFromSession(Session session, Consultant consultant) {

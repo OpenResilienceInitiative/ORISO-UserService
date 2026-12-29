@@ -366,7 +366,7 @@ class UserServiceMapperTest {
             "{\"initialEnquiryNotificationEnabled\":false,\"newChatMessageNotificationEnabled\":true,\"reassignmentNotificationEnabled\":true,\"appointmentNotificationEnabled\":true,\"assignmentNotificationEnabled\":true,\"internalChatNotificationEnabled\":null,\"feedbackNotificationEnabled\":true,\"serviceNoticeNotificationEnabled\":true}");
   }
 
-  // ── mapOf(User) ───────────────────────────────────────────────────────────
+  // mapOf(User)
 
   @Test
   void mapOf_User_Should_MapAllFields() {
@@ -389,7 +389,7 @@ class UserServiceMapperTest {
     assertThat(result.get("preferredLanguage")).isEqualTo("de");
   }
 
-  // ── mapOf(Consultant, additionalMap) ──────────────────────────────────────
+  // mapOf(Consultant, additionalMap)
 
   @Test
   void mapOf_Consultant_Should_MapAllFields() {
@@ -436,7 +436,7 @@ class UserServiceMapperTest {
     assertThat(result.get("displayName")).isEqualTo("Native Name");
   }
 
-  // ── mapOf(Optional<Session>) ──────────────────────────────────────────────
+  // mapOf(Optional<Session>)
 
   @Test
   void mapOf_OptionalSession_Should_ReturnEmpty_When_SessionNotPresent() {
@@ -482,7 +482,7 @@ class UserServiceMapperTest {
     assertThat(result.containsKey("chatId")).isFalse();
   }
 
-  // ── encodedDisplayNameOf / displayNameOf ──────────────────────────────────
+  // encodedDisplayNameOf / displayNameOf
 
   @Test
   void encodedDisplayNameOf_Should_ReturnEncoded_When_DisplayNamePresent() {
@@ -512,7 +512,7 @@ class UserServiceMapperTest {
     assertThat(userServiceMapper.displayNameOf(Map.of())).isEmpty();
   }
 
-  // ── consultantOf patch fields ─────────────────────────────────────────────
+  // consultantOf patch fields
 
   @Test
   void consultantOf_Should_UpdateOnlyFieldsPresentInPatchMap() {
@@ -553,7 +553,7 @@ class UserServiceMapperTest {
     assertThat(result.getLanguageCode()).isEqualTo(LanguageCode.de);
   }
 
-  // ── adviceSeekerOf patch ──────────────────────────────────────────────────
+  // adviceSeekerOf patch
 
   @Test
   void adviceSeekerOf_Should_UpdateFieldsFromPatchMap() {
@@ -584,7 +584,7 @@ class UserServiceMapperTest {
     assertThat(result.getDataPrivacyConfirmation()).isNotNull();
   }
 
-  // ── roomIdOf / userIdOf ───────────────────────────────────────────────────
+  // roomIdOf / userIdOf
 
   @Test
   void roomIdOf_Should_ReturnRoomId() {
@@ -598,7 +598,7 @@ class UserServiceMapperTest {
         .isEqualTo("@user:matrix.org");
   }
 
-  // ── mapOf(Page<ConsultantBase>, ...) ─────────────────────────────────────
+  // mapOf(Page<ConsultantBase>, ...)
 
   @Test
   @SuppressWarnings("unchecked")
@@ -708,7 +708,7 @@ class UserServiceMapperTest {
     assertThat(result.get("hasOtherIdentity")).isEqualTo(false);
   }
 
-  // ── mapOfAdmin(Page<AdminBase>, ...) ─────────────────────────────────────
+  // mapOfAdmin(Page<AdminBase>, ...)
 
   @Test
   @SuppressWarnings("unchecked")
@@ -815,7 +815,7 @@ class UserServiceMapperTest {
     assertThat(result.get("hasOtherIdentity")).isEqualTo(true);
   }
 
-  // ── mapOf(Page<ConsultantBase>...) with idsWithOtherIdentity ─────────────
+  // mapOf(Page<ConsultantBase>...) with idsWithOtherIdentity
 
   @Test
   @SuppressWarnings("unchecked")

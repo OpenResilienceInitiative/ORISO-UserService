@@ -287,7 +287,7 @@ class MultiTenantRegistrationIT {
     }
   }
 
-  // --- advice seeker, agency chosen by postcode or topic -----------------------------------------
+  // advice seeker, agency chosen by postcode or topic
 
   @Test
   void registerAdviceSeeker_Should_CreateUserAndSessionInTheAgencysTenant() throws Exception {
@@ -450,7 +450,7 @@ class MultiTenantRegistrationIT {
     verify(identityClient, never()).createUser(any());
   }
 
-  // --- live-chat guest --------------------------------------------------------------------------
+  // live-chat guest
 
   @Test
   void redeemLiveChatLink_Should_CreateGuestAndSessionInTheLinksTenant() throws Exception {
@@ -655,7 +655,7 @@ class MultiTenantRegistrationIT {
     }
   }
 
-  // --- account invites --------------------------------------------------------------------------
+  // account invites
 
   @Test
   void acceptCounsellorInvite_Should_CreateTheCounsellorInTheInvitesTenant() throws Exception {
@@ -757,7 +757,7 @@ class MultiTenantRegistrationIT {
     }
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder register(
       Map<String, Object> extra) throws Exception {

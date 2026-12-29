@@ -188,6 +188,38 @@ class SessionAppointmentControllerIT {
         .andExpect(status().isNotFound());
   }
 
+  /** ORISO-UserService#1000 (ADR-032): every 1:1 appointment says how it takes place. */
+  @Test
+  void create_Should_Refuse_When_NoKindIsNamed() throws Exception {
+    actAsCounsellor(counsellor);
+
+    mockMvc
+        .perform(
+            csrf(post("/users/sessions/" + session.getId() + "/appointments"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(times(in(1), in(2))))
+        .andExpect(status().isBadRequest());
+    assertThat(body(get("/users/appointments/upcoming"))).isEmpty();
+  }
+
+  /** A save pressed again repeats the stored appointment; it keeps its kind without naming one. */
+  @Test
+  void create_Should_KeepTheStoredKind_When_TheRepeatNamesNone() throws Exception {
+    actAsCounsellor(counsellor);
+    var start = in(1);
+    var end = in(2);
+    var first = createdAppointment(start, end);
+
+    mockMvc
+        .perform(
+            csrf(post("/users/sessions/" + session.getId() + "/appointments"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(times(start, end)))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.id").value(first))
+        .andExpect(jsonPath("$.kind").value("VIDEO"));
+  }
+
   @Test
   void create_Should_Refuse_When_EndIsNotAfterStart() throws Exception {
     actAsCounsellor(counsellor);
@@ -483,7 +515,9 @@ class SessionAppointmentControllerIT {
       throws Exception {
     return csrf(post("/users/sessions/" + sessionId + "/appointments"))
         .contentType(MediaType.APPLICATION_JSON)
-        .content(times(start, end));
+        .content(
+            JSON.writeValueAsString(
+                Map.of("startTime", start.toString(), "endTime", end.toString(), "kind", "VIDEO")));
   }
 
   private MockHttpServletRequestBuilder reschedule(

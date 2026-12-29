@@ -243,6 +243,27 @@ class GrantConsultantIdentityServiceTest {
     verify(consultantService, never()).saveConsultant(any());
   }
 
+  /** The deleted counsellor's login is gone, but their chat account is not erased yet. */
+  @Test
+  void refuse_When_aDeletedCounsellorStillHoldsTheUsername() throws Exception {
+    var admin = validAdmin();
+    when(adminRepository.findById(ADMIN_ID)).thenReturn(Optional.of(admin));
+    when(consultantService.isUsernameHeldByDeletedConsultant(
+            new de.caritas.cob.userservice.api.helper.UsernameTranscoder()
+                .encodeUsername(admin.getUsername())))
+        .thenReturn(true);
+
+    var ex =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> grantConsultantIdentityService.grantConsultantIdentityToAdmin(ADMIN_ID, dto));
+
+    assertThat(ex.getCustomHttpHeaders().get("X-Reason").get(0), is("USERNAME_IN_DELETION"));
+    verify(identityRoleUpdater, never()).ensureRoles(anyString(), any());
+    verify(matrixSynapseService, never()).createUserId(anyString(), anyString(), anyString());
+    verify(consultantService, never()).saveConsultant(any());
+  }
+
   @Test
   void undoTheRolesAndRefuse_When_theChatAccountTurnsOutErasedAtProvisioning() throws Exception {
     // The pre-check could not tell (lookup failed); reactivation found the account erased.
@@ -420,10 +441,8 @@ class GrantConsultantIdentityServiceTest {
         .ensureRoles(ADMIN_ID, Set.of(CONSULTANT.getValue(), GROUP_CHAT_CONSULTANT.getValue()));
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-002 §2 / #1200: granting a consultant identity must not publish the admin's real name.
   // This class's javadoc says it "mirrors CreateConsultantSaga" — it mirrored the defect too.
-  // ---------------------------------------------------------------------------
 
   @Test
   void provisionMatrixWithTheUsername_And_neverTheRealName() throws Exception {

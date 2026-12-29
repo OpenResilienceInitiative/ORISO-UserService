@@ -517,8 +517,9 @@ components:
         kind:
           $ref: '#/components/schemas/AppointmentKind'
     AppointmentKind:
-      description: How the appointment takes place. Absent on appointments made before the kind
-        existed; a reschedule without a kind keeps the stored one.
+      description: How the appointment takes place. Required when an appointment is created
+        (ORISO-UserService#1000); a reschedule without a kind keeps the stored one. Absent in
+        answers only for appointments made before the kind existed.
       type: string
       enum:
         - ONSITE

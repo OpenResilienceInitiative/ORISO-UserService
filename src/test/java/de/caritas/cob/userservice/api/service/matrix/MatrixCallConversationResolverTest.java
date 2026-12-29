@@ -136,6 +136,18 @@ class MatrixCallConversationResolverTest {
     assertThat(conversation.getChatId()).isNull();
   }
 
+  /** ADR-049: no new call in a chat that waits for its deletion date; its history stays. */
+  @Test
+  void aSessionWaitingForDeletionTakesNoNewCallButKeepsItsHistory() {
+    var deleted = session("asker-1", ConversationType.AGENCY_COUNSELLING, TENANT);
+    deleted.setDeletionDueAt(java.time.LocalDateTime.now().plusDays(1));
+    when(sessions.findByMatrixRoomId(ROOM)).thenReturn(Optional.of(deleted));
+    when(chats.findByMatrixRoomId(ROOM)).thenReturn(Optional.empty());
+
+    assertThat(resolver.resolveForWriting(ROOM)).isEmpty();
+    assertThat(resolver.resolve(ROOM)).isPresent();
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void aChatWithoutIdStaysUnresolved(boolean withShadowSession) {

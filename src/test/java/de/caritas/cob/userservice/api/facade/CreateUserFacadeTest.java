@@ -146,7 +146,8 @@ public class CreateUserFacadeTest {
             temporaryAccountSettings,
             lifecycleEvents,
             anonymousConversationCreatorService,
-            identityAuthentication);
+            identityAuthentication,
+            consultantService);
 
     org.mockito.Mockito.lenient()
         .when(consultingTypeManager.getConsultingTypeSettings(org.mockito.ArgumentMatchers.any()))
@@ -180,6 +181,8 @@ public class CreateUserFacadeTest {
   }
 
   private CreateUserFacade createUserFacade;
+  @Mock private de.caritas.cob.userservice.api.service.ConsultantService consultantService;
+
   @Mock private IdentityClient identityClient;
   @Mock private IdentityAccountRemover identityAccountRemover;
   @Mock private IdentityPasswordUpdater identityPasswordUpdater;
@@ -1658,7 +1661,7 @@ public class CreateUserFacadeTest {
 
   @Test
   void
-      updateIdentityAndCreateAccount_Should_ClearPrivacyConfirmations_When_PostcodeIsAnonymousPlaceholder() {
+      updateIdentityAndCreateAccount_Should_ClearPrivacyConfirmations_When_TheRequestAsksForAnonymousStyle() {
     when(consultingTypeManager.getConsultingTypeSettings(any()))
         .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
     User user = new User();
@@ -1671,7 +1674,8 @@ public class CreateUserFacadeTest {
         UserDTO.builder()
             .email(USER_DTO_SUCHT.getEmail())
             .username("regularUsername")
-            .postcode("00000")
+            .postcode("10965")
+            .anonymousStyle(true)
             .consultingType(USER_DTO_SUCHT.getConsultingType())
             .build();
 
@@ -1693,6 +1697,36 @@ public class CreateUserFacadeTest {
 
     assertThat(result.getTermsAndConditionsConfirmation(), nullValue());
     assertThat(result.getDataPrivacyConfirmation(), nullValue());
+  }
+
+  /** ORISO-UserService#1050: the placeholder postcode alone asks for nothing. */
+  @Test
+  void
+      updateIdentityAndCreateAccount_Should_KeepPrivacyConfirmations_When_OnlyThePostcodeIs00000() {
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_KREUZBUND);
+    User user = new User();
+    user.setTermsAndConditionsConfirmation(LocalDateTime.now());
+    user.setDataPrivacyConfirmation(LocalDateTime.now());
+    when(userService.createUser(any(), any(), any(), any(), anyBoolean(), any(), any()))
+        .thenReturn(user);
+    UserDTO ordinary =
+        UserDTO.builder()
+            .email(USER_DTO_SUCHT.getEmail())
+            .username("regularUsername")
+            .postcode("00000")
+            .consultingType(USER_DTO_SUCHT.getConsultingType())
+            .build();
+
+    User result =
+        createUserFacade.updateIdentityAndCreateAccount(
+            USER_ID,
+            ordinary,
+            RegistrationType.REGISTERED,
+            new RecoveryPolicySnapshot("LOGIN_PASSWORD", 3));
+
+    assertThat(result.getTermsAndConditionsConfirmation(), org.hamcrest.Matchers.notNullValue());
+    assertThat(result.getDataPrivacyConfirmation(), org.hamcrest.Matchers.notNullValue());
   }
 
   @Test
@@ -1742,6 +1776,7 @@ public class CreateUserFacadeTest {
             .email(USER_DTO_SUCHT.getEmail())
             .username("katze_sam_4821")
             .postcode("00000")
+            .anonymousStyle(true)
             .consultingType(USER_DTO_SUCHT.getConsultingType())
             .build();
 
@@ -1941,5 +1976,22 @@ public class CreateUserFacadeTest {
     verify(matrixSynapseService).deactivateUser("@" + GUEST_HANDLE + ":matrix.example.org", false);
     verify(userService).deleteUser(user);
     verify(identityAccountRemover).rollbackUser(USER_ID);
+  }
+
+  /** Their login can be gone while the chat account is not erased yet. */
+  @Test
+  void aNameThatADeletedCounsellorsRowStillHoldsIsTaken() {
+    var transcoder = new de.caritas.cob.userservice.api.helper.UsernameTranscoder();
+    var held = transcoder.encodeUsername(transcoder.decodeUsername(USER_DTO_SUCHT.getUsername()));
+    when(consultantService.isUsernameHeldByDeletedConsultant(held)).thenReturn(true);
+
+    var refused =
+        assertThrows(
+            CustomValidationHttpStatusException.class,
+            () -> createUserFacade.createUserAccountWithInitializedConsultingType(USER_DTO_SUCHT));
+
+    assertThat(
+        refused.getCustomHttpHeaders().getFirst("X-Reason"), is(USERNAME_NOT_AVAILABLE.name()));
+    org.mockito.Mockito.verifyNoInteractions(identityClient);
   }
 }

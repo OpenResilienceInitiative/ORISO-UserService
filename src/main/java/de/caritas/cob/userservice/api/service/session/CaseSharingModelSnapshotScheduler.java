@@ -46,13 +46,19 @@ public class CaseSharingModelSnapshotScheduler {
   static final int MAX_UNREACHABLE_RUNS = 10;
   static final int MAX_ROW_FAILURES = 5;
 
+  /**
+   * Where each pass starts: before every id. The scan reads ids after its cursor, so a start at 0
+   * never reached a session with id 0, which then stayed unstamped for good (#2056).
+   */
+  static final long BEFORE_FIRST_ID = Long.MIN_VALUE;
+
   private final SessionRepository sessions;
   private final CaseSharingGate caseSharing;
   private final ScheduledTaskClaimService claims;
   private final Clock clock;
   private final Duration idle;
 
-  private long cursor;
+  private long cursor = BEFORE_FIRST_ID;
   private boolean foundInThisPass;
   private Instant restUntil = Instant.MIN;
   private final Map<String, Integer> unreachableRuns = new HashMap<>();
@@ -139,7 +145,7 @@ public class CaseSharingModelSnapshotScheduler {
     if (!foundInThisPass) {
       restUntil = clock.instant().plus(idle);
     }
-    cursor = 0;
+    cursor = BEFORE_FIRST_ID;
     foundInThisPass = false;
   }
 

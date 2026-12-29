@@ -121,7 +121,6 @@ class CreateSessionFacadeTest {
     logCaptor.detach();
   }
 
-  /** Method: createUserSession */
   @Test
   public void createUserSession_Should_ReturnConflict_When_AlreadyRegisteredToConsultingType() {
     assertThrows(

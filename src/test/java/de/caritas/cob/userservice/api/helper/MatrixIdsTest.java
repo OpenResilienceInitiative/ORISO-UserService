@@ -112,13 +112,11 @@ class MatrixIdsTest {
         .hasCauseInstanceOf(UnsupportedOperationException.class);
   }
 
-  // ---------------------------------------------------------------------------
   // ADR-005 / DB-M04 regression: the server part of a Matrix ID is opaque to
   // MatrixIds. Parsing must stay correct whether the server is a DNS name
   // (matrix.example.org), carries a port, or is a bare IPv4. These lock the CURRENT
   // behaviour (documenting, not inventing) so the former bare-Hetzner-IP class of
   // Matrix ID can never silently slip back in unnoticed.
-  // ---------------------------------------------------------------------------
 
   @Test
   void localpart_should_extract_when_server_has_dots_and_port() {

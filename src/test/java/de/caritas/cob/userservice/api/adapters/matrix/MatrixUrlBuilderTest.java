@@ -34,7 +34,7 @@ class MatrixUrlBuilderTest {
     return config;
   }
 
-  // ── path-variable encoding ─────────────────────────────────────────────────
+  // path-variable encoding
 
   @Test
   void buildUrl_ShouldEncodeRoomIdInPath() {
@@ -90,7 +90,7 @@ class MatrixUrlBuilderTest {
     assertThat(url.toString()).contains("limit=100");
   }
 
-  // ── JSON filter in query params must not throw ────────────────────────────
+  // JSON filter in query params must not throw
 
   @Test
   void buildUrl_ShouldNotThrow_WhenQueryParamContainsJsonBraces() {

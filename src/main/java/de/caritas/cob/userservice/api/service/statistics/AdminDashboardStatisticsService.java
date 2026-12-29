@@ -545,7 +545,7 @@ public class AdminDashboardStatisticsService {
     return authenticatedUser.getTenantId();
   }
 
-  /* ---------- platform scope ---------- */
+  /* platform scope */
 
   private DashboardStatistics buildPlatformDashboard(
       DateRanges ranges,
@@ -622,7 +622,7 @@ public class AdminDashboardStatisticsService {
         first.lastYear() + second.lastYear());
   }
 
-  /* ---------- tenant scope ---------- */
+  /* tenant scope */
 
   private DashboardStatistics buildTenantDashboard(
       DateRanges ranges,
@@ -657,7 +657,7 @@ public class AdminDashboardStatisticsService {
         targets);
   }
 
-  /* ---------- agency scope ---------- */
+  /* agency scope */
 
   private DashboardStatistics buildAgencyDashboard(
       DateRanges ranges,
@@ -692,7 +692,7 @@ public class AdminDashboardStatisticsService {
     }
   }
 
-  /* ---------- group collection ---------- */
+  /* group collection */
 
   private Map<Long, GroupData> collectAgencyGroups(DateRanges ranges, Long tenantId) {
     return collectGroups(
@@ -877,7 +877,7 @@ public class AdminDashboardStatisticsService {
     return result;
   }
 
-  /* ---------- target building ---------- */
+  /* target building */
 
   private TargetStatistics buildTenantTotalTarget(
       DateRanges ranges,
@@ -1074,7 +1074,7 @@ public class AdminDashboardStatisticsService {
     return monthlyTopics;
   }
 
-  /* ---------- helpers ---------- */
+  /* helpers */
 
   private DateRanges buildLiveRanges(TimeWindows windows) {
     var today = LocalDate.now(clock);

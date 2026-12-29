@@ -1705,7 +1705,7 @@ class InternalSubsetChatHttpIT {
     ((java.util.Map<?, ?>) ReflectionTestUtils.getField(recipientScopes, "remembered")).clear();
   }
 
-  // ---- helpers -----------------------------------------------------------------------------
+  // helpers
 
   private HttpResponse<String> openRoom(Consultant caller, Consultant... selection)
       throws Exception {
@@ -1885,7 +1885,7 @@ class InternalSubsetChatHttpIT {
         > 0;
   }
 
-  // ---- the other side of every outgoing call -------------------------------------------------
+  // the other side of every outgoing call
 
   private ClientHttpResponse externalWorld(ClientHttpRequest request) throws IOException {
     var path = request.getURI().getPath();

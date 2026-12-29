@@ -42,6 +42,7 @@ import de.caritas.cob.userservice.api.service.AskerEmailCollectionPolicy;
 import de.caritas.cob.userservice.api.service.AskerIdentityPolicy;
 import de.caritas.cob.userservice.api.service.ChatRecoveryEnrollmentPolicyService;
 import de.caritas.cob.userservice.api.service.ChatRecoveryEnrollmentPolicyService.RecoveryPolicySnapshot;
+import de.caritas.cob.userservice.api.service.ConsultantService;
 import de.caritas.cob.userservice.api.service.SessionDataService;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkKind;
@@ -52,6 +53,7 @@ import de.caritas.cob.userservice.api.service.provisioning.CompensationResult;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningAttempt;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningCompensator;
 import de.caritas.cob.userservice.api.service.provisioning.ProvisioningWorkflow;
+import de.caritas.cob.userservice.api.service.session.AnonymousSessionRegistration;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
@@ -64,7 +66,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -115,8 +116,7 @@ public class CreateUserFacade {
   private final @NonNull LifecycleEventPublisher lifecycleEvents;
   private final @NonNull AnonymousConversationCreatorService anonymousConversationCreatorService;
   private final @NonNull IdentityAuthentication identityAuthentication;
-
-  private static final String GUEST_POSTCODE = "00000";
+  private final @NonNull ConsultantService consultantService;
 
   @Value("${feature.multitenancy.with.single.domain.enabled:false}")
   private boolean multitenancyWithSingleDomain;
@@ -200,8 +200,8 @@ public class CreateUserFacade {
           && (callGuest
               || consultingTypeSettings.getGroupChat() == null
               || !isTrue(consultingTypeSettings.getGroupChat().getIsGroupChat()))) {
-        // A guest has no agency yet; its tenant's declaration is checked before the name is
-        // claimed, and the agency's when a counsellor accepts.
+        // A guest has no agency yet; LiveChatCentreGate checks the centres of the topic before the
+        // name is claimed, and the agency's declaration is checked when a counsellor accepts.
         dpaPolicy.requireForNewCase(userDTO.getAgencyId(), userDTO.getMainTopicId());
       } else if (!guest) {
         dpaPolicy.requireCentreLegalTexts(userDTO.getAgencyId(), userDTO.getMainTopicId());
@@ -384,6 +384,9 @@ public class CreateUserFacade {
    * The chat account behind a released username may have been erased; it is never reactivated
    * (Frank's decision of 21 Dec 2026), so the name is taken. Refused before any account exists. A
    * guest's rolled name is already checked against every chat account, erased or not.
+   *
+   * <p>A deleted counsellor's row keeps the name as long as their chat account is not erased. Their
+   * login may be gone by then, so the identity provider alone would give the name away.
    */
   private void refuseUsernameOfErasedChatAccount(
       de.caritas.cob.userservice.api.helper.PlainCredentialsHolder.PlainCredentials plainCreds,
@@ -392,7 +395,10 @@ public class CreateUserFacade {
         plainCreds != null && plainCreds.getUsername() != null
             ? plainCreds.getUsername()
             : new UsernameTranscoder().decodeUsername(userDTO.getUsername());
-    if (!isBlank(plainUsername) && matrixSynapseService.isHeldByErasedAccount(plainUsername)) {
+    if (!isBlank(plainUsername)
+        && (consultantService.isUsernameHeldByDeletedConsultant(
+                new UsernameTranscoder().encodeUsername(plainUsername))
+            || matrixSynapseService.isHeldByErasedAccount(plainUsername))) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.USERNAME_NOT_AVAILABLE, HttpStatus.CONFLICT);
     }
@@ -528,10 +534,10 @@ public class CreateUserFacade {
       return true;
     }
 
-    // The app can also register an anonymous chat through /users/askers/new. Detect that by its
-    // synthetic postcode, never by the User-ID text (#1697), so the first in-chat privacy gate is
-    // shown and persisted only after explicit acceptance.
-    return StringUtils.equals(GUEST_POSTCODE, userDTO.getPostcode());
+    // The app can also register an anonymous-style chat through /users/askers/new. Only the
+    // request's own field says so, never the postcode (#1050) or the User-ID text (#1697), so the
+    // first in-chat privacy gate is shown and persisted only after explicit acceptance.
+    return AnonymousSessionRegistration.isRequestedBy(userDTO);
   }
 
   /**

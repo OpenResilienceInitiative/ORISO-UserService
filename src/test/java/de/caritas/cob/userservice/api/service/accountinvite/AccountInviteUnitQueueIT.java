@@ -225,7 +225,7 @@ class AccountInviteUnitQueueIT {
     accountInviteRepository.deleteById(inviteId);
   }
 
-  // --- queueing ---------------------------------------------------------------------------------
+  // queueing
 
   @Test
   void counsellorIntoANewAgency_Should_Wait_When_AnAgencyAdminInviteIsPending() {
@@ -315,7 +315,7 @@ class AccountInviteUnitQueueIT {
         () -> service.createInvite(counsellor), HttpStatusExceptionReason.EMAIL_NOT_AVAILABLE);
   }
 
-  // --- several admins, revoked / expired admin -------------------------------------------------
+  // several admins, revoked / expired admin
 
   @Test
   void secondAgencyAdminForTheSameNewAgency_Should_ShareTheReservation() {
@@ -356,7 +356,7 @@ class AccountInviteUnitQueueIT {
     assertThat(queue.problemOf(reload(counsellor))).isEqualTo(InviteQueueProblem.NO_UNIT_ADMIN);
   }
 
-  // --- release ----------------------------------------------------------------------------------
+  // release
 
   @Test
   void release_Should_SendWaitingInvitesWithTheirTemplate_AndStartTheExpiryClockThere() {
@@ -550,7 +550,7 @@ class AccountInviteUnitQueueIT {
     assertThat(result.rawToken()).isNotBlank();
   }
 
-  // --- another Träger's template (#1213 review) ------------------------------------------------
+  // another Träger's template (#1213 review)
 
   @Test
   void createAndSend_Should_RefuseAnotherTraegersTemplate_BeforeTheInviteExists() {
@@ -644,7 +644,7 @@ class AccountInviteUnitQueueIT {
     verifyNoMailWasSent();
   }
 
-  // --- a new Träger -----------------------------------------------------------------------------
+  // a new Träger
 
   @Test
   void agencyAdminIntoANewTenant_Should_WaitForTheTenant_AndReserveItsAgencyOnRelease() {
@@ -833,7 +833,7 @@ class AccountInviteUnitQueueIT {
     verify(tenantIdAllocationClient, times(1)).reserve(anyLong());
   }
 
-  // --- invite board ---------------------------------------------------------------------------
+  // invite board
 
   @Test
   void board_Should_DeriveTheQueueProblemAndTheLatestDelivery_ForEveryRow() {
@@ -890,7 +890,7 @@ class AccountInviteUnitQueueIT {
         });
   }
 
-  // --- helpers ----------------------------------------------------------------------------------
+  // helpers
 
   private Map<Long, InviteBoard.Row> boardRows() {
     return board.list(null, null, null, null, null, null, 0, 100).rows().getContent().stream()

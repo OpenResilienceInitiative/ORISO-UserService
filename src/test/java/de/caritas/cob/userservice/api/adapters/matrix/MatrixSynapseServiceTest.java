@@ -22,6 +22,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -2509,11 +2510,9 @@ class MatrixSynapseServiceTest {
     assertThat(matrixSynapseService().loginUserViaAdmin("@alice:example.org")).isNull();
   }
 
-  // -------------------------------------------------------------------------
   // ensureAdminInRoom — the /sync listener only sees rooms the admin joined,
   // so session rooms must have the technical admin as a member for message
   // notifications to work at all.
-  // -------------------------------------------------------------------------
 
   private MatrixSynapseService ensureAdminServiceSpy() {
     matrixConfig.setAdminUsername("matrixadm");
@@ -2647,10 +2646,35 @@ class MatrixSynapseServiceTest {
   @Test
   void makeRoomAdmin_shouldRaiseTheUserWithTheAdminToken() {
     var service = ensureAdminServiceSpy();
+    org.mockito.Mockito.doReturn(Optional.of(List.of()))
+        .when(service)
+        .readRoomState(MATRIX_ROOM_ID);
     when(matrixRoomClient.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID, ADMIN_TOKEN))
         .thenReturn(true);
 
     assertThat(service.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID)).isTrue();
+  }
+
+  /** A grant is not reported as done when the room cannot be read again after it (#2019). */
+  @Test
+  void makeRoomAdmin_shouldReturnFalse_whenTheRoomStateCannotBeReadAfterTheGrant() {
+    var service = ensureAdminServiceSpy();
+    org.mockito.Mockito.doReturn(Optional.of(List.of()), Optional.empty())
+        .when(service)
+        .readRoomState(MATRIX_ROOM_ID);
+    when(matrixRoomClient.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID, ADMIN_TOKEN))
+        .thenReturn(true);
+
+    assertThat(service.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID)).isFalse();
+  }
+
+  @Test
+  void makeRoomAdmin_shouldReturnFalse_whenTheRoomStateCannotBeRead() {
+    var service = ensureAdminServiceSpy();
+    org.mockito.Mockito.doReturn(Optional.empty()).when(service).readRoomState(MATRIX_ROOM_ID);
+
+    assertThat(service.makeRoomAdmin(MATRIX_ROOM_ID, COLLEAGUE_ID)).isFalse();
+    verify(matrixRoomClient, never()).makeRoomAdmin(any(), any(), any());
   }
 
   @Test
