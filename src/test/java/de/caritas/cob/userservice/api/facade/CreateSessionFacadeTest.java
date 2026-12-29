@@ -297,9 +297,7 @@ class CreateSessionFacadeTest {
         USER_DTO_SUCHT, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints);
 
     var order = org.mockito.Mockito.inOrder(consultantAgencyAdminService, sessionService);
-    order
-        .verify(consultantAgencyAdminService)
-        .markAllAssignedConsultantsAsTeamConsultant(AGENCY_ID);
+    order.verify(consultantAgencyAdminService).markForNewTeamCase(AGENCY_ID, null);
     order.verify(sessionService).initializeSession(any(), any(), eq(true), any());
   }
 
@@ -313,7 +311,7 @@ class CreateSessionFacadeTest {
     createSessionFacade.createUserSession(
         USER_DTO_SUCHT, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints);
 
-    verify(consultantAgencyAdminService, never()).markAllAssignedConsultantsAsTeamConsultant(any());
+    verify(consultantAgencyAdminService, never()).markForNewTeamCase(any(), any());
   }
 
   /** #2056: the mark is a convenience for the centre's counsellors, never a reason to refuse. */
@@ -325,7 +323,7 @@ class CreateSessionFacadeTest {
         .thenReturn(SESSION_WITHOUT_CONSULTANT);
     doThrow(new IllegalStateException("database unavailable"))
         .when(consultantAgencyAdminService)
-        .markAllAssignedConsultantsAsTeamConsultant(AGENCY_ID);
+        .markForNewTeamCase(AGENCY_ID, null);
 
     var sessionId =
         createSessionFacade.createUserSession(
@@ -336,8 +334,19 @@ class CreateSessionFacadeTest {
   }
 
   /** #2056: a direct team case is provisioned at once, so the mark comes before its room. */
-  @Test
-  void createDirectUserSession_Should_MarkTheCentresCounsellorsBeforeTheRoom_When_TeamCentre() {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "true,true",
+    "true,false",
+    "false,true",
+    "false,false"
+  })
+  void directSessionMirrorsOnlyCommittedAssignmentsBeforeProvisioning(
+      boolean alwaysNew, boolean assigned) {
+    var consultant = new de.caritas.cob.userservice.api.model.Consultant();
+    consultant.setId("c-1");
+    when(userAccountProvider.retrieveValidatedConsultantById("c-1")).thenReturn(consultant);
+    when(consultantAgencyAdminService.markForNewTeamCase(AGENCY_ID, "c-1")).thenReturn(assigned);
     var agencyDTO = randomReleasedAgency().id(AGENCY_ID).teamAgency(true);
     agencyDTO.setTenantId(41L);
     var session = new Session();
@@ -350,15 +359,19 @@ class CreateSessionFacadeTest {
         .thenReturn(session);
     when(sessionService.saveSession(session)).thenReturn(session);
 
-    createSessionFacade.createDirectUserSession(
-        null, mock(UserDTO.class), null, mock(ExtendedConsultingTypeResponseDTO.class));
+    var dto = mock(UserDTO.class);
+    var settings = mock(ExtendedConsultingTypeResponseDTO.class);
+    if (alwaysNew) {
+      createSessionFacade.createNewDirectUserSession("c-1", dto, null, settings);
+    } else {
+      createSessionFacade.createDirectUserSession("c-1", dto, null, settings);
+    }
 
+    assertThat(consultant.isTeamConsultant(), is(assigned));
     var order =
         org.mockito.Mockito.inOrder(consultantAgencyAdminService, directSessionMatrixRoomService);
-    order
-        .verify(consultantAgencyAdminService)
-        .markAllAssignedConsultantsAsTeamConsultant(AGENCY_ID);
-    order.verify(directSessionMatrixRoomService).provisionRoomForDirectSession(any(), any());
+    order.verify(consultantAgencyAdminService).markForNewTeamCase(AGENCY_ID, "c-1");
+    order.verify(directSessionMatrixRoomService).provisionRoomForDirectSession(session, consultant);
   }
 
   /** FE#2494 *4 (Codex): a direct team case starts counselling without an acceptance. */

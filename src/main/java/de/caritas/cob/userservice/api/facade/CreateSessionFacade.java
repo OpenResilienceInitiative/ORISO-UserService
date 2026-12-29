@@ -171,7 +171,7 @@ public class CreateSessionFacade {
     // Direct creation commences counselling immediately; check before persisting it.
     CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     dpaPolicy.requireForAgency(agencyDTO);
-    markCounsellorsOfTeamCentre(agencyDTO);
+    markCounsellorsOfTeamCentre(agencyDTO, consultant);
     // FE#2494 *4: the model is part of the first insert, so no separate stamp write joins a
     // surrounding transaction (direct appointment) and can mark it rollback-only.
     var session =
@@ -207,7 +207,7 @@ public class CreateSessionFacade {
   private Session initializeSession(UserDTO userDTO, User user, AgencyDTO agencyDTO) {
     var sessionData = fromUserDTO(userDTO);
     var isTeaming = isTrue(agencyDTO.getTeamAgency());
-    markCounsellorsOfTeamCentre(agencyDTO);
+    markCounsellorsOfTeamCentre(agencyDTO, null);
     boolean initialized = false;
     Long sessionId = null;
 
@@ -250,12 +250,19 @@ public class CreateSessionFacade {
    * the case exists. Counsellors who have it are left alone. A failure never refuses the
    * registration: the next team case of the centre marks them.
    */
-  private void markCounsellorsOfTeamCentre(AgencyDTO agencyDTO) {
+  private void markCounsellorsOfTeamCentre(AgencyDTO agencyDTO, Consultant consultant) {
     if (!isTrue(agencyDTO.getTeamAgency()) || isNull(agencyDTO.getId())) {
       return;
     }
     try {
-      consultantAgencyAdminService.markAllAssignedConsultantsAsTeamConsultant(agencyDTO.getId());
+      var assigned =
+          consultantAgencyAdminService.markForNewTeamCase(
+              agencyDTO.getId(), consultant == null ? null : consultant.getId());
+      // Matrix provisioning may save this previously loaded instance. Mirror only the
+      // committed flag, including when the appointment's persistence context cached it.
+      if (assigned && consultant != null) {
+        consultant.setTeamConsultant(true);
+      }
     } catch (RuntimeException failure) {
       log.warn(
           "Counsellors of team agency {} could not be marked as team counsellors ({})",
