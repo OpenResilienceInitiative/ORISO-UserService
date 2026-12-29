@@ -38,6 +38,11 @@ class TemporaryAccountLinkResolverTest {
   @Mock private DirectInvitePolicy directInvitePolicy;
   @Mock private CallShareLinkService callShareLinks;
   @Mock private GuestAccountModePolicy guestAccountModes;
+
+  @Mock
+  private org.springframework.beans.factory.ObjectProvider<DirectInvitationService>
+      directInvitations;
+
   @InjectMocks private TemporaryAccountLinkResolver resolver;
 
   private AgencyInviteLink link;
@@ -102,6 +107,19 @@ class TemporaryAccountLinkResolverTest {
   @Test
   void resolve_Should_ReturnTheLink_When_ItCreatesTemporaryAccounts() {
     assertThat(resolver.resolve(registration("tok", true))).contains(link);
+  }
+
+  /** #2035: no guest account for a cancelled appointment. */
+  @Test
+  void resolve_Should_Refuse_When_TheAppointmentWasCancelled() {
+    var invitations = org.mockito.Mockito.mock(DirectInvitationService.class);
+    when(directInvitations.getIfAvailable()).thenReturn(invitations);
+    org.mockito.Mockito.doThrow(new DirectLinkAppointmentCancelledException())
+        .when(invitations)
+        .requireAppointmentNotCancelled(link);
+
+    assertThatThrownBy(() -> resolver.resolve(registration("tok", true)))
+        .isInstanceOf(DirectLinkAppointmentCancelledException.class);
   }
 
   @Test

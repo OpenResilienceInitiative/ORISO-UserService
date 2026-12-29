@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.service.deletionsettings.ConfigurationChangeService;
@@ -49,14 +50,16 @@ public class DeletionSettingsController {
       boolean inEffect,
       String min,
       String max,
-      boolean offAllowed) {}
+      boolean offAllowed,
+      @JsonInclude(JsonInclude.Include.NON_NULL) List<String> allowedValues) {}
 
   public record SettingsDTO(List<SettingDTO> settings) {}
 
   public record UpdateDTO(List<Change> changes, Preset preset) {}
 
-  /** What the advice seeker's delete dialog names and what the deletion then uses (D1). */
-  public record DeletionWindowsDTO(String sessionReadWindow, String groupChatReadWindow) {}
+  /** What the advice seeker's delete dialogs name and what the deletion then uses (D1). */
+  public record DeletionWindowsDTO(
+      String sessionReadWindow, String groupChatReadWindow, String accountReadWindow) {}
 
   /** Keeps the page offset far below what the database paging can take. */
   private static final int MAX_PAGE = 100_000;
@@ -106,7 +109,9 @@ public class DeletionSettingsController {
                         ConversationType.AGENCY_COUNSELLING)),
                 DeletionSettingsService.format(
                     deletionSettingsService.readWindowForAdviceSeekerDeletion(
-                        ConversationType.SELF_HELP))));
+                        ConversationType.SELF_HELP)),
+                DeletionSettingsService.format(
+                    deletionSettingsService.readWindowForAdviceSeekerAccountDeletion())));
   }
 
   @GetMapping({"/useradmin/configuration-changes", "/service/useradmin/configuration-changes"})
@@ -144,7 +149,8 @@ public class DeletionSettingsController {
                                 v.inEffect(),
                                 v.min(),
                                 v.max(),
-                                v.offAllowed()))
+                                v.offAllowed(),
+                                v.allowedValues()))
                     .toList()));
   }
 }

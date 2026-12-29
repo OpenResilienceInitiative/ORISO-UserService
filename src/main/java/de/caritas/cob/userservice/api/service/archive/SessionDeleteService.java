@@ -32,6 +32,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -60,6 +61,7 @@ public class SessionDeleteService {
   private final @NonNull MatrixSynapseService matrixSynapseService;
   private final @NonNull de.caritas.cob.userservice.api.port.out.DraftMessageRepository
       draftMessageRepository;
+  private final @NonNull CaseSideRooms caseSideRooms;
 
   @Transactional
   public void deleteSession(Long sessionId) {
@@ -107,8 +109,8 @@ public class SessionDeleteService {
     }
 
     // A failure never answers 2xx (docs/api-error-contract.md). The exception rolls the database
-    // back, so the chat stays whole and the counsellor can delete it again; a Matrix room that is
-    // already gone counts as purged then.
+    // back, so the chat stays whole and the counsellor can delete it again. The rooms beside the
+    // case are no such failure: they go after the commit, and are tried again until they are gone.
     var errors = executeDeletion(session, true, true);
     if (!errors.isEmpty()) {
       throw new ServiceUnavailableException(
@@ -143,6 +145,26 @@ public class SessionDeleteService {
   }
 
   /**
+   * Deletes the session that stands next to a deleted self-help circle (ORISO-Frontend#2730). It is
+   * no counselling case: nobody gets a placeholder for it, and its technical user stays. The caller
+   * purges the Matrix room, which it shares with the circle.
+   *
+   * @throws IllegalStateException when a step failed, so the circle's deletion rolls back
+   */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void deleteTechnicalSession(Session session) {
+    var errors = new ArrayList<DeletionWorkflowError>();
+    actionsRegistry
+        .buildContainerForType(SessionDeletionWorkflowDTO.class)
+        .addActionToExecute(DeleteSingleRoomAndSessionAction.class)
+        .executeActions(new SessionDeletionWorkflowDTO(session, errors, true));
+    if (!errors.isEmpty()) {
+      throw new IllegalStateException(
+          "The technical session of a circle could not be deleted: " + errors.size() + " step(s)");
+    }
+  }
+
+  /**
    * Deletes the session and its data now. Runs for the counsellor's "delete anonymous account"
    * action and, once the read window has passed, for a chat the advice seeker deleted ({@code
    * PendingSessionDeletionPurgeService}).
@@ -151,7 +173,8 @@ public class SessionDeleteService {
    *     counsellor's next click tries again
    * @param deactivateIdentityWithLastSession true for the counsellor's live-chat deletion: the
    *     guest's identity goes with their last chat, and only after the deletion has committed, so a
-   *     rolled-back deletion never leaves a deactivated account behind
+   *     rolled-back deletion never leaves a deactivated account behind. The rooms beside the case
+   *     are then purged after the commit too, see {@link CaseSideRooms}
    * @return the failed cleanup steps; empty when everything went
    */
   @Transactional
@@ -166,6 +189,10 @@ public class SessionDeleteService {
     // the advice seeker, a colleague or the counsellor themselves (product decision 29 Oct).
     // Captured now, recorded only once the deletion below has committed.
     var placeholder = DeletedAskerSessionService.Placeholder.of(session);
+
+    if (deactivateIdentityWithLastSession) {
+      caseSideRooms.deleteWith(session);
+    }
 
     var errors = new ArrayList<DeletionWorkflowError>();
     var deleteSession = new SessionDeletionWorkflowDTO(session, errors, keepSessionOnChildFailure);

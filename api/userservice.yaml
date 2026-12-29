@@ -2597,6 +2597,39 @@ paths:
           description: INTERNAL SERVER ERROR - server encountered unexpected condition
       security:
         - Bearer: [ ]
+    delete:
+      tags:
+        - user-controller
+      summary: 'Deletes a self-help circle through the archive [Authorization: Role: consultant]'
+      description: >-
+        ORISO-Frontend#2730 / ADR-049. Only the owner of the circle. Every date still to come is
+        cancelled at once and everybody in the circle is told; the chat moves read-only into the
+        archive and is deleted once the configured read window for group chats has passed
+        (deletionDueAt of the chat). Cannot be undone. A repeated request changes nothing.
+      operationId: deleteChat
+      parameters:
+        - name: chatId
+          in: path
+          description: Chat Id
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        204:
+          description: NO CONTENT - the circle waits read-only in the archive
+        400:
+          description: BAD REQUEST - the chat is not a self-help circle
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - the caller does not own the circle
+        404:
+          description: NOT FOUND - Chat not found
+        502:
+          description: BAD GATEWAY - the Matrix room could not be made read-only; nothing changed
+      security:
+        - Bearer: [ ]
   /users/chat/{matrixRoomId}/assign:
     put:
       tags:
@@ -2862,8 +2895,9 @@ paths:
     delete:
       tags:
         - user-controller
-      summary: 'Flags an asker account for deletion. The account will be deactivated and deleted
-       within 48 hours. [Authorization: Role: user]'
+      summary: 'Flags an asker account for deletion. The account is deactivated at once and deleted
+       after the read window set in the deletion settings (by default 48 hours).
+       [Authorization: Role: user]'
       operationId: deactivateAndFlagUserAccountForDeletion
       requestBody:
         content:
@@ -3473,6 +3507,45 @@ paths:
           description: UNAUTHORIZED - no/invalid Keycloak token
         403:
           description: FORBIDDEN - no/invalid role/authorization or CSRF token
+        404:
+          description: NOT FOUND - a session with such an ID does not exist
+        500:
+          description: INTERNAL SERVER ERROR - server encountered unexpected condition
+      security:
+        - Bearer: [ ]
+  /users/sessions/{sessionId}/supervisors/history:
+    get:
+      tags:
+        - session-supervisor-controller
+      summary: 'Returns the side rooms of ended supervisions of a session, oldest first, to be read
+        only. For the counsellor on the case and its active supervisors.
+        [Authorization: Role: consultant]'
+      operationId: getSupervisionHistory
+      # The endpoint is implemented by the dedicated handwritten SessionSupervisorController.
+      # Do not add its mapping to the generated UsersApi implemented by UserController as well.
+      x-internal: true
+      parameters:
+        - name: sessionId
+          in: path
+          description: Session id
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        200:
+          description: OK - successful operation
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EndedSupervisionRoomDTO'
+        401:
+          description: UNAUTHORIZED - no/invalid Keycloak token
+        403:
+          description: FORBIDDEN - the caller is an advice seeker, or neither the counsellor on the
+            case nor one of its active supervisors
         404:
           description: NOT FOUND - a session with such an ID does not exist
         500:
@@ -5205,6 +5278,19 @@ components:
           type: boolean
           nullable: false
           description: Stored per-conversation preference; defaults to false
+    EndedSupervisionRoomDTO:
+      type: object
+      description: A side room whose supervisions have all ended.
+      required:
+        - matrixRoomId
+      properties:
+        matrixRoomId:
+          type: string
+        endedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the last supervision in the room ended; null for old records.
     SessionSupervisorResponseDTO:
       type: object
       description: An active supervision assignment for a session.
@@ -5547,6 +5633,13 @@ components:
           type: array
           items:
               $ref: '#/components/schemas/AgencyDTO'
+        deletionDueAt:
+          type: string
+          example: 2026-12-25T10:00:00Z
+          description: >-
+            ORISO-Frontend#2730 / ADR-049: the owner deleted this circle. Its dates are cancelled
+            and it stays read-only in the archive until this instant (UTC), then it is deleted.
+            Null when no deletion is pending. Additive.
         hintMessage:
           type: string
           example: "Hint"

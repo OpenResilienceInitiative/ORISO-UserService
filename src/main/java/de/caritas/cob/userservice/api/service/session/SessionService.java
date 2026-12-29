@@ -276,7 +276,9 @@ public class SessionService {
             isTeamSession,
             RegistrationType.REGISTERED,
             SessionStatus.NEW,
-            caseSharingModel);
+            caseSharingModel,
+            // Routed to its counsellor by the link or booking: never a topic enquiry (#1050).
+            false);
     session.setConsultant(consultant);
     // FE#2710: a counsellor-link or booking session is directly assigned. The department room
     // backfill and the leaver revocations recognise its room by this flag, so it is persisted here,
@@ -302,7 +304,8 @@ public class SessionService {
         isTeamSession,
         RegistrationType.REGISTERED,
         SessionStatus.NEW,
-        caseSharingModel);
+        caseSharingModel,
+        AnonymousSessionRegistration.isRequestedBy(userDto));
   }
 
   /**
@@ -321,17 +324,29 @@ public class SessionService {
       boolean isTeamSession,
       RegistrationType registrationType,
       SessionStatus sessionStatus) {
-    return initializeSession(user, userDto, isTeamSession, registrationType, sessionStatus, null);
+    return initializeSession(
+        user,
+        userDto,
+        isTeamSession,
+        registrationType,
+        sessionStatus,
+        null,
+        registrationType == RegistrationType.ANONYMOUS
+            || AnonymousSessionRegistration.isRequestedBy(userDto));
   }
 
-  /** The case sharing model is part of the first insert; the column is write-once (FE#2494). */
+  /**
+   * The case sharing model is part of the first insert; the column is write-once (FE#2494). So is
+   * the anonymous-style mark: each caller states it, nothing reads it off the row later (#1050).
+   */
   private Session initializeSession(
       User user,
       UserDTO userDto,
       boolean isTeamSession,
       RegistrationType registrationType,
       SessionStatus sessionStatus,
-      CaseSharingModel caseSharingModel) {
+      CaseSharingModel caseSharingModel,
+      boolean anonymousStyle) {
     var extendedConsultingTypeResponseDTO = obtainConsultingTypeSettings(userDto);
 
     var session =
@@ -341,6 +356,7 @@ public class SessionService {
             .consultingTypeId(obtainCheckedConsultingTypeId(extendedConsultingTypeResponseDTO))
             .registrationType(registrationType)
             .postcode(userDto.getPostcode())
+            .anonymousStyle(anonymousStyle)
             .agencyId(userDto.getAgencyId())
             .languageCode(LanguageCode.de)
             .status(sessionStatus)
@@ -443,9 +459,14 @@ public class SessionService {
     }
   }
 
-  /** Returns true for invite-link / live-chat style registrations stored as REGISTERED. */
+  /**
+   * Whether the conversation was registered anonymous-style, by its stored mark and never by its
+   * postcode (#1050): finishing one may deactivate the account behind it.
+   */
   public boolean isAnonymousStyleRegistration(Session session) {
-    return AnonymousSessionRegistration.matches(session);
+    return session != null
+        && (session.isAnonymousStyle()
+            || session.getRegistrationType() == RegistrationType.ANONYMOUS);
   }
 
   /**

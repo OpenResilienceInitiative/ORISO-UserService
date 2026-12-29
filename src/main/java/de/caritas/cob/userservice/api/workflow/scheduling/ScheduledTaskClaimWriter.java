@@ -52,12 +52,32 @@ public class ScheduledTaskClaimWriter {
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean runIfHeld(ScheduledTaskClaimService.ClaimLease lease, Runnable operation) {
-    var claim = claimRepository.findByTaskNameForUpdate(lease.taskName());
-    if (claim.isEmpty()
-        || !claim.get().getClaimedUntil().equals(lease.claimedUntil())
-        || !claim.get().getClaimedUntil().isAfter(LocalDateTime.now(clock))) return false;
+    if (lockHeldClaim(lease).isEmpty()) return false;
     operation.run();
     return true;
+  }
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public Optional<ScheduledTaskClaimService.ClaimLease> renew(
+      ScheduledTaskClaimService.ClaimLease lease, Duration claimDuration) {
+    return lockHeldClaim(lease)
+        .map(
+            claim -> {
+              claim.setClaimedUntil(
+                  LocalDateTime.now(clock)
+                      .plus(claimDuration)
+                      .truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+              claimRepository.saveAndFlush(claim);
+              return new ScheduledTaskClaimService.ClaimLease(
+                  lease.taskName(), claim.getClaimedUntil());
+            });
+  }
+
+  private Optional<ScheduledTaskClaim> lockHeldClaim(ScheduledTaskClaimService.ClaimLease lease) {
+    return claimRepository
+        .findByTaskNameForUpdate(lease.taskName())
+        .filter(claim -> claim.getClaimedUntil().equals(lease.claimedUntil()))
+        .filter(claim -> claim.getClaimedUntil().isAfter(LocalDateTime.now(clock)));
   }
 
   /** Deletes only the exact lease version acquired by this execution. */

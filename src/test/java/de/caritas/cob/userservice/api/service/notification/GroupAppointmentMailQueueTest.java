@@ -165,6 +165,76 @@ class GroupAppointmentMailQueueTest {
     assertThat(saved.getValue().getEventType()).isEqualTo(EventType.CANCELLED);
   }
 
+  /** #2019: a silent cancellation neither reads the members nor counts as told. */
+  @Test
+  void aSilentCancellationDoesNotReadTheMembers() {
+    var start = LocalDateTime.now(ZoneOffset.UTC).plusDays(5);
+    var series = series(start);
+    var state =
+        GroupAppointmentOccurrenceState.builder()
+            .seriesId(42L)
+            .occurrenceIndex(1)
+            .revision(1)
+            .originalStartUtc(start)
+            .effectiveStartUtc(start)
+            .timezone("Europe/Berlin")
+            .status(GroupAppointmentOccurrenceState.Status.ACTIVE)
+            .build();
+    when(chats.findSeriesForAppointmentMailUpdate(42L)).thenReturn(Optional.of(series));
+    when(states.findForUpdate(42L, 1)).thenReturn(Optional.of(state));
+
+    assertThat(queue.cancelOccurrence(series, 1, false)).isFalse();
+
+    assertThat(state.getStatus()).isEqualTo(GroupAppointmentOccurrenceState.Status.CANCELLED);
+    org.mockito.Mockito.verifyNoInteractions(counselors, participants, outbox);
+  }
+
+  @Test
+  void aNotifyingCancellationOfAComingDateReportsThatTheMembersWereTold() {
+    var start = LocalDateTime.now(ZoneOffset.UTC).plusDays(5);
+    var series = series(start);
+    var state =
+        GroupAppointmentOccurrenceState.builder()
+            .seriesId(42L)
+            .occurrenceIndex(1)
+            .revision(1)
+            .originalStartUtc(start)
+            .effectiveStartUtc(start)
+            .timezone("Europe/Berlin")
+            .status(GroupAppointmentOccurrenceState.Status.ACTIVE)
+            .build();
+    when(chats.findSeriesForAppointmentMailUpdate(42L)).thenReturn(Optional.of(series));
+    when(states.findForUpdate(42L, 1)).thenReturn(Optional.of(state));
+    when(counselors.findBySeriesId(42L))
+        .thenReturn(List.of(GroupChatParticipant.builder().consultantId("existing").build()));
+
+    assertThat(queue.cancelOccurrence(series, 1, true)).isTrue();
+
+    verify(outbox).save(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
+  void aDateThatHasStartedReportsThatNobodyWasTold() {
+    var start = LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1);
+    var series = series(start);
+    var state =
+        GroupAppointmentOccurrenceState.builder()
+            .seriesId(42L)
+            .occurrenceIndex(1)
+            .revision(1)
+            .originalStartUtc(start)
+            .effectiveStartUtc(start)
+            .timezone("Europe/Berlin")
+            .status(GroupAppointmentOccurrenceState.Status.ACTIVE)
+            .build();
+    when(chats.findSeriesForAppointmentMailUpdate(42L)).thenReturn(Optional.of(series));
+    when(states.findForUpdate(42L, 1)).thenReturn(Optional.of(state));
+
+    assertThat(queue.cancelOccurrence(series, 1, true)).isFalse();
+
+    org.mockito.Mockito.verifyNoInteractions(outbox);
+  }
+
   @Test
   void replayingTheSameEffectiveTimeDoesNotClaimAnotherMail() {
     var start = LocalDateTime.now(ZoneOffset.UTC).plusDays(2);

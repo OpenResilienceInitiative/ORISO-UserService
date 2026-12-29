@@ -351,4 +351,98 @@ class ChatRepositoryIT {
   private void givenAConsultant() {
     consultant = consultantRepository.findAll().iterator().next();
   }
+
+  /** ORISO-Frontend#2730: out of the lists at once, found in the archive, due after the window. */
+  @Test
+  void aDeletedCircleLeavesTheListsAndTurnsUpInTheArchive() {
+    givenAConsultant();
+    givenAValidChat();
+    chat.setActive(true);
+    chat.setMatrixRoomId("!deleted-circle:matrix");
+    chat = underTest.save(chat);
+    entityManager.flush();
+    var due = java.time.LocalDateTime.parse("2027-01-05T10:00:00");
+
+    assertEquals(1, underTest.markDeletionPending(chat.getId(), due));
+    // The date was shown to people: a second deletion must not move it.
+    assertEquals(0, underTest.markDeletionPending(chat.getId(), due.plusDays(1)));
+    entityManager.clear();
+
+    var deleted = underTest.findById(chat.getId()).orElseThrow();
+    assertTrue(deleted.isDeletionPending());
+    assertEquals(due, deleted.getDeletionDueAt());
+    org.junit.jupiter.api.Assertions.assertFalse(deleted.isActive());
+    assertEquals(
+        Set.of("!deleted-circle:matrix"),
+        underTest.findDeletionPendingRoomIds(Set.of("!deleted-circle:matrix", "!other:matrix")));
+    assertTrue(underTest.findIdsByDeletionDueAtLessThanEqual(due).contains(chat.getId()));
+    org.junit.jupiter.api.Assertions.assertFalse(
+        underTest.findIdsByDeletionDueAtLessThanEqual(due.minusSeconds(1)).contains(chat.getId()));
+    assertTrue(
+        underTest.findVisibleListRows(consultant.getId(), Set.of(-1L)).stream()
+            .noneMatch(row -> chat.getId().equals(row.id())));
+  }
+
+  /** Review of ORISO-UserService#2025: owed until they are written, and not by a stale save. */
+  @Test
+  void cancellationNoticesAreOwedUntilTheyAreSettled() {
+    givenAConsultant();
+    givenAValidChat();
+    chat = underTest.save(chat);
+    entityManager.flush();
+    entityManager.detach(chat);
+    var since = java.time.LocalDateTime.parse("2027-01-05T10:00:00");
+    var page = org.springframework.data.domain.PageRequest.of(0, 20);
+
+    underTest.oweCancellationNotice(chat.getId(), "deleter", since);
+    chat.setTopic("edited meanwhile");
+    underTest.save(chat);
+    entityManager.flush();
+    entityManager.clear();
+
+    var owing = underTest.findById(chat.getId()).orElseThrow();
+    assertTrue(owing.owesCancellationNotice());
+    assertEquals("deleter", owing.getCancellationNoticeOwedBy());
+    assertTrue(underTest.findIdsOwingCancellationNoticeSince(since, page).contains(chat.getId()));
+    assertTrue(underTest.findIdsOwingCancellationNoticeSince(since.plusDays(1), page).isEmpty());
+
+    underTest.settleCancellationNotice(chat.getId());
+
+    assertTrue(underTest.findIdsOwingCancellationNoticeSince(since, page).isEmpty());
+  }
+
+  @Test
+  void onlyAChatThatIsNotDeletedIsLockedForNewCalls() {
+    givenAConsultant();
+    givenAValidChat();
+    chat = underTest.save(chat);
+    entityManager.flush();
+
+    assertEquals(1, underTest.lockUndeleted(chat.getId()).size());
+    underTest.markDeletionPending(
+        chat.getId(), java.time.LocalDateTime.parse("2027-01-05T10:00:00"));
+
+    assertTrue(underTest.lockUndeleted(chat.getId()).isEmpty());
+    assertTrue(underTest.lockUndeleted(-1L).isEmpty());
+  }
+
+  /** A stale entity saved by another request must not bring a deleted circle back. */
+  @Test
+  void savingAStaleCircleKeepsItsDeletionDate() {
+    givenAConsultant();
+    givenAValidChat();
+    chat = underTest.save(chat);
+    entityManager.flush();
+    entityManager.detach(chat);
+    underTest.markDeletionPending(
+        chat.getId(), java.time.LocalDateTime.parse("2027-01-05T10:00:00"));
+    entityManager.clear();
+
+    chat.setTopic("edited meanwhile");
+    underTest.save(chat);
+    entityManager.flush();
+    entityManager.clear();
+
+    assertTrue(underTest.findById(chat.getId()).orElseThrow().isDeletionPending());
+  }
 }

@@ -8,8 +8,8 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
-import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.delete.action.DeleteMatrixUserAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.MatrixAccountUse;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import lombok.NonNull;
 import org.springframework.stereotype.Component;
@@ -47,7 +47,8 @@ public class DeleteMatrixAskerAction extends DeleteMatrixUserAction
       sessionRepository
           .findByUser(user)
           .forEach(session -> purgeMatrixRoom(session.getMatrixRoomId()));
-      if (isReassignedToAnotherPerson(user)) {
+      if (MatrixAccountUse.isUsedByAnotherPerson(
+          consultantRepository, userRepository, user.getMatrixUserId(), user.getUserId())) {
         // An earlier run kept this row because the deactivation looked failed (e.g. a timeout), but
         // it had gone through, and someone else took the username and the reactivated account since
         // (#1973). It is no longer the deleted person's account, so a retry must not deactivate it.
@@ -61,20 +62,5 @@ public class DeleteMatrixAskerAction extends DeleteMatrixUserAction
           actionTarget.getUser().getMatrixUserId(),
           e);
     }
-  }
-
-  private boolean isReassignedToAnotherPerson(User user) {
-    var matrixUserId = user.getMatrixUserId();
-    if (matrixUserId == null || matrixUserId.isBlank()) {
-      return false;
-    }
-    return TenantContext.supplyAcrossTenants(
-        () ->
-            userRepository.existsByMatrixUserIdAndDeleteDateIsNullAndUserIdNot(
-                    matrixUserId, user.getUserId())
-                || consultantRepository
-                    .findByMatrixUserIdAndDeleteDateIsNull(matrixUserId)
-                    .filter(consultant -> !consultant.getId().equals(user.getUserId()))
-                    .isPresent());
   }
 }
