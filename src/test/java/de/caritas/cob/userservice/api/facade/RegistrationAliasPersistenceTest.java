@@ -134,6 +134,9 @@ class RegistrationAliasPersistenceTest {
             mock(DirectSessionMatrixRoomService.class),
             mock(de.caritas.cob.userservice.api.service.agency.CaseSharingGate.class),
             mock(de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService.class),
+            mock(
+                de.caritas.cob.userservice.api.admin.service.agency.ConsultantAgencyAdminService
+                    .class),
             new ServingTenant(mock(TenantService.class)));
 
     assertThat(facade.createUserSession(signup, user, settings, List.of())).isEqualTo(11L);

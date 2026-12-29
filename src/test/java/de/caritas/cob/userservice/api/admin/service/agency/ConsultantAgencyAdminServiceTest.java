@@ -32,7 +32,13 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -97,6 +103,54 @@ class ConsultantAgencyAdminServiceTest {
   }
 
   // markAllAssignedConsultantsAsTeamConsultant
+
+  @Test
+  void newTeamCaseReportsOnlyAssignedConsultantsIncludingAlreadyMarkedOnes() {
+    var consultant = new Consultant();
+    consultant.setId("assigned");
+    var assignment = new ConsultantAgency();
+    assignment.setConsultant(consultant);
+    when(consultantAgencyRepository.findByAgencyIdAndDeleteDateIsNull(10L))
+        .thenReturn(List.of(assignment));
+
+    assertThat(consultantAgencyAdminService.markForNewTeamCase(10L, "other")).isFalse();
+    assertThat(consultant.isTeamConsultant()).isTrue();
+    assertThat(consultantAgencyAdminService.markForNewTeamCase(10L, "assigned")).isTrue();
+    verify(consultantRepository).save(consultant);
+  }
+
+  @Test
+  void failedMarkingSaveDoesNotRollBackTheAppointment() {
+    var dataSource = new DriverManagerDataSource("jdbc:h2:mem:team-marking");
+    var manager = new DataSourceTransactionManager(dataSource);
+    var transaction = new TransactionTemplate(manager);
+    var advice = new TransactionInterceptor();
+    advice.setTransactionManager(manager);
+    advice.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+    var factory = new ProxyFactory(consultantAgencyAdminService);
+    factory.addAdvice(advice);
+    var service = (ConsultantAgencyAdminService) factory.getProxy();
+    var consultant = new Consultant();
+    consultant.setId("c-1");
+    var assignment = new ConsultantAgency();
+    assignment.setConsultant(consultant);
+    when(consultantAgencyRepository.findByAgencyIdAndDeleteDateIsNull(10L))
+        .thenReturn(List.of(assignment));
+    when(consultantRepository.save(consultant))
+        .thenAnswer(
+            invocation ->
+                transaction.execute(
+                    save -> {
+                      throw new IllegalStateException("save failed");
+                    }));
+
+    transaction.executeWithoutResult(
+        appointment -> {
+          assertThrows(IllegalStateException.class, () -> service.markForNewTeamCase(10L, "c-1"));
+          assertThat(appointment.isRollbackOnly()).isFalse();
+        });
+    verify(consultantRepository).save(consultant);
+  }
 
   @Test
   void markAllAssignedConsultantsAsTeamConsultant_Should_MarkNonTeamConsultants() {
