@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.session;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -16,10 +17,12 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -81,6 +84,29 @@ class DeletionNoticeServiceTest {
 
     verify(notifications).createDeletionScheduledNotification(mail, NOW_UTC.plusHours(48));
     verify(notifications, never()).createDeletionScheduledNotification(eq(live), any());
+  }
+
+  /** ORISO-Frontend#3066: the chats may belong to other Träger than the acting admin's. */
+  @Test
+  void aDeletedOrReactivatedAccount_isLookedUpAcrossAllTenants() {
+    var tenantsOfTheLookup = new ArrayList<Long>();
+    when(sessionRepository.findByUserUserId("asker-1"))
+        .thenAnswer(
+            i -> {
+              tenantsOfTheLookup.add(TenantContext.getCurrentTenant());
+              return List.of();
+            });
+
+    TenantContext.runIn(
+        5L,
+        () -> {
+          service.accountDeletionScheduled(user(NOW_UTC.plusHours(48)));
+          service.accountDeletionCancelled(user(null));
+          assertThat(TenantContext.getCurrentTenant()).isEqualTo(5L);
+        });
+
+    assertThat(tenantsOfTheLookup)
+        .containsExactly(TenantContext.TECHNICAL_TENANT_ID, TenantContext.TECHNICAL_TENANT_ID);
   }
 
   @Test

@@ -4,8 +4,10 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.function.Consumer;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -51,15 +53,13 @@ public class DeletionNoticeService {
     afterCommit(
         user.getUserId(),
         () ->
-            sessionRepository.findByUserUserId(user.getUserId()).stream()
-                .filter(session -> !LiveChatRetention.isLiveChat(session))
-                .forEach(
-                    session ->
-                        bestEffort(
-                            session.getId(),
-                            () ->
-                                replace(
-                                    session, earlier(session.getDeletionDueAt(), readableUntil)))));
+            forEveryChatOf(
+                user,
+                session -> {
+                  if (!LiveChatRetention.isLiveChat(session)) {
+                    replace(session, earlier(session.getDeletionDueAt(), readableUntil));
+                  }
+                }));
   }
 
   /**
@@ -69,13 +69,21 @@ public class DeletionNoticeService {
   public void accountDeletionCancelled(User user) {
     afterCommit(
         user.getUserId(),
+        () -> forEveryChatOf(user, session -> replace(session, session.getDeletionDueAt())));
+  }
+
+  /**
+   * An advice seeker may counsel with several Träger (ORISO-Frontend#3066), and the account goes
+   * with all their chats. So the counsellors at another Träger than the acting admin's are told as
+   * well; every notice belongs to the Träger of its chat.
+   */
+  private void forEveryChatOf(User user, Consumer<Session> work) {
+    TenantContext.runIn(
+        TenantContext.TECHNICAL_TENANT_ID,
         () ->
             sessionRepository
                 .findByUserUserId(user.getUserId())
-                .forEach(
-                    session ->
-                        bestEffort(
-                            session.getId(), () -> replace(session, session.getDeletionDueAt()))));
+                .forEach(session -> bestEffort(session.getId(), () -> work.accept(session))));
   }
 
   /** A chat already due before the account goes at its own, earlier time. */
