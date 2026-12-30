@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ADR-049 D7, #1115: how long a finished case handover record is kept, counted from its creation.
+    12 months is the DSFA rule. valid_since stays NULL while the seeded default applies.
+  -->
+  <changeSet id="20261222-case-handover-retention-setting-1115" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <sqlCheck expectedResult="0">SELECT COUNT(*) FROM deletion_setting WHERE setting_key = 'deletion.caseHandover.retention'</sqlCheck>
+    </preConditions>
+    <insert tableName="deletion_setting">
+      <column name="setting_key" value="deletion.caseHandover.retention"/>
+      <column name="setting_value" value="P365D"/>
+    </insert>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+</databaseChangeLog>

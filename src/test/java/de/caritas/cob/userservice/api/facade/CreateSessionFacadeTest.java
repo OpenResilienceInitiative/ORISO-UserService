@@ -88,6 +88,10 @@ class CreateSessionFacadeTest {
   private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
       teamSessionReadOnly;
 
+  @Mock
+  private de.caritas.cob.userservice.api.admin.service.agency.ConsultantAgencyAdminService
+      consultantAgencyAdminService;
+
   private static final Long TOPIC_ID_SERVED_BY_AGENCY = 3L;
   private static final Long MAIN_TOPIC_ID_NOT_SERVED_BY_AGENCY = 1L;
   private static final AgencyDTO DEFAULT_CENTRE =
@@ -112,7 +116,8 @@ class CreateSessionFacadeTest {
             agencyPreAssignmentRoomService,
             directSessionMatrixRoomService,
             caseSharingGate,
-            teamSessionReadOnly);
+            teamSessionReadOnly,
+            consultantAgencyAdminService);
     logCaptor = LogbackCaptor.attach(LogService.class);
   }
 
@@ -121,7 +126,6 @@ class CreateSessionFacadeTest {
     logCaptor.detach();
   }
 
-  /** Method: createUserSession */
   @Test
   public void createUserSession_Should_ReturnConflict_When_AlreadyRegisteredToConsultingType() {
     assertThrows(
@@ -276,6 +280,98 @@ class CreateSessionFacadeTest {
     } finally {
       TenantContext.clear();
     }
+  }
+
+  /**
+   * #2056: a centre that is a team centre only through its Träger's or the platform's rule never
+   * had its counsellors marked, so they are marked before its team case is created.
+   */
+  @Test
+  void createUserSession_Should_MarkTheCentresCounsellors_When_TheCentreIsATeamCentre() {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
+        .thenReturn(new AgencyDTO().id(AGENCY_ID).consultingType(0).teamAgency(true));
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    createSessionFacade.createUserSession(
+        USER_DTO_SUCHT, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints);
+
+    var order = org.mockito.Mockito.inOrder(consultantAgencyAdminService, sessionService);
+    order.verify(consultantAgencyAdminService).markForNewTeamCase(AGENCY_ID, null);
+    order.verify(sessionService).initializeSession(any(), any(), eq(true), any());
+  }
+
+  @Test
+  void createUserSession_Should_LeaveTheCounsellorsAlone_When_TheCentreIsNoTeamCentre() {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
+        .thenReturn(new AgencyDTO().id(AGENCY_ID).consultingType(0).teamAgency(false));
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    createSessionFacade.createUserSession(
+        USER_DTO_SUCHT, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints);
+
+    verify(consultantAgencyAdminService, never()).markForNewTeamCase(any(), any());
+  }
+
+  /** #2056: the mark is a convenience for the centre's counsellors, never a reason to refuse. */
+  @Test
+  void createUserSession_Should_StillCreateTheCase_When_TheCounsellorsCannotBeMarked() {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
+        .thenReturn(new AgencyDTO().id(AGENCY_ID).consultingType(0).teamAgency(true));
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+    doThrow(new IllegalStateException("database unavailable"))
+        .when(consultantAgencyAdminService)
+        .markForNewTeamCase(AGENCY_ID, null);
+
+    var sessionId =
+        createSessionFacade.createUserSession(
+            USER_DTO_SUCHT, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints);
+
+    assertThat(sessionId, is(SESSION_WITHOUT_CONSULTANT.getId()));
+    verify(rollbackFacade, never()).rollBackUserAccount(any());
+  }
+
+  /** #2056: a direct team case is provisioned at once, so the mark comes before its room. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "true,true",
+    "true,false",
+    "false,true",
+    "false,false"
+  })
+  void directSessionMirrorsOnlyCommittedAssignmentsBeforeProvisioning(
+      boolean alwaysNew, boolean assigned) {
+    var consultant = new de.caritas.cob.userservice.api.model.Consultant();
+    consultant.setId("c-1");
+    when(userAccountProvider.retrieveValidatedConsultantById("c-1")).thenReturn(consultant);
+    when(consultantAgencyAdminService.markForNewTeamCase(AGENCY_ID, "c-1")).thenReturn(assigned);
+    var agencyDTO = randomReleasedAgency().id(AGENCY_ID).teamAgency(true);
+    agencyDTO.setTenantId(41L);
+    var session = new Session();
+    session.setId(79L);
+    session.setTeamSession(true);
+    when(agencyVerifier.getVerifiedAgency(anyLong(), anyInt())).thenReturn(agencyDTO);
+    when(sessionService.findSessionByConsultantAndUserAndConsultingType(any(), any(), any()))
+        .thenReturn(Optional.empty());
+    when(sessionService.initializeDirectSession(any(), any(), any(), anyBoolean(), any()))
+        .thenReturn(session);
+    when(sessionService.saveSession(session)).thenReturn(session);
+
+    var dto = mock(UserDTO.class);
+    var settings = mock(ExtendedConsultingTypeResponseDTO.class);
+    if (alwaysNew) {
+      createSessionFacade.createNewDirectUserSession("c-1", dto, null, settings);
+    } else {
+      createSessionFacade.createDirectUserSession("c-1", dto, null, settings);
+    }
+
+    assertThat(consultant.isTeamConsultant(), is(assigned));
+    var order =
+        org.mockito.Mockito.inOrder(consultantAgencyAdminService, directSessionMatrixRoomService);
+    order.verify(consultantAgencyAdminService).markForNewTeamCase(AGENCY_ID, "c-1");
+    order.verify(directSessionMatrixRoomService).provisionRoomForDirectSession(session, consultant);
   }
 
   /** FE#2494 *4 (Codex): a direct team case starts counselling without an acceptance. */
@@ -634,7 +730,8 @@ class CreateSessionFacadeTest {
             agencyPreAssignmentRoomService,
             directSessionMatrixRoomService,
             caseSharingGate,
-            teamSessionReadOnly);
+            teamSessionReadOnly,
+            consultantAgencyAdminService);
     when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
         .thenThrow(
             org.springframework.web.client.HttpClientErrorException.create(
@@ -793,7 +890,8 @@ class CreateSessionFacadeTest {
             agencyPreAssignmentRoomService,
             directSessionMatrixRoomService,
             caseSharingGate,
-            teamSessionReadOnly);
+            teamSessionReadOnly,
+            consultantAgencyAdminService);
     when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
         .thenThrow(
             org.springframework.web.client.HttpClientErrorException.create(

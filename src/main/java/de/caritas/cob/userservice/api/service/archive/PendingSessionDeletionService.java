@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
 import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
@@ -19,6 +20,7 @@ import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditServi
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Set;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,9 +33,9 @@ import org.springframework.transaction.annotation.Transactional;
  * has passed.
  *
  * <p>The window is the stored setting {@code deletion.chatType.MAIL.readWindow} (Admin "Löschen"
- * card, default 14 days, 1 minute to 30 days, D1/D7). It is fixed on the session when the deletion
- * starts, so a later change of the setting never moves a date that was already shown to the advice
- * seeker (D2).
+ * card, default 14 days, from immediately to 30 days, D1/D7). It is fixed on the session when the
+ * deletion starts, so a later change of the setting never moves a date that was already shown to
+ * the advice seeker (D2).
  */
 @Service
 public class PendingSessionDeletionService {
@@ -43,24 +45,30 @@ public class PendingSessionDeletionService {
   private final DeletionAuditService deletionAuditService;
   private final LiveChatRetentionPeriod liveChatRetentionPeriod;
   private final ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
+  private final DeletionNoticeService deletionNoticeService;
   private final Clock clock;
 
   private final DeletionSettingsService deletionSettingsService;
+  private final DeletedChatRooms deletedChatRooms;
 
   public PendingSessionDeletionService(
       SessionRepository sessionRepository,
       UserRepository userRepository,
       DeletionAuditService deletionAuditService,
       DeletionSettingsService deletionSettingsService,
+      DeletedChatRooms deletedChatRooms,
       LiveChatRetentionPeriod liveChatRetentionPeriod,
       ArchivedBeforeCleanupStart archivedBeforeCleanupStart,
+      DeletionNoticeService deletionNoticeService,
       Clock clock) {
     this.sessionRepository = sessionRepository;
     this.userRepository = userRepository;
     this.deletionAuditService = deletionAuditService;
     this.deletionSettingsService = deletionSettingsService;
+    this.deletedChatRooms = deletedChatRooms;
     this.liveChatRetentionPeriod = liveChatRetentionPeriod;
     this.archivedBeforeCleanupStart = archivedBeforeCleanupStart;
+    this.deletionNoticeService = deletionNoticeService;
     this.clock = clock;
   }
 
@@ -96,7 +104,11 @@ public class PendingSessionDeletionService {
     session.setDeletionDueAt(due);
     session.setDeletionRequestedBy(SessionDeletionRequester.ADVICE_SEEKER);
     sessionRepository.save(session);
+    if (StringUtils.isNotBlank(session.getMatrixRoomId())) {
+      deletedChatRooms.close(session.getMatrixRoomId());
+    }
     audit(session, DeletionAuditOutcome.SCHEDULED);
+    deletionNoticeService.chatDeletionScheduled(session);
     return due;
   }
 
@@ -135,6 +147,9 @@ public class PendingSessionDeletionService {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
     }
+    if (StringUtils.isNotBlank(session.getMatrixRoomId())) {
+      deletedChatRooms.reopen(session.getMatrixRoomId());
+    }
     var previous = session.getStatusBeforeDeletion();
     session.setStatus(previous != null ? previous : SessionStatus.IN_ARCHIVE);
     session.setDeletionDueAt(null);
@@ -142,6 +157,7 @@ public class PendingSessionDeletionService {
     session.setStatusBeforeDeletion(null);
     sessionRepository.save(session);
     audit(session, DeletionAuditOutcome.CANCELLED);
+    deletionNoticeService.chatDeletionCancelled(session);
   }
 
   private void audit(Session session, DeletionAuditOutcome outcome) {

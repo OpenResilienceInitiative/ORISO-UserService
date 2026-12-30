@@ -3,9 +3,11 @@ package de.caritas.cob.userservice.api.service;
 import static de.caritas.cob.userservice.api.model.Session.RegistrationType.REGISTERED;
 import static de.caritas.cob.userservice.api.model.Session.SessionStatus.IN_PROGRESS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.util.ReflectionTestUtils.setField;
 
 import com.neovisionaries.i18n.LanguageCode;
@@ -26,6 +28,8 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ScheduledTaskClaimRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingKey;
+import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService;
 import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimWriter;
@@ -36,6 +40,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -57,9 +62,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * MariaDB proof for #1115: the retention job deletes finished handover records 12 months after
- * creation, keeps what still drives a workflow, covers every tenant and legacy rows, runs once
- * across two replicas and deletes nothing more on a rerun.
+ * MariaDB proof for #1115: the retention job deletes finished handover records once the configured
+ * period after their creation is over, keeps what still drives a workflow, covers every tenant and
+ * legacy rows, runs once across two replicas and deletes nothing more on a rerun.
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -90,6 +95,7 @@ class CaseHandoverRetentionMariaDbIT {
   @Autowired private PlatformTransactionManager transactionManager;
   @Autowired private Clock clock;
 
+  private final DeletionSettingsService deletionSettings = mock(DeletionSettingsService.class);
   private final List<Long> sessionIds = new ArrayList<>();
   private TransactionTemplate transactions;
   private CaseHandoverRetentionService retention;
@@ -114,8 +120,10 @@ class CaseHandoverRetentionMariaDbIT {
   void createCounsellors() {
     TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
     transactions = new TransactionTemplate(transactionManager);
-    retention = new CaseHandoverRetentionService(requests, repairTasks, clock, transactionManager);
-    setField(retention, "retentionDays", 365);
+    retention =
+        new CaseHandoverRetentionService(
+            requests, repairTasks, deletionSettings, clock, transactionManager);
+    retentionIs(Duration.ofDays(365));
     claimRepository.deleteById(CaseHandoverRetentionScheduler.TASK_NAME);
     transactions.executeWithoutResult(
         ignored -> {
@@ -225,13 +233,30 @@ class CaseHandoverRetentionMariaDbIT {
   }
 
   @Test
-  void aNonPositivePeriodDeletesNothing() {
+  void switchedOffItDeletesNothing() {
     Long tenantSeven = session(7L, OWNER);
     Long denial = row(tenantSeven, COLLEAGUE, Status.DENIED, null, null, OLD);
-    setField(retention, "retentionDays", 0);
+    retentionIs(null);
 
     assertThat(retention.purgeExpired()).isZero();
     assertThat(existing(denial)).containsExactly(denial);
+  }
+
+  @Test
+  void aPeriodOfSecondsOrImmediatelyIsHonoured_andOpenWorkStays() {
+    Long tenantSeven = session(7L, OWNER);
+    Long older = row(tenantSeven, COLLEAGUE, Status.DENIED, null, null, NOW.minusSeconds(31));
+    Long newer = row(tenantSeven, OTHER, Status.DENIED, null, null, NOW.minusSeconds(29));
+    Long other = session(7L, OWNER);
+    Long pending = row(other, COLLEAGUE, Status.PENDING, null, null, OLD);
+
+    retentionIs(Duration.ofSeconds(30));
+    retention.purgeExpired();
+    assertThat(existing(older, newer, pending)).containsExactlyInAnyOrder(newer, pending);
+
+    retentionIs(Duration.ZERO);
+    retention.purgeExpired();
+    assertThat(existing(older, newer, pending)).containsExactly(pending);
   }
 
   @Test
@@ -267,9 +292,14 @@ class CaseHandoverRetentionMariaDbIT {
     assertThat(existing(denial)).isEmpty();
   }
 
+  private void retentionIs(Duration period) {
+    when(deletionSettings.periodOf(DeletionSettingKey.CASE_HANDOVER_RETENTION))
+        .thenReturn(Optional.ofNullable(period));
+  }
+
   private CaseHandoverRetentionScheduler replica(CaseHandoverRetentionService service) {
     var scheduler = new CaseHandoverRetentionScheduler(service, claimService);
-    setField(scheduler, "claimDuration", Duration.ofHours(12));
+    setField(scheduler, "claimDuration", Duration.ofSeconds(50));
     return scheduler;
   }
 

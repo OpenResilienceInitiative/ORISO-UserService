@@ -49,11 +49,6 @@ public class SessionArchiveService {
   private final @NonNull UserRepository userRepository;
   private final @NonNull PlatformTransactionManager transactionManager;
 
-  /**
-   * Archive a session.
-   *
-   * @param sessionId the session id
-   */
   public void archiveSession(Long sessionId) {
     inReachOfCaller(
         sessionId,
@@ -243,11 +238,6 @@ public class SessionArchiveService {
     sessionRepository.save(session);
   }
 
-  /**
-   * Dearchive a session.
-   *
-   * @param sessionId the session id
-   */
   public void dearchiveSession(Long sessionId) {
     inReachOfCaller(
         sessionId,
@@ -355,6 +345,10 @@ public class SessionArchiveService {
   }
 
   private void refuseMembersOnlyChatSession(Session session) {
+    if (membersOnlyChatAccess.isCaseOfDeletedCircle(session)) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.GROUP_CHAT_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
     if (membersOnlyChatAccess.concerns(session)) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.MEMBERS_ONLY_CHAT_STOP_REQUIRED, HttpStatus.CONFLICT);

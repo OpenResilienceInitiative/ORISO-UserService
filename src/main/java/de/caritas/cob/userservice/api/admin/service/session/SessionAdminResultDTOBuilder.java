@@ -30,11 +30,6 @@ public class SessionAdminResultDTOBuilder implements HalLinkBuilder {
 
   private SessionAdminResultDTOBuilder() {}
 
-  /**
-   * Creates an {@link SessionAdminResultDTOBuilder} instance.
-   *
-   * @return a instance of {@link SessionAdminResultDTOBuilder}
-   */
   public static SessionAdminResultDTOBuilder getInstance() {
     return new SessionAdminResultDTOBuilder();
   }

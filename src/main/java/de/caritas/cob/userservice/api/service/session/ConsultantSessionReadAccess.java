@@ -135,7 +135,7 @@ class ConsultantSessionReadAccess {
           && viewer.isInAgency(session.getAgencyId())) return true;
       if (supervisions.get().contains(session.getId()) || memberOf(session)) return true;
       if ((session.isTeamSession() || newEnquiry)
-          && AnonymousSessionRegistration.matches(session)
+          && session.isAnonymousStyle()
           && session.getMainTopicId() != null
           && topicIds.get().contains(session.getMainTopicId())) return true;
       // Only a new anonymous queue item can be offered by consulting type alone.

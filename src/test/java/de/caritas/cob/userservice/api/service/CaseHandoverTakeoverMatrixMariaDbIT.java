@@ -543,7 +543,7 @@ class CaseHandoverTakeoverMatrixMariaDbIT {
     verify(repairService, never()).enqueueRemoval(any(), any(), any(), any(), any());
   }
 
-  // ── world building ────────────────────────────────────────────────────────
+  // world building
 
   /**
    * An accepted case owned by the previous counsellor, with the Matrix room as ORISO provisions it:

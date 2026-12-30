@@ -22,6 +22,7 @@ import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
+import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,6 +46,8 @@ class MembersOnlyRevocationTest {
           mock(de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService.class);
   private final de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callErasure =
       mock(de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure.class);
+  private final TeamDiscussionRoomCleanupService roomCleanup =
+      mock(TeamDiscussionRoomCleanupService.class);
   private final MembersOnlyRevocation revocation =
       new MembersOnlyRevocation(
           sessions,
@@ -55,7 +58,8 @@ class MembersOnlyRevocationTest {
           chats,
           shutdown,
           moderatorPower,
-          callErasure);
+          callErasure,
+          roomCleanup);
 
   private final Consultant creator = consultant("creator");
   private final Consultant owner = consultant("owner");
@@ -228,6 +232,25 @@ class MembersOnlyRevocationTest {
     verify(supervisions).save(supervision);
   }
 
+  /** ORISO-Frontend#2974: its session stays, so nothing else would ever purge these rooms. */
+  @Test
+  void aDeletedChatTakesTheSideRoomsOfItsCaseAlong_evenOfDeletedSupervisors() {
+    session.setId(9L);
+    session.setMatrixRoomId("!room:oriso");
+    when(chat.getMatrixRoomId()).thenReturn("!room:oriso");
+    when(sessions.findByMatrixRoomId("!room:oriso")).thenReturn(Optional.of(session));
+    when(supervisions.findBySessionId(9L))
+        .thenReturn(
+            java.util.stream.Stream.of("!side:oriso", "!side:oriso", "!room:oriso", null)
+                .map(room -> SessionSupervisor.builder().matrixRoomId(room).isActive(false).build())
+                .toList());
+
+    revocation.retireCaseOf(chat);
+
+    verify(roomCleanup).purgeAfterCommit(9L, "!side:oriso");
+    org.mockito.Mockito.verifyNoMoreInteractions(roomCleanup);
+  }
+
   @Test
   void aDeletedChatWithoutParticipationsStillFindsItsSessionByRoom() {
     when(participants.findBySeriesId(5L)).thenReturn(List.of());
@@ -275,6 +298,7 @@ class MembersOnlyRevocationTest {
     var kept = revocation.keepCaseOnDeletionOf(session, creator);
 
     assertThat(kept).isTrue();
+    verifyNoInteractions(roomCleanup);
     assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.DONE);
     verify(sessions).save(session);
   }
@@ -339,6 +363,45 @@ class MembersOnlyRevocationTest {
     verify(participants).delete(held);
     verify(membership).removeParticipantFromRoom(chat, "@owner:oriso");
     verify(chats, never()).delete(chat);
+    verifyNoInteractions(shutdown);
+  }
+
+  /** Taking the shared Matrix account out of the room would lock out the new owner. */
+  @Test
+  void aNewOwnerWithTheSameMatrixAccountStaysInTheRoom() {
+    var deleted = consultant("owner");
+    deleted.setMatrixUserId("@shared:oriso");
+    creator.setMatrixUserId("@shared:oriso");
+    var held = stored(1L, "owner", ParticipantRole.OWNER);
+    var older = stored(2L, "creator", ParticipantRole.PARTICIPANT);
+    when(participants.findByConsultantId("owner")).thenReturn(List.of(held));
+    when(participants.findBySeriesId(5L)).thenReturn(List.of(held, older));
+    when(chats.findById(5L)).thenReturn(Optional.of(chat));
+    when(consultants.findByIdAndDeleteDateIsNull("creator")).thenReturn(Optional.of(creator));
+
+    revocation.revokeAllAccessOf(deleted);
+
+    assertThat(older.getRole()).isEqualTo(ParticipantRole.OWNER);
+    verify(participants).delete(held);
+    verify(membership, never()).removeParticipantFromRoom(any(), any());
+  }
+
+  /** ORISO-Frontend#2974: the admin decided to delete it with the account. */
+  @Test
+  void aChatThatIsDeletedWithTheAccountGetsNoNewOwner() {
+    var deleted = consultant("owner");
+    deleted.setMatrixUserId("@owner:oriso");
+    var held = stored(1L, "owner", ParticipantRole.OWNER);
+    when(chat.isDeletionPending()).thenReturn(true);
+    when(participants.findByConsultantId("owner")).thenReturn(List.of(held));
+    when(chats.findById(5L)).thenReturn(Optional.of(chat));
+
+    revocation.revokeAllAccessOf(deleted);
+
+    verify(chat, never()).setChatOwner(any());
+    verify(chats, never()).delete(chat);
+    verify(participants).delete(held);
+    verify(membership).removeParticipantFromRoom(chat, "@owner:oriso");
     verifyNoInteractions(shutdown);
   }
 

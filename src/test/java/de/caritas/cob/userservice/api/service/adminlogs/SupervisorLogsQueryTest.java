@@ -77,6 +77,67 @@ class SupervisorLogsQueryTest {
     assertThat(result.getData()).allSatisfy(e -> assertThat(e.getTenantId()).isEqualTo(4L));
   }
 
+  /**
+   * ORISO-Frontend#2974: the supervisor's account is deleted and their rows stay with the cases.
+   * The log keeps every event, without the name.
+   */
+  @Test
+  void aDeletedSupervisor_Should_StayInTheLogWithoutAName() {
+    tenantAdminOf(4L);
+    db.jdbc.update("UPDATE session_supervisor SET supervisor_consultant_id = NULL");
+    db.jdbc.update("DELETE FROM consultant WHERE consultant_id = 'sup'");
+
+    var result = list(AdminLogFilter.none());
+
+    assertThat(result.getTotal()).isEqualTo(5);
+    assertThat(result.getData())
+        .extracting(SupervisorLogEntry::getAction)
+        .containsExactly("REPLACED", "REMOVED", "ADDED", "ADDED", "ADDED");
+    assertThat(result.getData())
+        .allSatisfy(
+            entry -> {
+              assertThat(entry.getSupervisorConsultantId()).isNull();
+              assertThat(entry.getSupervisorName()).isNull();
+              assertThat(entry.getActorConsultantId()).isEqualTo("act");
+            });
+  }
+
+  /** The one who added it is deleted, and the case had no other owner to name. */
+  @Test
+  void aDeletedAdder_Should_StayInTheLogWithoutAName() {
+    tenantAdminOf(4L);
+    db.jdbc.update("UPDATE session_supervisor SET added_by_consultant_id = NULL WHERE id = 101");
+
+    var result = list(AdminLogFilter.none());
+
+    assertThat(result.getTotal()).isEqualTo(5);
+    assertThat(result.getData())
+        .filteredOn(entry -> entry.getRelationId() == 101L)
+        .singleElement()
+        .satisfies(
+            entry -> {
+              assertThat(entry.getSupervisorName()).isEqualTo("Sup One");
+              assertThat(entry.getActorName()).isNull();
+            });
+  }
+
+  /** CodeRabbit on #2025: the case owner who took the adder's place did not add it. */
+  @Test
+  void theOwnerWhoReplacedADeletedAdder_Should_NotBeNamedInTheLog() {
+    tenantAdminOf(4L);
+    db.jdbc.update("UPDATE session_supervisor SET added_by_replaced = TRUE WHERE id = 101");
+
+    assertThat(list(AdminLogFilter.none()).getData())
+        .filteredOn(entry -> entry.getRelationId() == 101L)
+        .singleElement()
+        .satisfies(
+            entry -> {
+              assertThat(entry.getActorConsultantId()).isNull();
+              assertThat(entry.getActorUsername()).isNull();
+              assertThat(entry.getActorName()).isNull();
+            });
+  }
+
   @Test
   void tenantAdmin_Should_ReadNothing_When_ForeignTenantRequested() {
     tenantAdminOf(4L);

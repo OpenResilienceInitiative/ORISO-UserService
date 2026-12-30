@@ -23,6 +23,7 @@ public class ConsultantHardDeleteClaimService {
 
   private final @NonNull ConsultantRepository consultantRepository;
   private final @NonNull DeletionLifecycleService deletionLifecycleService;
+  private final @NonNull ConsultantCircleDeletionGate circleDeletionGate;
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public Optional<Consultant> claim(String consultantId) {
@@ -34,7 +35,9 @@ public class ConsultantHardDeleteClaimService {
     boolean retryingPartialFailure =
         consultant.getDeletionLifecycleState()
             == DeletionLifecycleState.HARD_DELETE_PARTIAL_FAILURE;
-    if (!retryingPartialFailure && !deletionLifecycleService.isReadyForHardDelete(consultant)) {
+    if (!retryingPartialFailure
+        && (!deletionLifecycleService.isReadyForHardDelete(consultant)
+            || circleDeletionGate.holdsBack(consultant))) {
       consultantRepository.save(consultant);
       return Optional.empty();
     }

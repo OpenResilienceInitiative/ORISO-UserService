@@ -351,12 +351,6 @@ public class ConsultantAdminFacade {
     caseSharingTypeChangeStamper.stampBeforeSettingChange(agencyId, agency.getTenantId());
   }
 
-  /**
-   * Marks the {@link ConsultantAgency} as deleted.
-   *
-   * @param consultantId the consultant id
-   * @param agencyId the agency id
-   */
   public void markConsultantAgencyForDeletion(String consultantId, Long agencyId) {
     adminScope.assertMay(Target.counsellor(consultantId));
     adminScope.assertMay(Target.removedAgencies(List.of(agencyId)));
@@ -373,11 +367,6 @@ public class ConsultantAdminFacade {
     consultantAgencyAdminService.markConsultantAgenciesForDeletion(consultantId, agencyIds);
   }
 
-  /**
-   * Marks the {@link Consultant} as deleted.
-   *
-   * @param consultantId the consultant id
-   */
   public void markConsultantForDeletion(String consultantId, Boolean forceDeleteSessions) {
     adminScope.assertMay(Target.counsellor(consultantId));
     this.consultantAdminService.markConsultantForDeletion(consultantId, forceDeleteSessions);

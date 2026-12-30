@@ -19,7 +19,9 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import java.util.ArrayList;
@@ -42,6 +44,10 @@ public class DeleteMatrixAskerActionTest {
   @Mock private MatrixSynapseService matrixSynapseService;
 
   @Mock private SessionRepository sessionRepository;
+
+  @Mock private UserRepository userRepository;
+
+  @Mock private ConsultantRepository consultantRepository;
 
   @BeforeEach
   public void setup() {
@@ -132,5 +138,45 @@ public class DeleteMatrixAskerActionTest {
     AskerDeletionWorkflowDTO workflowDTO = new AskerDeletionWorkflowDTO(user, new ArrayList<>());
 
     assertDoesNotThrow(() -> deleteMatrixAskerAction.execute(workflowDTO));
+  }
+
+  @Test
+  void execute_Should_leaveTheMatrixAccountAlone_When_anotherUserHoldsItNow() {
+    var workflowDTO = new AskerDeletionWorkflowDTO(deletedUser(), new ArrayList<>());
+    when(userRepository.isMatrixAccountUsedByAnother(MATRIX_USER_ID, "deleted-user"))
+        .thenReturn(true);
+
+    deleteMatrixAskerAction.execute(workflowDTO);
+
+    verifyNoInteractions(matrixSynapseService);
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
+  @Test
+  void execute_Should_leaveTheMatrixAccountAlone_When_aCounsellorHoldsItNow() {
+    var workflowDTO = new AskerDeletionWorkflowDTO(deletedUser(), new ArrayList<>());
+    when(consultantRepository.isMatrixAccountUsedByAnother(MATRIX_USER_ID, "deleted-user"))
+        .thenReturn(true);
+
+    deleteMatrixAskerAction.execute(workflowDTO);
+
+    verifyNoInteractions(matrixSynapseService);
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
+  @Test
+  void execute_Should_deactivateMatrixUser_When_theCounsellorIsTheSamePerson() {
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+
+    deleteMatrixAskerAction.execute(new AskerDeletionWorkflowDTO(deletedUser(), new ArrayList<>()));
+
+    verify(matrixSynapseService).deactivateUser(MATRIX_USER_ID);
+  }
+
+  private static User deletedUser() {
+    var user = new User();
+    user.setUserId("deleted-user");
+    user.setMatrixUserId(MATRIX_USER_ID);
+    return user;
   }
 }

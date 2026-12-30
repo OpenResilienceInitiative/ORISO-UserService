@@ -331,6 +331,21 @@ public class SessionSupervisorController {
   }
 
   /**
+   * The rooms of ended supervisions of a case, to be read only (ORISO-Frontend#2974). Never for the
+   * advice seeker.
+   */
+  @GetMapping("/{sessionId}/supervisors/history")
+  public ResponseEntity<List<SessionSupervisorFacade.EndedSupervisionRoom>> getSupervisionHistory(
+      @PathVariable("sessionId") @NotNull Long sessionId) {
+    Consultant currentConsultant = userAccountService.retrieveValidatedConsultant();
+    if (currentConsultant == null) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
+    return ResponseEntity.ok(
+        sessionSupervisorFacade.getEndedSupervisionRooms(sessionId, currentConsultant));
+  }
+
+  /**
    * List the ADR-008 supervision reasons a client may choose from, mirroring how case-handover
    * serves its reasons. Static enum data — no session context needed.
    *
@@ -359,7 +374,10 @@ public class SessionSupervisorController {
         supervisorMatrixUserId == null || supervisorMatrixUserId.isBlank()
             ? null
             : supervisorMatrixUserId);
-    dto.setAddedByConsultantId(supervisor.getAddedByConsultant().getId());
+    dto.setAddedByConsultantId(
+        supervisor.getAddedByConsultant() == null
+            ? null
+            : supervisor.getAddedByConsultant().getId());
     dto.setAddedDate(supervisor.getAddedDate());
     dto.setMatrixRoomId(supervisor.getMatrixRoomId());
     // Expose the decoded, human-readable justification as `notes` — never the raw stored value,
@@ -389,7 +407,6 @@ public class SessionSupervisorController {
     }
   }
 
-  /** Request DTO for adding a supervisor. */
   public static class AddSupervisorRequestDTO {
     @NotNull private String supervisorConsultantId;
 

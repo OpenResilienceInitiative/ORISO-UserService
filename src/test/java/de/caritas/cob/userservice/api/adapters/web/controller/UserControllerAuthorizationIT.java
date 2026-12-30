@@ -66,6 +66,7 @@ import de.caritas.cob.userservice.api.admin.service.consultant.update.Consultant
 import de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue;
 import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.facade.CreateSessionFacade;
+import de.caritas.cob.userservice.api.facade.DeleteCircleFacade;
 import de.caritas.cob.userservice.api.facade.EmailNotificationFacade;
 import de.caritas.cob.userservice.api.facade.GetChatFacade;
 import de.caritas.cob.userservice.api.facade.GetChatMembersFacade;
@@ -229,6 +230,7 @@ class UserControllerAuthorizationIT {
   @MockitoBean private GetChatFacade getChatFacade;
   @MockitoBean private ChatPermissionVerifier chatPermissionVerifier;
   @MockitoBean private StopChatFacade stopChatFacade;
+  @MockitoBean private DeleteCircleFacade deleteCircleFacade;
   @MockitoBean private GetChatMembersFacade getChatMembersFacade;
   @MockitoBean private UserHelper userHelper;
   @MockitoBean private CreateSessionFacade createSessionFacade;
@@ -1883,6 +1885,48 @@ class UserControllerAuthorizationIT {
         .andExpect(status().isBadRequest());
   }
 
+  /** DELETE on /users/chat/{chatId} (ORISO-Frontend#2730) */
+  @Test
+  @WithMockUser(
+      authorities = {
+        AuthorityValue.USER_DEFAULT,
+        AuthorityValue.START_CHAT,
+        AuthorityValue.STOP_CHAT,
+        AuthorityValue.USER_ADMIN
+      })
+  void deleteChat_Should_ReturnForbidden_WhenNoUpdateChatAuthority() throws Exception {
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                    "/users/chat/1")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE))
+        .andExpect(status().isForbidden());
+
+    verifyNoMoreInteractions(deleteCircleFacade);
+  }
+
+  @Test
+  @WithMockUser(authorities = {AuthorityValue.UPDATE_CHAT})
+  void deleteChat_Should_ReturnForbidden_WhenNoCsrfTokens() throws Exception {
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                "/users/chat/1"))
+        .andExpect(status().isForbidden());
+
+    verifyNoMoreInteractions(deleteCircleFacade);
+  }
+
+  @Test
+  @WithMockUser(authorities = {AuthorityValue.UPDATE_CHAT})
+  void deleteChat_Should_ReturnNoContent_WhenProperlyAuthorized() throws Exception {
+    mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                    "/users/chat/1")
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE))
+        .andExpect(status().isNoContent());
+  }
+
   /** GET on /users/chat/{chatId}/members */
   @Test
   void getChatMembers_Should_ReturnUnauthorizedAndCallNoMethods_WhenNoKeycloakAuthorization()
@@ -2869,7 +2913,7 @@ class UserControllerAuthorizationIT {
     verifyNoMoreInteractions(requestedContactSheetService);
   }
 
-  // ── FE#1876 ─────────────────────────────────────────────────────────────
+  // FE#1876
 
   private static final String PATH_RECOMMEND_FURTHER_COUNSELLING =
       "/users/sessions/123/further-counselling-recommendation";

@@ -7,11 +7,6 @@ public class ForbiddenException extends CustomHttpStatusException {
 
   private static final long serialVersionUID = 7560597708504748234L;
 
-  /**
-   * Forbidden exception.
-   *
-   * @param message the message
-   */
   public ForbiddenException(String message) {
     super(message, LogService::logForbidden);
   }

@@ -90,11 +90,12 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   private static final String MESSAGE_EVENT_FILTER =
       "{\"types\":[\"m.room.message\",\"m.room.encrypted\",\"m.sticker\"]}";
   private static final String ENDPOINT_PURGE_ROOM = "/_synapse/admin/v2/rooms/{roomId}";
+  private static final String ENDPOINT_ROOM_DELETE_STATUS =
+      "/_synapse/admin/v2/rooms/{roomId}/delete_status";
   private static final String ENDPOINT_ROOM_MEMBERS = "/_synapse/admin/v1/rooms/{roomId}/members";
   private static final String ENDPOINT_ROOM_ALIAS = "/_matrix/client/v3/directory/room/{roomAlias}";
   private static final String ENDPOINT_ROOM_STATE = "/_synapse/admin/v1/rooms/{roomId}/state";
   private static final String ENDPOINT_JOINED_ROOMS = "/_matrix/client/r0/joined_rooms";
-  private static final String ENDPOINT_PRESENCE = "/_matrix/client/r0/presence/{userId}/status";
   private static final String ENDPOINT_SEND_MESSAGE =
       "/_matrix/client/r0/rooms/{roomId}/send/m.room.message/{txnId}";
   private static final String ENDPOINT_ROOM_EVENT =
@@ -102,7 +103,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   private static final String ENDPOINT_ROOM_MESSAGES = "/_matrix/client/r0/rooms/{roomId}/messages";
   private static final String ENDPOINT_SEND_TO_DEVICE =
       "/_matrix/client/v3/sendToDevice/{eventType}/{txnId}";
-  private static final long PRESENCE_CACHE_TTL_MS = 10_000L;
   private static final int ROOM_OWNER_POWER_LEVEL = 100;
 
   // The closed-vocabulary error code in a Synapse error body; never the body's free text.
@@ -114,6 +114,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   private final RestTemplate matrixLongPollRestTemplate;
   private final MatrixRoomClient matrixRoomClient;
   private final MatrixMediaClient matrixMediaClient;
+  private final MatrixPresenceClient matrixPresenceClient;
 
   // Every identifier that reaches a log line or an exception message goes through this first.
   private final MatrixIdentifierRedactor redactor;
@@ -153,25 +154,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   // position.
   private final java.util.Map<String, String> syncTokenCache =
       new java.util.concurrent.ConcurrentHashMap<>();
-
-  // Short-lived cache of user presence (matrixUserId -> state + expiry) so the
-  // polled
-  // availability endpoint does not hit Synapse once per consultant on every
-  // request.
-  private final java.util.Map<String, CachedPresence> presenceCache =
-      new java.util.concurrent.ConcurrentHashMap<>();
-
-  private static final class CachedPresence {
-    private final String state;
-    private final boolean available;
-    private final long expiresAt;
-
-    private CachedPresence(String state, boolean available, long expiresAt) {
-      this.state = state;
-      this.available = available;
-      this.expiresAt = expiresAt;
-    }
-  }
 
   // Cached admin access token for admin operations
   private String cachedAdminToken = null;
@@ -244,6 +226,8 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     this.matrixMediaClient = matrixMediaClient;
     this.redactor = redactor;
     this.nowSupplier = nowSupplier;
+    this.matrixPresenceClient =
+        new MatrixPresenceClient(matrixConfig, restTemplate, redactor, nowSupplier);
   }
 
   /**
@@ -1211,7 +1195,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
   @Override
   public boolean updateUserDisplayName(String matrixUserId, String displayName) {
     try {
-      // Get admin token
       String adminToken = getAdminAccessToken();
       if (adminToken == null) {
         log.warn("Could not get admin token for Matrix display name update");
@@ -1258,6 +1241,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    * @param matrixUserId the full Matrix user ID (e.g., @username:domain)
    * @return true if successful, false otherwise
    */
+  @Override
   public boolean deactivateUser(String matrixUserId) {
     return deactivateUser(matrixUserId, true);
   }
@@ -1588,6 +1572,85 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     } catch (Exception ex) {
       log.warn("Failed to purge Matrix room {}: {}", matrixRoomId, redactor.scrub(ex.getMessage()));
       return RoomPurgeOutcome.FAILED;
+    }
+  }
+
+  /** State of Synapse's asynchronous room deletion, as {@link #roomDeletionStatus} reads it. */
+  public enum RoomDeletionStatus {
+    /** A delete task for the room finished: the room and its history are gone. */
+    COMPLETE,
+    /** A delete task is still shutting the room down or purging it. */
+    RUNNING,
+    /** The last delete task failed; the room may still exist. */
+    FAILED,
+    /** Synapse holds no delete task for the room (never deleted, or the status was forgotten). */
+    NO_TASK,
+    /** The status could not be read. */
+    UNKNOWN
+  }
+
+  /**
+   * Reads the state of the room deletions Synapse ran for a room. The v2 room delete ({@link
+   * #purgeRoomOrConfirmGone}) only queues the purge; this tells when it is done (#1117). Synapse
+   * keeps a finished status for a limited time only, so {@link RoomDeletionStatus#NO_TASK} does not
+   * prove the room exists: delete it again, which answers 404 once the room is gone.
+   *
+   * @param matrixRoomId the Matrix room ID
+   * @return {@link RoomDeletionStatus#COMPLETE} once any task for the room finished, else {@link
+   *     RoomDeletionStatus#RUNNING} while one runs, else {@link RoomDeletionStatus#FAILED}
+   */
+  public RoomDeletionStatus roomDeletionStatus(String matrixRoomId) {
+    try {
+      String adminToken = getAdminToken();
+      if (adminToken == null) {
+        return RoomDeletionStatus.UNKNOWN;
+      }
+      var url =
+          MatrixUrlBuilder.buildUrl(
+              matrixConfig, ENDPOINT_ROOM_DELETE_STATUS, java.util.Map.of("roomId", matrixRoomId));
+      var headers = new HttpHeaders();
+      headers.setBearerAuth(adminToken);
+      var body =
+          restTemplate
+              .exchange(
+                  url,
+                  org.springframework.http.HttpMethod.GET,
+                  new HttpEntity<>(headers),
+                  java.util.Map.class)
+              .getBody();
+      var states = new java.util.HashSet<Object>();
+      if (body != null && body.get("results") instanceof java.util.List<?> results) {
+        results.forEach(
+            result -> {
+              if (result instanceof java.util.Map<?, ?> task) {
+                states.add(task.get("status"));
+              }
+            });
+      }
+      if (states.contains("complete")) {
+        return RoomDeletionStatus.COMPLETE;
+      }
+      // Synapse's task scheduler reports scheduled/active; older releases shutting_down/purging.
+      if (states.contains("scheduled")
+          || states.contains("active")
+          || states.contains("purging")
+          || states.contains("shutting_down")) {
+        return RoomDeletionStatus.RUNNING;
+      }
+      return states.contains("failed") ? RoomDeletionStatus.FAILED : RoomDeletionStatus.NO_TASK;
+    } catch (HttpClientErrorException.NotFound ex) {
+      return RoomDeletionStatus.NO_TASK;
+    } catch (Exception ex) {
+      // Not the message: an I/O error names the request URL, which carries the room id, and scrub
+      // only replaces user ids.
+      log.warn(
+          "Could not read the deletion status of Matrix room {}: {}{}",
+          redactor.roomPseudonym(matrixRoomId),
+          ex.getClass().getSimpleName(),
+          ex instanceof org.springframework.web.client.RestClientResponseException response
+              ? " " + response.getStatusCode().value()
+              : "");
+      return RoomDeletionStatus.UNKNOWN;
     }
   }
 
@@ -2171,9 +2234,13 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
    * admin and without the previous room owner ({@code POST
    * /_synapse/admin/v1/rooms/{roomId}/make_room_admin}).
    *
+   * <p>Nothing is handed out in a room closed for deletion: the room is checked before the grant
+   * and again after it, and a level granted while a deletion closed the room is taken back.
+   *
    * @param roomId the Matrix room ID
    * @param userId full Matrix ID of the user to raise
-   * @return true when Synapse accepted the request, false otherwise
+   * @return true when Synapse accepted the request and the room is not closed for deletion, false
+   *     otherwise
    */
   public boolean makeRoomAdmin(String roomId, String userId) {
     if (roomId == null || roomId.isBlank() || userId == null || userId.isBlank()) {
@@ -2183,7 +2250,78 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     if (adminToken == null) {
       return false;
     }
-    return matrixRoomClient.makeRoomAdmin(roomId, userId, adminToken);
+    // The admin keeps the owner level in a deleted chat's room; this would hand it on.
+    var state = readRoomState(roomId);
+    if (state.isEmpty()) {
+      // Unknown is not open: a failed read must not let power into a room closed for deletion.
+      log.warn("No room power is handed out while the room state cannot be read");
+      return false;
+    }
+    var closure = writeClosure();
+    if (closure.isClosure(state.get())) {
+      log.info("No room power is handed out in a room closed for deletion");
+      return false;
+    }
+    boolean raised = matrixRoomClient.makeRoomAdmin(roomId, userId, adminToken);
+    // A deletion that holds none of the caller's locks can close the room between the check above
+    // and the grant. The closure sets its marker before it lowers anybody, so a grant it did not
+    // see finds the marker here; one made before the marker fails the closure's own final check.
+    var after = readRoomState(roomId);
+    if (after.isPresent() && !closure.isClosure(after.get())) {
+      return raised;
+    }
+    // Unknown is not open here either: the level goes back to what it was before the grant.
+    log.info("Room power handed out while the room was closed for deletion is withdrawn");
+    closure.withdrawGrant(roomId, userId, state.get());
+    return false;
+  }
+
+  /**
+   * The user's power level in the room, read as the technical admin and therefore also for somebody
+   * who is not a member. Empty when it cannot be read. Never throws.
+   */
+  public java.util.Optional<Integer> memberPowerLevel(String roomId, String userId) {
+    if (roomId == null || roomId.isBlank() || userId == null || userId.isBlank()) {
+      return java.util.Optional.empty();
+    }
+    try {
+      return readRoomState(roomId)
+          .map(MatrixSynapseService::powerLevelsOf)
+          .filter(power -> !power.isEmpty())
+          .map(
+              power -> {
+                var levels =
+                    power.get("users") instanceof java.util.Map<?, ?> users
+                        ? users
+                        : java.util.Map.of();
+                return Math.toIntExact(
+                    MatrixRoomClient.powerLevel(
+                        levels.get(userId),
+                        MatrixRoomClient.powerLevel(power.get("users_default"), 0)));
+              });
+    } catch (RuntimeException unreadable) {
+      log.warn("Could not read a power level ({})", unreadable.getClass().getSimpleName());
+      return java.util.Optional.empty();
+    }
+  }
+
+  /**
+   * Lowers a joined member to {@code level}, with their own token: Matrix lets nobody else lower a
+   * member who holds as much as the room's owner. Idempotent, and never raises anybody. Never
+   * throws.
+   *
+   * @return true when the member holds at most {@code level} or the room is gone
+   */
+  public boolean lowerOwnPowerLevel(String roomId, String userId, int level) {
+    var current = memberPowerLevel(roomId, userId);
+    if (current.isEmpty()) {
+      return isRoomConfirmedGone(roomId);
+    }
+    if (current.get() <= level) {
+      return true;
+    }
+    var token = loginAsUserAccessToken(userId);
+    return token != null && matrixRoomClient.setUserPowerLevelQuietly(roomId, userId, level, token);
   }
 
   /**
@@ -2324,9 +2462,36 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     return false;
   }
 
+  /**
+   * Closes a deleted chat's room for writing: no person can send or change anything any more,
+   * owners and former owners included; reading stays. See {@link MatrixRoomWriteClosure}. Never
+   * throws and logs no Matrix user ID.
+   *
+   * @return true when the room state confirms the closure
+   */
+  public boolean closeRoomForDeletion(String roomId) {
+    return roomId != null && !roomId.isBlank() && writeClosure().close(roomId);
+  }
+
+  /**
+   * Gives a room closed by {@link #closeRoomForDeletion} its previous power levels again. Never
+   * throws.
+   *
+   * @return true when nothing is left to restore
+   */
+  public boolean reopenRoomAfterDeletionUndo(String roomId) {
+    return roomId != null && !roomId.isBlank() && writeClosure().reopen(roomId);
+  }
+
+  private MatrixRoomWriteClosure writeClosure() {
+    return new MatrixRoomWriteClosure(
+        this,
+        matrixRoomClient,
+        "@" + matrixConfig.getAdminUsername() + ":" + matrixConfig.getServerName());
+  }
+
   @SuppressWarnings("unchecked")
-  private static java.util.Map<String, Object> powerLevelsOf(
-      java.util.List<java.util.Map<?, ?>> state) {
+  static java.util.Map<String, Object> powerLevelsOf(java.util.List<java.util.Map<?, ?>> state) {
     return state.stream()
         .filter(event -> "m.room.power_levels".equals(event.get("type")))
         // Only the event with the empty state key is the room's power levels; any other is not.
@@ -2575,8 +2740,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
             });
   }
 
-  private java.util.Optional<java.util.List<java.util.Map<?, ?>>> readRoomState(
-      String matrixRoomId) {
+  java.util.Optional<java.util.List<java.util.Map<?, ?>>> readRoomState(String matrixRoomId) {
     return readRoomState(matrixRoomId, false);
   }
 
@@ -2886,13 +3050,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     }
   }
 
-  /**
-   * Gets messages from a Matrix room.
-   *
-   * @param roomId the room ID
-   * @param accessToken the access token
-   * @return the list of messages
-   */
   public java.util.List<java.util.Map<String, Object>> getRoomMessages(
       String roomId, String accessToken) {
     try {
@@ -3098,7 +3255,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       String message =
           nonce + "\0" + username + "\0" + password + "\0" + (admin ? "admin" : "notadmin");
 
-      // Get the registration shared secret
       String sharedSecret = matrixConfig.getRegistrationSharedSecret();
 
       // Create HMAC-SHA1 instance
@@ -3506,77 +3662,7 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
     if (adminToken == null) {
       return java.util.Optional.empty();
     }
-    return readPresence(matrixUserId, adminToken).map(presence -> presence.state);
-  }
-
-  /**
-   * Reads a user's presence and computes whether they are currently available, based on activity
-   * recency rather than the (sticky) presence string alone.
-   */
-  private java.util.Optional<CachedPresence> readPresence(String matrixUserId, String adminToken) {
-    if (matrixUserId == null || matrixUserId.isBlank()) {
-      return java.util.Optional.empty();
-    }
-
-    long now = nowSupplier.getAsLong();
-    CachedPresence cached = presenceCache.get(matrixUserId);
-    if (cached != null && !isExpired(cached.expiresAt, now)) {
-      return java.util.Optional.of(cached);
-    }
-
-    try {
-      var url =
-          MatrixUrlBuilder.buildUrl(
-              matrixConfig, ENDPOINT_PRESENCE, java.util.Map.of("userId", matrixUserId));
-      HttpEntity<Void> request = new HttpEntity<>(getClientHttpHeaders(adminToken));
-
-      var response =
-          restTemplate.exchange(
-              url, org.springframework.http.HttpMethod.GET, request, java.util.Map.class);
-
-      var body = response.getBody();
-      if (body != null && body.get("presence") != null) {
-        String state = String.valueOf(body.get("presence"));
-        Long lastActiveAgo = asLong(body.get("last_active_ago"));
-        boolean currentlyActive = Boolean.TRUE.equals(body.get("currently_active"));
-        boolean available = computeAvailable(state, currentlyActive, lastActiveAgo);
-        var presence = new CachedPresence(state, available, now + PRESENCE_CACHE_TTL_MS);
-        // Cache only successful lookups; failures stay uncached so they retry next poll
-        // (preserving the "every lookup failed -> fall back" semantics in callers).
-        presenceCache.put(matrixUserId, presence);
-        return java.util.Optional.of(presence);
-      }
-      return java.util.Optional.empty();
-    } catch (Exception ex) {
-      log.warn(
-          "Matrix presence lookup failed for {}: {}",
-          redactor.pseudonym(matrixUserId),
-          redactor.scrub(ex.getMessage()));
-      return java.util.Optional.empty();
-    }
-  }
-
-  /**
-   * A consultant is treated as available when actively connected, or when their last Matrix
-   * activity is recent enough. {@code offline} is never available, and a lingering {@code
-   * online}/{@code unavailable} with stale {@code last_active_ago} is correctly excluded.
-   */
-  private boolean computeAvailable(String state, boolean currentlyActive, Long lastActiveAgo) {
-    if ("offline".equals(state)) {
-      return false;
-    }
-    if (currentlyActive) {
-      return true;
-    }
-    if (lastActiveAgo != null) {
-      return lastActiveAgo <= matrixConfig.getPresenceActiveThresholdMs();
-    }
-    // No activity timestamp from Synapse — only trust an explicit "online".
-    return "online".equals(state);
-  }
-
-  private Long asLong(Object value) {
-    return value instanceof Number ? ((Number) value).longValue() : null;
+    return matrixPresenceClient.findState(matrixUserId, adminToken);
   }
 
   /**
@@ -3603,34 +3689,6 @@ public class MatrixSynapseService implements MatrixUserClient, MatrixRoomMembers
       log.warn("Matrix admin token unavailable; cannot determine consultant presence");
       return java.util.Optional.empty();
     }
-    if (matrixUserIds == null || matrixUserIds.isEmpty()) {
-      return java.util.Optional.of(java.util.Set.of());
-    }
-
-    int candidateCount = matrixUserIds.size();
-    java.util.Set<String> online = new java.util.HashSet<>();
-    int resolved = 0;
-    for (String matrixUserId : matrixUserIds) {
-      if (matrixUserId == null || matrixUserId.isBlank()) {
-        continue;
-      }
-      var presence = readPresence(matrixUserId, adminToken);
-      if (presence.isEmpty()) {
-        continue;
-      }
-      resolved++;
-      if (presence.get().available) {
-        online.add(matrixUserId);
-      }
-    }
-
-    log.info(
-        "Matrix presence: candidates={}, resolved={}, available={}",
-        candidateCount,
-        resolved,
-        online.size());
-
-    // No lookup succeeded -> presence genuinely unavailable; let callers fall back.
-    return resolved > 0 ? java.util.Optional.of(online) : java.util.Optional.empty();
+    return matrixPresenceClient.findAvailable(matrixUserIds, adminToken);
   }
 }

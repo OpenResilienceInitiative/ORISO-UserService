@@ -20,6 +20,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.ConsultantService;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.chat.GroupChatRoleService;
 import de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.service.chat.GroupWaitingRoomService;
@@ -50,20 +51,13 @@ public class JoinAndLeaveChatFacade {
   private final GroupWaitingRoomService groupWaitingRoom;
   private final UserChatRepository userChatRepository;
 
-  /**
-   * Join a chat.
-   *
-   * @param chatId the chat id
-   * @param authenticatedUser the authenticated user
-   */
   public void joinChat(Long chatId, AuthenticatedUser authenticatedUser) {
     Chat chat = getChat(chatId);
     if (chat.isAppointmentRoom())
       throw new de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException(
           "Use the calendar invitation.");
     this.chatPermissionVerifier.verifyPermissionForChat(chat);
-    if (chat.isRepetitive()
-        && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
+    if (ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
       recurringStops.withLockedOccurrence(
           chat,
           locked -> {
@@ -78,8 +72,9 @@ public class JoinAndLeaveChatFacade {
 
   private void joinCurrentOccurrence(
       Chat chat, AuthenticatedUser authenticatedUser, Long requestedChatId) {
-    // Checked again on the occurrence this join works on (the locked row for a recurring circle):
+    // Checked again on the occurrence this join works on (the locked row for a circle):
     // nobody is added to the room of a circle the moderation has not started.
+    CircleDeletionGuard.requireNotDeleted(chat);
     requireStarted(chat);
     requireMatrixRoom(chat);
     String matrixUserId = retrieveMatrixUserId(authenticatedUser);
@@ -179,6 +174,8 @@ public class JoinAndLeaveChatFacade {
       throw new de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException(
           "Use the calendar invitation.");
     this.chatPermissionVerifier.verifyPermissionForChat(chat);
+    // The last person to leave closes the circle and its room, which the window has to keep.
+    CircleDeletionGuard.requireNotDeleted(chat);
     requireMatrixRoom(chat);
     if (chat.isRepetitive()
         && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
@@ -186,6 +183,8 @@ public class JoinAndLeaveChatFacade {
           recurringStops.withLockedOccurrence(
               chat,
               locked -> {
+                // The deletion may have committed between the check above and this lock.
+                CircleDeletionGuard.requireNotDeleted(locked);
                 this.chatPermissionVerifier.verifyPermissionForChat(locked);
                 requireMatrixRoom(locked);
                 var leaver = leaveAndFindLast(locked, authenticatedUser);
@@ -198,12 +197,23 @@ public class JoinAndLeaveChatFacade {
           recurringStops.withLockedOccurrence(
               last.chat(),
               locked -> {
+                CircleDeletionGuard.requireNotDeleted(locked);
                 if (!groupChatMembershipService.hasRemainingHumanMembers(
                     locked, last.matrixUserId())) finishLastLeave(locked);
                 return null;
               });
         }
       }
+      return;
+    }
+    if (ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
+      // Only a self-help circle can wait for its deletion; the deletion takes the same locks.
+      recurringStops.withLockedCircle(
+          chat,
+          locked -> {
+            if (leaveAndFindLast(locked, authenticatedUser) != null) finishLastLeave(locked);
+            return null;
+          });
       return;
     }
     if (leaveAndFindLast(chat, authenticatedUser) != null) finishLastLeave(chat);
@@ -268,6 +278,8 @@ public class JoinAndLeaveChatFacade {
             .getChat(chatId)
             .orElseThrow(() -> new NotFoundException("Chat with id %s not found", chatId));
 
+    // A deletion also stops the circle; its own reason tells the client that it will not start.
+    CircleDeletionGuard.requireNotDeleted(chat);
     requireStarted(chat);
     return chat;
   }

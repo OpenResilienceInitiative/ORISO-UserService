@@ -1406,6 +1406,22 @@ public class MatrixRoomClient {
         new HttpEntity<>(power, getClientHttpHeaders(token)));
   }
 
+  /** Replaces the room's power levels; Matrix's refusal reaches the caller as an exception. */
+  void putPowerLevels(String roomId, Map<String, Object> content, String token) {
+    restTemplate.put(
+        buildUrl(ENDPOINT_POWER_LEVELS, Map.of("roomId", roomId)),
+        new HttpEntity<>(content, getClientHttpHeaders(token)));
+  }
+
+  /** Writes a state event with the empty state key; a refusal reaches the caller. */
+  void putRoomState(String roomId, String type, Map<String, Object> content, String token) {
+    restTemplate.put(
+        buildUrl(
+            "/_matrix/client/v3/rooms/{roomId}/state/{eventType}",
+            Map.of("roomId", roomId, "eventType", type)),
+        new HttpEntity<>(content, getClientHttpHeaders(token)));
+  }
+
   public boolean setUserPowerLevel(
       String roomId, String userId, int powerLevel, String accessToken) {
     var memberRef = redactor.pseudonym(userId);

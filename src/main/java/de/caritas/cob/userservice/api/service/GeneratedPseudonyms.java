@@ -70,6 +70,16 @@ public final class GeneratedPseudonyms {
    */
   private final Set<String> legacyHandleBases;
 
+  /**
+   * ORISO-Admin#1527 / ORISO-Frontend#3104: under the geometry and persons avatar sets the Frontend
+   * names an advice seeker colour + shape ("Blauer Kreis 4821", {@code blau_kreis_4821}) or colour
+   * + given name ("Blau Mika 4821", {@code blau_mika_4821}). Generated from the Frontend's own
+   * builders by scripts/contracts/sync-pseudonym-vocabulary.mjs.
+   */
+  private final Set<String> setHandleBases;
+
+  private final Set<String> setDisplayNames;
+
   public GeneratedPseudonyms() {
     try (var input =
         GeneratedPseudonyms.class.getResourceAsStream("/identity/pseudonym-vocabulary.json")) {
@@ -101,6 +111,21 @@ public final class GeneratedPseudonyms {
     } catch (IOException invalid) {
       throw new IllegalStateException("Invalid pseudonym vocabulary", invalid);
     }
+    try (var input =
+        GeneratedPseudonyms.class.getResourceAsStream("/identity/set-pseudonym-names.json")) {
+      if (input == null) throw new IllegalStateException("Missing set pseudonym names");
+      JsonNode setNames = new ObjectMapper().readTree(input);
+      setHandleBases = textsOf(setNames.get("handleBases"));
+      setDisplayNames = textsOf(setNames.get("displayNames"));
+    } catch (IOException invalid) {
+      throw new IllegalStateException("Invalid set pseudonym names", invalid);
+    }
+  }
+
+  private static Set<String> textsOf(JsonNode values) {
+    Set<String> texts = new HashSet<>();
+    for (JsonNode value : values) texts.add(value.asText());
+    return Set.copyOf(texts);
   }
 
   /** The Frontend's handle base: animal word plus the given name spelled in Latin letters. */
@@ -136,6 +161,9 @@ public final class GeneratedPseudonyms {
     if (candidate == null || candidate.isEmpty() || candidate.length() > 255) return false;
     String value = Normalizer.normalize(candidate, Normalizer.Form.NFC);
     if (containsHandle(value)) return true;
+    // A set name keeps its four digits in the display name: "Blauer Kreis 4821".
+    if (value.matches(".+ [1-9][0-9]{3}")
+        && setDisplayNames.contains(value.substring(0, value.length() - 5))) return true;
     for (JsonNode language : languages) {
       for (JsonNode name : language.get("names")) {
         String suffix = " " + name.asText();
@@ -159,7 +187,9 @@ public final class GeneratedPseudonyms {
   public boolean containsHandle(String candidate) {
     if (candidate == null || !candidate.matches("[a-z0-9_]{1,25}_[1-9][0-9]{3}")) return false;
     String base = candidate.substring(0, candidate.length() - 5);
-    return handleBases.contains(base) || legacyHandleBases.contains(base);
+    return handleBases.contains(base)
+        || legacyHandleBases.contains(base)
+        || setHandleBases.contains(base);
   }
 
   private static String slug(String value) {

@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.session;
 
+import de.caritas.cob.userservice.api.adapters.web.dto.UserDTO;
 import de.caritas.cob.userservice.api.model.Session;
 
 /**
@@ -24,6 +25,16 @@ public final class AnonymousSessionRegistration {
     String registrationType =
         session.getRegistrationType() != null ? session.getRegistrationType().name() : null;
     return matches(registrationType, session.getPostcode());
+  }
+
+  /**
+   * Whether a registration request asks for an anonymous-style conversation: only by its own field,
+   * never by the postcode (ORISO-UserService#1050). It is asked once, when the enquiry is created,
+   * and the answer is stored as {@code Session#isAnonymousStyle}. A conversation that is routed to
+   * a counsellor by a link or a booking is never asked.
+   */
+  public static boolean isRequestedBy(UserDTO registration) {
+    return registration != null && registration.isAnonymousStyle();
   }
 
   public static boolean matches(String registrationType, String postcode) {

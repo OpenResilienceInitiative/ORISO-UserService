@@ -29,7 +29,7 @@ class SessionStatisticsServiceTest {
 
   @InjectMocks private SessionStatisticsService service;
 
-  // ─── retrieveSession via sessionId ───────────────────────────────────────
+  // retrieveSession via sessionId
 
   @Test
   void retrieveSession_Should_ReturnDTO_When_SessionFoundById() {
@@ -87,7 +87,7 @@ class SessionStatisticsServiceTest {
         .isInstanceOf(NotFoundException.class);
   }
 
-  // ─── retrieveSession via matrixRoomId ───────────────────────────────────────
+  // retrieveSession via matrixRoomId
 
   @Test
   void retrieveSession_Should_ReturnDTO_When_SessionFoundByMatrixRoomId() {
@@ -108,7 +108,7 @@ class SessionStatisticsServiceTest {
         .isInstanceOf(NotFoundException.class);
   }
 
-  // ─── Bad request — both params null ──────────────────────────────────────
+  // Bad request — both params null
 
   @Test
   void retrieveSession_Should_ThrowBadRequestException_When_BothParamsNull() {
@@ -116,7 +116,7 @@ class SessionStatisticsServiceTest {
         .isInstanceOf(BadRequestException.class);
   }
 
-  // ─── DTO field mapping ────────────────────────────────────────────────────
+  // DTO field mapping
 
   @Test
   void retrieveSession_Should_MapNullDates_When_SessionHasNoDates() {
@@ -153,7 +153,7 @@ class SessionStatisticsServiceTest {
     assertThat(result.getIsTeamSession()).isFalse();
   }
 
-  // ─── helpers ──────────────────────────────────────────────────────────────
+  // helpers
 
   private Session buildSession(Long id, String groupId) {
     return Session.builder()

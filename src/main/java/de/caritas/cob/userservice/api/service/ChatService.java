@@ -15,6 +15,7 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Chat.ChatInterval;
 import de.caritas.cob.userservice.api.model.Chat.ChatModality;
 import de.caritas.cob.userservice.api.model.ChatAgency;
+import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.GroupAppointmentMailOutbox.RecipientRole;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserChat;
@@ -22,6 +23,8 @@ import de.caritas.cob.userservice.api.port.out.ChatAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.UserChatRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
+import de.caritas.cob.userservice.api.service.chat.GroupChatMatrixCleanupService;
 import de.caritas.cob.userservice.api.service.chat.GroupChatParticipantReconciliationService;
 import de.caritas.cob.userservice.api.service.chat.MembersOnlyRevocation;
 import de.caritas.cob.userservice.api.service.notification.GroupAppointmentMailQueue;
@@ -38,7 +41,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Chat service class */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -60,6 +62,7 @@ public class ChatService {
 
   private final @NonNull MembersOnlyRevocation membersOnlyRevocation;
   private final @NonNull MatrixChatShutdownService matrixChatShutdownService;
+  private final @NonNull GroupChatMatrixCleanupService matrixCleanup;
 
   /**
    * Saves a {@link Chat} to MariaDB
@@ -76,6 +79,25 @@ public class ChatService {
     return chatRepository.save(chat);
   }
 
+  /** Opens the chat unless it was opened or deleted since the caller read it. */
+  @Transactional
+  public Chat openChat(Chat observed) {
+    var chat = lockCircle(observed);
+    if (isTrue(chat.isActive())) {
+      throw new ConflictException(
+          String.format("Chat with id %s is already started.", chat.getId()));
+    }
+    chat.setActive(true);
+    return saveChat(chat);
+  }
+
+  /** Only a self-help circle can wait for its deletion; the deletion takes the same locks. */
+  private Chat lockCircle(Chat observed) {
+    return ChatConverter.conversationTypeOf(observed) == ConversationType.SELF_HELP
+        ? matrixCleanup.lockUndeleted(observed)
+        : observed;
+  }
+
   /**
    * Saves a {@link ChatAgency} to MariaDB
    *
@@ -86,13 +108,10 @@ public class ChatService {
     return chatAgencyRepository.save(chatAgency);
   }
 
-  /**
-   * Saves a {@link UserChat} relation
-   *
-   * @param userChat {@link UserChat}
-   * @return saved {@link UserChat}
-   */
+  @Transactional
   public UserChat saveUserChatRelation(UserChat userChat) {
+    // Nobody is added to a circle whose deletion committed after the caller read it.
+    lockCircle(userChat.getChat());
 
     if (userChatRepository.findByChatAndUser(userChat.getChat(), userChat.getUser()).isEmpty()) {
       return userChatRepository.save(userChat);
@@ -132,11 +151,6 @@ public class ChatService {
     return chatRepository.findByMatrixRoomId(matrixRoomId);
   }
 
-  /**
-   * Delete a {@link Chat}
-   *
-   * @param chat the {@link Chat}
-   */
   @Transactional
   public void deleteChat(Chat chat) {
     deleteChatRecords(chat);
@@ -190,12 +204,17 @@ public class ChatService {
     if (!authenticatedUser.getUserId().equals(chat.getChatOwner().getId())) {
       throw new ForbiddenException("Only the chat owner is allowed to change chat settings");
     }
+    CircleDeletionGuard.requireNotDeleted(chat);
     if (isTrue(chat.isActive())) {
       throw new ConflictException(
           String.format(
               "Chat with id %s is active. Therefore changing the chat settings is not supported.",
               chatId));
     }
+
+    // Before the first write: a deletion that committed after the read above is seen here, and one
+    // that comes later waits for this edit.
+    participantReconciliationService.lockForEdit(chat);
 
     int oldRepeatCount = appointmentEvents.seedBeforeEdit(chat);
     Set<String> oldCounselorIds =

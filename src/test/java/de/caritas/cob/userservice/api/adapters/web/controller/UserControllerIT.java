@@ -38,6 +38,7 @@ import de.caritas.cob.userservice.api.config.auth.UserRole;
 import de.caritas.cob.userservice.api.exception.httpresponses.*;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.facade.*;
+import de.caritas.cob.userservice.api.facade.DeleteCircleFacade;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignEnquiryFacade;
 import de.caritas.cob.userservice.api.facade.assignsession.AssignSessionFacade;
 import de.caritas.cob.userservice.api.facade.sessionlist.SessionListFacade;
@@ -366,6 +367,7 @@ class UserControllerIT {
   @MockitoBean private InternalChatInvitationFacade internalChatInvitationFacade;
   @MockitoBean private ChatPermissionVerifier chatPermissionVerifier;
   @MockitoBean private StopChatFacade stopChatFacade;
+  @MockitoBean private DeleteCircleFacade deleteCircleFacade;
   @MockitoBean private GetChatMembersFacade getChatMembersFacade;
   @MockitoBean private CreateUserFacade createUserFacade;
 
@@ -599,7 +601,6 @@ class UserControllerIT {
     assertThat(event.getThrowableProxy()).isNull();
   }
 
-  /** Method: registerUser */
   @Test
   void registerUser_Should_ReturnBadRequest_WhenProvidedWithInvalidRequestBody() throws Exception {
 
@@ -884,7 +885,6 @@ class UserControllerIT {
         .andExpect(status().isBadRequest());
   }
 
-  /** Method: registerNewConsultingType */
   @Test
   void registerNewConsultingType_Should_ReturnBadRequest_When_ProvidedWithInvalidRequestBody()
       throws Exception {
@@ -960,7 +960,6 @@ class UserControllerIT {
         .andExpect(status().isCreated());
   }
 
-  /** Method: acceptEnquiry */
   @Test
   void acceptEnquiry_Should_ReturnInternalServerError_WhenNoConsultantInDbFound() throws Exception {
 
@@ -1809,7 +1808,6 @@ class UserControllerIT {
     assertEquals(DECODED_PASSWORD, argument.getValue().getPassword());
   }
 
-  /** updatePassword() */
   @Test
   void updatePassword_Should_ReturnBadRequest_When_PasswordsAreMissing() throws Exception {
 
@@ -2081,7 +2079,6 @@ class UserControllerIT {
                         .featureGroupChatV2Enabled(true)));
   }
 
-  /** Method: startChat */
   @Test
   void startChat_Should_ReturnBadRequest_WhenPathParamsAreInvalid() throws Exception {
 
@@ -2137,7 +2134,6 @@ class UserControllerIT {
         .andExpect(status().isBadRequest());
   }
 
-  /** Method: getChat */
   @Test
   void getChat_Should_ReturnBadRequest_WhenPathParamsAreInvalid() throws Exception {
 
@@ -2176,7 +2172,6 @@ class UserControllerIT {
     verify(assignChatFacade).assignChat(MATRIX_ROOM_ID, authenticatedUser);
   }
 
-  /** Method: joinChat */
   @Test
   void joinChat_Should_ReturnBadRequest_WhenPathParamsAreInvalid() throws Exception {
 
@@ -2252,7 +2247,6 @@ class UserControllerIT {
         .andExpect(status().is(HttpStatus.OK.value()));
   }
 
-  /** Method: getChat */
   @Test
   void getChatMembers_Should_ReturnBadRequest_WhenPathParamsAreInvalid() throws Exception {
 
@@ -2281,7 +2275,6 @@ class UserControllerIT {
     verify(getChatMembersFacade, times(1)).getChatMembers(Mockito.any());
   }
 
-  /** Method: updateChat */
   @Test
   void updateChat_Should_ReturnBadRequest_WhenPathParamsAreInvalid() throws Exception {
 
@@ -2307,7 +2300,6 @@ class UserControllerIT {
     verify(chatService, times(1)).updateChat(Mockito.anyLong(), Mockito.any(), Mockito.any());
   }
 
-  /** Method: fetchSessionForConsultant */
   @Test
   void fetchSessionForConsultant_Should_ReturnOk_WhenRequestOk() throws Exception {
 
