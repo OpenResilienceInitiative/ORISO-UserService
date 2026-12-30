@@ -13,6 +13,7 @@ import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
+import de.caritas.cob.userservice.api.model.TemporaryAccountSnapshot;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
@@ -119,6 +120,43 @@ class PendingSessionDeletionServiceTest {
             eq("7"),
             eq(3L),
             eq(DeletionAuditOutcome.SCHEDULED));
+  }
+
+  /** The guest clean-up holds the user row, so that row decides which of the two goes first. */
+  @Test
+  void schedule_locksTheAdviceSeekerBeforeTheChat() {
+    service.schedule(session(SessionStatus.IN_PROGRESS));
+
+    var order = org.mockito.Mockito.inOrder(userRepository, sessionRepository);
+    order.verify(userRepository).lockFresh("asker-1");
+    order.verify(sessionRepository).lockFresh(7L);
+  }
+
+  /** The chat was read before the clean-up committed; the locked user row shows that it started. */
+  @Test
+  void schedule_storesNothingOnceTheGuestAccountsDeletionStarted() {
+    var session = session(SessionStatus.IN_PROGRESS);
+    session.setMatrixRoomId("!room:oriso.test");
+    var snapshot = new TemporaryAccountSnapshot();
+    snapshot.setDeletionStartedAt(NOW_UTC);
+    var guest = new User();
+    guest.setUserId("asker-1");
+    guest.setTemporaryAccountSnapshot(snapshot);
+    org.mockito.Mockito.when(userRepository.lockFresh("asker-1"))
+        .thenReturn(java.util.Optional.of(guest));
+
+    assertThatThrownBy(() -> service.schedule(session))
+        .isInstanceOfSatisfying(
+            CustomValidationHttpStatusException.class,
+            refused ->
+                assertThat(refused.getCustomHttpHeaders().getFirst("X-Reason"))
+                    .isEqualTo("TEMPORARY_ACCOUNT_DELETED"));
+
+    assertThat(session.isDeletionPending()).isFalse();
+    assertThat(session.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+    verify(sessionRepository, never()).save(any());
+    org.mockito.Mockito.verifyNoInteractions(
+        deletedChatRooms, deletionAuditService, deletionNoticeService);
   }
 
   /** ADR-049: read-only for everyone, so Matrix takes no more messages either. */

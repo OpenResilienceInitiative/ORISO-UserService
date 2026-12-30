@@ -7,6 +7,8 @@ import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpS
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
+import de.caritas.cob.userservice.api.model.TemporaryAccountSnapshot;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
@@ -84,7 +86,10 @@ public class PendingSessionDeletionService {
   public LocalDateTime schedule(Session requested) {
     // CodeRabbit on #1941: decided on the locked, latest committed row. A second request that read
     // the chat before the first one committed then waits and gets the stored date, instead of
-    // failing on its stale copy. Only the session row is taken, so no lock order can cycle.
+    // failing on its stale copy. The advice seeker's row goes first (user before session, as in the
+    // undo and the purge). The clean-up of temporary accounts holds it while it deletes a guest:
+    // either it sees this deletion and keeps the account for the undo, or this is refused.
+    refuseOnceTheGuestAccountIsBeingDeleted(requested);
     var session =
         sessionRepository
             .lockFresh(requested.getId())
@@ -110,6 +115,23 @@ public class PendingSessionDeletionService {
     audit(session, DeletionAuditOutcome.SCHEDULED);
     deletionNoticeService.chatDeletionScheduled(session);
     return due;
+  }
+
+  /** The same answer as {@code TemporaryAccountDeletedAccessFilter} gives such a guest. */
+  private void refuseOnceTheGuestAccountIsBeingDeleted(Session requested) {
+    if (requested.getUser() == null) {
+      return;
+    }
+    var deletionStarted =
+        userRepository
+            .lockFresh(requested.getUser().getUserId())
+            .map(User::getTemporaryAccountSnapshot)
+            .map(TemporaryAccountSnapshot::getDeletionStartedAt)
+            .isPresent();
+    if (deletionStarted) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.TEMPORARY_ACCOUNT_DELETED, HttpStatus.UNAUTHORIZED);
+    }
   }
 
   /**
