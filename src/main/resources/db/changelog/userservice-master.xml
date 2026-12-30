@@ -371,4 +371,5 @@
   <include file="db/changelog/changeset/20261228_chat_room_state_task_2974/changeSet.xml"/>
   <include file="db/changelog/changeset/20261228_supervision_adder_replaced_2974/changeSet.xml"/>
   <include file="db/changelog/changeset/20261229_circle_cancellation_notice_2974/changeSet.xml"/>
+  <include file="db/changelog/changeset/20261225_call_decline_reply_fe2584/changeSet.xml"/>
 </databaseChangeLog>
