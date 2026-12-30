@@ -258,8 +258,8 @@ class AgencyDeletionCascadeServiceTest {
 
   @Test
   void preview_Should_countWhatGoesWithTheAgency() {
-    when(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, null)).thenReturn(4L);
-    when(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, null)).thenReturn(2L);
+    when(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, null, null)).thenReturn(4L);
+    when(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, null, null)).thenReturn(2L);
     when(sessionRepository.countUnassignedEnquiriesOfAgency(AGENCY)).thenReturn(3L);
     when(consultantAgencyRepository.findActiveConsultantIdsByAgencyId(AGENCY))
         .thenReturn(List.of("solo", "shared"));
@@ -292,8 +292,8 @@ class AgencyDeletionCascadeServiceTest {
     when(userRepository.findActiveAdviceSeekerIdsLinkedToAgency(AGENCY)).thenReturn(List.of("u1"));
     when(adviceSeekerUnlinker.unlink("u1", AGENCY, new CentreOwner(8L, true), NOW_UTC))
         .thenReturn(new Kept(1));
-    when(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, 8L)).thenReturn(0L);
-    when(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, 8L)).thenReturn(1L);
+    when(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, 8L, null)).thenReturn(0L);
+    when(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, 8L, null)).thenReturn(1L);
     when(groupChatDeleter.deleteChatsOf(AGENCY)).thenReturn(new Deleted(0, List.of()));
 
     TenantContext.setCurrentTenant(TenantContext.TECHNICAL_TENANT_ID);
@@ -316,24 +316,24 @@ class AgencyDeletionCascadeServiceTest {
     when(agencyService.getAgencyWithoutCaching(AGENCY))
         .thenReturn(new AgencyDTO().id(AGENCY).tenantId(7L));
 
-    assertThat(tenantsOfTheQueriesAsTenantAdmin(new CentreOwner(7L, true)))
-        .containsOnly(TenantContext.TECHNICAL_TENANT_ID);
+    assertThat(tenantOfTheListingAsTenantAdmin(new CentreOwner(7L, true), null))
+        .isEqualTo(TenantContext.TECHNICAL_TENANT_ID);
   }
 
   /** AdminScope admits a centre AgencyService does not return; it may be another Träger's. */
   @Test
   void aTenantAdminStaysInTheirTenant_When_theCentreIsUnknown() {
-    assertThat(tenantsOfTheQueriesAsTenantAdmin(new CentreOwner(7L, false))).containsOnly(7L);
+    assertThat(tenantOfTheListingAsTenantAdmin(new CentreOwner(7L, false), 7L)).isEqualTo(7L);
   }
 
   @Test
   void aTenantAdminStaysInTheirTenant_When_theCentreHasNoOrAnotherTenant() {
     when(agencyService.getAgencyWithoutCaching(AGENCY)).thenReturn(new AgencyDTO().id(AGENCY));
-    assertThat(tenantsOfTheQueriesAsTenantAdmin(new CentreOwner(7L, false))).containsOnly(7L);
+    assertThat(tenantOfTheListingAsTenantAdmin(new CentreOwner(7L, false), 7L)).isEqualTo(7L);
 
     when(agencyService.getAgencyWithoutCaching(AGENCY))
         .thenReturn(new AgencyDTO().id(AGENCY).tenantId(8L));
-    assertThat(tenantsOfTheQueriesAsTenantAdmin(new CentreOwner(7L, false))).containsOnly(7L);
+    assertThat(tenantOfTheListingAsTenantAdmin(new CentreOwner(7L, false), 7L)).isEqualTo(7L);
   }
 
   @Test
@@ -354,15 +354,21 @@ class AgencyDeletionCascadeServiceTest {
     verifyNoInteractions(adviceSeekerUnlinker, askerUserAdminFacade);
   }
 
-  /** Runs preview and cascade as an admin of Träger 7 and returns the tenant of each query. */
-  private List<Long> tenantsOfTheQueriesAsTenantAdmin(CentreOwner expectedOwner) {
-    var tenants = new ArrayList<Long>();
-    when(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, 7L))
-        .thenAnswer(call -> inCurrentTenant(tenants, 1L));
-    when(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, 7L))
-        .thenAnswer(call -> inCurrentTenant(tenants, 0L));
+  /**
+   * Runs preview and cascade as an admin of Träger 7. The counts of the preview see every Träger,
+   * limited to {@code countedTenant}.
+   *
+   * @return the tenant the advice seekers to handle are listed in
+   */
+  private Long tenantOfTheListingAsTenantAdmin(CentreOwner expectedOwner, Long countedTenant) {
+    var counting = new ArrayList<Long>();
+    var listing = new ArrayList<Long>();
+    when(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, 7L, countedTenant))
+        .thenAnswer(call -> inCurrentTenant(counting, 1L));
+    when(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, 7L, countedTenant))
+        .thenAnswer(call -> inCurrentTenant(counting, 3L));
     when(userRepository.findActiveAdviceSeekerIdsLinkedToAgency(AGENCY))
-        .thenAnswer(call -> inCurrentTenant(tenants, List.of("u1")));
+        .thenAnswer(call -> inCurrentTenant(listing, List.of("u1")));
     when(inviteRevocation.revokeForAgency(AGENCY)).thenReturn(new Revoked(0, 0));
     when(adviceSeekerUnlinker.unlink("u1", AGENCY, expectedOwner, NOW_UTC))
         .thenReturn(new OnlyHere());
@@ -370,14 +376,17 @@ class AgencyDeletionCascadeServiceTest {
 
     TenantContext.setCurrentTenant(7L);
     try {
-      assertThat(service.preview(AGENCY).getAdviceSeekers()).isEqualTo(1L);
+      var preview = service.preview(AGENCY);
+      assertThat(preview.getAdviceSeekers()).isEqualTo(1L);
+      assertThat(preview.getKeptAdviceSeekerSessions()).isEqualTo(3L);
       assertThat(service.cascade(AGENCY).getAdviceSeekers()).isEqualTo(1L);
       assertThat(TenantContext.getCurrentTenant()).isEqualTo(7L);
     } finally {
       TenantContext.clear();
     }
-    assertThat(tenants).hasSize(3);
-    return tenants;
+    assertThat(counting).hasSize(2).containsOnly(TenantContext.TECHNICAL_TENANT_ID);
+    assertThat(listing).hasSize(1);
+    return listing.get(0);
   }
 
   private static <T> T inCurrentTenant(List<Long> tenants, T answer) {

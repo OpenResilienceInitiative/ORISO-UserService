@@ -693,18 +693,27 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
    * cascade runs: advice seekers who belong to no other Beratungsstelle are left out, because the
    * cascade marks their account first and their sessions go with it. An account registered with
    * another Träger than the Beratungsstelle's ({@code centreTenant}) stays as well.
+   *
+   * <p>Call it across all Träger: a session with any of them keeps the account. {@code onlyTenant}
+   * limits what is counted, see {@code CentreOwner#onlyTenant()}.
    */
   @Query(
       "select count(s) from Session s where s.agencyId = :agencyId and s.deleteDate is null"
+          + " and (:onlyTenant is null or coalesce(s.tenantId, 1L) = :onlyTenant)"
           + " and s.user.userId in (select u.userId from User u where u.deleteDate is null"
-          + " and u.userId not like 'group-chat-system%')"
+          + " and u.userId not like 'group-chat-system%'"
+          + " and (:onlyTenant is null or u.tenantId = :onlyTenant))"
           + " and (exists (select 1 from Session s2 where s2.user = s.user"
-          + " and s2.agencyId <> :agencyId and s2.deleteDate is null)"
+          + " and s2.deleteDate is null and (s2.agencyId <> :agencyId"
+          + " or (s2.agencyId = :agencyId and :onlyTenant is not null"
+          + " and coalesce(s2.tenantId, 1L) <> :onlyTenant)))"
           + " or exists (select 1 from UserAgency ua2 where ua2.user = s.user"
           + " and ua2.agencyId <> :agencyId)"
           + " or (:centreTenant is not null and coalesce(s.user.tenantId, 1) <> :centreTenant))")
   long countSessionsOfKeptAdviceSeekers(
-      @Param("agencyId") Long agencyId, @Param("centreTenant") Long centreTenant);
+      @Param("agencyId") Long agencyId,
+      @Param("centreTenant") Long centreTenant,
+      @Param("onlyTenant") Long onlyTenant);
 
   /** Sessions waiting for the nightly purge (ORISO-Admin#1524). */
   List<Session> findAllByDeleteDateNotNull();

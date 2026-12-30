@@ -292,20 +292,29 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
    * go with their Träger only. An account registered with another Träger than the Beratungsstelle's
    * ({@code centreTenant}, null without several Träger) stays (ORISO-Frontend#3066). Counted for
    * the deletion preview.
+   *
+   * <p>Call it across all Träger: a session with any of them keeps the account. {@code onlyTenant}
+   * limits who is counted, see {@code CentreOwner#onlyTenant()}.
    */
   @Query(
       "SELECT COUNT(u) "
           + "FROM User u WHERE u.deleteDate IS NULL"
           + " AND u.userId NOT LIKE 'group-chat-system%'"
-          + " AND (EXISTS (SELECT 1 FROM Session s WHERE s.user = u AND s.agencyId = :agencyId)"
+          + " AND (:onlyTenant IS NULL OR u.tenantId = :onlyTenant)"
+          + " AND (EXISTS (SELECT 1 FROM Session s WHERE s.user = u AND s.agencyId = :agencyId"
+          + " AND (:onlyTenant IS NULL OR COALESCE(s.tenantId, 1L) = :onlyTenant))"
           + " OR EXISTS (SELECT 1 FROM UserAgency ua WHERE ua.user = u AND ua.agencyId = :agencyId))"
           + " AND NOT EXISTS (SELECT 1 FROM Session s2 WHERE s2.user = u"
-          + " AND s2.agencyId <> :agencyId AND s2.deleteDate IS NULL)"
+          + " AND s2.deleteDate IS NULL AND (s2.agencyId <> :agencyId"
+          + " OR (s2.agencyId = :agencyId AND :onlyTenant IS NOT NULL"
+          + " AND COALESCE(s2.tenantId, 1L) <> :onlyTenant)))"
           + " AND NOT EXISTS (SELECT 1 FROM UserAgency ua2 WHERE ua2.user = u"
           + " AND ua2.agencyId <> :agencyId)"
           + " AND (:centreTenant IS NULL OR COALESCE(u.tenantId, 1) = :centreTenant)")
   long countActiveAdviceSeekersOnlyInAgency(
-      @Param("agencyId") Long agencyId, @Param("centreTenant") Long centreTenant);
+      @Param("agencyId") Long agencyId,
+      @Param("centreTenant") Long centreTenant,
+      @Param("onlyTenant") Long onlyTenant);
 
   /**
    * The advice seekers {@link #countActiveAdviceSeekersOfTenant(Long)} counts (ORISO-Admin#1525).
