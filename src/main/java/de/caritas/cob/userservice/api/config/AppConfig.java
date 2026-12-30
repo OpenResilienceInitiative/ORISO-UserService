@@ -1,6 +1,7 @@
 package de.caritas.cob.userservice.api.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal;
 import de.caritas.cob.userservice.api.config.observability.OutboundHttpMetrics;
 import java.time.Clock;
 import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
@@ -38,7 +39,9 @@ public class AppConfig {
   @Bean
   @Primary
   public RestTemplate restTemplate(
-      RestTemplateBuilder builder, OutboundHttpMetrics outboundHttpMetrics) {
+      RestTemplateBuilder builder,
+      OutboundHttpMetrics outboundHttpMetrics,
+      ServiceTokenRenewal serviceTokenRenewal) {
     var restTemplate =
         builder
             .requestFactoryBuilder(ClientHttpRequestFactoryBuilder.jdk())
@@ -46,6 +49,8 @@ public class AppConfig {
             .readTimeout(RestTemplateTimeouts.READ_TIMEOUT)
             .build();
     outboundHttpMetrics.customize(restTemplate);
+    // Outermost, so that the metrics count the rejected attempt and the repeated one.
+    restTemplate.getInterceptors().add(0, serviceTokenRenewal);
     return restTemplate;
   }
 

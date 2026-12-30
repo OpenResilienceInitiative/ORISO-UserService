@@ -39,7 +39,11 @@ public class KeycloakTestConfig {
       UserHelper userHelper) {
 
     var keycloakAuthClient =
-        new KeycloakAuthClient(restTemplate, authenticatedUser, identityClientConfig);
+        new KeycloakAuthClient(
+            restTemplate,
+            authenticatedUser,
+            identityClientConfig,
+            new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal());
 
     return new KeycloakService(
         authenticatedUser,

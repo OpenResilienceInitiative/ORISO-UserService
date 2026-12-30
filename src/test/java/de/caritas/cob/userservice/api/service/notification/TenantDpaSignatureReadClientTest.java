@@ -96,7 +96,14 @@ class TenantDpaSignatureReadClientTest {
         .thenReturn(
             new KeycloakLoginResponseDTO(signedToken(), 120, 0, null, "Bearer", null, null));
     var beans = new StaticListableBeanFactory();
-    beans.addBean("taskBroker", new TaskActorTokenBroker(bindings, taskLogin, receiver, realm));
+    beans.addBean(
+        "taskBroker",
+        new TaskActorTokenBroker(
+            bindings,
+            taskLogin,
+            receiver,
+            realm,
+            new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal()));
     var identity =
         new TaskAwareIdentityClientConfig(
             mock(IdentityConfig.class),

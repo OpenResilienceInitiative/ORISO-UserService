@@ -58,7 +58,11 @@ class BackendTechnicalHttpTest {
       technical.setClientSecret("synthetic-client-secret");
       config.setTechnicalUser(technical);
       var authClient =
-          new KeycloakAuthClient(new RestTemplate(), mock(AuthenticatedUser.class), config);
+          new KeycloakAuthClient(
+              new RestTemplate(),
+              mock(AuthenticatedUser.class),
+              config,
+              new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal());
       ReflectionTestUtils.setField(authClient, "keycloakClientId", "app");
       IdentityAuthentication auth =
           new IdentityAuthentication() {

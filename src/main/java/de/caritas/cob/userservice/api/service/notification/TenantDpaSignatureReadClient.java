@@ -59,11 +59,9 @@ public class TenantDpaSignatureReadClient {
   public List<DpaSignatureDTO> readSignatures(Long tenantId) {
     try {
       return createControllerApi().getDataProcessingAgreementSignatures(tenantId);
-    } catch (RuntimeException exception) {
-      // Deliberately every RuntimeException: the technical-user login inside
-      // addTechnicalUserHeaders wraps HTTP failures in BadRequestException, which is NOT a
-      // RestClientException and would otherwise escape and turn the anonymous hint endpoint's
-      // documented 202 into a 400. Nothing here may surface to that caller.
+    } catch (RestClientException | IllegalStateException exception) {
+      // The service login fails with IllegalStateException, the read with RestClientException.
+      // Neither may surface to the anonymous hint endpoint, whose documented answer is 202.
       //
       // The external exception can carry response details or request identifiers.
       String category =

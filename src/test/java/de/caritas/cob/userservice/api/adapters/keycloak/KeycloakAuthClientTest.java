@@ -54,6 +54,7 @@ class KeycloakAuthClientTest {
   @Mock private RestTemplate restTemplate;
   @Mock private AuthenticatedUser authenticatedUser;
   @Mock private IdentityClientConfig identityClientConfig;
+  @Mock private ServiceTokenRenewal serviceTokenRenewal;
   private LogbackCaptor logCaptor;
 
   @BeforeEach

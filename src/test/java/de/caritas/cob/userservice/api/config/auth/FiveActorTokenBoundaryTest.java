@@ -26,7 +26,11 @@ class FiveActorTokenBoundaryTest {
     var identity = new IdentityConfig();
     identity.setOpenidConnectUrl(issuer.base());
     var authentication =
-        new KeycloakAuthClient(new RestTemplate(), new AuthenticatedUser(), identity);
+        new KeycloakAuthClient(
+            new RestTemplate(),
+            new AuthenticatedUser(),
+            identity,
+            new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal());
     ReflectionTestUtils.setField(authentication, "keycloakClientId", "app");
     var keycloak = new KeycloakConfig();
     keycloak.setAuthServerUrl(issuer.base());
@@ -36,7 +40,8 @@ class FiveActorTokenBoundaryTest {
             FiveActorConfigurationTest.configured(FiveActorConfigurationTest.environment()),
             authentication,
             NimbusJwtDecoder.withJwkSetUri(issuer.base() + "/certs").build(),
-            keycloak);
+            keycloak,
+            new de.caritas.cob.userservice.api.adapters.keycloak.ServiceTokenRenewal());
   }
 
   @AfterEach
