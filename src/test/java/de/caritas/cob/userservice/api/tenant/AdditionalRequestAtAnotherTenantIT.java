@@ -27,6 +27,7 @@ import java.net.http.HttpResponse;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -247,12 +248,12 @@ class AdditionalRequestAtAnotherTenantIT {
     assertThat(send("GET", "/users/consultants/sessions/" + createdSessionId, "").statusCode())
         .isEqualTo(200);
     assertThat(send("GET", "/users/consultants/sessions/" + homeSession.getId(), "").statusCode())
-        .isGreaterThanOrEqualTo(400);
+        .isEqualTo(404);
 
     signInAs(fixtures.consultant(HOME, HOME_AGENCY));
     assertThat(openEnquiries()).containsExactly(homeSession.getId());
     assertThat(send("GET", "/users/consultants/sessions/" + createdSessionId, "").statusCode())
-        .isGreaterThanOrEqualTo(400);
+        .isEqualTo(404);
   }
 
   /** The widening is for the person's own rows and must not follow the person's id elsewhere. */
@@ -286,10 +287,13 @@ class AdditionalRequestAtAnotherTenantIT {
   @ValueSource(strings = {"consultant", "restricted-agency-admin", "single-tenant-admin"})
   void anAccountWithAnyStaffRoleGetsNoWiderView(String staffRole) throws Exception {
     requestAtOtherTenant();
+    var counsellor = fixtures.consultant(OTHER, OTHER_AGENCY);
     Tenants.acrossAll(
         () -> {
           var session = sessions.findById(createdSessionId).orElseThrow();
           session.setMatrixRoomId(ROOM);
+          session.setConsultant(counsellor);
+          session.setStatus(SessionStatus.IN_PROGRESS);
           sessions.save(session);
         });
     signIn(asker.getUserId(), asker.getUsername(), HOME, "user", staffRole);
@@ -297,12 +301,13 @@ class AdditionalRequestAtAnotherTenantIT {
     assertThat(
             send("GET", "/users/sessions/" + createdSessionId + "/enquiry/permission", "")
                 .statusCode())
-        .isNotEqualTo(204);
+        .isEqualTo(400);
     assertThat(
             send("GET", "/users/sessions/" + createdSessionId + "/appointments", "").statusCode())
         .isEqualTo(404);
     // The guards of calls and message events look the conversation up by its room.
     assertThat(Tenants.in(HOME, () -> sessions.findByMatrixRoomId(ROOM))).isEmpty();
+    assertThatAnnouncingReachesNobody("$staff");
   }
 
   /** The account goes with all its chats, so the counsellors of both Träger are told. */
@@ -356,12 +361,10 @@ class AdditionalRequestAtAnotherTenantIT {
   }
 
   private List<Long> deletionNoticeTenants(Consultant recipient) {
-    return Tenants.acrossAll(
-        () ->
-            java.util.stream.StreamSupport.stream(notifications.findAll().spliterator(), false)
-                .filter(notice -> recipient.getId().equals(notice.getRecipientUserId()))
-                .map(EventNotification::getTenantId)
-                .toList());
+    return storedNotifications().stream()
+        .filter(notice -> recipient.getId().equals(notice.getRecipientUserId()))
+        .map(EventNotification::getTenantId)
+        .toList();
   }
 
   /** Settings, counsellors and mails of a conversation are those of its Träger. */
@@ -380,7 +383,7 @@ class AdditionalRequestAtAnotherTenantIT {
 
     var stranger = fixtures.adviceSeeker(HOME);
     signIn(stranger.getUserId(), stranger.getUsername(), HOME, "user");
-    assertThat(send("GET", preference, "").statusCode()).isGreaterThanOrEqualTo(400);
+    assertThat(send("GET", preference, "").statusCode()).isEqualTo(404);
     assertThat(
             send("GET", "/users/sessions/" + createdSessionId + "/appointments", "").statusCode())
         .isEqualTo(404);
@@ -423,14 +426,23 @@ class AdditionalRequestAtAnotherTenantIT {
           sessions.save(session);
         });
 
-    assertThat(announce("$owner")).as("the counsellor is notified").isEqualTo(1);
+    var announced = announce("$owner");
 
-    var counsellorOfTheFirstTenant = fixtures.consultant(HOME, HOME_AGENCY);
-    signInAs(counsellorOfTheFirstTenant);
-    assertThat(announce("$first-tenant")).isZero();
+    assertThat(announced.statusCode()).isEqualTo(204);
+    assertThat(announced.notified())
+        .singleElement()
+        .satisfies(
+            notice -> {
+              assertThat(notice.getRecipientUserId()).isEqualTo(counsellor.getId());
+              assertThat(notice.getSourceSessionId()).isEqualTo(createdSessionId);
+              assertThat(notice.getTenantId()).isEqualTo(OTHER);
+            });
+
+    signInAs(fixtures.consultant(HOME, HOME_AGENCY));
+    assertThatAnnouncingReachesNobody("$first-tenant");
     var stranger = fixtures.adviceSeeker(HOME);
     signIn(stranger.getUserId(), stranger.getUsername(), HOME, "user");
-    assertThat(announce("$stranger")).isZero();
+    assertThatAnnouncingReachesNobody("$stranger");
   }
 
   @Test
@@ -447,7 +459,7 @@ class AdditionalRequestAtAnotherTenantIT {
         });
     signInAs(fixtures.consultant(HOME, HOME_AGENCY));
     assertThat(send("PUT", "/users/sessions/" + createdSessionId + "/dearchive", "").statusCode())
-        .isGreaterThanOrEqualTo(400);
+        .isEqualTo(404);
 
     signInAs(counsellor);
     var restored = send("PUT", "/users/sessions/" + createdSessionId + "/dearchive", "");
@@ -457,14 +469,35 @@ class AdditionalRequestAtAnotherTenantIT {
     assertThat(stored.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
   }
 
-  /** How many people the caller's message in the other tenant's room notifies. */
-  private long announce(String eventId) throws Exception {
-    long before = Tenants.acrossAll(() -> notifications.count());
-    send(
-        "POST",
-        "/users/event-notifications/message-events",
-        "{\"roomId\":\"" + ROOM + "\",\"matrixEventId\":\"" + eventId + "\"}");
-    return Tenants.acrossAll(() -> notifications.count()) - before;
+  private record Announcement(int statusCode, List<EventNotification> notified) {}
+
+  /** What the caller's message in the other tenant's room answers, and whom it notifies. */
+  private Announcement announce(String eventId) throws Exception {
+    var before = storedNotifications().stream().map(EventNotification::getId).toList();
+    var answer =
+        send(
+            "POST",
+            "/users/event-notifications/message-events",
+            "{\"roomId\":\"" + ROOM + "\",\"matrixEventId\":\"" + eventId + "\"}");
+    return new Announcement(
+        answer.statusCode(),
+        storedNotifications().stream().filter(row -> !before.contains(row.getId())).toList());
+  }
+
+  /**
+   * The room is unknown to a caller who may not see its conversation, and an unknown room is
+   * answered like any other, so the answer does not tell that the conversation exists.
+   */
+  private void assertThatAnnouncingReachesNobody(String eventId) throws Exception {
+    var ignored = announce(eventId);
+
+    assertThat(ignored.statusCode()).isEqualTo(204);
+    assertThat(ignored.notified()).isEmpty();
+  }
+
+  private List<EventNotification> storedNotifications() {
+    return Tenants.acrossAll(
+        () -> StreamSupport.stream(notifications.findAll().spliterator(), false).toList());
   }
 
   private void requestAtOtherTenant() throws Exception {

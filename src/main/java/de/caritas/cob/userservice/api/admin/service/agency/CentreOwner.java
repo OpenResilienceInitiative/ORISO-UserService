@@ -22,4 +22,21 @@ public record CentreOwner(Long tenantId, boolean confirmed) {
   <T> T withinReach(Supplier<T> work) {
     return confirmed ? TenantContext.supplyAcrossTenants(work) : work.get();
   }
+
+  /**
+   * Runs a count for the preview. Whether an advice seeker keeps their account depends on what they
+   * have with any Träger, so the count sees all of them and limits itself to {@link #onlyTenant}.
+   * Without a Träger to limit it to, it runs as it is.
+   */
+  <T> T counting(Supplier<T> count) {
+    return tenantId == null ? count.get() : TenantContext.supplyAcrossTenants(count);
+  }
+
+  /**
+   * The one Träger whose accounts and sessions the deletion may take, or null if it takes those of
+   * every Träger. It mirrors {@link #withinReach} for a query that has to see beyond its reach.
+   */
+  Long onlyTenant() {
+    return confirmed ? null : tenantId;
+  }
 }

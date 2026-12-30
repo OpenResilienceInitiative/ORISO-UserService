@@ -77,16 +77,20 @@ public class AgencyDeletionCascadeService {
   public AgencyDeletionPreviewDTO preview(Long agencyId) {
     assertMay(agencyId);
     var counsellors = splitCounsellors(agencyId);
-    // Across all Träger once the owner is confirmed: an advice seeker of this Beratungsstelle may
-    // be registered with, or counsel at, another one (ORISO-Frontend#3066). Only counts leave this
-    // method.
+    // An advice seeker of this Beratungsstelle may be registered with, or counsel at, another
+    // Träger (ORISO-Frontend#3066). These counts decide it as the cascade does; only counts leave
+    // this method.
     var owner = ownerOf(agencyId);
     long adviceSeekers =
-        owner.withinReach(
-            () -> userRepository.countActiveAdviceSeekersOnlyInAgency(agencyId, owner.tenantId()));
+        owner.counting(
+            () ->
+                userRepository.countActiveAdviceSeekersOnlyInAgency(
+                    agencyId, owner.tenantId(), owner.onlyTenant()));
     long keptSessions =
-        owner.withinReach(
-            () -> sessionRepository.countSessionsOfKeptAdviceSeekers(agencyId, owner.tenantId()));
+        owner.counting(
+            () ->
+                sessionRepository.countSessionsOfKeptAdviceSeekers(
+                    agencyId, owner.tenantId(), owner.onlyTenant()));
     return new AgencyDeletionPreviewDTO()
         .adviceSeekers(adviceSeekers)
         .keptAdviceSeekerSessions(keptSessions)

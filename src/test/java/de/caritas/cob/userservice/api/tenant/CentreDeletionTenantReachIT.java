@@ -65,6 +65,7 @@ class CentreDeletionTenantReachIT {
   private static final long HOME = 41L;
   private static final long OTHER = 42L;
   private static final long CENTRE = 777L;
+  private static final long ANOTHER_CENTRE = 778L;
   private static final String DELETION = "/useradmin/agencies/" + CENTRE + "/deletion";
 
   @LocalServerPort private int port;
@@ -115,19 +116,15 @@ class CentreDeletionTenantReachIT {
     var theirs = fixtures.adviceSeeker(OTHER);
     var theirSession = fixtures.session(theirs, CENTRE, null);
     var theirMembership = membership(theirs);
+    var theirSessionForHome = fixtures.sessionIn(HOME, theirs, CENTRE, null);
     signInAsTenantAdmin();
 
-    var preview = body(send("GET"));
-    var result = body(send("POST"));
+    deleteAsPreviewed(0, 0);
 
     assertThat(stored(theirSession).getDeleteDate()).isNull();
+    assertThat(stored(theirSessionForHome).getDeleteDate()).isNull();
     assertThat(stored(theirs).getDeleteDate()).isNull();
     assertThat(isStored(theirMembership)).isTrue();
-    for (var answer : List.of(preview, result)) {
-      assertThat(answer.get("adviceSeekers").asLong()).isZero();
-      assertThat(answer.get("keptAdviceSeekerSessions").asLong()).isZero();
-    }
-    assertThat(result.get("complete").asBoolean()).as(result.toString()).isTrue();
   }
 
   @Test
@@ -137,8 +134,7 @@ class CentreDeletionTenantReachIT {
     fixtures.session(own, CENTRE, null);
     signInAsTenantAdmin();
 
-    assertThat(body(send("GET")).get("adviceSeekers").asLong()).isEqualTo(1L);
-    assertThat(body(send("POST")).get("adviceSeekers").asLong()).isEqualTo(1L);
+    deleteAsPreviewed(1, 0);
 
     assertThat(stored(own).getDeleteDate()).isNotNull();
   }
@@ -152,14 +148,27 @@ class CentreDeletionTenantReachIT {
     var membership = membership(own);
     signInAsTenantAdmin();
 
-    var result = body(send("POST"));
+    deleteAsPreviewed(0, 1);
 
     assertThat(stored(theirSession).getDeleteDate()).isNull();
     assertThat(stored(own).getDeleteDate()).isNull();
     assertThat(isStored(membership)).isTrue();
     assertThat(stored(ownSession).getDeleteDate()).isNotNull();
-    assertThat(result.get("adviceSeekers").asLong()).isZero();
-    assertThat(result.get("keptAdviceSeekerSessions").asLong()).isEqualTo(1L);
+  }
+
+  @Test
+  void anUnknownCentreKeepsTheOwnAdviceSeekerCounselledElsewhereByAnotherTenant() throws Exception {
+    centreIsUnknown();
+    var own = fixtures.adviceSeeker(HOME);
+    var ownSession = fixtures.session(own, CENTRE, null);
+    var theirSession = fixtures.sessionIn(OTHER, own, ANOTHER_CENTRE, null);
+    signInAsTenantAdmin();
+
+    deleteAsPreviewed(0, 1);
+
+    assertThat(stored(theirSession).getDeleteDate()).isNull();
+    assertThat(stored(own).getDeleteDate()).isNull();
+    assertThat(stored(ownSession).getDeleteDate()).isNotNull();
   }
 
   @Test
@@ -210,17 +219,30 @@ class CentreDeletionTenantReachIT {
     var sessionHere = fixtures.sessionIn(HOME, theirs, CENTRE, null);
     var membershipHere = membership(theirs);
 
-    var preview = body(send("GET"));
-    var result = body(send("POST"));
+    deleteAsPreviewed(0, 1);
 
-    for (var answer : List.of(preview, result)) {
-      assertThat(answer.get("adviceSeekers").asLong()).isZero();
-      assertThat(answer.get("keptAdviceSeekerSessions").asLong()).isEqualTo(1L);
-    }
-    assertThat(result.get("complete").asBoolean()).as(result.toString()).isTrue();
     assertThat(stored(sessionHere).getDeleteDate()).isNotNull();
     assertThat(isStored(membershipHere)).isFalse();
     assertThat(stored(theirs).getDeleteDate()).isNull();
+  }
+
+  /** The admin confirms what the preview says, so the cascade must do exactly that. */
+  private void deleteAsPreviewed(long adviceSeekers, long keptSessions) throws Exception {
+    var preview = body(send("GET"));
+    var result = body(send("POST"));
+
+    assertThat(adviceSeekerCounts(result))
+        .as("cascade: " + result)
+        .containsExactly(adviceSeekers, keptSessions);
+    assertThat(adviceSeekerCounts(preview))
+        .as("preview: " + preview)
+        .isEqualTo(adviceSeekerCounts(result));
+    assertThat(result.get("complete").asBoolean()).as(result.toString()).isTrue();
+  }
+
+  private static List<Long> adviceSeekerCounts(JsonNode answer) {
+    return List.of(
+        answer.get("adviceSeekers").asLong(), answer.get("keptAdviceSeekerSessions").asLong());
   }
 
   private void centreIsUnknown() {

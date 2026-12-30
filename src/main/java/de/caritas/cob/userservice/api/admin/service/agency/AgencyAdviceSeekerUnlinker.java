@@ -94,12 +94,12 @@ public class AgencyAdviceSeekerUnlinker {
    * Träger's: neither the account nor the membership goes with it.
    */
   private boolean isCounselledHereByAnother(String userId, Long agencyId, CentreOwner owner) {
-    return !owner.confirmed()
-        && owner.tenantId() != null
+    var onlyTenant = owner.onlyTenant();
+    return onlyTenant != null
         && TenantContext.supplyAcrossTenants(
             () ->
                 sessionRepository.hasActiveSessionInAgencyOfAnotherTenant(
-                    userId, agencyId, owner.tenantId()));
+                    userId, agencyId, onlyTenant));
   }
 
   private static boolean isForeign(User user, Long centreTenant) {
