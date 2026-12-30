@@ -63,8 +63,10 @@ public class AddonNotificationService {
 
   enum Slot {
     ASKER_NAVIGATION("asker.navigation", RecipientKind.ASKER, false),
+    ASKER_SESSION_MENU("asker.session-menu", RecipientKind.ASKER, true),
     CONSULTANT_NAVIGATION("consultant.navigation", RecipientKind.CONSULTANT, false),
     CONSULTANT_SESSION("consultant.session", RecipientKind.CONSULTANT, true),
+    CONSULTANT_SESSION_MENU("consultant.session-menu", RecipientKind.CONSULTANT, true),
     CONSULTANT_ASKER_PROFILE("consultant.asker-profile", RecipientKind.CONSULTANT, true);
 
     private final String id;

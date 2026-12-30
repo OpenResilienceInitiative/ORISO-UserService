@@ -236,6 +236,63 @@ class AddonNotificationServiceTest {
   }
 
   @Test
+  void sessionMenuSlotsAreAcceptedForTheTargetAndTheActions() throws Exception {
+    for (var slotOfRecipient :
+        Map.of(ASKER_ID, "asker.session-menu", CONSULTANT_ID, "consultant.session-menu")
+            .entrySet()) {
+      var recipient = slotOfRecipient.getKey();
+      var slot = slotOfRecipient.getValue();
+
+      service.create(
+          request(
+              recipient, 1L, slot, 7L, false, de("T"), de("X"), List.of(action("Ja", slot, null))));
+
+      var params = ArgumentCaptor.forClass(String.class);
+      // Like the other session slots, the web app builds the path from the slot and session.
+      verify(eventNotificationService)
+          .createAddonNotification(
+              eq(recipient), eq(1L), any(), any(), params.capture(), isNull(), eq(7L));
+      var json = objectMapper.readTree(params.getValue());
+      assertThat(json.get("slot").asText()).isEqualTo(slot);
+      assertThat(json.get("actions").get(0).get("target").get("slot").asText()).isEqualTo(slot);
+
+      assertBadRequest(request(recipient, 1L, slot, null, false, de("T"), de("X")));
+    }
+    assertBadRequest(request(ASKER_ID, 1L, "consultant.session-menu", 7L, false, de("T"), de("X")));
+  }
+
+  /**
+   * The same inputs as LocalizedTextTest#notificationTextsFollowTheRulesOfUserService in
+   * ORISO-AddonService.
+   */
+  @Test
+  void localizedTextRulesOfTheContract() {
+    for (var label :
+        List.of(
+            Map.of("de", "Ja & Nein – „gut“", "en", "x", "de-AT", "x", "de_CH", "x"),
+            de(" " + "x".repeat(40) + "\n"),
+            de("\uD83D\uDE00".repeat(40)))) {
+      service.create(consultantRequest(42L, List.of(labelled(label))));
+    }
+    for (var label :
+        List.of(
+            de("< 1 Woche"),
+            de("a > b"),
+            de("Ja\nNein"),
+            de("a\tb"),
+            de("a\u202Eb"),
+            Map.of("de", "Ja", "gsw", "Jo"),
+            Map.of("de", "Ja", "en", " "))) {
+      assertBadRequest(consultantRequest(42L, List.of(labelled(label))));
+    }
+  }
+
+  private static AddonNotificationRequestDTO.Action labelled(Map<String, String> label) {
+    return new AddonNotificationRequestDTO.Action(
+        label, new AddonNotificationRequestDTO.Target("documentation", "consultant.session", null));
+  }
+
+  @Test
   void rejectsUnknownSlotsAndMalformedNames() {
     assertBadRequest(request(ASKER_ID, 1L, "admin.page", null, false, de("T"), de("X")));
     assertBadRequest(
