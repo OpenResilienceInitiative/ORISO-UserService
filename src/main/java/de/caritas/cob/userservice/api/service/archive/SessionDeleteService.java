@@ -60,6 +60,9 @@ public class SessionDeleteService {
       invitationEnd;
   private final @NonNull PendingSessionDeletionService pendingSessionDeletionService;
   private final @NonNull MatrixSynapseService matrixSynapseService;
+  private final @NonNull de.caritas.cob.userservice.api.service.sessionappointment
+          .SeekerChatDeletionAppointmentCancellation
+      appointmentCancellation;
   private final @NonNull de.caritas.cob.userservice.api.port.out.DraftMessageRepository
       draftMessageRepository;
   private final @NonNull CaseSideRooms caseSideRooms;
@@ -93,6 +96,9 @@ public class SessionDeleteService {
     // the ADR-044 clean-up.)
     if (!authenticatedUser.isConsultant()) {
       var due = pendingSessionDeletionService.schedule(session);
+      // Frank, 19 Dec 2026 ("Sofort absagen + Mail"): the chat's open appointments end now, not
+      // with the purge; an undo does not bring them back.
+      appointmentCancellation.cancelOpenOf(session);
       log.info("Session with id {} archived for deletion at {}", sessionId, due);
       return;
     }

@@ -246,6 +246,17 @@ public interface SessionAppointmentRepository extends CrudRepository<SessionAppo
         null);
   }
 
+  /**
+   * ORISO-Frontend#2974: the scheduled and requested appointments of one chat, locked in id order,
+   * when the advice seeker deletes it. The times are encrypted (ADR-042 §4), so the caller checks
+   * in memory which of them are still to come.
+   */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      "SELECT a FROM SessionAppointment a WHERE a.session.id = :sessionId "
+          + "AND a.status IN ('SCHEDULED', 'REQUESTED') ORDER BY a.id")
+  List<SessionAppointment> lockOpenOfSession(@Param("sessionId") Long sessionId);
+
   @Query("SELECT a FROM SessionAppointment a WHERE a.status = :status")
   List<SessionAppointment> findWithStatus(@Param("status") SessionAppointment.Status status);
 
