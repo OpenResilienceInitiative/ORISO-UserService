@@ -15,11 +15,13 @@ import static org.mockito.Mockito.when;
 
 import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.actions.chat.MatrixChatShutdownService;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixIdentifierRedactor;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleAction;
 import de.caritas.cob.userservice.api.admin.service.consultant.delete.StaffCircleService.CircleDecision;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.facade.SessionSupervisorFacade;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.model.CaseHandoverConsentMode;
 import de.caritas.cob.userservice.api.model.CaseHandoverRequest;
@@ -75,6 +77,7 @@ import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
 import de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService;
+import de.caritas.cob.userservice.api.service.matrix.OrisoRoomRegistry;
 import de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory;
 import de.caritas.cob.userservice.api.service.matrixgroup.GroupMatrixLifecycleCleanup;
 import de.caritas.cob.userservice.api.service.session.AgencySilentMembershipService;
@@ -93,6 +96,7 @@ import de.caritas.cob.userservice.api.workflow.delete.service.ConsultantCircleDe
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import de.caritas.cob.userservice.api.workflow.delete.service.IdentityTombstoneService;
+import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
 import de.caritas.cob.userservice.api.workflow.delete.service.TeamDiscussionPurgeService;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
@@ -680,12 +684,29 @@ class StaffAccountDeletionMariaDbIT {
   private List<String> purgedWithTheCase(Long caseId) {
     var purged = new ArrayList<String>();
     var matrix = mock(MatrixSynapseService.class);
-    when(matrix.purgeRoom(anyString()))
+    when(matrix.purgeRoomOrConfirmGone(anyString()))
         .thenAnswer(
             call -> {
               purged.add(call.getArgument(0));
-              return true;
+              return MatrixSynapseService.RoomPurgeOutcome.PURGED;
             });
+    when(matrix.roomDeletionStatus(anyString()))
+        .thenAnswer(
+            call ->
+                purged.contains(call.<String>getArgument(0))
+                    ? MatrixSynapseService.RoomDeletionStatus.COMPLETE
+                    : MatrixSynapseService.RoomDeletionStatus.NO_TASK);
+    var supervisorFacade = mock(SessionSupervisorFacade.class);
+    when(supervisorFacade.releaseObservedRoomBeforeDeletion(any())).thenReturn(true);
+    var supervisionRooms =
+        new SupervisionRoomPurge(
+            supervisors,
+            matrix,
+            mock(OrisoRoomRegistry.class),
+            supervisorFacade,
+            transactionManager,
+            sessions,
+            mock(MatrixIdentifierRedactor.class));
     var workflow =
         new SessionDeletionWorkflowDTO(
             sessions.findById(caseId).orElseThrow(), new ArrayList<>(), true);
@@ -695,12 +716,11 @@ class StaffAccountDeletionMariaDbIT {
                     sessions,
                     mock(SessionDataRepository.class),
                     handovers,
-                    supervisors,
+                    supervisionRooms,
                     mock(SessionTopicRepository.class),
                     mock(TeamDiscussionRepository.class),
                     mock(TeamDiscussionPurgeService.class),
                     mock(CallIdentityErasure.class),
-                    matrix,
                     mock(LifecycleEventPublisher.class))
                 .execute(workflow));
     assertThat(workflow.getDeletionWorkflowErrors()).isEmpty();
