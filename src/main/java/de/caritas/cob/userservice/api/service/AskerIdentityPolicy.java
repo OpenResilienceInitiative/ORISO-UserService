@@ -54,6 +54,12 @@ public final class AskerIdentityPolicy {
     return !Boolean.FALSE.equals(currentSettings(tenants, tenantId).getFeatureAskerEmailEnabled());
   }
 
+  /** ORISO-Frontend#2798: keeping a live-chat guest account is off unless the tenant allows it. */
+  public static boolean liveChatAccountConversionAllowed(TenantService tenants, Long tenantId) {
+    return Boolean.TRUE.equals(
+        currentSettings(tenants, tenantId).getFeatureLiveChatAccountConversionEnabled());
+  }
+
   static Settings currentSettings(TenantService tenants, Long tenantId) {
     return currentTenant(tenants, tenantId).getSettings();
   }

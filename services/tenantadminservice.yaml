@@ -1831,6 +1831,9 @@ components:
         featureAskerBrowserLiveChatEnabled:
           type: boolean
           default: true
+        featureLiveChatAccountConversionEnabled:
+          type: boolean
+          default: false
         featureAskerBrowserSelfHelpEnabled:
           type: boolean
           default: true
