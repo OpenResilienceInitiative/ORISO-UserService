@@ -1,14 +1,17 @@
 package de.caritas.cob.userservice.api.adapters.matrix.config;
 
+import jakarta.validation.constraints.AssertTrue;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
+import org.springframework.validation.annotation.Validated;
 
 /** Configuration for Matrix Synapse integration. */
 @Getter
 @Setter
 @Component
+@Validated
 @ConfigurationProperties(prefix = "matrix")
 public class MatrixConfig {
 
@@ -26,7 +29,17 @@ public class MatrixConfig {
    */
   private String availabilityAdminAccessToken;
 
-  // Q6 (ORISO-Frontend#2337): new rooms are encrypted unless an environment explicitly opts out.
+  /**
+   * Q6 (ORISO-Frontend#2337): new rooms are always created encrypted. The property is kept so
+   * deployments that set it to {@code true} keep working, but {@code false} is refused at startup:
+   * otherwise counselling chats would silently be created unencrypted. The Helm chart refuses it as
+   * well; this covers a service started any other way.
+   */
+  @AssertTrue(
+      message =
+          "matrix.encryptionEnabled (MATRIX_ENCRYPTION_ENABLED) must not be false: new counselling"
+              + " rooms must be created encrypted (ORISO-Frontend#2337). Remove the override or"
+              + " set it to true.")
   private boolean encryptionEnabled = true;
 
   /**
