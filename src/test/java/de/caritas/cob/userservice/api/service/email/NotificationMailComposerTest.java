@@ -108,6 +108,126 @@ class NotificationMailComposerTest {
   }
 
   @Test
+  void addonMessageCarriesTheAddonsTextEscapedWithItsButtonIntoTheApp() throws Exception {
+    var result =
+        composer.compose(addonMessage("Hallo lena & Co,\n\nbitte <nehmen> Sie teil.\nDanke"), 7L);
+
+    assertThat(result.subject()).isEqualTo("Feedback zur Beratung");
+    assertThat(result.html())
+        .contains(
+            "<p>Hallo lena &amp; Co,</p><p>bitte &lt;nehmen&gt; Sie teil.<br>Danke</p>",
+            "Zur Befragung",
+            "href=\"https://tenant.example.org/addons/befragungen/umfragen?addonParams=id%3D7\"",
+            "https://tenant.example.org/profile/einstellungen/email?mail=addon-nachricht",
+            "kopieren Sie diesen Link in Ihren Browser:")
+        .doesNotContain("<nehmen>", "{{");
+    assertThat(result.text())
+        .contains(
+            "Hallo lena & Co,\n\nbitte <nehmen> Sie teil.\nDanke",
+            "Zur Befragung:\nhttps://tenant.example.org/addons/befragungen/umfragen?addonParams=id%3D7",
+            "https://tenant.example.org/profile/einstellungen/email?mail=addon-nachricht")
+        .doesNotContain("{{");
+    var mime = OrisoEmailMime.alternative(result);
+    assertThat(mime.getCount()).isEqualTo(2);
+  }
+
+  @Test
+  void addonMessageShowsTheTraegerNameAndLogo() {
+    var branding = new EmailBranding("Träger Sieben", null, "#1c4f8f", null, null);
+    Map<String, String> values = new LinkedHashMap<>(brandValues.values(branding, 7L));
+    values.put("logoUrl", "https://tenant.example.org/service/tenant/public/branding/7/logo");
+    when(brandValues.values(branding, 7L)).thenReturn(values);
+
+    var result = composer.compose(addonMessage("Text"), 7L);
+
+    assertThat(result.html())
+        .contains(
+            "Träger Sieben",
+            "https://tenant.example.org/service/tenant/public/branding/7/logo",
+            "bgcolor=\"#1c4f8f\"")
+        .doesNotContain("Independent Platform");
+  }
+
+  @Test
+  void addonMessageShowsHttpsAddressesAsLinksThatNameWhereTheyLead() {
+    var result =
+        composer.compose(addonMessage("Mehr unter https://example.org/info?a=1&b=2. Danke"), 7L);
+
+    assertThat(result.html())
+        .contains(
+            "Mehr unter <a href=\"https://example.org/info?a=1&amp;b=2\" target=\"_blank\"",
+            ">https://example.org/info?a=1&amp;b=2</a>. Danke");
+    assertThat(result.text()).contains("Mehr unter https://example.org/info?a=1&b=2. Danke");
+  }
+
+  @Test
+  void addonMessageButtonMayLeadToTheAddonsOwnAddress() {
+    var mail = addonMessage("Text");
+    mail.getTemplateData().removeIf(item -> "actionPath".equals(item.getKey()));
+    mail.addTemplateDataItem(
+        new TemplateDataDTO().key("actionUrl").value("https://umfrage.example.org/s/17"));
+
+    var result = composer.compose(mail, 7L);
+
+    assertThat(result.html()).contains("href=\"https://umfrage.example.org/s/17\"");
+    assertThat(result.text()).contains("Zur Befragung:\nhttps://umfrage.example.org/s/17");
+  }
+
+  @Test
+  void addonMessageButtonAddressMustBePlainHttps() {
+    for (var url : List.of("http://example.org", "javascript:alert(1)", "https://u@evil.example")) {
+      var mail = addonMessage("Text");
+      mail.getTemplateData().removeIf(item -> "actionPath".equals(item.getKey()));
+      mail.addTemplateDataItem(new TemplateDataDTO().key("actionUrl").value(url));
+      assertThatThrownBy(() -> composer.compose(mail, 7L))
+          .as(url)
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageContaining("actionUrl");
+    }
+  }
+
+  @Test
+  void addonMessageRendersInEveryInstalledLanguage() {
+    for (var language :
+        List.of(
+            LanguageCode.EN, LanguageCode.FR, LanguageCode.RU, LanguageCode.TI, LanguageCode.TR)) {
+      var result = composer.compose(addonMessage("Text").language(language), 7L);
+      assertThat(result.html())
+          .contains("<html lang=\"" + language.getValue().toLowerCase() + "\">", "Text")
+          .doesNotContain("{{");
+      assertThat(result.subject()).isEqualTo("Feedback zur Beratung");
+    }
+  }
+
+  @Test
+  void addonMessageButtonNeverLeavesTheTenantsHost() {
+    for (var path :
+        List.of("//evil.example", "/\\evil.example", "https://evil.example", "", "/a b")) {
+      var mail = addonMessage("Text");
+      mail.getTemplateData().removeIf(item -> "actionPath".equals(item.getKey()));
+      mail.addTemplateDataItem(new TemplateDataDTO().key("actionPath").value(path));
+      assertThatThrownBy(() -> composer.compose(mail, 7L))
+          .as(path)
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageContaining("actionPath");
+    }
+  }
+
+  @Test
+  void addonMessageRefusesAPlaceholderThatSlippedIntoTheText() {
+    assertThatThrownBy(() -> composer.compose(addonMessage("Hallo {{loginUrl}}"), 7L))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("incomplete");
+  }
+
+  @Test
+  void addonMessageShortensALongTextForThePreheader() {
+    var result = composer.compose(addonMessage("Wort ".repeat(60)), 7L);
+
+    assertThat(result.html()).contains("Wort Wort").contains("…");
+  }
+
+  @Test
   void addonNotificationForACounsellorNamesTheTraegerInTheSubject() {
     var mail = mail("addon-notification");
     mail.addTemplateDataItem(new TemplateDataDTO().key("recipientRole").value("consultant"));
@@ -219,6 +339,18 @@ class NotificationMailComposerTest {
     values.put("imprintUrl", "https://tenant.example.org/impressum");
     values.put("unsubscribeUrl", "https://tenant.example.org/profile/einstellungen/email");
     when(brandValues.values(branding, tenantId)).thenReturn(values);
+  }
+
+  private MailDTO addonMessage(String text) {
+    var mail = mail("addon-message");
+    mail.addTemplateDataItem(new TemplateDataDTO().key("subject").value("Feedback zur Beratung"));
+    mail.addTemplateDataItem(new TemplateDataDTO().key("text").value(text));
+    mail.addTemplateDataItem(new TemplateDataDTO().key("actionLabel").value("Zur Befragung"));
+    mail.addTemplateDataItem(
+        new TemplateDataDTO()
+            .key("actionPath")
+            .value("/addons/befragungen/umfragen?addonParams=id%3D7"));
+    return mail;
   }
 
   private MailDTO mail(String template) {

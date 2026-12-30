@@ -102,7 +102,7 @@ class AddonNotificationServiceTest {
   void importantNotificationAsksTheMailerWhichAppliesThePreferences() {
     service.create(askerRequest(true));
 
-    verify(mailer).sendIfWanted(RecipientKind.ASKER, ASKER_ID, 1L);
+    verify(mailer).sendIfWanted(RecipientKind.ASKER, ASKER_ID, 1L, null);
   }
 
   @Test
@@ -111,10 +111,10 @@ class AddonNotificationServiceTest {
     try {
       service.create(askerRequest(true));
 
-      verify(mailer, never()).sendIfWanted(any(), anyString(), anyLong());
+      verify(mailer, never()).sendIfWanted(any(), anyString(), anyLong(), any());
       TransactionSynchronizationManager.getSynchronizations()
           .forEach(TransactionSynchronization::afterCommit);
-      verify(mailer).sendIfWanted(RecipientKind.ASKER, ASKER_ID, 1L);
+      verify(mailer).sendIfWanted(RecipientKind.ASKER, ASKER_ID, 1L, null);
     } finally {
       TransactionSynchronizationManager.clearSynchronization();
     }
@@ -128,7 +128,7 @@ class AddonNotificationServiceTest {
 
       TransactionSynchronizationManager.getSynchronizations()
           .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
-      verify(mailer, never()).sendIfWanted(any(), anyString(), anyLong());
+      verify(mailer, never()).sendIfWanted(any(), anyString(), anyLong(), any());
     } finally {
       TransactionSynchronizationManager.clearSynchronization();
     }
@@ -138,7 +138,7 @@ class AddonNotificationServiceTest {
   void fullMailExecutorKeepsTheNotification() {
     doThrow(new TaskRejectedException("queue full"))
         .when(mailer)
-        .sendIfWanted(any(), anyString(), anyLong());
+        .sendIfWanted(any(), anyString(), anyLong(), any());
 
     assertThat(service.create(askerRequest(true))).isEqualTo(42L);
   }
@@ -446,6 +446,251 @@ class AddonNotificationServiceTest {
 
   private void assertBadRequest(AddonNotificationRequestDTO request) {
     assertThatThrownBy(() -> service.create(request)).isInstanceOf(BadRequestException.class);
+  }
+
+  @Test
+  void ownMailReachesTheMailerWithTheNotificationsPageAsTarget() {
+    service.create(askerMailRequest(true, invitation()));
+
+    var content = ArgumentCaptor.forClass(AddonMailContent.class);
+    verify(mailer).sendIfWanted(eq(RecipientKind.ASKER), eq(ASKER_ID), eq(1L), content.capture());
+    assertThat(content.getValue().subject())
+        .containsEntry("de", "Feedback zur Beratung")
+        .containsEntry("en", "Feedback on your counselling");
+    assertThat(content.getValue().text())
+        .containsEntry("de", "Hallo {{username}},\n\nbitte nehmen Sie an der Befragung teil.");
+    assertThat(content.getValue().button()).containsEntry("de", "Zur Befragung");
+    assertThat(content.getValue().path()).isEqualTo("/addons/digisucht-tools/goals");
+  }
+
+  @Test
+  void ownMailLeadsToTheFirstActionWithItsParams() {
+    var action =
+        new AddonNotificationRequestDTO.Action(
+            de("Öffnen"),
+            new AddonNotificationRequestDTO.Target(
+                "surveys", "asker.navigation", Map.of("surveyId", "s:1", "step", "2")));
+    service.create(
+        new AddonNotificationRequestDTO(
+            ASKER_ID,
+            1L,
+            "digisucht-tools",
+            "goals",
+            "asker.navigation",
+            null,
+            true,
+            de("Titel"),
+            de("Text"),
+            List.of(action),
+            invitation()));
+
+    var content = ArgumentCaptor.forClass(AddonMailContent.class);
+    verify(mailer).sendIfWanted(any(), anyString(), anyLong(), content.capture());
+    assertThat(content.getValue().path())
+        .isEqualTo("/addons/digisucht-tools/surveys?addonParams=step%3D2%26surveyId%3Ds%253A1");
+  }
+
+  @Test
+  void ownMailOfACaseSlotOpensTheCaseWithTheAddon() {
+    service.create(
+        new AddonNotificationRequestDTO(
+            CONSULTANT_ID,
+            1L,
+            "digisucht-tools",
+            "goals",
+            "consultant.session",
+            77L,
+            true,
+            de("Titel"),
+            de("Text"),
+            null,
+            invitation()));
+
+    var content = ArgumentCaptor.forClass(AddonMailContent.class);
+    verify(mailer).sendIfWanted(any(), anyString(), anyLong(), content.capture());
+    assertThat(content.getValue().path())
+        .isEqualTo(
+            "/sessions/consultant/sessionView/session/77"
+                + "?addon=digisucht-tools%2Fgoals%2Fconsultant.session");
+  }
+
+  @Test
+  void webPathMatchesTheWebAppsLinksForEverySlot() {
+    assertThat(
+            AddonNotificationService.webPath(
+                "a", "b", AddonNotificationService.Slot.CONSULTANT_NAVIGATION, null, Map.of()))
+        .isEqualTo("/addons/a/b");
+    assertThat(
+            AddonNotificationService.webPath(
+                "a", "b", AddonNotificationService.Slot.CONSULTANT_SESSION, 5L, Map.of("id", "x")))
+        .isEqualTo(
+            "/sessions/consultant/sessionView/session/5?addon=a%2Fb%2Fconsultant.session"
+                + "&addonParams=id%3Dx");
+    assertThat(
+            AddonNotificationService.webPath(
+                "a",
+                "b",
+                AddonNotificationService.Slot.CONSULTANT_ASKER_PROFILE,
+                5L,
+                Map.of("id", "x")))
+        .isEqualTo("/sessions/consultant/sessionView/session/5/userProfile");
+  }
+
+  @Test
+  void ownMailIsRefusedOnAnUnimportantNotification() {
+    assertThatThrownBy(() -> service.create(askerMailRequest(false, invitation())))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining("important");
+    verifyNoInteractions(eventNotificationService, mailer);
+  }
+
+  @Test
+  void ownMailNeedsSubjectTextAndButtonInGerman() {
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(null, de("Text"), de("Los")), "email.subject");
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(de("Betreff"), Map.of("en", "Text"), de("Los")),
+        "email.text.de is required");
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(de("Betreff"), de("Text"), null), "email.button");
+  }
+
+  @Test
+  void ownMailAllowsHttpsLinksAndAddresses() {
+    service.create(
+        askerMailRequest(
+            true,
+            new AddonNotificationRequestDTO.Email(
+                de("Neu auf example.org"),
+                de(
+                    "Mehr unter https://example.org/info?a=1, www.example.org oder team@example.org."),
+                de("Los"))));
+
+    var content = ArgumentCaptor.forClass(AddonMailContent.class);
+    verify(mailer).sendIfWanted(any(), anyString(), anyLong(), content.capture());
+    assertThat(content.getValue().text().get("de")).contains("https://example.org/info?a=1");
+  }
+
+  @Test
+  void ownMailRefusesLinksThatAreNotPlainHttps() {
+    for (var text :
+        List.of(
+            "Bitte hier: http://example.org/umfrage",
+            "Bitte hier: ftp://example.org",
+            "Öffnen Sie javascript:alert(1)",
+            "Bild: data:text/html;base64,AAAA",
+            "Login: https://bank.example@evil.example/")) {
+      assertRefused(
+          new AddonNotificationRequestDTO.Email(de("Betreff"), de(text), de("Los")),
+          "may contain links only as https addresses");
+    }
+  }
+
+  @Test
+  void ownMailButtonMayLeadToTheAddonsOwnHttpsAddress() {
+    service.create(
+        askerMailRequest(
+            true,
+            new AddonNotificationRequestDTO.Email(
+                de("Betreff"), de("Text"), de("Los"), "https://umfrage.example.org/s/17?x=1")));
+
+    var content = ArgumentCaptor.forClass(AddonMailContent.class);
+    verify(mailer).sendIfWanted(any(), anyString(), anyLong(), content.capture());
+    assertThat(content.getValue().path()).isEqualTo("https://umfrage.example.org/s/17?x=1");
+  }
+
+  @Test
+  void ownMailButtonRefusesAnythingButAPlainHttpsAddress() {
+    for (var url :
+        List.of(
+            "http://example.org",
+            "javascript:alert(1)",
+            "https://user@example.org/",
+            "https://example.org/a b",
+            "//example.org",
+            "https://" + "a".repeat(2000) + ".org")) {
+      assertRefused(
+          new AddonNotificationRequestDTO.Email(de("Betreff"), de("Text"), de("Los"), url),
+          "email.url must be an https address");
+    }
+  }
+
+  @Test
+  void ownMailKeepsOrdinaryProse() {
+    service.create(
+        askerMailRequest(
+            true,
+            new AddonNotificationRequestDTO.Email(
+                de("Ihre Meinung z.B. zur Beratung"),
+                de("Es dauert ca. 10 Min., d.h. bis 12:30 Uhr. Danke! Ihr e.V.-Team"),
+                de("Los"))));
+
+    verify(mailer).sendIfWanted(any(), anyString(), anyLong(), any(AddonMailContent.class));
+  }
+
+  @Test
+  void ownMailRefusesMarkupAndForeignPlaceholders() {
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(de("Betreff"), de("<b>Hallo</b>"), de("Los")),
+        "email.text.de must be plain text");
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(de("Betreff"), de("Hallo {{loginUrl}}"), de("Los")),
+        "email.text.de may contain no placeholder but {{username}}");
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(de("Hallo {{username}}"), de("Text"), de("Los")),
+        "email.subject.de may contain no placeholder");
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(de("Betreff"), de("Text"), de("Los {{username}}")),
+        "email.button.de may contain no placeholder");
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(de("Betreff\nBcc: x"), de("Text"), de("Los")),
+        "email.subject.de must be plain text");
+  }
+
+  @Test
+  void ownMailIsLimitedInLength() {
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(de("B".repeat(121)), de("Text"), de("Los")),
+        "longer than 120");
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(de("Betreff"), de("T".repeat(2001)), de("Los")),
+        "longer than 2000");
+    assertRefused(
+        new AddonNotificationRequestDTO.Email(de("Betreff"), de("Text"), de("L".repeat(41))),
+        "longer than 40");
+  }
+
+  private void assertRefused(AddonNotificationRequestDTO.Email email, String message) {
+    assertThatThrownBy(() -> service.create(askerMailRequest(true, email)))
+        .isInstanceOf(BadRequestException.class)
+        .hasMessageContaining(message);
+    verifyNoInteractions(eventNotificationService, mailer);
+  }
+
+  private static AddonNotificationRequestDTO.Email invitation() {
+    var subject = new LinkedHashMap<String, String>();
+    subject.put("de", "Feedback zur Beratung");
+    subject.put("en", "Feedback on your counselling");
+    return new AddonNotificationRequestDTO.Email(
+        subject,
+        de("Hallo {{username}},\r\n\r\nbitte nehmen Sie an der Befragung teil."),
+        de("Zur Befragung"));
+  }
+
+  private static AddonNotificationRequestDTO askerMailRequest(
+      boolean important, AddonNotificationRequestDTO.Email email) {
+    return new AddonNotificationRequestDTO(
+        ASKER_ID,
+        1L,
+        "digisucht-tools",
+        "goals",
+        "asker.navigation",
+        null,
+        important,
+        de("Neue Befragung"),
+        de("Bitte nehmen Sie teil."),
+        null,
+        email);
   }
 
   private static AddonNotificationRequestDTO askerRequest(boolean important) {

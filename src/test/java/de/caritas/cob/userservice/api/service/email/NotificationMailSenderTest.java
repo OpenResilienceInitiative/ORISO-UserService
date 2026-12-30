@@ -61,6 +61,27 @@ class NotificationMailSenderTest {
   }
 
   @Test
+  void sendsTheAddonsOwnMailAsAFreeTextNotice() {
+    var mail = mail("addon-message", "7", "7");
+    when(routes.resolve(7L)).thenReturn(Optional.of(platform));
+    when(composer.compose(mail, 7L)).thenReturn(rendered);
+    when(delivery.sendConfirmed(
+            eq(7L), eq(platform), any(), eq("recipient@example.org"), eq(rendered)))
+        .thenReturn(true);
+
+    assertThat(NotificationMailSender.supports(mail.getTemplate())).isTrue();
+    assertThat(sender.send(mail)).isTrue();
+
+    verify(delivery)
+        .sendConfirmed(
+            7L,
+            platform,
+            TenantSystemEmailDelivery.Purpose.FREE_TEXT_NOTICE,
+            "recipient@example.org",
+            rendered);
+  }
+
+  @Test
   void routesOnlyTheDistinctAutomaticNoticeUsingItsApprovedPurpose() {
     var mail = mail("inquiry-accepted-notification", "7", "7");
     when(routes.resolve(7L)).thenReturn(Optional.of(platform));

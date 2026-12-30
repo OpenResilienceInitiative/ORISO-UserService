@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.service.email;
 
+import static de.caritas.cob.userservice.api.service.emailsupplier.EmailSupplier.TEMPLATE_ADDON_MESSAGE;
 import static de.caritas.cob.userservice.api.service.emailsupplier.EmailSupplier.TEMPLATE_ADDON_NOTIFICATION;
 import static de.caritas.cob.userservice.api.service.emailsupplier.EmailSupplier.TEMPLATE_ASSIGN_ENQUIRY_NOTIFICATION;
 import static de.caritas.cob.userservice.api.service.emailsupplier.EmailSupplier.TEMPLATE_DAILY_ENQUIRY_NOTIFICATION;
@@ -13,11 +14,14 @@ import de.caritas.cob.userservice.mailservice.generated.web.model.Dialect;
 import de.caritas.cob.userservice.mailservice.generated.web.model.LanguageCode;
 import de.caritas.cob.userservice.mailservice.generated.web.model.MailDTO;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.web.util.HtmlUtils;
 
 /** Composes legacy notification data into ORISO MIME content without selecting a transport. */
 @Component
@@ -26,6 +30,12 @@ public class NotificationMailComposer {
   private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*[\\w.]+\\s*}}");
   private static final String PREVIEW_PATH = "/sessions/consultant/sessionPreview";
   private static final String ASSIGNED_PATH = "/sessions/consultant/sessionView";
+  private static final int PREHEADER_LENGTH = 110;
+  private static final Pattern APP_PATH = Pattern.compile("/(?![/\\\\])[\\x21-\\x7E]*");
+  private static final Pattern HTTPS_URL =
+      Pattern.compile("https://[A-Za-z0-9.-]+(?::\\d{1,5})?(?:[/?#][\\x21-\\x7E]*)?");
+  private static final Pattern LINK_IN_TEXT = Pattern.compile("https://[^\\s<>\"']+");
+  private static final String TRAILING_PUNCTUATION = ".,;:!?)]}'\"";
 
   private final OrisoEmailRenderer renderer;
   private final EmailBrandingResolver brandingResolver;
@@ -43,9 +53,8 @@ public class NotificationMailComposer {
     }
 
     String baseUrl = requireBaseUrl(attributes);
-    var values =
-        new LinkedHashMap<>(
-            brandValues.values(brandingResolver.resolveNotification(tenantId, baseUrl), tenantId));
+    var branding = brandingResolver.resolveNotification(tenantId, baseUrl);
+    var values = new LinkedHashMap<>(brandValues.values(branding, tenantId));
     values.put("appUrl", baseUrl);
     values.put("settingsUrl", baseUrl + "/profile/einstellungen");
     values.put("unsubscribeUrl", baseUrl + "/profile/einstellungen/email");
@@ -57,7 +66,24 @@ public class NotificationMailComposer {
                 : PREVIEW_PATH));
 
     var tone = renderer.deliveryTone(toneFor(mail.getLanguage(), mail.getDialect()));
-    if (TEMPLATE_INQUIRY_ACCEPTED_NOTIFICATION.equals(mail.getTemplate())
+    Map<String, String> fragments = Map.of();
+    if (TEMPLATE_ADDON_MESSAGE.equals(mail.getTemplate())) {
+      // The add-on's subject, text and button label, checked by AddonNotificationService: plain
+      // text, escaped here like every value, with https addresses as links that show where they
+      // lead. The button leads to a path of the web app or to the add-on's own https address. Name
+      // and logo are the Träger's, as in every notice.
+      String text = require(attributes, "text");
+      values.put("subject", require(attributes, "subject"));
+      values.put("preheader", preheaderOf(text));
+      values.put("bodyText", text);
+      values.put("actionLabel", require(attributes, "actionLabel"));
+      values.put(
+          "actionUrl",
+          attributes.containsKey("actionUrl")
+              ? requireHttpsUrl(attributes)
+              : baseUrl + requireAppPath(attributes));
+      fragments = Map.of("bodyHtml", paragraphs(text, branding.linkColor()));
+    } else if (TEMPLATE_INQUIRY_ACCEPTED_NOTIFICATION.equals(mail.getTemplate())
         || TEMPLATE_ADDON_NOTIFICATION.equals(mail.getTemplate())) {
       // Only catalogue-authored neutral copy enters the mail; input subject/text and case data do
       // not. Name and logo inside the mail are the Träger's (ORISO-Frontend#2926 decision B).
@@ -77,7 +103,7 @@ public class NotificationMailComposer {
       }
     }
 
-    var rendered = renderer.render(template, tone, values);
+    var rendered = renderer.render(template, tone, values, fragments);
     if (PLACEHOLDER.matcher(rendered.subject()).find()
         || PLACEHOLDER.matcher(rendered.html()).find()
         || PLACEHOLDER.matcher(rendered.text()).find()) {
@@ -97,9 +123,79 @@ public class NotificationMailComposer {
       case TEMPLATE_INQUIRY_ACCEPTED_NOTIFICATION -> "mitteilung";
       case TEMPLATE_ADDON_NOTIFICATION ->
           "consultant".equals(recipientRole) ? "mitteilung-beratung" : "mitteilung";
+      case TEMPLATE_ADDON_MESSAGE -> "addon-nachricht";
       default ->
           throw new IllegalArgumentException("Unsupported notification occasion: " + occasion);
     };
+  }
+
+  /** A path of the web app; anything that could leave the tenant's host is refused. */
+  private static String requireAppPath(Map<String, String> attributes) {
+    String path = require(attributes, "actionPath");
+    if (!APP_PATH.matcher(path).matches()) {
+      throw new IllegalArgumentException("Notification actionPath is invalid");
+    }
+    return path;
+  }
+
+  /** The add-on's own button address; user info would let it pose as another host. */
+  private static String requireHttpsUrl(Map<String, String> attributes) {
+    String url = require(attributes, "actionUrl");
+    if (!HTTPS_URL.matcher(url).matches()) {
+      throw new IllegalArgumentException("Notification actionUrl is invalid");
+    }
+    return url;
+  }
+
+  /**
+   * Blank lines start a paragraph, single line breaks stay; every character is escaped, and https
+   * addresses become links whose text is the address itself.
+   */
+  private static String paragraphs(String text, String linkColor) {
+    // EmailBranding.linkColor() is always a colour readable on the white content area.
+    String style = "color:" + linkColor + ";text-decoration:underline;word-break:break-word;";
+    return Pattern.compile("\\n\\s*\\n")
+        .splitAsStream(text.strip())
+        .map(String::strip)
+        .filter(paragraph -> !paragraph.isEmpty())
+        .map(paragraph -> "<p>" + withLinks(paragraph, style).replace("\n", "<br>") + "</p>")
+        .collect(Collectors.joining());
+  }
+
+  private static String withLinks(String paragraph, String style) {
+    var out = new StringBuilder();
+    var matcher = LINK_IN_TEXT.matcher(paragraph);
+    int tail = 0;
+    while (matcher.find()) {
+      String url = matcher.group();
+      while (url.length() > "https://".length()
+          && TRAILING_PUNCTUATION.indexOf(url.charAt(url.length() - 1)) >= 0) {
+        url = url.substring(0, url.length() - 1);
+      }
+      out.append(escape(paragraph.substring(tail, matcher.start())));
+      String link = escape(url);
+      out.append("<a href=\"")
+          .append(link)
+          .append("\" target=\"_blank\" rel=\"noopener noreferrer\" style=\"")
+          .append(style)
+          .append("\">")
+          .append(link)
+          .append("</a>");
+      tail = matcher.start() + url.length();
+    }
+    return out.append(escape(paragraph.substring(tail))).toString();
+  }
+
+  private static String escape(String value) {
+    return HtmlUtils.htmlEscape(value, StandardCharsets.UTF_8.name());
+  }
+
+  private static String preheaderOf(String text) {
+    String flat = text.replaceAll("\\s+", " ").strip();
+    if (flat.codePointCount(0, flat.length()) <= PREHEADER_LENGTH) {
+      return flat;
+    }
+    return flat.substring(0, flat.offsetByCodePoints(0, PREHEADER_LENGTH - 1)).strip() + "…";
   }
 
   private static OrisoEmailRenderer.Tone toneFor(LanguageCode language, Dialect dialect) {

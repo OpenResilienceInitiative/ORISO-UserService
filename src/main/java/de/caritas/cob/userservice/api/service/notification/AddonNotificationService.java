@@ -7,6 +7,8 @@ import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestExceptio
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,6 +18,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,6 +30,13 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 /**
  * Stores an add-on notification (contract oriso-addon/v1, section 1) as an Activity Timeline event
  * of its recipient and hands delivery beyond the feed to {@link AddonNotificationMailer}.
+ *
+ * <p>An important notification may bring its own e-mail ({@code email}: subject, text and button
+ * label per locale, optionally the button's address). That text reaches a mail the platform sends
+ * in its own name, so it is held to more than the feed text: plain text, links only as https
+ * addresses (the mail shows them in full), and no placeholder but {@code {{username}}}. Without its
+ * own address the button leads into the web app, to the first action's target or else to the
+ * notification's own slot.
  */
 @Slf4j
 @Service
@@ -40,6 +50,11 @@ public class AddonNotificationService {
   static final int MAX_ACTIONS = 2;
   static final int MAX_ACTION_LABEL_LENGTH = 40;
   static final int MAX_ACTION_PARAMS = 5;
+  static final int MAX_EMAIL_SUBJECT_LENGTH = 120;
+  static final int MAX_EMAIL_TEXT_LENGTH = 2000;
+  static final int MAX_EMAIL_BUTTON_LENGTH = 40;
+  static final int MAX_EMAIL_URL_LENGTH = 2000;
+  static final String SESSIONS_BASE_PATH = "/sessions/consultant/sessionView";
 
   private static final Pattern USER_ID = Pattern.compile("[A-Za-z0-9._-]{1,64}");
   private static final Pattern ADDON_NAME = Pattern.compile("[a-z][a-z0-9-]{1,40}");
@@ -53,6 +68,21 @@ public class AddonNotificationService {
       Pattern.compile("[\\p{Cc}" + BIDI_CONTROLS + "]");
   private static final Pattern FORBIDDEN_IN_TEXT =
       Pattern.compile("[[\\p{Cc}&&[^\\n]]" + BIDI_CONTROLS + "]");
+
+  /**
+   * A link other than a plain https address: another scheme ({@code http://}, {@code javascript:},
+   * {@code data:} …) or an https address with user info, which can make a link look like it leads
+   * to another host. The mail turns https addresses into links and shows them in full.
+   */
+  private static final Pattern UNSAFE_LINK =
+      Pattern.compile(
+          "\\b(?!https://)[a-z][a-z0-9+.-]*://|\\b(?:javascript|data|vbscript|file):"
+              + "|https://[^\\s/?#]*@",
+          Pattern.CASE_INSENSITIVE);
+
+  /** The button's own address: https, a host, no user info, no white space. */
+  private static final Pattern BUTTON_URL =
+      Pattern.compile("https://[A-Za-z0-9.-]+(?::\\d{1,5})?(?:[/?#][\\x21-\\x7E]*)?");
 
   private static final Long LEGACY_TENANT = 1L;
 
@@ -120,6 +150,7 @@ public class AddonNotificationService {
     var text = localized(request.text(), "text", MAX_TEXT_LENGTH, FORBIDDEN_IN_TEXT);
 
     var actions = actions(request.actions(), sessionId);
+    var mail = mailContent(request.email(), important, addon, appId, slot, sessionId, actions);
 
     var recipient = recipientKind(userId, tenantId);
     if (recipient != slot.audience) {
@@ -142,7 +173,7 @@ public class AddonNotificationService {
             actionPath(slot, addon, appId),
             sessionId);
     if (important) {
-      mailAfterCommit(recipient, userId, tenantId);
+      mailAfterCommit(recipient, userId, tenantId, mail);
     }
     return id;
   }
@@ -151,11 +182,12 @@ public class AddonNotificationService {
    * The mail goes out only once the notification is committed, and as best effort: a full mail
    * executor never rolls the notification back.
    */
-  private void mailAfterCommit(RecipientKind recipient, String userId, Long tenantId) {
+  private void mailAfterCommit(
+      RecipientKind recipient, String userId, Long tenantId, AddonMailContent mail) {
     Runnable send =
         () -> {
           try {
-            mailer.sendIfWanted(recipient, userId, tenantId);
+            mailer.sendIfWanted(recipient, userId, tenantId, mail);
           } catch (RuntimeException e) {
             log.warn("Add-on notification mail not queued for tenant {}", tenantId, e);
           }
@@ -311,6 +343,110 @@ public class AddonNotificationService {
           result.put(key, require(value, ACTION_PARAM_VALUE, field + ".target.params." + key));
         });
     return result;
+  }
+
+  /**
+   * The add-on's own e-mail, or {@code null} for the neutral one. Only an important notification is
+   * mailed at all, so a mail on any other is a mistake of the add-on and refused.
+   */
+  private static AddonMailContent mailContent(
+      AddonNotificationRequestDTO.Email email,
+      boolean important,
+      String addon,
+      String appId,
+      Slot slot,
+      Long sessionId,
+      List<ValidAction> actions) {
+    if (email == null) {
+      return null;
+    }
+    if (!important) {
+      throw new BadRequestException("email is sent only for an important notification");
+    }
+    var subject =
+        mailText(email.subject(), "email.subject", MAX_EMAIL_SUBJECT_LENGTH, FORBIDDEN_IN_TITLE);
+    var text = mailText(email.text(), "email.text", MAX_EMAIL_TEXT_LENGTH, FORBIDDEN_IN_TEXT);
+    var button =
+        mailText(email.button(), "email.button", MAX_EMAIL_BUTTON_LENGTH, FORBIDDEN_IN_TITLE);
+    subject.forEach((locale, value) -> requireNoPlaceholder(value, "email.subject." + locale));
+    button.forEach((locale, value) -> requireNoPlaceholder(value, "email.button." + locale));
+    text.forEach(
+        (locale, value) ->
+            requireNoPlaceholder(
+                value.replace(AddonMailContent.USERNAME, ""), "email.text." + locale));
+    if (email.url() != null) {
+      if (email.url().length() > MAX_EMAIL_URL_LENGTH
+          || !BUTTON_URL.matcher(email.url()).matches()) {
+        throw new BadRequestException(
+            "email.url must be an https address without user info, at most "
+                + MAX_EMAIL_URL_LENGTH
+                + " characters");
+      }
+      return new AddonMailContent(subject, text, button, email.url());
+    }
+    var path =
+        actions.isEmpty()
+            ? webPath(addon, appId, slot, sessionId, Map.of())
+            : webPath(
+                addon,
+                actions.get(0).appId(),
+                actions.get(0).slot(),
+                sessionId,
+                actions.get(0).params());
+    return new AddonMailContent(subject, text, button, path);
+  }
+
+  private static Map<String, String> mailText(
+      Map<String, String> values, String field, int maxLength, Pattern forbidden) {
+    var result = localized(values, field, maxLength, forbidden);
+    result.forEach(
+        (locale, value) -> {
+          if (UNSAFE_LINK.matcher(value).find()) {
+            throw new BadRequestException(
+                field + "." + locale + " may contain links only as https addresses");
+          }
+        });
+    return result;
+  }
+
+  private static void requireNoPlaceholder(String value, String field) {
+    if (value.contains("{{") || value.contains("}}")) {
+      throw new BadRequestException(
+          field + " may contain no placeholder but " + AddonMailContent.USERNAME);
+    }
+  }
+
+  /**
+   * The web app's page for a target, as its {@code addonLinkPath} builds it (ORISO-Frontend {@code
+   * src/addons/addonLink.ts}): params travel as {@code addonParams}, and the client profile, which
+   * shows several apps at once, gets none.
+   */
+  static String webPath(
+      String addon, String appId, Slot slot, Long sessionId, Map<String, String> params) {
+    var addonParams =
+        params.isEmpty()
+            ? ""
+            : "addonParams="
+                + form(
+                    new TreeMap<>(params)
+                        .entrySet().stream()
+                            .map(param -> form(param.getKey()) + "=" + form(param.getValue()))
+                            .collect(Collectors.joining("&")));
+    var caseView = SESSIONS_BASE_PATH + "/session/" + sessionId;
+    return switch (slot) {
+      case ASKER_NAVIGATION, CONSULTANT_NAVIGATION ->
+          "/addons/" + addon + "/" + appId + (addonParams.isEmpty() ? "" : "?" + addonParams);
+      case CONSULTANT_SESSION ->
+          caseView
+              + "?addon="
+              + form(addon + "/" + appId + "/" + slot.id)
+              + (addonParams.isEmpty() ? "" : "&" + addonParams);
+      case CONSULTANT_ASKER_PROFILE -> caseView + "/userProfile";
+    };
+  }
+
+  private static String form(String value) {
+    return URLEncoder.encode(value, StandardCharsets.UTF_8);
   }
 
   private String params(
