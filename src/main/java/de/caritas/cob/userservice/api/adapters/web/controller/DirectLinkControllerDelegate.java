@@ -1,9 +1,11 @@
 package de.caritas.cob.userservice.api.adapters.web.controller;
 
+import de.caritas.cob.userservice.api.adapters.web.dto.CallDeclineReplyCode;
 import de.caritas.cob.userservice.api.adapters.web.dto.CallKnockDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CallKnockStatus;
 import de.caritas.cob.userservice.api.adapters.web.dto.CreateDirectLinkDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.CreateSessionDirectInvitationDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.DeclineCallKnockDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.DirectInvitationAppointmentDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.DirectInvitationAppointmentInputDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.DirectLinkConversationDTO;
@@ -300,9 +302,16 @@ public class DirectLinkControllerDelegate {
     return ResponseEntity.ok(toKnockDto(knockService.admit(knockId, consultant)));
   }
 
-  ResponseEntity<CallKnockDTO> declineCallKnock(Long knockId) {
+  ResponseEntity<CallKnockDTO> declineCallKnock(Long knockId, DeclineCallKnockDTO decline) {
     var consultant = userAccountService.retrieveValidatedConsultant();
-    return ResponseEntity.ok(toKnockDto(knockService.decline(knockId, consultant)));
+    var reply =
+        decline == null || decline.getReplyCode() == null
+            ? null
+            : GroupChatJoinRequest.DeclineReply.valueOf(decline.getReplyCode().name());
+    return ResponseEntity.ok(
+        toKnockDto(
+            knockService.decline(
+                knockId, consultant, reply, decline == null ? null : decline.getCallBackAt())));
   }
 
   /** ORISO-Frontend#2237: the caller waits in a group's waiting room. */
@@ -390,7 +399,13 @@ public class DirectLinkControllerDelegate {
         .medium(DirectLinkMedium.valueOf(knock.getMedium()))
         .requestedAt(knock.getRequestedAt().atOffset(ZoneOffset.UTC))
         .decidedAt(
-            knock.getDecidedAt() == null ? null : knock.getDecidedAt().atOffset(ZoneOffset.UTC));
+            knock.getDecidedAt() == null ? null : knock.getDecidedAt().atOffset(ZoneOffset.UTC))
+        .replyCode(
+            knock.getDeclineReply() == null
+                ? null
+                : CallDeclineReplyCode.valueOf(knock.getDeclineReply().name()))
+        .callBackAt(
+            knock.getCallBackAt() == null ? null : knock.getCallBackAt().atOffset(ZoneOffset.UTC));
   }
 
   DirectLinkDTO toDto(AgencyInviteLink link, Map<Long, TopicDTO> topics) {
