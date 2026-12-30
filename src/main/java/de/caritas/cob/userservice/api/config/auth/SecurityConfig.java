@@ -381,7 +381,10 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/users/event-notifications/addon")
                 .hasAuthority(TECHNICAL_DEFAULT)
                 .requestMatchers(
-                    HttpMethod.GET, "/users/addon-context", "/users/addon-context/client-profile")
+                    HttpMethod.GET,
+                    "/users/addon-context",
+                    "/users/addon-context/client-profile",
+                    "/users/addon-context/audience")
                 .hasAuthority(TECHNICAL_DEFAULT)
                 // ORISO-Frontend#2730: ahead of the shared chat matcher below; ownership is checked
                 // in
