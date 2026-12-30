@@ -223,4 +223,14 @@ public interface SessionSupervisorRepository extends JpaRepository<SessionSuperv
 
   /** FE#2209: a known ORISO room is never accepted as a call room. */
   boolean existsByMatrixRoomId(String matrixRoomId);
+
+  /**
+   * #1117: the ids of a session's supervision rows as committed now, locked. Read under the session
+   * lock just before the rows are deleted with the session, so a supervision added in the meantime
+   * is seen rather than deleted unreleased.
+   */
+  @Query(
+      value = "SELECT id FROM session_supervisor WHERE session_id = :sessionId FOR UPDATE",
+      nativeQuery = true)
+  List<Number> lockIdsBySessionId(@Param("sessionId") Long sessionId);
 }

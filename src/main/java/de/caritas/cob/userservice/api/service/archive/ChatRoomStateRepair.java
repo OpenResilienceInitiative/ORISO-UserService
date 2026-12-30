@@ -48,8 +48,16 @@ public class ChatRoomStateRepair {
    */
   LocalDateTime beforeChange(String roomId) {
     var startedAt = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
-    ownTransaction().executeWithoutResult(status -> tasks.start(roomId, startedAt));
-    tasks.deleteByRoom(roomId);
+    var taskId =
+        ownTransaction()
+            .execute(
+                status -> {
+                  tasks.start(roomId, startedAt);
+                  return tasks.findIdByRoom(roomId);
+                });
+    // Not by room: MariaDB would also lock the gap before it in that index, and a second room of
+    // this transaction that is sorted there would wait for the transaction itself.
+    tasks.deleteAllByIdInBatch(List.of(taskId));
     return startedAt;
   }
 

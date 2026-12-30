@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.conversation.service.EnquiryReader;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptance;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.session.SessionSupervisionMarkerService;
 import de.caritas.cob.userservice.api.service.sessionlist.ConsultantSessionReader.View;
@@ -36,6 +37,7 @@ public class ConsultantSessionListService {
   private final @NonNull ConsultantSessionEnricher consultantSessionEnricher;
   private final @NonNull ConsultantChatEnricher consultantChatEnricher;
   private final @NonNull SessionSupervisionMarkerService supervisionMarkerService;
+  private final @NonNull LiveChatAcceptance liveChatAcceptance;
 
   /**
    * @param consultant {@link Consultant}
@@ -48,6 +50,7 @@ public class ConsultantSessionListService {
     var matrixRoomIds = new HashSet<>(roomIds);
     var sessions =
         sessionService.getAllowedSessionsByConsultantAndRoomIds(consultant, matrixRoomIds, roles);
+    liveChatAcceptance.markBlocked(sessions, consultant.getId());
     var chats = chatService.getChatSessionsForConsultantByRoomIds(matrixRoomIds, consultant);
 
     var result = mergeConsultantSessionsAndChats(consultant, sessions, chats);
@@ -59,6 +62,7 @@ public class ConsultantSessionListService {
       Consultant consultant, List<Long> sessionIds, Set<String> roles) {
     var uniqueSessionIds = new HashSet<>(sessionIds);
     var sessions = sessionService.getSessionsByIds(consultant, uniqueSessionIds, roles);
+    liveChatAcceptance.markBlocked(sessions, consultant.getId());
     var matrixRoomIds =
         sessions.stream()
             .map(sessionResponse -> sessionResponse.getSession().getMatrixRoomId())
@@ -80,7 +84,10 @@ public class ConsultantSessionListService {
       retrieveAnonymousLiveChatEnquiriesForConsultantBySessionIds(
           Consultant consultant, List<Long> sessionIds) {
     var uniqueSessionIds = new HashSet<>(sessionIds);
-    return sessionService.getVisibleAnonymousLiveChatEnquiriesByIds(consultant, uniqueSessionIds);
+    var enquiries =
+        sessionService.getVisibleAnonymousLiveChatEnquiriesByIds(consultant, uniqueSessionIds);
+    liveChatAcceptance.markBlocked(enquiries, consultant.getId());
+    return enquiries;
   }
 
   /**
