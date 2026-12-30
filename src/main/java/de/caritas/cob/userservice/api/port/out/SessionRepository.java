@@ -676,6 +676,19 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("userId") String userId, @Param("agencyId") Long agencyId);
 
   /**
+   * Whether another Träger than the given one counsels the advice seeker at this Beratungsstelle. A
+   * session without a Träger belongs to Träger 1.
+   */
+  @Query(
+      "select count(s) > 0 from Session s where s.user.userId = :userId"
+          + " and s.agencyId = :agencyId and s.deleteDate is null"
+          + " and coalesce(s.tenantId, 1L) <> :tenantId")
+  boolean hasActiveSessionInAgencyOfAnotherTenant(
+      @Param("userId") String userId,
+      @Param("agencyId") Long agencyId,
+      @Param("tenantId") Long tenantId);
+
+  /**
    * The sessions {@link #markSessionsOfUserInAgencyForDeletion} will mark, counted before the
    * cascade runs: advice seekers who belong to no other Beratungsstelle are left out, because the
    * cascade marks their account first and their sessions go with it. An account registered with

@@ -48,6 +48,7 @@ import org.springframework.transaction.annotation.Transactional;
 class AgencyAdviceSeekerUnlinkerConcurrencyIT {
 
   private static final long TENANT = 990_103L;
+  private static final CentreOwner OWNER = new CentreOwner(TENANT, true);
   private static final long AGENCY = 990_711L;
   private static final long OTHER_AGENCY = 990_712L;
   private static final LocalDateTime NOW = LocalDateTime.of(2026, 11, 24, 10, 0);
@@ -133,13 +134,13 @@ class AgencyAdviceSeekerUnlinkerConcurrencyIT {
     membership(userId, AGENCY);
     membership(userId, OTHER_AGENCY);
     var unlinker = unlinker(new CountDownLatch(0));
-    assertThat(unlinker.unlink(userId, OTHER_AGENCY, TENANT, NOW)).isInstanceOf(Kept.class);
+    assertThat(unlinker.unlink(userId, OTHER_AGENCY, OWNER, NOW)).isInstanceOf(Kept.class);
 
-    assertThat(unlinker.unlink(userId, AGENCY, TENANT, NOW)).isInstanceOf(OnlyHere.class);
+    assertThat(unlinker.unlink(userId, AGENCY, OWNER, NOW)).isInstanceOf(OnlyHere.class);
     // Marking the account failed here, so nothing about the advice seeker changed. The next
     // call lists them again from the committed data and comes to the same decision.
     assertThat(userRepository.findActiveAdviceSeekerIdsLinkedToAgency(AGENCY)).contains(userId);
-    assertThat(unlinker.unlink(userId, AGENCY, TENANT, NOW)).isInstanceOf(OnlyHere.class);
+    assertThat(unlinker.unlink(userId, AGENCY, OWNER, NOW)).isInstanceOf(OnlyHere.class);
     assertThat(userAgencyRepository.findByUserUserIdIn(List.of(userId)))
         .extracting(UserAgency::getAgencyId)
         .containsExactly(AGENCY);
@@ -157,8 +158,8 @@ class AgencyAdviceSeekerUnlinkerConcurrencyIT {
     Outcome atHere;
     Outcome atThere;
     try (var workers = Executors.newFixedThreadPool(2)) {
-      var a = workers.submit(() -> here.unlink(userId, AGENCY, TENANT, NOW));
-      var b = workers.submit(() -> there.unlink(userId, OTHER_AGENCY, TENANT, NOW));
+      var a = workers.submit(() -> here.unlink(userId, AGENCY, OWNER, NOW));
+      var b = workers.submit(() -> there.unlink(userId, OTHER_AGENCY, OWNER, NOW));
       atHere = a.get(20, TimeUnit.SECONDS);
       atThere = b.get(20, TimeUnit.SECONDS);
     }

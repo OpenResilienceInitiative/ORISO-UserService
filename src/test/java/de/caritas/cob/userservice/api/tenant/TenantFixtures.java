@@ -171,7 +171,11 @@ public class TenantFixtures {
    * Träger; {@code advisor} may be null for an open enquiry.
    */
   public Session session(User adviceSeeker, long agencyId, Consultant advisor) {
-    long tenantId = adviceSeeker.getTenantId();
+    return sessionIn(adviceSeeker.getTenantId(), adviceSeeker, agencyId, advisor);
+  }
+
+  /** The same in another Träger than the advice seeker's (ORISO-Frontend#3066). */
+  public Session sessionIn(long tenantId, User adviceSeeker, long agencyId, Consultant advisor) {
     return Tenants.in(
         tenantId,
         () -> {

@@ -1,0 +1,306 @@
+package de.caritas.cob.userservice.api.tenant;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.anything;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+
+import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.model.Admin.AdminType;
+import de.caritas.cob.userservice.api.model.Session;
+import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.model.UserAgency;
+import de.caritas.cob.userservice.api.port.out.IdentityLogin;
+import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.client.ExpectedCount;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * ORISO-Frontend#3066: deleting a Beratungsstelle reaches the advice seekers of other Träger who
+ * are counselled there, but only while AgencyService confirms whose Beratungsstelle it is. {@code
+ * AdminScope} admits one AgencyService does not return; that one may be another Träger's.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("testing")
+@TestPropertySource(
+    properties = {
+      "multitenancy.enabled=true",
+      "feature.multitenancy.with.single.domain.enabled=true",
+      "feature.demographics.enabled=false",
+      "logging.level.root=WARN"
+    })
+@Import({TenantFixtures.class, IndividualCounsellingDpaGateIT.IncomingIdentityFixture.class})
+class CentreDeletionTenantReachIT {
+
+  private static final long HOME = 41L;
+  private static final long OTHER = 42L;
+  private static final long CENTRE = 777L;
+  private static final String DELETION = "/useradmin/agencies/" + CENTRE + "/deletion";
+
+  @LocalServerPort private int port;
+  @Autowired private TenantFixtures fixtures;
+  @Autowired private SessionRepository sessions;
+  @Autowired private UserRepository users;
+  @Autowired private UserAgencyRepository memberships;
+
+  @Autowired
+  @Qualifier("restTemplate")
+  private RestTemplate transport;
+
+  @MockitoBean private JwtDecoder jwtDecoder;
+  @MockitoBean private KeycloakService identity;
+  @MockitoBean private MatrixSynapseService matrix;
+  private MockRestServiceServer downstream;
+  private String centreInAgencyService;
+  private final List<Long> createdMemberships = new ArrayList<>();
+
+  @BeforeEach
+  void seed() {
+    when(identity.loginService(anyString(), anyString()))
+        .thenReturn(new IdentityLogin("synthetic-service-token", 60, 60, "synthetic-refresh"));
+    downstream = MockRestServiceServer.bindTo(transport).build();
+    downstream
+        .expect(ExpectedCount.manyTimes(), anything())
+        .andRespond(
+            request -> {
+              var body = externalAnswer(request.getURI().getPath());
+              return (body == null
+                      ? withStatus(HttpStatus.NOT_FOUND)
+                      : withSuccess(body, MediaType.APPLICATION_JSON))
+                  .createResponse(request);
+            });
+  }
+
+  @AfterEach
+  void cleanUp() {
+    Tenants.acrossAll(() -> createdMemberships.forEach(memberships::deleteById));
+    fixtures.removeAll();
+    TenantContext.clear();
+    downstream.reset();
+  }
+
+  @Test
+  void anUnknownCentreLeavesTheAdviceSeekersOfAnotherTenantAlone() throws Exception {
+    centreIsUnknown();
+    var theirs = fixtures.adviceSeeker(OTHER);
+    var theirSession = fixtures.session(theirs, CENTRE, null);
+    var theirMembership = membership(theirs);
+    signInAsTenantAdmin();
+
+    var preview = body(send("GET"));
+    var result = body(send("POST"));
+
+    assertThat(stored(theirSession).getDeleteDate()).isNull();
+    assertThat(stored(theirs).getDeleteDate()).isNull();
+    assertThat(isStored(theirMembership)).isTrue();
+    for (var answer : List.of(preview, result)) {
+      assertThat(answer.get("adviceSeekers").asLong()).isZero();
+      assertThat(answer.get("keptAdviceSeekerSessions").asLong()).isZero();
+    }
+    assertThat(result.get("complete").asBoolean()).as(result.toString()).isTrue();
+  }
+
+  @Test
+  void anUnknownCentreStillGoesWithTheOwnAdviceSeekers() throws Exception {
+    centreIsUnknown();
+    var own = fixtures.adviceSeeker(HOME);
+    fixtures.session(own, CENTRE, null);
+    signInAsTenantAdmin();
+
+    assertThat(body(send("GET")).get("adviceSeekers").asLong()).isEqualTo(1L);
+    assertThat(body(send("POST")).get("adviceSeekers").asLong()).isEqualTo(1L);
+
+    assertThat(stored(own).getDeleteDate()).isNotNull();
+  }
+
+  @Test
+  void anUnknownCentreKeepsTheOwnAdviceSeekerCounselledThereByAnotherTenant() throws Exception {
+    centreIsUnknown();
+    var own = fixtures.adviceSeeker(HOME);
+    var ownSession = fixtures.session(own, CENTRE, null);
+    var theirSession = fixtures.sessionIn(OTHER, own, CENTRE, null);
+    var membership = membership(own);
+    signInAsTenantAdmin();
+
+    var result = body(send("POST"));
+
+    assertThat(stored(theirSession).getDeleteDate()).isNull();
+    assertThat(stored(own).getDeleteDate()).isNull();
+    assertThat(isStored(membership)).isTrue();
+    assertThat(stored(ownSession).getDeleteDate()).isNotNull();
+    assertThat(result.get("adviceSeekers").asLong()).isZero();
+    assertThat(result.get("keptAdviceSeekerSessions").asLong()).isEqualTo(1L);
+  }
+
+  @Test
+  void aCentreOfAnotherTenantIsRefused() throws Exception {
+    centreBelongsTo(OTHER);
+    var theirSession = fixtures.session(fixtures.adviceSeeker(OTHER), CENTRE, null);
+    signInAsTenantAdmin();
+
+    assertThat(send("GET").statusCode()).isEqualTo(403);
+    assertThat(send("POST").statusCode()).isEqualTo(403);
+    assertThat(stored(theirSession).getDeleteDate()).isNull();
+  }
+
+  @Test
+  void theOwnCentreGoesWithTheConversationsOfAdviceSeekersOfAnotherTenant() throws Exception {
+    centreBelongsTo(HOME);
+    signInAsTenantAdmin();
+
+    assertThatTheirAccountStaysAndTheConversationHereGoes();
+  }
+
+  @Test
+  void aPlatformAdminReachesTheSameAsTheTenantOfTheCentre() throws Exception {
+    centreBelongsTo(HOME);
+    signInAsPlatformAdmin();
+
+    assertThatTheirAccountStaysAndTheConversationHereGoes();
+  }
+
+  @Test
+  void aPlatformAdminDeletesNobodyWhileTheCentreIsUnknown() throws Exception {
+    centreIsUnknown();
+    var theirs = fixtures.adviceSeeker(OTHER);
+    var theirSession = fixtures.session(theirs, CENTRE, null);
+    signInAsPlatformAdmin();
+
+    var result = body(send("POST"));
+
+    assertThat(result.get("complete").asBoolean()).isFalse();
+    assertThat(result.get("failures").get(0).get("reason").asString())
+        .isEqualTo("NotFoundException");
+    assertThat(stored(theirSession).getDeleteDate()).isNull();
+    assertThat(stored(theirs).getDeleteDate()).isNull();
+  }
+
+  private void assertThatTheirAccountStaysAndTheConversationHereGoes() throws Exception {
+    var theirs = fixtures.adviceSeeker(OTHER);
+    var sessionHere = fixtures.sessionIn(HOME, theirs, CENTRE, null);
+    var membershipHere = membership(theirs);
+
+    var preview = body(send("GET"));
+    var result = body(send("POST"));
+
+    for (var answer : List.of(preview, result)) {
+      assertThat(answer.get("adviceSeekers").asLong()).isZero();
+      assertThat(answer.get("keptAdviceSeekerSessions").asLong()).isEqualTo(1L);
+    }
+    assertThat(result.get("complete").asBoolean()).as(result.toString()).isTrue();
+    assertThat(stored(sessionHere).getDeleteDate()).isNotNull();
+    assertThat(isStored(membershipHere)).isFalse();
+    assertThat(stored(theirs).getDeleteDate()).isNull();
+  }
+
+  private void centreIsUnknown() {
+    centreInAgencyService = "[]";
+  }
+
+  private void centreBelongsTo(long tenant) {
+    centreInAgencyService =
+        "[{\"id\":"
+            + CENTRE
+            + ",\"tenantId\":"
+            + tenant
+            + ",\"consultingType\":1,\"teamAgency\":false,\"topicIds\":[],\"name\":\"Centre\"}]";
+  }
+
+  private String externalAnswer(String path) {
+    if (path.endsWith("/agencies/" + CENTRE)) return centreInAgencyService;
+    if (path.equals("/tenant/public/single") || path.matches("/tenant/public/id/(0|41)")) {
+      return "{\"id\":41,\"subdomain\":\"synthetic41\",\"active\":true}";
+    }
+    return null;
+  }
+
+  private UserAgency membership(User adviceSeeker) {
+    return Tenants.in(
+        adviceSeeker.getTenantId(),
+        () -> {
+          var saved = memberships.save(new UserAgency(adviceSeeker, CENTRE));
+          createdMemberships.add(saved.getId());
+          return saved;
+        });
+  }
+
+  private Session stored(Session session) {
+    return Tenants.acrossAll(() -> sessions.findById(session.getId())).orElseThrow();
+  }
+
+  private User stored(User user) {
+    return Tenants.acrossAll(() -> users.findById(user.getUserId())).orElseThrow();
+  }
+
+  private boolean isStored(UserAgency membership) {
+    return Tenants.acrossAll(() -> memberships.existsById(membership.getId()));
+  }
+
+  private void signInAsTenantAdmin() {
+    signIn(HOME, "single-tenant-admin", "user-admin");
+  }
+
+  private void signInAsPlatformAdmin() {
+    signIn(TenantContext.TECHNICAL_TENANT_ID, "tenant-admin", "agency-admin", "user-admin");
+  }
+
+  private void signIn(long tenant, String... roles) {
+    var admin = fixtures.admin(tenant, AdminType.TENANT);
+    when(jwtDecoder.decode("synthetic-token"))
+        .thenReturn(
+            Jwt.withTokenValue("synthetic-token")
+                .header("alg", "none")
+                .subject(admin.getId())
+                .claim("username", admin.getUsername())
+                .claim("tenantId", tenant)
+                .claim("realm_access", Map.of("roles", List.of(roles)))
+                .build());
+  }
+
+  private static JsonNode body(HttpResponse<String> answer) {
+    assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+    return JsonMapper.builder().build().readTree(answer.body());
+  }
+
+  private HttpResponse<String> send(String method) throws Exception {
+    var request =
+        HttpRequest.newBuilder(URI.create("http://localhost:" + port + DELETION))
+            .header("Authorization", "Bearer synthetic-token")
+            .header("Cookie", "CSRF-TOKEN=test")
+            .header("X-CSRF-Token", "test")
+            .header("Content-Type", "application/json")
+            .method(method, HttpRequest.BodyPublishers.noBody())
+            .build();
+    return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+  }
+}
