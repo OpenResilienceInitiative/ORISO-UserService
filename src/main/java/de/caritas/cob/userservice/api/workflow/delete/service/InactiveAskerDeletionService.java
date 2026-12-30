@@ -51,6 +51,10 @@ public class InactiveAskerDeletionService {
                 DeleteAskerMediaAiConsentsAction.class,
                 DeleteKeycloakAskerAction.class,
                 DeleteDatabaseAskerAction.class,
+                // Again: this path does not mark the account first, so the person could consent
+                // once
+                // more until the row was gone. Without the row a consent is refused.
+                DeleteAskerMediaAiConsentsAction.class,
                 // Last: announces user.deleted to add-ons (ADR-034) once the row is gone.
                 PublishAskerDeletedEventAction.class);
     for (var step : steps) {

@@ -472,8 +472,14 @@ public class SecurityConfig {
                 .access(this::isUnprivilegedLiveChatUser)
                 // ORISO-Frontend #2976: the caller's own consent to the AI image check per room.
                 // Anyone who can post a picture in a room: live-chat guests, advice seekers and
-                // counsellors. The service only ever reads or writes the caller's own row.
-                .requestMatchers("/users/media-ai-consent", "/service/users/media-ai-consent")
+                // counsellors. The service only ever reads or writes the caller's own row; the
+                // active
+                // consents of a room are answered to its members only.
+                .requestMatchers(
+                    "/users/media-ai-consent",
+                    "/users/media-ai-consent/room",
+                    "/service/users/media-ai-consent",
+                    "/service/users/media-ai-consent/room")
                 .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT, CONSULTANT_DEFAULT)
                 // The caller's own direct-link temporary account (#1476).
                 .requestMatchers(

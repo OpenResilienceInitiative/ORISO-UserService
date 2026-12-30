@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.2.xsd">
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
   <!-- ORISO-Frontend #2976: a person's consent to the AI image check per Matrix room. No picture data. -->
   <changeSet id="20261222-media-ai-consent-2976" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not><tableExists tableName="media_ai_consent"/></not>
+    </preConditions>
     <createTable tableName="media_ai_consent">
       <column name="id" type="BIGINT" autoIncrement="true"><constraints primaryKey="true" nullable="false"/></column>
       <column name="user_id" type="VARCHAR(64)"><constraints nullable="false"/></column>
@@ -11,7 +14,15 @@
       <column name="consented_at" type="DATETIME(6)"><constraints nullable="false"/></column>
       <column name="revoked_at" type="DATETIME(6)"/>
     </createTable>
+    <!-- Matrix room ids are case-sensitive; the default collation is not. -->
+    <sql dbms="mariadb,mysql">
+      ALTER TABLE media_ai_consent
+        MODIFY room_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL
+    </sql>
     <addUniqueConstraint tableName="media_ai_consent" columnNames="user_id,room_id" constraintName="uk_media_ai_consent_user_room"/>
+    <createIndex tableName="media_ai_consent" indexName="idx_media_ai_consent_room">
+      <column name="room_id"/>
+    </createIndex>
     <rollback><dropTable tableName="media_ai_consent"/></rollback>
   </changeSet>
 </databaseChangeLog>

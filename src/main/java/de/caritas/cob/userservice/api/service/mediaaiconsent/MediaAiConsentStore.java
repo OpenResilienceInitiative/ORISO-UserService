@@ -1,9 +1,13 @@
 package de.caritas.cob.userservice.api.service.mediaaiconsent;
 
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.model.MediaAiConsent;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository;
 import de.caritas.cob.userservice.api.port.out.TransactionNamedLock;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
@@ -23,6 +27,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Two replicas may both observe a missing row. MariaDB's native upsert and the unique (user,
  * room) constraint serialize writes to one room. A person-scoped advisory lock keeps the per-person
  * row cap atomic when replicas create rows for different rooms concurrently.
+ *
+ * <p>A consent is written only under a lock on the person's account row, and only while no deletion
+ * of the account has started. The deletion marks or locks the same row before it removes the
+ * consents, so a consent is either committed before and removed with the others, or refused; none
+ * outlives the person.
  */
 @Component
 @RequiredArgsConstructor
@@ -31,10 +40,15 @@ public class MediaAiConsentStore {
   private final @NonNull MediaAiConsentRepository repository;
   private final @NonNull PlatformTransactionManager transactionManager;
   private final @NonNull TransactionNamedLock userWrites;
+  private final @NonNull UserRepository users;
+  private final @NonNull ConsultantRepository consultants;
 
   public MediaAiConsent consent(String userId, String roomId, Instant now, int maxRowsPerUser) {
     return inNewTransaction(
         () -> {
+          if (!hasLivingAccount(userId)) {
+            throw new ConflictException("the account is being deleted or does not exist");
+          }
           if (repository.findByUserIdAndRoomId(userId, roomId).isEmpty()) {
             userWrites.acquire(DigestUtils.sha256Hex("media-ai-consent:" + userId));
             if (repository.findByUserIdAndRoomId(userId, roomId).isEmpty()
@@ -54,6 +68,22 @@ public class MediaAiConsentStore {
         () -> {
           repository.revokeActive(userId, roomId, now);
           return reload(userId, roomId);
+        });
+  }
+
+  /** Holds the account row until the transaction ends. Own row only, so the tenant is no guard. */
+  private boolean hasLivingAccount(String userId) {
+    return TenantContext.supplyAcrossTenants(
+        () -> {
+          var asker = users.findByUserIdForUpdate(userId);
+          if (asker.isPresent()) {
+            return asker.get().getDeleteDate() == null
+                && !users.isTemporaryAccountDeletionStarted(userId);
+          }
+          return consultants
+              .findPictureOwnerForUpdate(userId)
+              .filter(consultant -> consultant.getDeleteDate() == null)
+              .isPresent();
         });
   }
 

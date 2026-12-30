@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.port.out;
 
 import de.caritas.cob.userservice.api.model.MediaAiConsent;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -13,9 +14,19 @@ public interface MediaAiConsentRepository extends CrudRepository<MediaAiConsent,
 
   Optional<MediaAiConsent> findByUserIdAndRoomId(String userId, String roomId);
 
-  /** Removes every consent row of a person during account deletion (ORISO-Frontend #2976). */
+  /**
+   * Removes every consent row of a person during account deletion (ORISO-Frontend #2976). One
+   * statement, not a read followed by deletes: the deletion may run in a transaction whose snapshot
+   * is older than a consent the person gave a moment ago. The persistence context is left alone,
+   * because the surrounding deletion still works with the managed account.
+   */
   @Transactional
-  void deleteByUserId(String userId);
+  @Modifying(flushAutomatically = true)
+  @Query("delete from MediaAiConsent c where c.userId = :userId")
+  void deleteByUserId(@Param("userId") String userId);
+
+  /** The active consents of one room: who has said yes and not taken it back. */
+  List<MediaAiConsent> findAllByRoomIdAndRevokedAtIsNull(String roomId);
 
   /** Number of rooms a person holds a consent row for — used to cap per-person row growth. */
   long countByUserId(String userId);

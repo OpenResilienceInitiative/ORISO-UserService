@@ -547,7 +547,7 @@ paths:
         - name: roomId
           in: query
           required: true
-          description: 'Matrix room id: !localpart:server, at most 255 characters'
+          description: 'Matrix room id: !localpart:server, or !hash from room version 12 on; at most 255 characters'
           schema: {type: string}
       security:
         - Bearer: [ ]
@@ -583,6 +583,7 @@ paths:
         '400': {description: 'roomId missing or not a Matrix room id, or the per-person room limit is reached'}
         '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
         '403': {description: FORBIDDEN - no/invalid role/authority or CSRF token}
+        '409': {description: The caller's account is being deleted}
     delete:
       tags: [media-ai-consent-controller]
       operationId: revokeMediaAiConsent
@@ -594,7 +595,7 @@ paths:
         - name: roomId
           in: query
           required: true
-          description: 'Matrix room id: !localpart:server, at most 255 characters'
+          description: 'Matrix room id: !localpart:server, or !hash from room version 12 on; at most 255 characters'
           schema: {type: string}
       security:
         - Bearer: [ ]
@@ -607,6 +608,36 @@ paths:
         '400': {description: roomId missing or not a Matrix room id}
         '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
         '403': {description: FORBIDDEN - no/invalid role/authority or CSRF token}
+  /users/media-ai-consent/room:
+    get:
+      tags: [media-ai-consent-controller]
+      operationId: getMediaAiConsentsOfRoom
+      summary: 'Whose pictures in one chat room may go to the AI image check (FE#2976) [Authorization: Role: anonymous, user, consultant; members of the room only]'
+      description: >-
+        The active consents of the room by the sender's Matrix id. A picture may be sent to the AI
+        check only if its sender is listed and consentedAt is not after the time the picture was
+        sent. A revoked consent is not listed; a renewed one has a new consentedAt, so pictures sent
+        before stay uncovered.
+      parameters:
+        - name: roomId
+          in: query
+          required: true
+          description: 'Matrix room id: !localpart:server, or !hash from room version 12 on; at most 255 characters'
+          schema: {type: string}
+      security:
+        - Bearer: [ ]
+      responses:
+        '200':
+          description: The active consents, empty when nobody consented
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/MediaAiSenderConsentDTO'}
+        '400': {description: roomId missing or not a Matrix room id}
+        '401': {description: UNAUTHORIZED - no/invalid Keycloak token}
+        '403': {description: 'FORBIDDEN - no/invalid role/authority, or the caller is not in the room'}
+        '503': {description: The membership could not be read; treat every sender as not consented}
   /users/directlinks:
     get:
       tags: [direct-link-controller]
@@ -5796,13 +5827,25 @@ components:
           format: date-time
           nullable: true
           description: When the last consent was revoked (UTC); null while active or never given
+    MediaAiSenderConsentDTO:
+      type: object
+      description: One active consent in a chat room, as the other members see it.
+      required: [matrixUserId, consentedAt]
+      properties:
+        matrixUserId:
+          type: string
+          description: Matrix user id of the sender
+        consentedAt:
+          type: string
+          format: date-time
+          description: Since when the consent holds without interruption (UTC)
     MediaAiConsentUpdateDTO:
       type: object
       required: [roomId]
       properties:
         roomId:
           type: string
-          description: 'Matrix room id: !localpart:server, at most 255 characters'
+          description: 'Matrix room id: !localpart:server, or !hash from room version 12 on; at most 255 characters'
     TemporaryAccountRetentionDecisionDTO:
       type: object
       required: [keepMessages]

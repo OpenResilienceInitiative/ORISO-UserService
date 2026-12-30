@@ -16,7 +16,8 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * A person's consent to the automatic AI check of pictures before they are shown in a chat room
  * (ORISO-Frontend #2976). Every operation is scoped to the caller's own user id; the room is the
- * Matrix room id the frontend already uses for 1:1 sessions, live chats and group chats.
+ * Matrix room id the frontend already uses for 1:1 sessions, live chats and group chats. What the
+ * other members of a room may know is answered by {@link MediaAiRoomConsentReader}.
  *
  * <p>Room membership is not checked here: the row only records the caller's own choice and grants
  * nothing. Row growth per person is bounded instead.
@@ -29,12 +30,14 @@ public class MediaAiConsentService {
   static final int MAX_ROOM_ID_LENGTH = 255;
 
   /**
-   * {@code !opaque:server} — the opaque part as Synapse and room version 12 produce it, the server
-   * name as host name, IPv4 or bracketed IPv6 literal with an optional port.
+   * {@code !opaque:server} — the server name as host name, IPv4 or bracketed IPv6 literal with an
+   * optional port. From room version 12 on the id is {@code !} and the 43 URL-safe base64
+   * characters of the create event's hash, without a server name.
    */
   private static final Pattern ROOM_ID =
       Pattern.compile(
-          "![A-Za-z0-9._~=+/-]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?");
+          "![A-Za-z0-9._~=+/-]+:(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?"
+              + "|![A-Za-z0-9_-]{43}");
 
   private final @NonNull MediaAiConsentRepository repository;
   private final @NonNull MediaAiConsentStore store;
@@ -74,11 +77,11 @@ public class MediaAiConsentService {
     return clock.instant().truncatedTo(ChronoUnit.MICROS);
   }
 
-  private static void validate(String roomId) {
+  static void validate(String roomId) {
     if (roomId == null
         || roomId.length() > MAX_ROOM_ID_LENGTH
         || !ROOM_ID.matcher(roomId).matches()) {
-      throw new BadRequestException("roomId must be a Matrix room id (!localpart:server)");
+      throw new BadRequestException("roomId must be a Matrix room id");
     }
   }
 

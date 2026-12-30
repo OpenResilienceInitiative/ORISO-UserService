@@ -100,7 +100,9 @@ class MediaAiConsentServiceTest {
         "!AbCdEfGhIjKlMnOpQr:matrix.oriso.example",
         "!abc:localhost:8448",
         "!abc:[::1]:8448",
-        "!abc_DEF-123.x=y+z/w:example.org"
+        "!abc_DEF-123.x=y+z/w:example.org",
+        // Room version 12: the hash of the create event, without a server name.
+        "!31hneApxJ_1o-63DmFrpeqnkFfWppnzWso1JvH3ogLM"
       })
   void acceptsWellFormedRoomIds(String roomId) {
     when(repository.findByUserIdAndRoomId(USER, roomId)).thenReturn(Optional.empty());
@@ -122,7 +124,9 @@ class MediaAiConsentServiceTest {
         "!a b:example.org",
         "!abc:exa mple.org",
         "!abc:example.org:port",
-        "!abc:example.org\n"
+        "!abc:example.org\n",
+        "!31hneApxJ_1o-63DmFrpeqnkFfWppnzWso1JvH3ogL",
+        "!31hneApxJ_1o-63DmFrpeqnkFfWppnzWso1JvH3og.M"
       })
   void rejectsMalformedRoomIdsBeforeTouchingStorage(String roomId) {
     assertThatThrownBy(() -> service.get(USER, roomId)).isInstanceOf(BadRequestException.class);

@@ -250,6 +250,14 @@ public class UserController implements UsersApi {
     return mediaAiConsentControllerDelegate.revokeMediaAiConsent(roomId);
   }
 
+  /** ORISO-Frontend #2976: whose pictures in this room may go to the AI check; members only. */
+  @Override
+  public ResponseEntity<
+          List<de.caritas.cob.userservice.api.adapters.web.dto.MediaAiSenderConsentDTO>>
+      getMediaAiConsentsOfRoom(@RequestParam String roomId) {
+    return mediaAiConsentControllerDelegate.getMediaAiConsentsOfRoom(roomId);
+  }
+
   @Override
   public ResponseEntity<de.caritas.cob.userservice.api.adapters.web.dto.TemporaryAccountDTO>
       getOwnTemporaryAccount() {

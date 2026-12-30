@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -15,15 +17,27 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.neovisionaries.i18n.LanguageCode;
+import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
 import de.caritas.cob.userservice.api.config.auth.Authority.AuthorityValue;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ConflictException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
+import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConsultantStatus;
+import de.caritas.cob.userservice.api.model.User;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.MediaAiConsentRepository;
+import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.mediaaiconsent.MediaAiConsentStore;
 import jakarta.servlet.http.Cookie;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -34,6 +48,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
@@ -47,6 +62,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 class MediaAiConsentControllerE2EIT {
 
   private static final String PATH = "/users/media-ai-consent";
+  private static final String ROOM_PATH = "/users/media-ai-consent/room";
   private static final String ROOM = "!AbCdEfGhIjKlMnOpQr:matrix.oriso.example";
   private static final String OTHER_ROOM = "!ZyXwVuTsRqPoNmLkJi:matrix.oriso.example";
   private static final String CSRF_HEADER = "X-CSRF-Token";
@@ -58,11 +74,128 @@ class MediaAiConsentControllerE2EIT {
   @Autowired private MediaAiConsentRepository repository;
   @Autowired private MediaAiConsentStore store;
 
+  @Autowired private UserRepository users;
+  @Autowired private ConsultantRepository consultants;
+
   @MockitoBean private AuthenticatedUser authenticatedUser;
+  @MockitoSpyBean private MatrixSynapseService matrix;
+
+  @BeforeEach
+  void setUp() {
+    List.of(
+            "asker-1",
+            "asker-2",
+            "asker-3",
+            "asker-4",
+            "asker-5",
+            "anonymous-1",
+            "capped-1",
+            "going-1")
+        .forEach(id -> users.save(asker(id)));
+    consultants.save(counsellor("consultant-1"));
+    doReturn(Optional.of(List.of(ROOM))).when(matrix).findJoinedRoomsForMatrixUser(anyString());
+  }
 
   @AfterEach
   void cleanUp() {
     repository.deleteAll();
+    users.deleteAllById(
+        List.of(
+            "asker-1",
+            "asker-2",
+            "asker-3",
+            "asker-4",
+            "asker-5",
+            "anonymous-1",
+            "capped-1",
+            "going-1"));
+    consultants.deleteById("consultant-1");
+  }
+
+  @Test
+  void aPersonWhoseAccountIsGoingOrGoneCannotLeaveAConsentBehind() {
+    // The deletion removes the consents before it removes the account; one written in between
+    // would outlive the person.
+    var going = users.findById("going-1").orElseThrow();
+    going.setDeleteDate(LocalDateTime.of(2026, 12, 22, 9, 0));
+    users.save(going);
+    var now = Instant.parse("2026-12-22T10:00:00Z");
+
+    assertThatThrownBy(() -> store.consent("going-1", ROOM, now, 10))
+        .isInstanceOf(ConflictException.class);
+    assertThatThrownBy(() -> store.consent("gone-1", ROOM, now, 10))
+        .isInstanceOf(ConflictException.class);
+
+    assertThat(repository.count()).isZero();
+  }
+
+  @Test
+  void aMemberSeesWhoseConsentIsActiveInTheRoom() throws Exception {
+    when(authenticatedUser.getUserId()).thenReturn("asker-1");
+    consent(AuthorityValue.USER_DEFAULT, ROOM);
+    when(authenticatedUser.getUserId()).thenReturn("asker-2");
+    consent(AuthorityValue.USER_DEFAULT, ROOM);
+    revoke(AuthorityValue.USER_DEFAULT, ROOM);
+    when(authenticatedUser.getUserId()).thenReturn("asker-3");
+    consent(AuthorityValue.USER_DEFAULT, OTHER_ROOM);
+    when(authenticatedUser.getUserId()).thenReturn("consultant-1");
+    consent(AuthorityValue.CONSULTANT_DEFAULT, ROOM);
+
+    var answer =
+        json(
+            mockMvc
+                .perform(
+                    authenticated(get(ROOM_PATH), AuthorityValue.CONSULTANT_DEFAULT)
+                        .param("roomId", ROOM))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString());
+
+    // No internal ids, no revoked consent, nothing from another room.
+    assertThat(answer.findValuesAsText("matrixUserId"))
+        .containsExactlyInAnyOrder(
+            "@asker-1:matrix.oriso.example", "@consultant-1:matrix.oriso.example");
+    assertThat(answer.get(0).size()).isEqualTo(2);
+    assertThat(Instant.parse(answer.get(0).get("consentedAt").asText()))
+        .isBeforeOrEqualTo(Instant.now());
+  }
+
+  @Test
+  void someoneOutsideTheRoomLearnsNothingAboutItsConsents() throws Exception {
+    when(authenticatedUser.getUserId()).thenReturn("asker-1");
+    consent(AuthorityValue.USER_DEFAULT, ROOM);
+    when(authenticatedUser.getUserId()).thenReturn("asker-2");
+    doReturn(Optional.of(List.of(OTHER_ROOM)))
+        .when(matrix)
+        .findJoinedRoomsForMatrixUser(anyString());
+
+    mockMvc
+        .perform(authenticated(get(ROOM_PATH), AuthorityValue.USER_DEFAULT).param("roomId", ROOM))
+        .andExpect(status().isForbidden());
+  }
+
+  @Test
+  void anUnknownMembershipIsAnErrorNotAnEmptyAnswer() throws Exception {
+    when(authenticatedUser.getUserId()).thenReturn("asker-1");
+    doReturn(Optional.empty()).when(matrix).findJoinedRoomsForMatrixUser(anyString());
+
+    mockMvc
+        .perform(authenticated(get(ROOM_PATH), AuthorityValue.USER_DEFAULT).param("roomId", ROOM))
+        .andExpect(status().isServiceUnavailable());
+  }
+
+  @Test
+  void theRoomsConsentsNeedATokenAndAWellFormedRoomId() throws Exception {
+    mockMvc.perform(get(ROOM_PATH).param("roomId", ROOM)).andExpect(status().isUnauthorized());
+    when(authenticatedUser.getUserId()).thenReturn("asker-1");
+    mockMvc
+        .perform(authenticated(get(ROOM_PATH), AuthorityValue.USER_DEFAULT).param("roomId", "room"))
+        .andExpect(status().isBadRequest());
+    mockMvc
+        .perform(
+            authenticated(get(ROOM_PATH), AuthorityValue.STATISTICS_READER).param("roomId", ROOM))
+        .andExpect(status().isForbidden());
   }
 
   @Test
@@ -286,5 +419,35 @@ class MediaAiConsentControllerE2EIT {
 
   private JsonNode json(String content) throws Exception {
     return objectMapper.readTree(content);
+  }
+
+  private static User asker(String id) {
+    return User.builder()
+        .userId(id)
+        .username(id)
+        .email(id + "@oriso.example")
+        .matrixUserId("@" + id + ":matrix.oriso.example")
+        .encourage2fa(true)
+        .magicLinkLoginEnabled(false)
+        .languageCode(LanguageCode.de)
+        .build();
+  }
+
+  private static Consultant counsellor(String id) {
+    return Consultant.builder()
+        .id(id)
+        .username(id)
+        .firstName("Test")
+        .lastName("Counsellor")
+        .email(id + "@oriso.example")
+        .matrixUserId("@" + id + ":matrix.oriso.example")
+        .encourage2fa(true)
+        .magicLinkLoginEnabled(false)
+        .notifyEnquiriesRepeating(true)
+        .notifyNewChatMessageFromAdviceSeeker(true)
+        .walkThroughEnabled(true)
+        .status(ConsultantStatus.IN_PROGRESS)
+        .languageCode(LanguageCode.de)
+        .build();
   }
 }
