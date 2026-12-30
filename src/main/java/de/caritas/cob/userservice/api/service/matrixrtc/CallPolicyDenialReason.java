@@ -26,5 +26,15 @@ public enum CallPolicyDenialReason {
    * Frank, 17 Nov 2026: an advice seeker or guest asked for a call room that holds no running call
    * a counsellor of the Träger started. Only counsellors start calls.
    */
-  CALL_START_REQUIRES_COUNSELLOR
+  CALL_START_REQUIRES_COUNSELLOR,
+  /**
+   * Frank, 21 Dec 2026: an agency involved in a private group appointment switched a call option
+   * off, so it is off for everyone in the room. Logged when the grant was narrowed.
+   */
+  AGENCY_CALLS_DISABLED,
+  /**
+   * The settings of an agency involved in a private group appointment could not be read (not
+   * served, refused, outage); every call option stays closed.
+   */
+  AGENCY_SETTINGS_UNAVAILABLE
 }
