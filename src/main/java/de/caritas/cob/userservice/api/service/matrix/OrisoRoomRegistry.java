@@ -32,8 +32,8 @@ public class OrisoRoomRegistry {
 
   /**
    * #1117: whether a session, group chat, team discussion or support room uses the room. The
-   * supervision retention job never purges such a room, even when an old supervision row points at
-   * it (pre-ADR-008 rows stored the client room there).
+   * supervision purge ({@code SupervisionRoomPurge}) never purges such a room, even when an old
+   * supervision row points at it (pre-ADR-008 rows stored the client room there).
    */
   @Transactional(readOnly = true)
   public boolean isConversationRoomOutsideSupervision(String room) {

@@ -48,7 +48,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * they are deleted only once Synapse reports the purge complete, or no longer knows the room. While
  * the purge is still running or failed, the rows stay and the caller keeps the session, so its own
  * retry (the next deletion run, or the user trying again) finds the room again. A delete that is
- * still running is not queued a second time.
+ * still running is not queued a second time. Every failure counts as uncleared user content ({@link
+ * DeletionTargetType#USER_CONTENT}): the session is kept, so an account deletion must stop before
+ * the account itself, instead of removing its memberships and recording it as deleted.
  *
  * <p>Never purged here: the client room that pre-ADR-008 rows stored in the same column, and any
  * room a session, group chat, team discussion or support room uses ({@link
@@ -99,8 +101,9 @@ public class SupervisionRoomPurge {
    * room, then deletes all its supervision rows.
    *
    * @param session the advice seeker's session about to be deleted
-   * @param workflowErrors receives one Matrix error per room that is not purged yet, or for a
-   *     supervisor who could not be taken out of the client room
+   * @param workflowErrors receives one user-content error per room that is not purged yet, for a
+   *     supervisor who could not be taken out of the client room, or for rows that changed
+   *     meanwhile
    * @return true once the rooms are gone and the rows deleted; false when a room is not purged yet
    *     or a supervisor could not be taken out of the client room, in which case no row was deleted
    *     and the session must be kept
@@ -140,7 +143,7 @@ public class SupervisionRoomPurge {
       workflowErrors.add(
           DeletionWorkflowError.builder()
               .deletionSourceType(DeletionSourceType.ASKER)
-              .deletionTargetType(DeletionTargetType.DATABASE)
+              .deletionTargetType(DeletionTargetType.USER_CONTENT)
               .identifier(String.valueOf(session.getId()))
               .reason(CHANGED_ERROR_REASON)
               .timestamp(nowInUtc())
@@ -173,7 +176,7 @@ public class SupervisionRoomPurge {
         errors.add(
             DeletionWorkflowError.builder()
                 .deletionSourceType(DeletionSourceType.ASKER)
-                .deletionTargetType(DeletionTargetType.MATRIX)
+                .deletionTargetType(DeletionTargetType.USER_CONTENT)
                 .identifier(room)
                 .reason(MATRIX_ROOM_ERROR_REASON)
                 .timestamp(nowInUtc())
@@ -206,7 +209,7 @@ public class SupervisionRoomPurge {
         workflowErrors.add(
             DeletionWorkflowError.builder()
                 .deletionSourceType(DeletionSourceType.ASKER)
-                .deletionTargetType(DeletionTargetType.MATRIX)
+                .deletionTargetType(DeletionTargetType.USER_CONTENT)
                 .identifier(String.valueOf(session.getId()))
                 .reason(RELEASE_ERROR_REASON)
                 .timestamp(nowInUtc())

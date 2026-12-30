@@ -71,7 +71,8 @@ abstract class DeleteRoomsAndSessionAction {
    * Synapse first, the rows go only once the purge is complete.
    *
    * @return false while a side room is not purged yet or the rows could not be deleted; the session
-   *     must then be kept, whatever the caller's policy for other child steps
+   *     must then be kept, whatever the caller's policy for other child steps. The failure counts
+   *     as uncleared user content, so the account step stops as well and the next run retries.
    */
   boolean deleteSessionSupervisors(Session session, List<DeletionWorkflowError> workflowErrors) {
     try {
@@ -81,7 +82,7 @@ abstract class DeleteRoomsAndSessionAction {
       workflowErrors.add(
           DeletionWorkflowError.builder()
               .deletionSourceType(ASKER)
-              .deletionTargetType(DeletionTargetType.DATABASE)
+              .deletionTargetType(DeletionTargetType.USER_CONTENT)
               .identifier(String.valueOf(session.getId()))
               .reason("Unable to delete supervisors for session")
               .timestamp(nowInUtc())

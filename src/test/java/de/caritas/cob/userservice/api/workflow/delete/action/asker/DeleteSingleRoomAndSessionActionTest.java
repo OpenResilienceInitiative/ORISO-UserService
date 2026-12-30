@@ -27,6 +27,7 @@ import de.caritas.cob.userservice.api.port.out.SessionTopicRepository;
 import de.caritas.cob.userservice.api.port.out.TeamDiscussionRepository;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher;
 import de.caritas.cob.userservice.api.service.lifecycle.LifecycleEventPublisher.DeletedSession;
+import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
 import de.caritas.cob.userservice.api.workflow.delete.model.SessionDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.service.SupervisionRoomPurge;
@@ -191,6 +192,9 @@ class DeleteSingleRoomAndSessionActionTest {
     assertThat(
         workflowDTO.getDeletionWorkflowErrors().get(0).getReason(),
         is("Unable to delete supervisors for session"));
+    assertThat(
+        workflowDTO.getDeletionWorkflowErrors().get(0).getDeletionTargetType(),
+        is(DeletionTargetType.USER_CONTENT));
     // #1117: supervision rows never outlive their session, nor the session its supervision rows.
     verify(this.sessionRepository, never()).delete(any());
   }

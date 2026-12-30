@@ -119,6 +119,7 @@ class SupervisionRoomPurgeTest {
     verify(sessionRepository).lockById(SESSION_ID);
     verify(repository, never()).deleteAllBySessionId(anyLong());
     assertThat(errors).hasSize(1);
+    assertThat(errors.get(0).getDeletionTargetType()).isEqualTo(DeletionTargetType.USER_CONTENT);
   }
 
   @Test
@@ -146,7 +147,7 @@ class SupervisionRoomPurgeTest {
     verify(repository, never()).deleteAllBySessionId(anyLong());
     assertThat(errors).hasSize(1);
     assertThat(errors.get(0).getDeletionSourceType()).isEqualTo(DeletionSourceType.ASKER);
-    assertThat(errors.get(0).getDeletionTargetType()).isEqualTo(DeletionTargetType.MATRIX);
+    assertThat(errors.get(0).getDeletionTargetType()).isEqualTo(DeletionTargetType.USER_CONTENT);
     assertThat(errors.get(0).getIdentifier()).isEqualTo(SIDE_ROOM);
     assertThat(pauses).hasSize(SupervisionRoomPurge.POLL_ATTEMPTS);
   }
@@ -299,7 +300,7 @@ class SupervisionRoomPurgeTest {
 
     verify(repository, never()).deleteAllBySessionId(anyLong());
     assertThat(errors).hasSize(1);
-    assertThat(errors.get(0).getDeletionTargetType()).isEqualTo(DeletionTargetType.MATRIX);
+    assertThat(errors.get(0).getDeletionTargetType()).isEqualTo(DeletionTargetType.USER_CONTENT);
     assertThat(errors.get(0).getIdentifier()).isEqualTo(String.valueOf(SESSION_ID));
   }
 
