@@ -32,7 +32,8 @@ import org.springframework.transaction.support.TransactionTemplate;
     properties = {
       "personal.reminder.opaque-claims-enabled=false",
       "appointment.encryption.enabled=false",
-      "multitenancy.enabled=true"
+      "multitenancy.enabled=true",
+      "email.branding.name=Synthetic ORISO"
     })
 @ActiveProfiles("testing")
 @Import(TenantFixtures.class)

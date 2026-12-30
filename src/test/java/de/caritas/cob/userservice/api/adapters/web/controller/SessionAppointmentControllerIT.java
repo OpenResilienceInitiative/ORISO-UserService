@@ -68,7 +68,12 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 @ActiveProfiles("testing")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(
-    properties = {"multitenancy.enabled=true", "appointment.encryption.enabled=true"})
+    properties = {
+      "multitenancy.enabled=true",
+      "appointment.encryption.enabled=true",
+      "email.branding.name=Synthetic ORISO",
+      "email.allow-unreviewed-locales=true"
+    })
 @Import(TenantFixtures.class)
 @WithTenant(SessionAppointmentControllerIT.TENANT)
 @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT, AuthorityValue.USER_DEFAULT})
@@ -1010,7 +1015,7 @@ class SessionAppointmentControllerIT {
   @ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(
       strings = {"enabled", "transient", "transientBeforeHandoff", "disabledBeforeHandoff"})
-  void personalMailContainsOnlyTheLocalizedReminderTitleAndConversationLink(String policy)
+  void personalMailIsTheLocalizedReminderWithoutAppointmentDataAndConversationLink(String policy)
       throws Exception {
     asker.setLanguageCode(com.neovisionaries.i18n.LanguageCode.en);
     asker.setEmail("synthetic@example.test");
@@ -1064,13 +1069,12 @@ class SessionAppointmentControllerIT {
     if (!disabled) {
       var message = content.getValue();
       assertThat(message.subject()).isEqualTo("Appointment reminder");
-      var lines = message.text().lines().toList();
-      assertThat(lines).hasSize(2);
-      assertThat(lines.get(0)).isEqualTo(message.subject());
-      assertThat(lines.get(1))
-          .matches("https?://[^/?#\\s]+/sessions/user/view/session/" + session.getId());
-      assertThat(message.html())
-          .isEqualTo("<a href=\"" + lines.get(1) + "\">Appointment reminder</a>");
+      var link = "/sessions/user/view/session/" + session.getId();
+      assertThat(message.text()).contains(link).doesNotContain("{{");
+      assertThat(message.html()).contains(link).doesNotContain("{{");
+      // #1874: the appointment's date and time stay out of the mail.
+      assertThat(message.subject() + message.text())
+          .doesNotContain(start.toString().substring(0, 10));
     }
   }
 
@@ -1304,7 +1308,7 @@ class SessionAppointmentControllerIT {
           .isEqualTo(
               change.startsWith("changeAddress") ? "new@example.test" : "first@example.test");
       if ("changeLanguage".equals(change))
-        assertThat(content.getValue().subject()).isEqualTo("Rappel de rendez-vous");
+        assertThat(content.getValue().subject()).isEqualTo("Rappel de votre rendez-vous");
       org.mockito.Mockito.clearInvocations(mail);
       dispatch.publish(start.minusSeconds(3480));
       org.mockito.Mockito.verifyNoInteractions(mail);
