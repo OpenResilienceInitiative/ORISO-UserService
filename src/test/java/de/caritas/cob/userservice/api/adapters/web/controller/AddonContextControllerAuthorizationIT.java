@@ -19,6 +19,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.AddonClientProfileDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO.ConsultantRef;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonContextDTO.SessionRef;
+import de.caritas.cob.userservice.api.adapters.web.dto.AddonRegistrationDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.service.addon.AddonClientProfileService;
 import de.caritas.cob.userservice.api.service.addon.AddonContextService;
@@ -118,7 +119,10 @@ class AddonContextControllerAuthorizationIT {
                 new AddonClientProfileDTO.Topic(7L, "Alkohol"),
                 null,
                 "3",
-                "10"));
+                "10",
+                34,
+                "female",
+                "SELF_COUNSELLING"));
 
     mvc.perform(clientProfileRequest().with(token(TECHNICAL_DEFAULT, "technical")))
         .andExpect(status().isOk())
@@ -129,7 +133,39 @@ class AddonContextControllerAuthorizationIT {
         .andExpect(jsonPath("$.topic.id").value(7))
         .andExpect(jsonPath("$.topic.name").value("Alkohol"))
         .andExpect(jsonPath("$.age").value("3"))
-        .andExpect(jsonPath("$.state").value("10"));
+        .andExpect(jsonPath("$.state").value("10"))
+        .andExpect(jsonPath("$.userAge").value(34))
+        .andExpect(jsonPath("$.gender").value("female"))
+        .andExpect(jsonPath("$.counsellingRelation").value("SELF_COUNSELLING"));
+  }
+
+  @Test
+  void technicalServiceTokenReadsTheRegistration() throws Exception {
+    when(addonClientProfileService.registrationOf(ASKER_ID, 1L))
+        .thenReturn(
+            new AddonRegistrationDTO(
+                List.of(
+                    new AddonRegistrationDTO.SessionRegistration(
+                        16L, 10L, 0, null, "80331", "3", null, null, "female", null))));
+
+    mvc.perform(registrationRequest().with(token(TECHNICAL_DEFAULT, "technical")))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.sessions[0].sessionId").value(16))
+        .andExpect(jsonPath("$.sessions[0].postcode").value("80331"))
+        .andExpect(jsonPath("$.sessions[0].gender").value("female"));
+  }
+
+  @Test
+  void registrationNeedsTheTechnicalRole() throws Exception {
+    mvc.perform(registrationRequest()).andExpect(status().isUnauthorized());
+    mvc.perform(registrationRequest().with(token(CONSULTANT_DEFAULT, "consultant")))
+        .andExpect(status().isForbidden());
+
+    verifyNoInteractions(addonClientProfileService);
+  }
+
+  private static MockHttpServletRequestBuilder registrationRequest() {
+    return get(ENDPOINT + "/registration").param("userId", ASKER_ID).param("tenantId", "1");
   }
 
   @Test

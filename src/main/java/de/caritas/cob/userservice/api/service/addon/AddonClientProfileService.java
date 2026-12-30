@@ -4,6 +4,8 @@ import static de.caritas.cob.userservice.api.model.SessionData.SessionDataType.R
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonClientProfileDTO;
 import de.caritas.cob.userservice.api.adapters.web.dto.AddonClientProfileDTO.Topic;
+import de.caritas.cob.userservice.api.adapters.web.dto.AddonRegistrationDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.AddonRegistrationDTO.SessionRegistration;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.SessionDataKeyRegistration;
@@ -13,6 +15,7 @@ import de.caritas.cob.userservice.api.model.SessionData;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicService;
+import java.util.Comparator;
 import java.util.Objects;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -32,6 +35,9 @@ public class AddonClientProfileService {
 
   /** The web app shows the postcode only for this consulting type. */
   static final int POSTCODE_CONSULTING_TYPE = 0;
+
+  /** The postcode group chats get instead of a real one. */
+  static final String DUMMY_POSTCODE = "00000";
 
   private static final Long LEGACY_TENANT = 1L;
 
@@ -70,7 +76,51 @@ public class AddonClientProfileService {
         topicOf(session, tenantId),
         session.getConsultingTypeId() == POSTCODE_CONSULTING_TYPE ? session.getPostcode() : null,
         registrationValue(session, SessionDataKeyRegistration.AGE),
-        registrationValue(session, SessionDataKeyRegistration.STATE));
+        registrationValue(session, SessionDataKeyRegistration.STATE),
+        session.getUserAge(),
+        blankToNull(session.getUserGender()),
+        blankToNull(session.getCounsellingRelation()));
+  }
+
+  /**
+   * The registration data of every session of the client in the tenant, oldest first. Unlike the
+   * counsellor's profile it holds the postcode for every consulting type: it is the client's own
+   * data, read for the client's own token. An unknown client has no sessions.
+   */
+  @Transactional(readOnly = true)
+  public AddonRegistrationDTO registrationOf(String userId, Long tenantId) {
+    if (userId == null || userId.isBlank()) {
+      throw new BadRequestException("userId is missing");
+    }
+    if (tenantId == null || tenantId <= 0) {
+      throw new BadRequestException("tenantId must be a positive number");
+    }
+    var sessions =
+        sessionRepository.findByUserUserId(userId).stream()
+            .filter(session -> inTenant(session.getTenantId(), tenantId))
+            .sorted(Comparator.comparing(Session::getId))
+            .map(session -> registrationOf(session, tenantId))
+            .toList();
+    return new AddonRegistrationDTO(sessions);
+  }
+
+  private SessionRegistration registrationOf(Session session, Long tenantId) {
+    var postcode = blankToNull(session.getPostcode());
+    return new SessionRegistration(
+        session.getId(),
+        session.getAgencyId(),
+        session.getConsultingTypeId(),
+        topicOf(session, tenantId),
+        DUMMY_POSTCODE.equals(postcode) ? null : postcode,
+        registrationValue(session, SessionDataKeyRegistration.AGE),
+        registrationValue(session, SessionDataKeyRegistration.STATE),
+        session.getUserAge(),
+        blankToNull(session.getUserGender()),
+        blankToNull(session.getCounsellingRelation()));
+  }
+
+  private static String blankToNull(String value) {
+    return value == null || value.isBlank() || "null".equals(value) ? null : value;
   }
 
   private Topic topicOf(Session session, Long tenantId) {
