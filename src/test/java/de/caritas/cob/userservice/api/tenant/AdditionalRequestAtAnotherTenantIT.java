@@ -19,6 +19,7 @@ import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityLogin;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -29,6 +30,8 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -43,6 +46,8 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -73,6 +78,8 @@ class AdditionalRequestAtAnotherTenantIT {
   @Autowired private SessionRepository sessions;
   @Autowired private UserRepository users;
   @Autowired private EventNotificationRepository notifications;
+  @Autowired private DeletionNoticeService deletionNotices;
+  @Autowired private PlatformTransactionManager transactions;
 
   @Autowired
   @Qualifier("restTemplate")
@@ -272,16 +279,89 @@ class AdditionalRequestAtAnotherTenantIT {
     }
   }
 
-  /** Someone who also counsels keeps the strict boundary, whatever other roles the token names. */
-  @Test
-  void anAccountWithAnyStaffRoleGetsNoWiderView() throws Exception {
+  /**
+   * Someone who also counsels or administers keeps the strict boundary, own conversation or not.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"consultant", "restricted-agency-admin", "single-tenant-admin"})
+  void anAccountWithAnyStaffRoleGetsNoWiderView(String staffRole) throws Exception {
     requestAtOtherTenant();
-    signIn(asker.getUserId(), asker.getUsername(), HOME, "user", "consultant");
+    Tenants.acrossAll(
+        () -> {
+          var session = sessions.findById(createdSessionId).orElseThrow();
+          session.setMatrixRoomId(ROOM);
+          sessions.save(session);
+        });
+    signIn(asker.getUserId(), asker.getUsername(), HOME, "user", staffRole);
 
     assertThat(
             send("GET", "/users/sessions/" + createdSessionId + "/enquiry/permission", "")
                 .statusCode())
         .isNotEqualTo(204);
+    assertThat(
+            send("GET", "/users/sessions/" + createdSessionId + "/appointments", "").statusCode())
+        .isEqualTo(404);
+    // The guards of calls and message events look the conversation up by its room.
+    assertThat(Tenants.in(HOME, () -> sessions.findByMatrixRoomId(ROOM))).isEmpty();
+  }
+
+  /** The account goes with all its chats, so the counsellors of both Träger are told. */
+  @Test
+  void anAccountDeletionIsAnnouncedToTheCounsellorsOfBothTenants() throws Exception {
+    requestAtOtherTenant();
+    var homeCounsellor = fixtures.consultant(HOME, HOME_AGENCY);
+    var otherCounsellor = fixtures.consultant(OTHER, OTHER_AGENCY);
+    Tenants.acrossAll(
+        () -> {
+          assign(homeSession.getId(), homeCounsellor);
+          assign(createdSessionId, otherCounsellor);
+        });
+    asker.setDeletionReadOnlyUntil(LocalDateTime.now().plusDays(2));
+
+    try {
+      // After the commit of the admin's transaction, as in AskerUserAdminFacade.
+      Tenants.in(
+          HOME,
+          () ->
+              new TransactionTemplate(transactions)
+                  .executeWithoutResult(
+                      status -> {
+                        sessions.findById(homeSession.getId()).orElseThrow();
+                        deletionNotices.accountDeletionScheduled(asker);
+                      }));
+
+      assertThat(deletionNoticeTenants(homeCounsellor)).containsExactly(HOME);
+      assertThat(deletionNoticeTenants(otherCounsellor)).containsExactly(OTHER);
+
+      Tenants.in(HOME, () -> deletionNotices.accountDeletionCancelled(asker));
+
+      assertThat(deletionNoticeTenants(homeCounsellor)).isEmpty();
+      assertThat(deletionNoticeTenants(otherCounsellor)).isEmpty();
+    } finally {
+      Tenants.acrossAll(
+          () -> {
+            assign(homeSession.getId(), null);
+            assign(createdSessionId, null);
+            notifications.deleteByRecipientUserId(homeCounsellor.getId());
+            notifications.deleteByRecipientUserId(otherCounsellor.getId());
+          });
+    }
+  }
+
+  private void assign(Long sessionId, Consultant counsellor) {
+    var session = sessions.findById(sessionId).orElseThrow();
+    session.setConsultant(counsellor);
+    session.setStatus(SessionStatus.IN_PROGRESS);
+    sessions.save(session);
+  }
+
+  private List<Long> deletionNoticeTenants(Consultant recipient) {
+    return Tenants.acrossAll(
+        () ->
+            java.util.stream.StreamSupport.stream(notifications.findAll().spliterator(), false)
+                .filter(notice -> recipient.getId().equals(notice.getRecipientUserId()))
+                .map(EventNotification::getTenantId)
+                .toList());
   }
 
   /** Settings, counsellors and mails of a conversation are those of its Träger. */
