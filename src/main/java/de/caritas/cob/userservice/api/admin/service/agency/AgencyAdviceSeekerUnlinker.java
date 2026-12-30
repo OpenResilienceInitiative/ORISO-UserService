@@ -49,18 +49,16 @@ public class AgencyAdviceSeekerUnlinker {
 
   /**
    * An advice seeker may counsel with several Träger (ORISO-Frontend#3066). So whether they belong
-   * elsewhere too is asked across all of them, and an account registered with another Träger than
-   * the Beratungsstelle's is never {@link OnlyHere}: it does not go with this one.
-   *
-   * @param centreTenant the Träger of the Beratungsstelle; null without several Träger
+   * elsewhere too is always asked across all of them, and an account registered with another Träger
+   * than the Beratungsstelle's is never {@link OnlyHere}: it does not go with this one. What is
+   * taken from them stays within the owner's reach.
    */
-  public Outcome unlink(String userId, Long agencyId, Long centreTenant, LocalDateTime now) {
-    return TenantContext.supplyAcrossTenants(
-        () -> unlinkAcrossTenants(userId, agencyId, centreTenant, now));
+  public Outcome unlink(String userId, Long agencyId, CentreOwner owner, LocalDateTime now) {
+    return owner.withinReach(() -> unlinkWithinReach(userId, agencyId, owner, now));
   }
 
-  private Outcome unlinkAcrossTenants(
-      String userId, Long agencyId, Long centreTenant, LocalDateTime now) {
+  private Outcome unlinkWithinReach(
+      String userId, Long agencyId, CentreOwner owner, LocalDateTime now) {
     var transaction = new TransactionTemplate(transactionManager);
     transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     return transaction.execute(
@@ -69,16 +67,39 @@ public class AgencyAdviceSeekerUnlinker {
           if (user.isEmpty() || user.get().getDeleteDate() != null) {
             return new Gone();
           }
-          if (!isForeign(user.get(), centreTenant)
-              && !sessionRepository.hasActiveSessionOutsideAgency(userId, agencyId)
-              && !userAgencyRepository.hasMembershipOutsideAgency(userId, agencyId)) {
+          boolean counselledHereByAnother = isCounselledHereByAnother(userId, agencyId, owner);
+          if (!isForeign(user.get(), owner.tenantId())
+              && !counselledHereByAnother
+              && !isLinkedOutside(userId, agencyId)) {
             return new OnlyHere();
           }
           int marked =
               sessionRepository.markSessionsOfUserInAgencyForDeletion(userId, agencyId, now);
-          userAgencyRepository.deleteMembershipsOfUserInAgency(userId, agencyId);
+          if (!counselledHereByAnother) {
+            userAgencyRepository.deleteMembershipsOfUserInAgency(userId, agencyId);
+          }
           return new Kept(marked);
         });
+  }
+
+  private boolean isLinkedOutside(String userId, Long agencyId) {
+    return TenantContext.supplyAcrossTenants(
+        () ->
+            sessionRepository.hasActiveSessionOutsideAgency(userId, agencyId)
+                || userAgencyRepository.hasMembershipOutsideAgency(userId, agencyId));
+  }
+
+  /**
+   * An unconfirmed Beratungsstelle that counsels the advice seeker for another Träger is that
+   * Träger's: neither the account nor the membership goes with it.
+   */
+  private boolean isCounselledHereByAnother(String userId, Long agencyId, CentreOwner owner) {
+    return !owner.confirmed()
+        && owner.tenantId() != null
+        && TenantContext.supplyAcrossTenants(
+            () ->
+                sessionRepository.hasActiveSessionInAgencyOfAnotherTenant(
+                    userId, agencyId, owner.tenantId()));
   }
 
   private static boolean isForeign(User user, Long centreTenant) {
