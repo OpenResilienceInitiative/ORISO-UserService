@@ -20,6 +20,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.helper.AuthenticatedUser;
 import de.caritas.cob.userservice.api.port.in.Messaging;
 import de.caritas.cob.userservice.api.service.consultingtype.TopicConsultantRoutingService;
+import de.caritas.cob.userservice.api.service.legal.LiveChatCentreGate;
 import de.caritas.cob.userservice.generated.api.conversation.controller.ConversationsApi;
 import io.swagger.annotations.Api;
 import lombok.NonNull;
@@ -42,6 +43,7 @@ public class ConversationController implements ConversationsApi {
   private final ConversationDtoMapper mapper;
   private final Messaging messenger;
   private final TopicConsultantRoutingService topicConsultantRoutingService;
+  private final @NonNull LiveChatCentreGate liveChatCentreGate;
   private final AuthenticatedUser authenticatedUser;
   private final LiveChatDiagnosticMetrics liveChatDiagnosticMetrics;
   private final EnquiryReader enquiries;
@@ -156,7 +158,7 @@ public class ConversationController implements ConversationsApi {
 
     var consultingTypeId = mapper.consultingTypeIdOf(sessionMap);
     var mainTopicId = mapper.mainTopicIdOf(sessionMap);
-    int numAvailableConsultants = resolveNumAvailableConsultants(mainTopicId);
+    int numAvailableConsultants = resolveNumAvailableConsultants(mainTopicId, consultingTypeId);
     var peopleAhead =
         messenger.countPendingEnquiriesAheadOf(
             mapper.agencyIdOf(sessionMap),
@@ -187,10 +189,15 @@ public class ConversationController implements ConversationsApi {
   }
 
   /** Topic-scoped sessions use the live-chat activity registry as their availability source. */
-  private int resolveNumAvailableConsultants(Long mainTopicId) {
+  private int resolveNumAvailableConsultants(Long mainTopicId, Integer consultingTypeId) {
     try {
       if (mainTopicId != null) {
-        return topicConsultantRoutingService.findAvailableConsultantIds(mainTopicId).size();
+        return liveChatCentreGate
+            .counsellorsWhoMayAccept(
+                mainTopicId,
+                consultingTypeId,
+                topicConsultantRoutingService.findAvailableConsultantIds(mainTopicId))
+            .size();
       }
       return 0;
     } catch (Exception ex) {

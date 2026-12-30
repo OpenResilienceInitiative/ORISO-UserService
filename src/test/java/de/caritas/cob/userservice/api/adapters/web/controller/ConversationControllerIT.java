@@ -70,6 +70,9 @@ class ConversationControllerIT {
   @MockitoBean
   private TopicConsultantRoutingService topicConsultantRoutingService;
 
+  @MockitoBean
+  private de.caritas.cob.userservice.api.service.legal.LiveChatCentreGate liveChatCentreGate;
+
   @SuppressWarnings("unused")
   @MockitoBean
   private AuthenticatedUser authenticatedUser;

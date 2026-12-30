@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -11,8 +12,10 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
+import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.port.out.ConsultantAgencyRepository;
+import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantTopicRepository;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
 import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
@@ -39,6 +42,7 @@ class LiveChatCentreGateTest {
   @Mock private ConsultantAgencyRepository consultantAgencyRepository;
   @Mock private AgencyService agencyService;
   @Mock private NewCounsellingDpaPolicy dpaPolicy;
+  @Mock private ConsultantRepository consultantRepository;
   @InjectMocks private LiveChatCentreGate gate;
 
   @Test
@@ -173,6 +177,77 @@ class LiveChatCentreGateTest {
     givenAgreement(2L, HttpStatusExceptionReason.DPA_POLICY_UNAVAILABLE, HttpStatus.BAD_GATEWAY);
 
     assertAllowed();
+  }
+
+  @Test
+  void doesNotCountACounsellorWhoseEveryServingCentreIsBlocked() {
+    givenCounsellors(
+        relation("blocked", 1L), relation("free", 2L), relation("both", 1L), relation("both", 2L));
+    givenAgencies(
+        centre(1L).tenantId(1L).legallyBlockedTopicIds(List.of(20L)), centre(2L).tenantId(1L));
+
+    assertThat(gate.counsellorsWhoMayAccept(TOPIC, null, List.of("blocked", "free", "both")))
+        .containsExactly("free", "both");
+  }
+
+  @Test
+  void doesNotCountACounsellorWhoseTraegerHasNoAgreement() {
+    givenCounsellors(relation("unsigned", 1L), relation("signed", 2L));
+    givenAgencies(centre(1L).tenantId(1L), centre(2L).tenantId(2L));
+    givenRefusedAgreement(1L);
+
+    assertThat(gate.counsellorsWhoMayAccept(TOPIC, null, List.of("unsigned", "signed")))
+        .containsExactly("signed");
+  }
+
+  @Test
+  void countsEveryoneWhenTheCentresCannotBeRead() {
+    givenCounsellors(relation("c", 1L));
+    when(agencyService.getAgenciesWithoutCaching(any())).thenThrow(new IllegalStateException());
+
+    assertThat(gate.counsellorsWhoMayAccept(TOPIC, null, List.of("c"))).containsExactly("c");
+  }
+
+  @Test
+  void doesNotCountACounsellorWithoutCentreOrWithoutTheConsultingType() {
+    givenCounsellors(relation("other-type", 1L), relation("right-type", 2L));
+    givenAgencies(
+        centre(1L).tenantId(1L).consultingType(2), centre(2L).tenantId(1L).consultingType(1));
+
+    assertThat(
+            gate.counsellorsWhoMayAccept(
+                TOPIC, 1, List.of("no-centre", "other-type", "right-type")))
+        .containsExactly("right-type");
+  }
+
+  @Test
+  void asksForTheCounsellorsOwnTraegerWhenNoCentreServesTheTopic() {
+    givenCounsellors(relation("c", 1L));
+    givenAgencies(centre(1L).tenantId(1L).topicIds(List.of(99L)));
+    var consultant = new Consultant();
+    consultant.setId("c");
+    consultant.setTenantId(2L);
+    when(consultantRepository.findAllByIdIn(List.of("c"))).thenReturn(List.of(consultant));
+    givenRefusedAgreement(2L);
+
+    assertThat(gate.counsellorsWhoMayAccept(TOPIC, null, List.of("c"))).isEmpty();
+  }
+
+  private void givenCounsellors(ConsultantAgency... relations) {
+    when(consultantAgencyRepository.findByConsultantIdInAndDeleteDateIsNull(anySet()))
+        .thenReturn(List.of(relations));
+  }
+
+  private void givenAgencies(AgencyDTO... agencies) {
+    when(agencyService.getAgenciesWithoutCaching(any())).thenReturn(List.of(agencies));
+  }
+
+  private static ConsultantAgency relation(String consultantId, Long agencyId) {
+    var consultant = new Consultant();
+    consultant.setId(consultantId);
+    var relation = relation(agencyId);
+    relation.setConsultant(consultant);
+    return relation;
   }
 
   private void givenRefusedAgreement(Long tenantId) {
