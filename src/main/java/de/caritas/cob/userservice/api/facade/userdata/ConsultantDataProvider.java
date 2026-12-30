@@ -134,7 +134,9 @@ public class ConsultantDataProvider {
 
   private List<AgencyDTO> agencyDTOsOf(Consultant consultant) {
     try {
-      return agencyService.getAgencies(agencyIdsOf(consultant.getConsultantAgencies()));
+      // Not from the cache: "centre blocked" would stay for hours after its texts are published.
+      return agencyService.getAgenciesWithoutCaching(
+          agencyIdsOf(consultant.getConsultantAgencies()));
     } catch (RestClientResponseException e) {
       // Do not block login when agency-service cannot provide metadata for this token/agency.
       // Return a minimal consultant profile instead of surfacing agency errors as login failures.
