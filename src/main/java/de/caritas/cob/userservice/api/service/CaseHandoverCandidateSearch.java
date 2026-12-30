@@ -95,11 +95,19 @@ final class CaseHandoverCandidateSearch {
 
   Selection select(CaseHandoverScope scope, String query, int offset, int count, boolean archived) {
     Consultant requester = scope.requester();
-    Set<Long> agencyIds = scope.agencyIds();
+    Map<Long, Set<Long>> topicsByAgency = new HashMap<>();
+    Set<Long> allTopics = new HashSet<>();
+    for (Long agencyId : scope.agencyIds()) {
+      Set<Long> topics = scope.topicIds(agencyId);
+      if (!topics.isEmpty()) {
+        topicsByAgency.put(agencyId, topics);
+        allTopics.addAll(topics);
+      }
+    }
     int safeOffset = Math.max(0, offset);
     int safeCount = Math.max(1, Math.min(count, 200));
 
-    if (agencyIds.isEmpty()) {
+    if (topicsByAgency.isEmpty()) {
       return new Selection(emptyCandidateResponse(safeOffset), null, Map.of(), Map.of());
     }
 
@@ -110,11 +118,14 @@ final class CaseHandoverCandidateSearch {
     String normalizedQuery = normalizeSearchText(query);
     List<HandoverCandidate> candidates =
         sessionRepository.findHandoverCandidates(
-            new ArrayList<>(agencyIds), requester, statuses, !normalizedQuery.isBlank());
+            new ArrayList<>(topicsByAgency.keySet()),
+            requester,
+            statuses,
+            allTopics,
+            !normalizedQuery.isBlank());
 
     var membersOnlyCases = membersOnlyChatAccess.membersOnlySessionIds(candidates);
-    Set<Long> topicMatches =
-        candidateIdsInTopicScope(candidates, agencyIds, membersOnlyCases, scope);
+    Set<Long> topicMatches = candidateIdsInTopicScope(candidates, topicsByAgency, membersOnlyCases);
     List<Long> pageIds = new ArrayList<>();
     int total = 0;
     for (HandoverCandidate candidate : candidates) {
@@ -196,23 +207,16 @@ final class CaseHandoverCandidateSearch {
 
   private Set<Long> candidateIdsInTopicScope(
       List<HandoverCandidate> candidates,
-      Set<Long> agencyIds,
-      Set<Long> membersOnlyCases,
-      CaseHandoverScope scope) {
+      Map<Long, Set<Long>> topicsByAgency,
+      Set<Long> membersOnlyCases) {
     Set<Long> matches = new HashSet<>();
-    Map<Long, Set<Long>> topicsByAgency = new HashMap<>();
     Map<Long, List<Long>> secondaryTopicCandidates = new HashMap<>();
     for (HandoverCandidate candidate : candidates) {
       Long agencyId = candidate.getAgencyId();
       Long sessionId = candidate.getId();
-      if (agencyId == null
-          || !agencyIds.contains(agencyId)
-          || membersOnlyCases.contains(sessionId)) {
-        continue;
-      }
-      Set<Long> topics = topicsByAgency.computeIfAbsent(agencyId, scope::topicIds);
-      // #202: an empty topic set must not widen the search to every case in the agency.
-      if (topics.isEmpty()) {
+      // The projection uses a union. Only the topics of this centre can qualify this case.
+      Set<Long> topics = topicsByAgency.get(agencyId);
+      if (agencyId == null || topics == null || membersOnlyCases.contains(sessionId)) {
         continue;
       }
       if (topics.contains(candidate.getMainTopicId())) {
@@ -247,32 +251,35 @@ final class CaseHandoverCandidateSearch {
 
     // A name the row does not show must not be found by searching for it either.
     var realNameShown = crossTraegerNames.inCallerScope(session.getConsultantTenantId());
-    List<String> haystack =
-        List.of(
-            String.valueOf(session.getId()),
-            nullable(session.getAgencyId()),
-            nullable(session.getPostcode()),
-            nullable(session.getMainTopicId()),
-            nullable(session.getAskerUsername()),
-            nullable(decodeUsername(session.getAskerUsername())),
-            realNameShown ? nullable(session.getConsultantUsername()) : "",
-            realNameShown ? nullable(decodeUsername(session.getConsultantUsername())) : "",
-            nullable(decodeUsername(session.getConsultantDisplayName())),
-            realNameShown ? nullable(session.getConsultantFirstName()) : "",
-            realNameShown ? nullable(session.getConsultantLastName()) : "",
-            nullable(
-                decodeUsername(
-                    realNameShown
-                        ? session.getConsultantInternalDisplayNameOrRealName()
-                        : session.getConsultantInternalDisplayName())));
-
-    return haystack.stream()
-        .map(this::normalizeSearchText)
-        .anyMatch(value -> value.contains(normalizedQuery));
+    // Decoding an encoded username allocates a Base32 buffer. Stop at the first match,
+    // including the visible internal name, before decoding an unrelated asker's username.
+    if (contains(String.valueOf(session.getId()), normalizedQuery)
+        || contains(session.getAgencyId(), normalizedQuery)
+        || contains(session.getPostcode(), normalizedQuery)
+        || contains(session.getMainTopicId(), normalizedQuery)) {
+      return true;
+    }
+    if (realNameShown
+        && (contains(session.getConsultantFirstName(), normalizedQuery)
+            || contains(session.getConsultantLastName(), normalizedQuery))) {
+      return true;
+    }
+    String internalName =
+        realNameShown
+            ? session.getConsultantInternalDisplayNameOrRealName()
+            : session.getConsultantInternalDisplayName();
+    return contains(decodeUsername(internalName), normalizedQuery)
+        || contains(decodeUsername(session.getConsultantDisplayName()), normalizedQuery)
+        || (realNameShown && matchesUsername(session.getConsultantUsername(), normalizedQuery))
+        || matchesUsername(session.getAskerUsername(), normalizedQuery);
   }
 
-  private String nullable(Object value) {
-    return value == null ? "" : String.valueOf(value);
+  private boolean matchesUsername(String username, String query) {
+    return contains(username, query) || contains(decodeUsername(username), query);
+  }
+
+  private boolean contains(Object value, String query) {
+    return value != null && normalizeSearchText(value.toString()).contains(query);
   }
 
   private String normalizeSearchText(String value) {

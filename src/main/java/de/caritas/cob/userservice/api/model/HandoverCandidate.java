@@ -23,6 +23,31 @@ public class HandoverCandidate implements SessionRoom {
   private final String consultantLastName;
   private final Long consultantTenantId;
 
+  /** A blank search only needs identifiers and the room facts used by MembersOnlyChatAccess. */
+  public HandoverCandidate(
+      Long id,
+      Long agencyId,
+      Long mainTopicId,
+      String matrixRoomId,
+      ConversationType conversationType,
+      boolean teamSession) {
+    this(
+        id,
+        agencyId,
+        mainTopicId,
+        null,
+        matrixRoomId,
+        conversationType,
+        teamSession,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null);
+  }
+
   public String getConsultantInternalDisplayNameOrRealName() {
     return Consultant.resolveInternalDisplayNameOrRealName(
         consultantInternalDisplayName, consultantFirstName, consultantLastName);
