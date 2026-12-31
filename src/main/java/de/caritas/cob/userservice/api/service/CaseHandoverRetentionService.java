@@ -155,6 +155,8 @@ public class CaseHandoverRetentionService {
         && effectiveAccessType(row) == AccessType.TAKEOVER
         && (CaseHandoverService.PERMANENT_HANDOVER_REASONS.contains(
                 CaseHandoverReasonCodes.canonical(row.getReasonCode()))
+            // The previous counsellor's account is deleted, so nobody can reclaim it.
+            || row.getDeletedPreviousConsultantId() != null
             || !isOwner(row.getSession(), requesterId(row)));
   }
 
@@ -164,7 +166,7 @@ public class CaseHandoverRetentionService {
         && effectiveAccessType(row) == AccessType.TAKEOVER;
   }
 
-  private static AccessType effectiveAccessType(CaseHandoverRequest row) {
+  public static AccessType effectiveAccessType(CaseHandoverRequest row) {
     if (row.getAccessType() != null) {
       return row.getAccessType();
     }
@@ -180,6 +182,8 @@ public class CaseHandoverRetentionService {
   }
 
   private String requesterId(CaseHandoverRequest row) {
-    return row.getRequesterConsultant() == null ? "" : row.getRequesterConsultant().getId();
+    return row.getRequesterConsultant() == null
+        ? Objects.toString(row.getDeletedRequesterId(), "")
+        : row.getRequesterConsultant().getId();
   }
 }

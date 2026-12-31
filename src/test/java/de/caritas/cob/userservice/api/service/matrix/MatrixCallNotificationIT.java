@@ -168,6 +168,11 @@ class MatrixCallNotificationIT {
                     .findByMatrixRoomId(call.getArgument(1, String.class))
                     .filter(value -> java.util.Objects.equals(value.getId(), call.getArgument(0)))
                     .map(value -> value.getStatus() == null ? 0 : value.getStatus().getValue()));
+    // FE#2974: a group call is bound only while the chat's row can be locked as not deleted. The
+    // mocked repository has no rows, so the mocked group chats count as present and not deleted.
+    org.mockito.Mockito.lenient()
+        .when(chats.lockUndeleted(org.mockito.ArgumentMatchers.anyLong()))
+        .thenAnswer(call -> List.of(call.getArgument(0, Long.class)));
   }
 
   static void initializeAccountLifecycleTable(javax.sql.DataSource dataSource) {
@@ -1643,13 +1648,29 @@ class MatrixCallNotificationIT {
 
   @Test
   void groupChatWithoutSessionGetsAnInvitationPointingToItsOwnConversation() {
+    assertInviteNotifications(
+        System.currentTimeMillis(), 1, false, 7L, true, true, false, groupInCallSource());
+  }
+
+  /** FE#2974: the circle still reads as present, but its deletion committed before the binding. */
+  @Test
+  void aGroupChatDeletedWhileMatrixWasAskedGetsNoInvitation() {
+    var group = groupInCallSource();
+    when(chats.lockUndeleted(84L)).thenReturn(List.of());
+
+    assertInviteNotifications(System.currentTimeMillis(), 0, false, 7L, true, true, false, group);
+
+    org.mockito.Mockito.verify(chats, org.mockito.Mockito.atLeastOnce()).lockUndeleted(84L);
+  }
+
+  private de.caritas.cob.userservice.api.model.Chat groupInCallSource() {
     var group = mock(de.caritas.cob.userservice.api.model.Chat.class);
     var owner = mock(Consultant.class);
     when(owner.getTenantId()).thenReturn(7L);
     when(group.getId()).thenReturn(84L);
     when(group.getChatOwner()).thenReturn(owner);
     when(group.getMatrixRoomId()).thenReturn("!call-source:example");
-    assertInviteNotifications(System.currentTimeMillis(), 1, false, 7L, true, true, false, group);
+    return group;
   }
 
   private void assertInviteNotifications(

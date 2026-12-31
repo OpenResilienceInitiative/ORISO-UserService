@@ -150,6 +150,8 @@ public class LiveChatDiagnosticMetrics {
     INVALID_TOPIC("invalid_topic"),
     NO_ASSIGNMENT("no_assignment"),
     NO_ELIGIBLE_CONSULTANT("no_eligible_consultant"),
+    /** Counsellors are active, but none of them may accept (ORISO-Frontend#3138). */
+    ACCEPTANCE_BLOCKED("acceptance_blocked"),
     AVAILABILITY_EXPIRED("availability_expired"),
     PRESENCE_UNAVAILABLE("presence_unavailable");
 

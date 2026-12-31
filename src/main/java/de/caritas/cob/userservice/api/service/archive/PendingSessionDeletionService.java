@@ -7,18 +7,22 @@ import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpS
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionDeletionRequester;
+import de.caritas.cob.userservice.api.model.TemporaryAccountSnapshot;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.deletionsettings.DeletionSettingsService;
 import de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
 import de.caritas.cob.userservice.api.service.session.LiveChatRetention;
-import de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditOutcome;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionAuditTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionAuditService;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Set;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,26 +45,32 @@ public class PendingSessionDeletionService {
   private final SessionRepository sessionRepository;
   private final UserRepository userRepository;
   private final DeletionAuditService deletionAuditService;
-  private final LiveChatRetentionPeriod liveChatRetentionPeriod;
+  private final LiveChatPeriods liveChatPeriods;
   private final ArchivedBeforeCleanupStart archivedBeforeCleanupStart;
+  private final DeletionNoticeService deletionNoticeService;
   private final Clock clock;
 
   private final DeletionSettingsService deletionSettingsService;
+  private final DeletedChatRooms deletedChatRooms;
 
   public PendingSessionDeletionService(
       SessionRepository sessionRepository,
       UserRepository userRepository,
       DeletionAuditService deletionAuditService,
       DeletionSettingsService deletionSettingsService,
-      LiveChatRetentionPeriod liveChatRetentionPeriod,
+      DeletedChatRooms deletedChatRooms,
+      LiveChatPeriods liveChatPeriods,
       ArchivedBeforeCleanupStart archivedBeforeCleanupStart,
+      DeletionNoticeService deletionNoticeService,
       Clock clock) {
     this.sessionRepository = sessionRepository;
     this.userRepository = userRepository;
     this.deletionAuditService = deletionAuditService;
     this.deletionSettingsService = deletionSettingsService;
-    this.liveChatRetentionPeriod = liveChatRetentionPeriod;
+    this.deletedChatRooms = deletedChatRooms;
+    this.liveChatPeriods = liveChatPeriods;
     this.archivedBeforeCleanupStart = archivedBeforeCleanupStart;
+    this.deletionNoticeService = deletionNoticeService;
     this.clock = clock;
   }
 
@@ -76,7 +86,10 @@ public class PendingSessionDeletionService {
   public LocalDateTime schedule(Session requested) {
     // CodeRabbit on #1941: decided on the locked, latest committed row. A second request that read
     // the chat before the first one committed then waits and gets the stored date, instead of
-    // failing on its stale copy. Only the session row is taken, so no lock order can cycle.
+    // failing on its stale copy. The advice seeker's row goes first (user before session, as in the
+    // undo and the purge). The clean-up of temporary accounts holds it while it deletes a guest:
+    // either it sees this deletion and keeps the account for the undo, or this is refused.
+    refuseOnceTheGuestAccountIsBeingDeleted(requested);
     var session =
         sessionRepository
             .lockFresh(requested.getId())
@@ -96,8 +109,29 @@ public class PendingSessionDeletionService {
     session.setDeletionDueAt(due);
     session.setDeletionRequestedBy(SessionDeletionRequester.ADVICE_SEEKER);
     sessionRepository.save(session);
+    if (StringUtils.isNotBlank(session.getMatrixRoomId())) {
+      deletedChatRooms.close(session.getMatrixRoomId());
+    }
     audit(session, DeletionAuditOutcome.SCHEDULED);
+    deletionNoticeService.chatDeletionScheduled(session);
     return due;
+  }
+
+  /** The same answer as {@code TemporaryAccountDeletedAccessFilter} gives such a guest. */
+  private void refuseOnceTheGuestAccountIsBeingDeleted(Session requested) {
+    if (requested.getUser() == null) {
+      return;
+    }
+    var deletionStarted =
+        userRepository
+            .lockFresh(requested.getUser().getUserId())
+            .map(User::getTemporaryAccountSnapshot)
+            .map(TemporaryAccountSnapshot::getDeletionStartedAt)
+            .isPresent();
+    if (deletionStarted) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.TEMPORARY_ACCOUNT_DELETED, HttpStatus.UNAUTHORIZED);
+    }
   }
 
   /**
@@ -135,6 +169,9 @@ public class PendingSessionDeletionService {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.SESSION_DELETION_PENDING, HttpStatus.CONFLICT);
     }
+    if (StringUtils.isNotBlank(session.getMatrixRoomId())) {
+      deletedChatRooms.reopen(session.getMatrixRoomId());
+    }
     var previous = session.getStatusBeforeDeletion();
     session.setStatus(previous != null ? previous : SessionStatus.IN_ARCHIVE);
     session.setDeletionDueAt(null);
@@ -142,6 +179,7 @@ public class PendingSessionDeletionService {
     session.setStatusBeforeDeletion(null);
     sessionRepository.save(session);
     audit(session, DeletionAuditOutcome.CANCELLED);
+    deletionNoticeService.chatDeletionCancelled(session);
   }
 
   private void audit(Session session, DeletionAuditOutcome outcome) {
@@ -166,8 +204,7 @@ public class PendingSessionDeletionService {
             .isEmpty()) {
       return windowEnd;
     }
-    return LiveChatRetention.deletionDateOnceArchived(
-            session, now(), liveChatRetentionPeriod.minutes())
+    return LiveChatRetention.deletionDateOnceArchived(session, now(), liveChatPeriods.deletion())
         .filter(cleanUp -> cleanUp.isBefore(windowEnd))
         .orElse(windowEnd);
   }

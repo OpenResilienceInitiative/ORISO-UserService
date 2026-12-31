@@ -169,4 +169,11 @@ public class UserChatDTO {
   @ApiModelProperty
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private de.caritas.cob.userservice.api.model.GuestAccountMode guestAccountMode;
+
+  /**
+   * ORISO-Frontend#2730, ADR-049: when the circle its owner deleted is gone for good (UTC); null
+   * when no deletion is pending.
+   */
+  @ApiModelProperty(example = "2026-12-25T10:00:00Z")
+  private String deletionDueAt;
 }

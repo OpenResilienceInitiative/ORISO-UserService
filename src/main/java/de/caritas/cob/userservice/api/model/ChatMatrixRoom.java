@@ -48,6 +48,11 @@ public class ChatMatrixRoom {
     this.ownerTenantId = ownerTenantId;
   }
 
+  /** The series changed Träger with its owner; the record follows it. */
+  public void moveToTenant(Long tenantId) {
+    this.ownerTenantId = tenantId;
+  }
+
   public void markMembersCarried() {
     this.membersCarried = true;
   }

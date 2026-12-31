@@ -12,6 +12,10 @@ import org.springframework.data.repository.query.Param;
 public interface ChatMatrixRoomRepository extends CrudRepository<ChatMatrixRoom, String> {
   List<ChatMatrixRoom> findBySeries_IdOrderByOccurrenceIndexAsc(Long seriesId);
 
+  /** The rooms of several chats in one read, for a caller that walks all chats of an owner. */
+  List<ChatMatrixRoom> findBySeries_IdInOrderByOccurrenceIndexAsc(
+      java.util.Collection<Long> seriesIds);
+
   Optional<ChatMatrixRoom> findByRoomId(String roomId);
 
   /**

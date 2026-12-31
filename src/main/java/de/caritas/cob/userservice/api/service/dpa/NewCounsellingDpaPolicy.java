@@ -61,12 +61,15 @@ public class NewCounsellingDpaPolicy {
   /**
    * For a case whose centre could not be verified: the centre must be found, and released for the
    * topic.
+   *
+   * @return the centre, or null without an agency id
    */
-  public void requireFoundAndReleasedCentre(Long agencyId, Long topicId) {
-    if (agencyId == null) return;
+  public AgencyDTO requireFoundAndReleasedCentre(Long agencyId, Long topicId) {
+    if (agencyId == null) return null;
     var agency = read(agencyId);
     if (agency == null) throw unavailable(null);
     CentreLegalTextsPolicy.requireReleasedTopic(agency, topicId);
+    return agency;
   }
 
   private AgencyDTO read(Long agencyId) {

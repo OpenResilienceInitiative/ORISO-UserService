@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 
 import de.caritas.cob.userservice.api.model.ScheduledTaskClaim;
 import de.caritas.cob.userservice.api.port.out.ScheduledTaskClaimRepository;
+import de.caritas.cob.userservice.api.workflow.scheduling.ScheduledTaskClaimService.ClaimLease;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -86,6 +87,59 @@ class ScheduledTaskClaimWriterTest {
     assertThat(expiredClaim.getClaimedAt()).isEqualTo(NOW);
     assertThat(expiredClaim.getClaimedUntil()).isEqualTo(NOW.plusMinutes(30));
     verify(claimRepository).saveAndFlush(expiredClaim);
+  }
+
+  @Test
+  void renewShouldGiveAHeldLeaseTheFullDurationAgain() {
+    var claim = claimedUntil(NOW.plusMinutes(1));
+
+    var renewed =
+        claimWriter.renew(new ClaimLease(TASK_NAME, NOW.plusMinutes(1)), Duration.ofMinutes(30));
+
+    assertThat(renewed).contains(new ClaimLease(TASK_NAME, NOW.plusMinutes(30)));
+    assertThat(claim.getClaimedUntil()).isEqualTo(NOW.plusMinutes(30));
+    verify(claimRepository).saveAndFlush(claim);
+  }
+
+  @Test
+  void renewShouldNotTakeBackALeaseAnotherRunHolds() {
+    var claim = claimedUntil(NOW.plusMinutes(25));
+
+    var renewed =
+        claimWriter.renew(new ClaimLease(TASK_NAME, NOW.plusMinutes(1)), Duration.ofMinutes(30));
+
+    assertThat(renewed).isEmpty();
+    assertThat(claim.getClaimedUntil()).isEqualTo(NOW.plusMinutes(25));
+    verify(claimRepository, never()).saveAndFlush(claim);
+  }
+
+  @Test
+  void renewShouldNotReviveAnExpiredLease() {
+    // Another run may have recovered the work already and given the lease back.
+    var claim = claimedUntil(NOW);
+
+    var renewed = claimWriter.renew(new ClaimLease(TASK_NAME, NOW), Duration.ofMinutes(30));
+
+    assertThat(renewed).isEmpty();
+    verify(claimRepository, never()).saveAndFlush(claim);
+  }
+
+  @Test
+  void renewShouldFailWhenTheLeaseWasGivenBack() {
+    when(claimRepository.findByTaskNameForUpdate(TASK_NAME)).thenReturn(Optional.empty());
+
+    assertThat(claimWriter.renew(new ClaimLease(TASK_NAME, NOW), Duration.ofMinutes(30))).isEmpty();
+  }
+
+  private ScheduledTaskClaim claimedUntil(LocalDateTime claimedUntil) {
+    var claim =
+        ScheduledTaskClaim.builder()
+            .taskName(TASK_NAME)
+            .claimedAt(NOW.minusMinutes(29))
+            .claimedUntil(claimedUntil)
+            .build();
+    when(claimRepository.findByTaskNameForUpdate(TASK_NAME)).thenReturn(Optional.of(claim));
+    return claim;
   }
 
   @Test

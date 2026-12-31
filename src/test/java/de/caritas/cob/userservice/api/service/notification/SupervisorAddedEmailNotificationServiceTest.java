@@ -137,6 +137,31 @@ class SupervisorAddedEmailNotificationServiceTest {
     verify(emailDelivery).send(eq(8L), any(), any(), eq("supervisor@example.org"), any());
   }
 
+  /** ORISO-Frontend#3066: account with 8, conversation with 9; the conversation's Träger writes. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void teamChangeMailsAreThoseOfTheConversationsTenant(boolean added) {
+    var session = session(ConversationType.AGENCY_COUNSELLING);
+    session.setTenantId(9L);
+    when(sessions.findById(42L)).thenReturn(Optional.of(session));
+    var conversationRoute =
+        new TenantSystemEmailRouteService.Route(TenantSystemEmailRouteService.Mode.OWN, "#990000");
+    when(emailRoutes.resolve(8L)).thenReturn(Optional.of(routeSettings()));
+    when(emailRoutes.resolve(9L)).thenReturn(Optional.of(conversationRoute));
+    traegerSettings(8L, new Settings().featureAskerEmailEnabled(false));
+    traegerSettings(9L, new Settings().featureAskerEmailEnabled(true));
+
+    if (added)
+      service.notifySupervisorAdded(askerOfTenant(8L), supervisorWithMail(), 42L, null, null);
+    else service.notifySupervisorRemoved(askerOfTenant(8L), supervisorWithMail(), 42L, null, null);
+
+    verify(emailDelivery)
+        .send(eq(9L), eq(conversationRoute), any(), eq("asker@example.org"), any());
+    verify(emailDelivery)
+        .send(eq(9L), eq(conversationRoute), any(), eq("supervisor@example.org"), any());
+    verify(emailDelivery, never()).send(eq(8L), any(), any(), any(), any());
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void teamChangeMailSkipsTheAdviceSeekerWhenTheSessionTypesEmailIsOff(boolean added) {
@@ -1251,6 +1276,42 @@ class SupervisorAddedEmailNotificationServiceTest {
     assertThat(mail.getValue().text())
         .contains("weitere Beratung begonnen")
         .contains("/sessions/consultant/sessionView/session/41");
+  }
+
+  /** ORISO-Frontend#2974: an advertised language must not fall back to another one. */
+  @ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "de,true,Gruppenchat",
+    "de,false,Gesprächskreis",
+    "en,true,group chat",
+    "en,false,conversation circle",
+    "fr,false,cercle de discussion",
+    "ru,false,круг общения",
+    "ti,false,ክቢ",
+    "tr,false,sohbet çemberini"
+  })
+  void takeoverMailTellsTheNewOwner_withTheLinkOfTheirOwnTenant(
+      String language, boolean teamChat, String expected) {
+    ReflectionTestUtils.setField(service, "multitenancyEnabled", true);
+    var route = routeSettings();
+    when(emailRoutes.resolve(3L)).thenReturn(Optional.of(route));
+    var ownTenant = new RestrictedTenantDTO().id(3L);
+    when(tenantPolicies.getRestrictedTenantDataFresh(3L)).thenReturn(ownTenant);
+    when(tenantTemplateSupplier.getTenantBaseUrl(ownTenant)).thenReturn("https://own.example.org");
+    var newOwner = topicDuplicateCounsellor();
+    newOwner.setLanguageCode(LanguageCode.valueOf(language));
+
+    service.notifyCircleTakenOver(newOwner, teamChat);
+
+    var mail = ArgumentCaptor.forClass(OrisoEmailRenderer.RenderedEmail.class);
+    verify(emailDelivery)
+        .send(
+            eq(3L),
+            eq(route),
+            eq(TenantSystemEmailDelivery.Purpose.FREE_TEXT_NOTICE),
+            eq("old@example.org"),
+            mail.capture());
+    assertThat(mail.getValue().text()).contains(expected).contains("https://own.example.org");
   }
 
   @Test

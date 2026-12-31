@@ -4,12 +4,17 @@ import static java.util.Objects.isNull;
 import static java.util.Objects.nonNull;
 
 import de.caritas.cob.userservice.api.adapters.web.dto.AgencyDTO;
+import de.caritas.cob.userservice.api.adapters.web.dto.LiveChatAcceptBlockedReasonDTO;
+import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.service.agency.AgencyService;
+import de.caritas.cob.userservice.api.service.dpa.NewCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.service.legal.CentreLegalTextsPolicy;
-import java.util.Comparator;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatAcceptanceRule;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatCentres;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -35,14 +40,16 @@ import org.springframework.web.server.ResponseStatusException;
 public class AnonymousEnquiryDepartmentResolver {
 
   private final @NonNull AgencyService agencyService;
+  private final @NonNull NewCounsellingDpaPolicy dpaPolicy;
 
   /**
    * Returns the agency to bind to the given unbound anonymous session, or empty when the session is
    * already bound, has no main topic, or none of the consultant's agencies offers that topic —
    * acceptance then succeeds without a department and the client shows an explicit non-blocking
-   * warning. Throws a {@code 502} {@link ResponseStatusException} when the agency lookup itself
-   * fails, so a transient outage leaves the enquiry retryable instead of accepted without its
-   * department.
+   * warning. Refuses with {@code 403} when every centre that could take the chat is blocked ({@link
+   * LiveChatAcceptanceRule}). Throws a {@code 502} {@link ResponseStatusException} when the agency
+   * lookup itself fails or a centre that could decide is unreadable, so a transient outage leaves
+   * the enquiry retryable instead of accepted without its department.
    */
   public Optional<Long> resolveAgencyId(Session session, Consultant consultant) {
     if (nonNull(session.getAgencyId())) {
@@ -61,11 +68,11 @@ public class AnonymousEnquiryDepartmentResolver {
       return Optional.empty();
     }
 
-    List<AgencyDTO> agencies;
+    LiveChatCentres centres;
     try {
       // Uncached on purpose: an admin may just have changed the agency's topics, and this runs
       // once per acceptance.
-      agencies = agencyService.getAgenciesWithoutCaching(agencyIds);
+      centres = LiveChatCentres.read(agencyService, agencyIds);
     } catch (RuntimeException e) {
       /* An outage is not "no department". Answering empty would persist the enquiry IN_PROGRESS
       without one, and the in-progress check would then refuse every retry: a passing hiccup would
@@ -77,42 +84,31 @@ public class AnonymousEnquiryDepartmentResolver {
           e.getClass().getSimpleName());
       // AgencyService failed, not this service: docs/api-error-contract.md reserves 424/502 for a
       // failed downstream dependency (as AgencyCreationClient does). Still retryable.
-      throw new ResponseStatusException(
-          HttpStatus.BAD_GATEWAY,
-          "Counselling centre lookup is temporarily unavailable; accept the enquiry again");
+      throw centresUnavailable();
     }
 
-    /* Several of the counsellor's agencies may offer the topic. The choice must be deterministic so
-    the same accept always yields the same consent text: prefer an agency in the session's own
-    tenant (its legal texts belong to the platform the help-seeker came through), then the lowest
-    id (the oldest, stable pairing). */
-    List<AgencyDTO> serving =
-        isNull(agencies)
-            ? List.of()
-            : agencies.stream()
-                .filter(Objects::nonNull)
-                .filter(agency -> nonNull(agency.getId()))
-                // An offline centre takes no new cases (as ConsultantAgencyService's online
-                // agencies): binding one would show its legal text for a conversation it will
-                // never hold.
-                .filter(agency -> !Boolean.TRUE.equals(agency.getOffline()))
-                .filter(agency -> offersTopic(agency, topicId))
-                .toList();
-    Optional<Long> agencyId =
-        serving.stream()
-            .filter(agency -> !CentreLegalTextsPolicy.isBlocked(agency, topicId))
-            .min(
-                Comparator.comparing(
-                        (AgencyDTO agency) ->
-                            !Objects.equals(agency.getTenantId(), session.getTenantId()))
-                    .thenComparing(AgencyDTO::getId))
-            .map(AgencyDTO::getId);
-    if (agencyId.isEmpty() && !serving.isEmpty()) {
-      // ORISO-Frontend#3068: only blocked centres could serve this chat. Accepting it without a
-      // department would start counselling without the centre's legal texts.
-      throw CentreLegalTextsPolicy.refusal();
+    var rule =
+        LiveChatAcceptanceRule.of(
+            agencyIds,
+            centres,
+            topicId,
+            session.getTenantId(),
+            consultant.getTenantId(),
+            dpaPolicy::allowsNewCounselling);
+    if (rule.undecided()) {
+      // The unreadable centre may be the one that takes the chat, or a blocked one.
+      log.warn(
+          "A centre is not readable, accept of anonymous session {} left retryable",
+          session.getId());
+      throw centresUnavailable();
+    }
+    if (rule.blocked() != null) {
+      // Only blocked centres could serve this chat (ORISO-Frontend#3068, #3138). Accepting it
+      // without a department would start counselling the centre may not take.
+      throw refusal(rule.blocked());
     }
 
+    Optional<Long> agencyId = rule.open().stream().findFirst().map(AgencyDTO::getId);
     if (agencyId.isEmpty()) {
       log.warn(
           "No agency of the accepting consultant offers topic {}, anonymous session {} stays"
@@ -121,6 +117,25 @@ public class AnonymousEnquiryDepartmentResolver {
           session.getId());
     }
     return agencyId;
+  }
+
+  private static ResponseStatusException centresUnavailable() {
+    return new ResponseStatusException(
+        HttpStatus.BAD_GATEWAY,
+        "Counselling centre lookup is temporarily unavailable; accept the enquiry again");
+  }
+
+  private static CustomValidationHttpStatusException refusal(
+      LiveChatAcceptBlockedReasonDTO reason) {
+    return switch (reason) {
+      case CENTRE_LEGAL_TEXTS_MISSING -> CentreLegalTextsPolicy.refusal();
+      case CENTRE_INACTIVE ->
+          new CustomValidationHttpStatusException(
+              HttpStatusExceptionReason.CENTRE_INACTIVE, HttpStatus.FORBIDDEN);
+      case DPA_NEW_COUNSELLING_NOT_ALLOWED ->
+          new CustomValidationHttpStatusException(
+              HttpStatusExceptionReason.DPA_NEW_COUNSELLING_NOT_ALLOWED, HttpStatus.FORBIDDEN);
+    };
   }
 
   private static List<Long> activeAgencyIdsOf(Consultant consultant) {
@@ -135,9 +150,5 @@ public class AnonymousEnquiryDepartmentResolver {
         .distinct()
         .sorted()
         .toList();
-  }
-
-  private static boolean offersTopic(AgencyDTO agency, Long topicId) {
-    return nonNull(agency.getTopicIds()) && agency.getTopicIds().contains(topicId);
   }
 }

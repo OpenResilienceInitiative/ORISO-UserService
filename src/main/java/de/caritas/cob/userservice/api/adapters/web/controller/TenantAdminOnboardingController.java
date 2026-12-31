@@ -134,13 +134,18 @@ public class TenantAdminOnboardingController {
       @PathVariable String token,
       @jakarta.validation.Valid @RequestBody(required = false) DpaForwardRequestDTO request) {
     TenantAdminOnboardingService.DpaForwardResult result =
-        onboardingService.forwardDpa(token, request == null ? null : request.recipientEmail);
+        request == null
+            ? onboardingService.forwardDpa(token, null, null)
+            : onboardingService.forwardDpa(token, request.recipientEmail, request.recipientName);
     return ResponseEntity.ok(DpaForwardResponseDTO.from(result));
   }
 
   public static class DpaForwardRequestDTO {
     /** Optional: address of the authorised signer; without it only the link is returned. */
     @jakarta.validation.constraints.Email public String recipientEmail;
+
+    /** Optional: how the mail addresses the signer; without it the greeting stays neutral. */
+    public String recipientName;
   }
 
   public static class DpaForwardResponseDTO {

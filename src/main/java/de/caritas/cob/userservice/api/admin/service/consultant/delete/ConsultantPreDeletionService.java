@@ -12,6 +12,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHt
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.port.out.IdentityDeactivator;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.service.chat.MembersOnlyChatAccess;
 import java.time.LocalDateTime;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +29,7 @@ public class ConsultantPreDeletionService {
   private final @NonNull ConsultantAgencyDeletionValidationService agencyDeletionValidationService;
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull IdentityDeactivator identityDeactivator;
+  private final @NonNull MembersOnlyChatAccess membersOnlyChatAccess;
 
   /**
    * Validates if {@link Consultant} can be deleted and marks its agency relations.
@@ -73,9 +75,13 @@ public class ConsultantPreDeletionService {
     this.identityDeactivator.activateUser(consultant.getId());
   }
 
+  /**
+   * The technical session of a private team chat is no case: it passes on or goes with the chat.
+   */
   private boolean hasConsultantActiveSessions(Consultant consultant) {
-    return !this.sessionRepository
+    return this.sessionRepository
         .findByConsultantAndStatusIn(consultant, Lists.newArrayList(IN_PROGRESS, IN_ARCHIVE))
-        .isEmpty();
+        .stream()
+        .anyMatch(session -> !membersOnlyChatAccess.admits(session, consultant));
   }
 }

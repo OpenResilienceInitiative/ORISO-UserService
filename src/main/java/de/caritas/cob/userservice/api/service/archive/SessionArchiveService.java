@@ -291,8 +291,10 @@ public class SessionArchiveService {
     if (session.getUser() == null) {
       return false;
     }
-    return userRepository
-        .lockFresh(session.getUser().getUserId())
+    // The account may be registered with another Träger than the conversation's
+    // (ORISO-Frontend#3066); hidden there, it would read as deleted.
+    return TenantContext.supplyAcrossTenants(
+            () -> userRepository.lockFresh(session.getUser().getUserId()))
         .map(seeker -> seeker.getDeleteDate() != null)
         .orElse(true);
   }
@@ -345,6 +347,10 @@ public class SessionArchiveService {
   }
 
   private void refuseMembersOnlyChatSession(Session session) {
+    if (membersOnlyChatAccess.isCaseOfDeletedCircle(session)) {
+      throw new CustomValidationHttpStatusException(
+          HttpStatusExceptionReason.GROUP_CHAT_DELETION_PENDING, HttpStatus.CONFLICT);
+    }
     if (membersOnlyChatAccess.concerns(session)) {
       throw new CustomValidationHttpStatusException(
           HttpStatusExceptionReason.MEMBERS_ONLY_CHAT_STOP_REQUIRED, HttpStatus.CONFLICT);

@@ -9,6 +9,7 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.service.ChatService;
 import de.caritas.cob.userservice.api.service.LogService;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.chat.GroupChatPermissionService;
 import de.caritas.cob.userservice.api.service.chat.GroupCounsellingDpaPolicy;
 import de.caritas.cob.userservice.api.service.notification.GroupChatLifecycleNotificationService;
@@ -38,13 +39,13 @@ public class StartChatFacade {
   public void startChat(Chat chat, Consultant consultant) {
 
     groupChatPermissionService.requireCanModerate(chat, consultant);
+    CircleDeletionGuard.requireNotDeleted(chat);
     checkIfChatIsAlreadyActive(chat);
     checkMatrixRoom(chat);
     groupCounsellingDpaPolicy.requireFirstStart(chat);
-    chat.setActive(true);
-    chatService.saveChat(chat);
+    var opened = chatService.openChat(chat);
     try {
-      publishOpenedNotification(chat, consultant);
+      publishOpenedNotification(opened, consultant);
     } catch (RuntimeException notificationException) {
       LogService.logInternalServerError(notificationException);
     }

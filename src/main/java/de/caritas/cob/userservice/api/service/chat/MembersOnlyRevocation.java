@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.service.chat;
 import static de.caritas.cob.userservice.api.helper.CustomLocalDateTime.nowInUtc;
 
 import de.caritas.cob.userservice.api.actions.chat.MatrixChatShutdownService;
+import de.caritas.cob.userservice.api.admin.service.asker.GroupChatSystemAccounts;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
@@ -10,12 +11,14 @@ import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
+import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
+import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import java.time.LocalDateTime;
 import java.util.Comparator;
@@ -26,6 +29,7 @@ import java.util.Optional;
 import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
 /**
@@ -56,11 +60,14 @@ public class MembersOnlyRevocation {
   private final SessionSupervisorRepository supervisorRepository;
   private final GroupChatMembershipService membershipService;
   private final ChatRepository chatRepository;
+  private final ChatMatrixRoomRepository chatMatrixRoomRepository;
   private final MatrixChatShutdownService shutdownService;
   private final de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService
       moderatorPower;
   private final de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure
       callIdentityErasure;
+  private final TeamDiscussionRoomCleanupService roomCleanupService;
+  private final TechnicalSessionHome technicalSessionHome;
 
   /**
    * Call before the participation of {@code leaving} is deleted, in the same transaction. Does
@@ -81,7 +88,7 @@ public class MembersOnlyRevocation {
     }
     return TenantContext.supplyAcrossTenants(
         () -> {
-          var supervision = activeSupervisionOf(leaving).orElse(null);
+          var supervision = activeSupervisionOf(series, leaving).orElse(null);
           if (supervision != null) {
             endLocally(supervision);
             sideRoomExit.accept(supervision);
@@ -104,8 +111,9 @@ public class MembersOnlyRevocation {
   /**
    * Call when a members-only chat is deleted, before its participations are, in the same
    * transaction: the technical session of the chat is closed and every supervision of it ends, so
-   * nobody keeps an in-progress case that points at a room that no longer exists. Does nothing for
-   * an ordinary chat.
+   * nobody keeps an in-progress case that points at a room that no longer exists. The supervision
+   * side rooms go once the transaction has committed: the closed session stays, so no later
+   * deletion of a case would purge them. Does nothing for an ordinary chat.
    */
   public void retireCaseOf(Chat series) {
     if (series == null || !series.isMembersOnly()) {
@@ -127,9 +135,39 @@ public class MembersOnlyRevocation {
           sessionIds.stream()
               .map(sessionRepository::findById)
               .flatMap(Optional::stream)
-              .forEach(this::close);
+              .filter(session -> isTechnicalSessionOf(series, session))
+              .forEach(
+                  session -> {
+                    close(session);
+                    purgeSideRoomsOf(session);
+                  });
           return null;
         });
+  }
+
+  /**
+   * A participation's {@code chatId} is not always a session id: an appointment room stores its own
+   * chat id there, which can be the number of somebody's counselling case. Only the technical
+   * session in a room of this chat, the current one or an earlier occurrence's, belongs to it.
+   */
+  private boolean isTechnicalSessionOf(Chat series, Session session) {
+    var room = session.getMatrixRoomId();
+    return GroupChatSystemAccounts.isTechnicalSession(session)
+        && room != null
+        && (room.equals(series.getMatrixRoomId())
+            || chatMatrixRoomRepository
+                .findByRoomId(room)
+                .map(recorded -> series.getId().equals(recorded.getSeries().getId()))
+                .orElse(false));
+  }
+
+  private void purgeSideRoomsOf(Session session) {
+    supervisorRepository.findBySessionId(session.getId()).stream()
+        .map(SessionSupervisor::getMatrixRoomId)
+        // Rows older than ADR-008 name the room of the chat itself.
+        .filter(room -> StringUtils.isNotBlank(room) && !room.equals(session.getMatrixRoomId()))
+        .distinct()
+        .forEach(room -> roomCleanupService.purgeAfterCommit(session.getId(), room));
   }
 
   private void close(Session session) {
@@ -141,7 +179,9 @@ public class MembersOnlyRevocation {
 
   private void handOverSessionFrom(Chat series, GroupChatParticipant leaving) {
     var session = sessionRepository.findById(leaving.getChatId()).orElse(null);
-    if (session == null || !session.isAdvisedBy(leaving.getConsultantId())) {
+    if (session == null
+        || !isTechnicalSessionOf(series, session)
+        || !session.isAdvisedBy(leaving.getConsultantId())) {
       return;
     }
     successorOf(participantRepository.findBySeriesId(series.getId()), leaving.getConsultantId())
@@ -169,7 +209,7 @@ public class MembersOnlyRevocation {
    * had left or been removed (supervision and side room first, the participation, the main room
    * last). A Matrix leave that fails answers 502 and rolls the whole deletion back, so a departing
    * counsellor never keeps reading private rooms until the account is finally deleted. Ordinary
-   * chats are left alone.
+   * chats are left alone. A chat that is deleted together with the account gets no new owner.
    */
   public void revokeAllAccessOf(Consultant leaving) {
     if (leaving == null || leaving.getId() == null) {
@@ -189,14 +229,34 @@ public class MembersOnlyRevocation {
       var chat = series.get();
       revokeAccessOf(chat, participation);
       participantRepository.delete(participation);
-      if (ownedBy(chat, participation) && !passOwnershipOn(chat, leaving.getId())) {
+      if (!chat.isDeletionPending()
+          && ownedBy(chat, participation)
+          && !passOwnershipOn(chat, leaving.getId())) {
         // Nobody is left to own it: the chat is retired like a deleted one, the strict purge of
         // its room (which removes the leaving member as well) last.
         retire(chat);
         continue;
       }
-      membershipService.removeParticipantFromRoom(chat, leaving.getMatrixUserId());
+      if (!anotherParticipantUsesTheMatrixAccountOf(leaving, chat)) {
+        membershipService.removeParticipantFromRoom(chat, leaving.getMatrixUserId());
+      }
     }
+  }
+
+  /** Two accounts can share a Matrix id: the one who stays would leave the room as well. */
+  private boolean anotherParticipantUsesTheMatrixAccountOf(Consultant leaving, Chat chat) {
+    var matrixUserId = leaving.getMatrixUserId();
+    if (StringUtils.isBlank(matrixUserId)) {
+      return false;
+    }
+    return TenantContext.supplyAcrossTenants(
+        () ->
+            participantRepository.findBySeriesId(chat.getId()).stream()
+                .map(GroupChatParticipant::getConsultantId)
+                .filter(id -> !leaving.getId().equals(id))
+                .map(consultantRepository::findByIdAndDeleteDateIsNull)
+                .flatMap(Optional::stream)
+                .anyMatch(other -> matrixUserId.equals(other.getMatrixUserId())));
   }
 
   /**
@@ -226,6 +286,7 @@ public class MembersOnlyRevocation {
             chat.setChatOwner(successor.account());
             chat.setUpdateDate(nowInUtc());
             chatRepository.save(chat);
+            technicalSessionHome.followOwner(chat);
           }
           return null;
         });
@@ -324,9 +385,15 @@ public class MembersOnlyRevocation {
    * A participant who was added as supervisor of the session reads it through that relation as
    * well; it ends with the participation.
    */
-  private Optional<SessionSupervisor> activeSupervisionOf(GroupChatParticipant leaving) {
-    return supervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
-        leaving.getChatId(), leaving.getConsultantId());
+  private Optional<SessionSupervisor> activeSupervisionOf(
+      Chat series, GroupChatParticipant leaving) {
+    return sessionRepository
+        .findById(leaving.getChatId())
+        .filter(session -> isTechnicalSessionOf(series, session))
+        .flatMap(
+            session ->
+                supervisorRepository.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(
+                    leaving.getChatId(), leaving.getConsultantId()));
   }
 
   private void end(SessionSupervisor supervision) {

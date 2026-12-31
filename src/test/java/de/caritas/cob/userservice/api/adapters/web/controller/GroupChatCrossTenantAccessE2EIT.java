@@ -57,6 +57,7 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.context.transaction.TestTransaction;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.annotation.Transactional;
@@ -384,9 +385,16 @@ class GroupChatCrossTenantAccessE2EIT {
         .when(membershipService)
         .addMemberToRoom(any(Chat.class), eq(owner.getMatrixUserId()));
 
-    mockMvc
-        .perform(consultantPut("/users/chat/" + group.getId() + "/join"))
-        .andExpect(status().isOk());
+    // The join locks the circle in a transaction of its own, so it has to be committed.
+    TestTransaction.flagForCommit();
+    TestTransaction.end();
+    try {
+      mockMvc
+          .perform(consultantPut("/users/chat/" + group.getId() + "/join"))
+          .andExpect(status().isOk());
+    } finally {
+      removeTheCommittedGroup();
+    }
   }
 
   @Test
@@ -585,6 +593,22 @@ class GroupChatCrossTenantAccessE2EIT {
             .build());
     entityManager.flush();
     entityManager.clear();
+  }
+
+  private void removeTheCommittedGroup() {
+    TestTransaction.start();
+    TestTransaction.flagForCommit();
+    participantRepository.deleteAll(participantRepository.findBySeriesId(group.getId()));
+    entityManager
+        .createQuery("delete from ChatAgency a where a.chat.id = :id")
+        .setParameter("id", group.getId())
+        .executeUpdate();
+    entityManager
+        .createQuery("delete from Chat c where c.id = :id")
+        .setParameter("id", group.getId())
+        .executeUpdate();
+    fixtures.removeAll();
+    TestTransaction.end();
   }
 
   private void givenTheGroupIsStarted() {

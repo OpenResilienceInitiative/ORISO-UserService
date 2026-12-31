@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-Frontend#2974: a deleted circle whose cancellation notices in the app are not all written
+    yet: who deleted it (that person gets none) and since when. NULL = nothing owed. The minute run
+    writes them again. Additive and kept on application rollback.
+  -->
+  <changeSet id="20261229-circle-cancellation-notice-2974" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <not><columnExists tableName="chat" columnName="cancellation_notice_owed_since"/></not>
+    </preConditions>
+    <addColumn tableName="chat">
+      <column name="cancellation_notice_owed_by" type="varchar(36)"/>
+      <column name="cancellation_notice_owed_since" type="datetime"/>
+    </addColumn>
+    <createIndex tableName="chat" indexName="idx_chat_cancellation_notice_owed_since">
+      <column name="cancellation_notice_owed_since"/>
+    </createIndex>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+</databaseChangeLog>
