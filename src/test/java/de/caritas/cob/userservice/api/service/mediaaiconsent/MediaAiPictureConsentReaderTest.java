@@ -69,6 +69,14 @@ class MediaAiPictureConsentReaderTest {
     assertThat(covered("$copy", "$original")).isFalse();
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {ORIGIN_ROOM, ROOM})
+  void theConsentOfSomeoneElseInTheRoomDoesNotCoverIt(String roomId) {
+    consents(roomId, new MediaAiSenderConsent("@cleo:x", NOON.minusSeconds(60)));
+
+    assertThat(covered("$copy", "$original")).isFalse();
+  }
+
   @Test
   void aConsentGivenAfterTheOriginalWasSentDoesNotCoverIt() {
     consents(ORIGIN_ROOM, new MediaAiSenderConsent(ADA, NOON.plusSeconds(1)));
