@@ -43,6 +43,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -235,6 +236,7 @@ class MediaAiConsentControllerE2EIT {
   @Test
   void aConsentThatHadToWaitDoesNotStartBeforeARevocationStoredMeanwhile() throws Exception {
     store.consent("asker-1", ROOM, 10);
+    var revokedAt = new AtomicReference<Instant>();
     var waiting =
         new TransactionTemplate(transactions)
             .execute(
@@ -245,15 +247,19 @@ class MediaAiConsentControllerE2EIT {
                   assertThatThrownBy(() -> consent.get(300, TimeUnit.MILLISECONDS))
                       .isInstanceOf(TimeoutException.class);
                   repository.revokeActive("asker-1", ROOM, Instant.now());
+                  revokedAt.set(
+                      repository
+                          .findByUserIdAndRoomId("asker-1", ROOM)
+                          .orElseThrow()
+                          .getRevokedAt());
                   return consent;
                 });
-    var revokedBefore = Instant.now();
 
     var renewed = waiting.get(10, TimeUnit.SECONDS);
 
     assertThat(renewed.getRevokedAt()).isNull();
     // Sampled before the wait it would be at least 300 ms older.
-    assertThat(renewed.getConsentedAt()).isAfter(revokedBefore.minusMillis(200));
+    assertThat(renewed.getConsentedAt()).isAfterOrEqualTo(revokedAt.get());
   }
 
   @Test
@@ -296,6 +302,7 @@ class MediaAiConsentControllerE2EIT {
     mockMvc
         .perform(authenticated(get(ROOM_PATH), AuthorityValue.USER_DEFAULT).param("roomId", ROOM))
         .andExpect(status().isServiceUnavailable());
+    verify(matrix).findJoinedRoomsForMatrixUser("@asker-1:matrix.oriso.example");
   }
 
   @Test

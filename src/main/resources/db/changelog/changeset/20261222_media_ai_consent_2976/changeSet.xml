@@ -27,8 +27,27 @@
     <rollback/>
   </changeSet>
   <changeSet id="20261222-media-ai-consent-2976-one-row-per-room" author="oriso">
-    <preConditions onFail="MARK_RAN">
-      <not><indexExists tableName="media_ai_consent" indexName="uk_media_ai_consent_user_room"/></not>
+    <!-- Skipped only when this very key is there. One of the same name on other columns, or one
+         that is not unique, stops the migration with "Duplicate key name": without it a person
+         could have two consents for a room. -->
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <or>
+        <and>
+          <dbms type="mariadb,mysql"/>
+          <sqlCheck expectedResult="0">SELECT COUNT(*) FROM (
+            SELECT index_name FROM information_schema.statistics
+            WHERE table_schema = DATABASE() AND table_name = 'media_ai_consent'
+              AND index_name = 'uk_media_ai_consent_user_room'
+            GROUP BY index_name
+            HAVING GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'user_id,room_id'
+              AND MAX(non_unique) = 0 AND COUNT(sub_part) = 0
+          ) same_index</sqlCheck>
+        </and>
+        <and>
+          <not><dbms type="mariadb,mysql"/></not>
+          <not><indexExists tableName="media_ai_consent" indexName="uk_media_ai_consent_user_room"/></not>
+        </and>
+      </or>
     </preConditions>
     <addUniqueConstraint tableName="media_ai_consent" columnNames="user_id,room_id" constraintName="uk_media_ai_consent_user_room"/>
   </changeSet>
