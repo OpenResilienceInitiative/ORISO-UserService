@@ -819,6 +819,23 @@ class AdviceSeekerReplyEmailServiceTest {
         .reserve(any(), anyString(), anyString(), anyString(), anyString(), eq(7L), anyLong());
   }
 
+  @Test
+  void delayedReplyMailIsSentWithTheConversationsTenant() {
+    // ORISO-Frontend#3066: the advice seeker registered with 7, the conversation belongs to 8.
+    var session = prepareReadyClaim(8L);
+    var counsellor = consultant();
+    counsellor.setTenantId(8L);
+    session.setConsultant(counsellor);
+    when(consultants.findByMatrixUserIdAndDeleteDateIsNull(anyString()))
+        .thenReturn(Optional.of(counsellor));
+    assertThat(session.getUser().getTenantId()).isEqualTo(7L);
+
+    service.deliverPending(1L);
+
+    verify(delivery).sendReply(eq(8L), any(), eq("asker@example.net"), any(), any());
+    verify(writer).finish(1L, Status.SENT);
+  }
+
   private static Session session(User asker) {
     return Session.builder()
         .id(42L)
@@ -879,17 +896,24 @@ class AdviceSeekerReplyEmailServiceTest {
   }
 
   private Session prepareReadyClaim() {
+    return prepareReadyClaim(7L);
+  }
+
+  private Session prepareReadyClaim(long tenantId) {
     var session = session(asker(true, "asker@example.net"));
+    session.setTenantId(tenantId);
     when(sessions.findById(42L)).thenReturn(Optional.of(session));
-    when(writer.claim(1L)).thenReturn(Optional.of(claim(1L)));
-    var tenant = new RestrictedTenantDTO().id(7L).subdomain("tenant");
-    when(tenants.getRestrictedTenantDataFresh(7L)).thenReturn(tenant);
+    var claim = claim(1L);
+    claim.setTenantId(tenantId);
+    when(writer.claim(1L)).thenReturn(Optional.of(claim));
+    var tenant = new RestrictedTenantDTO().id(tenantId).subdomain("tenant");
+    when(tenants.getRestrictedTenantDataFresh(tenantId)).thenReturn(tenant);
     when(tenantTemplates.getTenantBaseUrl(tenant)).thenReturn("https://tenant.example.net");
     var route =
         new TenantSystemEmailRouteService.Route(TenantSystemEmailRouteService.Mode.PLATFORM, null);
-    when(routes.resolve(7L)).thenReturn(Optional.of(route));
+    when(routes.resolve(tenantId)).thenReturn(Optional.of(route));
     when(emailBrand.valuesForTenantMail(
-            eq("https://tenant.example.net"), any(EmailBranding.class), eq(7L)))
+            eq("https://tenant.example.net"), any(EmailBranding.class), eq(tenantId)))
         .thenReturn(neutralBrand());
     return session;
   }

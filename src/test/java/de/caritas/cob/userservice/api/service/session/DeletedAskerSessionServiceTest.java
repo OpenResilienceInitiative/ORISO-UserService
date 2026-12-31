@@ -133,7 +133,9 @@ class DeletedAskerSessionServiceTest {
     underTest.recordDeletion(placeholder());
 
     verify(repository, never()).save(any());
-    verifyNoInteractions(eventNotificationService);
+    // The date in "still readable until …" has passed, but nothing new is announced.
+    verify(eventNotificationService).removeDeletionScheduledNotification("consultant-1", 77L);
+    org.mockito.Mockito.verifyNoMoreInteractions(eventNotificationService);
   }
 
   @Test

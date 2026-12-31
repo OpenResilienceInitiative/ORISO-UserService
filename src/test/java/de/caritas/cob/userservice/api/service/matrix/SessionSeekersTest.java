@@ -1,7 +1,6 @@
 package de.caritas.cob.userservice.api.service.matrix;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -43,6 +42,16 @@ class SessionSeekersTest {
   }
 
   @Test
+  void theSeekerOfAnotherSessionIsNotAdmitted() {
+    seekerOf42();
+    when(conversation.getSessionId()).thenReturn(43L);
+    when(actor.getUserId()).thenReturn("asker");
+
+    assertThat(SessionSeekers.isSeekerOf(users, conversation, actor)).isFalse();
+    assertThat(SessionSeekers.withMatrixId(users, 43L, "@asker:test")).isEmpty();
+  }
+
+  @Test
   void aGroupChatHasNoSeeker() {
     assertThat(SessionSeekers.of(users, null)).isEmpty();
     verifyNoInteractions(users);
@@ -53,6 +62,6 @@ class SessionSeekersTest {
     seeker.setUserId("asker");
     seeker.setMatrixUserId("@asker:test");
     when(conversation.getSessionId()).thenReturn(42L);
-    when(users.findSeekerOfSession(anyLong())).thenReturn(Optional.of(seeker));
+    when(users.findSeekerOfSession(42L)).thenReturn(Optional.of(seeker));
   }
 }

@@ -19,6 +19,7 @@ import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAnonymo
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerCallIdentitiesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerDraftMessagesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerEventNotificationsAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerMediaAiConsentsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerReplyEmailDeliveriesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteAskerRoomsAndSessionsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteDatabaseAskerAction;
@@ -26,18 +27,21 @@ import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteDatabas
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteKeycloakAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.DeleteMatrixAskerAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.asker.PublishAskerDeletedEventAction;
-import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteCaseHandoverRequestsForConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteChatAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantCalendarAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantCallIdentitiesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantDraftMessagesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantEventNotificationsAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMediaAiConsentsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageEmailDeliveriesAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteConsultantMessageStatsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteDatabaseConsultantAgencyAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteKeycloakConsultantAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DeleteMatrixConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.DetachCaseHandoverRequestsFromConsultantAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.HandOverGroupsAtOtherCentresAction;
+import de.caritas.cob.userservice.api.workflow.delete.action.consultant.LeaveSupervisionRoomsAction;
 import de.caritas.cob.userservice.api.workflow.delete.action.consultant.PublishConsultantDeletedEventAction;
 import de.caritas.cob.userservice.api.workflow.delete.model.AskerDeletionWorkflowDTO;
 import de.caritas.cob.userservice.api.workflow.delete.model.ConsultantDeletionWorkflowDTO;
@@ -76,6 +80,7 @@ class DeleteUserAccountServiceActionCoverageTest {
           DeleteAnonymousRegistryIdAction.class,
           DeleteAskerDraftMessagesAction.class,
           DeleteAskerEventNotificationsAction.class,
+          DeleteAskerMediaAiConsentsAction.class,
           DeleteAskerReplyEmailDeliveriesAction.class,
           DeleteDatabaseAskerAction.class,
           PublishAskerDeletedEventAction.class);
@@ -83,13 +88,16 @@ class DeleteUserAccountServiceActionCoverageTest {
   private static final List<Class<?>> EXPECTED_CONSULTANT_CHAIN =
       List.of(
           DeleteKeycloakConsultantAction.class,
+          HandOverGroupsAtOtherCentresAction.class,
           DeleteMatrixConsultantAction.class,
           DeleteDatabaseConsultantAgencyAction.class,
           DeleteChatAction.class,
           DeleteConsultantCallIdentitiesAction.class,
-          DeleteCaseHandoverRequestsForConsultantAction.class,
+          DetachCaseHandoverRequestsFromConsultantAction.class,
+          LeaveSupervisionRoomsAction.class,
           DeleteConsultantDraftMessagesAction.class,
           DeleteConsultantEventNotificationsAction.class,
+          DeleteConsultantMediaAiConsentsAction.class,
           DeleteConsultantMessageEmailDeliveriesAction.class,
           DeleteConsultantMessageStatsAction.class,
           DeleteConsultantCalendarAction.class,

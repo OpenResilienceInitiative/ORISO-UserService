@@ -236,6 +236,25 @@ class AskerEmailCollectionPolicyTest {
     assertThat(policy.allowedForAccount(user)).isEqualTo(expected);
   }
 
+  /** ORISO-Frontend#3066: neither one permits the address, so that Träger is not even asked. */
+  @Test
+  void aStrangersOrDeletedConversationWithAnotherTenantIsNoContext() {
+    allowOnly(ConversationType.SELF_HELP);
+    var stranger = new User("other", null, "other-login", "other@example.org", false);
+    var strangers = session(ConversationType.AGENCY_COUNSELLING, stranger);
+    strangers.setTenantId(99L);
+    var deleted = session(ConversationType.AGENCY_COUNSELLING, user);
+    deleted.setTenantId(99L);
+    deleted.setDeleteDate(java.time.LocalDateTime.of(2026, 1, 1, 10, 0));
+
+    when(sessions.findByUser(user)).thenReturn(List.of(strangers));
+    assertThat(policy.allowedForAccount(user)).isFalse();
+    when(sessions.findByUser(user)).thenReturn(List.of(deleted));
+    assertThat(policy.allowedForAccount(user)).isFalse();
+
+    verify(tenants, never()).getRestrictedTenantDataFresh(99L);
+  }
+
   @Test
   void theAccountTenantsMasterSwitchAlsoCoversConversationsElsewhere() {
     settings.featureAskerEmailEnabled(false);

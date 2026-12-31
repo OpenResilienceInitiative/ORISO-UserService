@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.neovisionaries.i18n.LanguageCode;
 import de.caritas.cob.userservice.api.config.JpaAuditingConfiguration;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantAgency;
 import de.caritas.cob.userservice.api.model.DraftMessage;
@@ -11,6 +13,7 @@ import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.model.UserAgency;
+import de.caritas.cob.userservice.api.model.UserChat;
 import jakarta.persistence.EntityManager;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -39,6 +42,8 @@ class AgencyDeletionQueriesIT {
 
   @Autowired private SessionRepository sessionRepository;
   @Autowired private UserRepository userRepository;
+  @Autowired private ChatRepository chatRepository;
+  @Autowired private ChatAgencyRepository chatAgencyRepository;
   @Autowired private UserAgencyRepository userAgencyRepository;
   @Autowired private ConsultantRepository consultantRepository;
   @Autowired private ConsultantAgencyRepository consultantAgencyRepository;
@@ -89,7 +94,8 @@ class AgencyDeletionQueriesIT {
 
   @Test
   void countActiveAdviceSeekersOnlyInAgency_Should_countThoseWithNoOtherAgency() {
-    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT)).isEqualTo(2L);
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT, null))
+        .isEqualTo(2L);
   }
 
   @Test
@@ -169,7 +175,8 @@ class AgencyDeletionQueriesIT {
   void countSessionsOfKeptAdviceSeekers_Should_leaveOutThoseDeletedWithTheAgency_BeforeMarking() {
     // The preview runs before the cascade marks anybody: onlyBySession's session goes with the
     // account, so only the sessions of advice seekers who belong elsewhere are counted.
-    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT)).isEqualTo(2L);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT, null))
+        .isEqualTo(2L);
   }
 
   /** ORISO-Frontend#3066: registered with another Träger, counselled only here: account stays. */
@@ -183,11 +190,129 @@ class AgencyDeletionQueriesIT {
     session(legacy, AGENCY, SessionStatus.IN_PROGRESS, null);
     entityManager.flush();
 
-    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT)).isEqualTo(2L);
-    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT)).isEqualTo(4L);
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT, null))
+        .isEqualTo(2L);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT, null))
+        .isEqualTo(4L);
     // Without several Träger nobody is registered elsewhere.
-    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, null)).isEqualTo(4L);
-    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, null)).isEqualTo(2L);
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, null, null))
+        .isEqualTo(4L);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, null, null))
+        .isEqualTo(2L);
+  }
+
+  /** A row without a Träger is Träger 1's, also against the centre's Träger. */
+  @Test
+  void previewCounts_Should_countALegacyAccountForACentreOfTenantOne() {
+    var legacy = asker();
+    legacy.setTenantId(null);
+    session(legacy, AGENCY, SessionStatus.IN_PROGRESS, null).setTenantId(null);
+    var second = asker();
+    second.setTenantId(2L);
+    session(second, AGENCY, SessionStatus.IN_PROGRESS, null);
+    entityManager.flush();
+
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, 1L, null)).isEqualTo(1L);
+    // Kept: the second Träger's account and the three of TENANT with a session here.
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, 1L, null)).isEqualTo(4L);
+  }
+
+  /** Its owner's Träger says nothing about whose a group chat is. */
+  @Test
+  void groupChatsAreFoundByTheirCentres_whateverTheTraegerOfTheOwner() {
+    var owner = counsellor();
+    owner.setTenantId(TENANT + 1);
+    var group = group(owner);
+    entityManager.persist(new ChatAgency(group, AGENCY));
+    entityManager.persist(new ChatAgency(group, OTHER_AGENCY));
+    var staysHere = group(owner);
+    entityManager.persist(new ChatAgency(staysHere, AGENCY));
+    entityManager.flush();
+
+    assertThat(chatRepository.findCentresWithGroupChats()).contains(AGENCY, OTHER_AGENCY);
+
+    chatAgencyRepository.removeCentre(group.getId(), AGENCY);
+    entityManager.clear();
+
+    // Only this group leaves the centre, not every group there.
+    assertThat(chatRepository.findByAgencyIds(java.util.Set.of(AGENCY)))
+        .extracting(Chat::getId)
+        .containsExactly(staysHere.getId());
+    assertThat(chatRepository.findByAgencyIds(java.util.Set.of(OTHER_AGENCY)))
+        .extracting(Chat::getId)
+        .containsExactly(group.getId());
+  }
+
+  /** Decided on ORISO-Frontend#3066: a group elsewhere keeps the account, also in one Träger. */
+  @Test
+  void previewCounts_Should_keepTheAccountOfSomebodyInAGroupOfAnotherCentre() {
+    // Before: 2 only here, 2 sessions of those who also belong elsewhere.
+    var inAGroup = asker();
+    session(inAGroup, AGENCY, SessionStatus.IN_PROGRESS, null);
+    var owner = counsellor();
+    // The counsellor moved to another Träger; the group is this centre's all the same.
+    owner.setTenantId(TENANT + 1);
+    var group = group(owner);
+    entityManager.persist(new ChatAgency(group, AGENCY));
+    entityManager.persist(UserChat.builder().user(inAGroup).chat(group).build());
+    entityManager.flush();
+
+    assertPreview(3L, 2L);
+    assertThat(userRepository.isInGroupChatOutsideAgency(inAGroup.getUserId(), AGENCY)).isFalse();
+
+    owner.setTenantId(TENANT);
+    entityManager.persist(new ChatAgency(group, OTHER_AGENCY));
+    entityManager.flush();
+    assertPreview(2L, 3L);
+    assertThat(userRepository.isInGroupChatOutsideAgency(inAGroup.getUserId(), AGENCY)).isTrue();
+
+    entityManager
+        .createNativeQuery("UPDATE chat SET deletion_due_at = :now WHERE id = :id")
+        .setParameter("now", NOW)
+        .setParameter("id", group.getId())
+        .executeUpdate();
+    assertPreview(3L, 2L);
+    assertThat(userRepository.isInGroupChatOutsideAgency(inAGroup.getUserId(), AGENCY)).isFalse();
+  }
+
+  private void assertPreview(long onlyHere, long keptSessions) {
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT, null))
+        .isEqualTo(onlyHere);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT, null))
+        .isEqualTo(keptSessions);
+  }
+
+  /**
+   * AgencyService does not say whose Beratungsstelle it is: only the caller's accounts and sessions
+   * count, and another Träger's session here keeps the account as one elsewhere does.
+   */
+  @Test
+  void previewCounts_Should_stayWithTheOnlyTenant_andSeeWhatOthersHaveWithItsAdviceSeekers() {
+    // Before: 2 only here, 2 sessions of those who also belong elsewhere, all of TENANT.
+    var alsoCounselledHereByAnother = asker();
+    session(alsoCounselledHereByAnother, AGENCY, SessionStatus.IN_PROGRESS, null);
+    var theirs = session(alsoCounselledHereByAnother, AGENCY, SessionStatus.IN_PROGRESS, null);
+    theirs.setTenantId(TENANT + 1);
+    var registeredElsewhere = asker();
+    registeredElsewhere.setTenantId(TENANT + 1);
+    session(registeredElsewhere, AGENCY, SessionStatus.IN_PROGRESS, null);
+    membership(registeredElsewhere, AGENCY);
+    var linkedHereByAnotherOnly = asker();
+    session(linkedHereByAnotherOnly, AGENCY, SessionStatus.IN_PROGRESS, null)
+        .setTenantId(TENANT + 1);
+    entityManager.flush();
+
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT, TENANT))
+        .isEqualTo(2L);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT, TENANT))
+        .isEqualTo(3L);
+
+    theirs.setDeleteDate(NOW);
+    entityManager.flush();
+    assertThat(userRepository.countActiveAdviceSeekersOnlyInAgency(AGENCY, TENANT, TENANT))
+        .isEqualTo(3L);
+    assertThat(sessionRepository.countSessionsOfKeptAdviceSeekers(AGENCY, TENANT, TENANT))
+        .isEqualTo(2L);
   }
 
   @Test
@@ -311,6 +436,19 @@ class AgencyDeletionQueriesIT {
     relation.setAgencyId(agencyId);
     relation.setTenantId(TENANT);
     entityManager.persist(relation);
+  }
+
+  private Chat group(Consultant owner) {
+    var group =
+        Chat.builder()
+            .topic("Group")
+            .initialStartDate(NOW)
+            .startDate(NOW)
+            .duration(60)
+            .chatOwner(owner)
+            .build();
+    entityManager.persist(group);
+    return group;
   }
 
   private SessionStatus status(Session session) {

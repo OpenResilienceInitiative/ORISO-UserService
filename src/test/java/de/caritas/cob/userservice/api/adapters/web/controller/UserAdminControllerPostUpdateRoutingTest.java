@@ -50,6 +50,7 @@ class UserAdminControllerPostUpdateRoutingTest {
             mock(SessionAdminService.class),
             mock(ViolationReportGenerator.class),
             consultantAdminFacade,
+            mock(de.caritas.cob.userservice.api.admin.facade.ConsultantDeletionFacade.class),
             mock(AskerUserAdminFacade.class),
             mock(AdminUserFacade.class),
             mock(AdminDtoMapper.class),

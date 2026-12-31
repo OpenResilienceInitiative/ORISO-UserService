@@ -3,7 +3,9 @@ package de.caritas.cob.userservice.api.facade.rollback;
 import static java.util.Objects.nonNull;
 
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.IdentityAccountRemover;
+import de.caritas.cob.userservice.api.port.out.UserChatRepository;
 import de.caritas.cob.userservice.api.service.UserAgencyService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserService;
@@ -30,6 +32,7 @@ public class RollbackFacade {
   private final @NonNull UserService userService;
 
   private final @NonNull DeleteUserAccountService deleteUserAccountService;
+  private final @NonNull UserChatRepository userChatRepository;
 
   public void rollbackConsultantAccount(Consultant consultant) {
     log.info(
@@ -69,12 +72,22 @@ public class RollbackFacade {
     }
   }
 
+  /**
+   * The registration can have joined a centre or a group chat before it failed. Those rows
+   * reference the user row and would keep it, without a login.
+   */
+  private void removeMemberships(User user) {
+    userAgencyService.getUserAgenciesByUser(user).forEach(userAgencyService::deleteUserAgency);
+    userChatRepository.deleteAll(userChatRepository.findByUser(user));
+  }
+
   private void rollbackKeycloakAndMariaDbAccount(RollbackUserAccountInformation rollbackUser) {
     if (rollbackUser.isRollBackUserAccount()) {
       if (nonNull(rollbackUser.getUserId())) {
         identityAccountRemover.rollbackUser(rollbackUser.getUserId());
       }
       if (nonNull(rollbackUser.getUser())) {
+        removeMemberships(rollbackUser.getUser());
         userService.deleteUser(rollbackUser.getUser());
       }
     }

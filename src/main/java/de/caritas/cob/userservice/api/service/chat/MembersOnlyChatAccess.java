@@ -92,6 +92,19 @@ public class MembersOnlyChatAccess {
     return chat != null && chat.isMembersOnly();
   }
 
+  /**
+   * Whether the session is the technical case of a self-help circle its owner deleted
+   * (ORISO-Frontend#2730): it stays in the archive until the circle is gone.
+   */
+  public boolean isCaseOfDeletedCircle(Session session) {
+    return session != null
+        && session.getConversationType() == ConversationType.SELF_HELP
+        && session.getMatrixRoomId() != null
+        && !chatRepository
+            .findDeletionPendingRoomIds(java.util.Set.of(session.getMatrixRoomId()))
+            .isEmpty();
+  }
+
   /** Whether the session is the technical case of a members-only chat. */
   public boolean concerns(Session session) {
     if (session == null

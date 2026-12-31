@@ -11,10 +11,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionSourceType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionTargetType;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionWorkflowError;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +33,7 @@ class AnonymousUserDeletionBatchTest {
 
   @InjectMocks private AnonymousUserDeletionBatch deletionBatch;
 
+  @Mock private de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods liveChatPeriods;
   @Mock private AnonymousUserDeletionCandidates deletionCandidates;
 
   @Mock private AnonymousUserDeletionUnit deletionUnit;
@@ -59,10 +63,13 @@ class AnonymousUserDeletionBatchTest {
 
   @Test
   void alsoDeletesTheOverdueLiveChatsOfGuestsWhoKeptTheirAccount() {
-    var cutoff = java.time.LocalDateTime.of(2026, 12, 5, 12, 0);
+    var schedule =
+        new LiveChatSchedule(
+            SettingTimeline.always(Duration.ofHours(48)),
+            java.time.LocalDateTime.of(2026, 12, 5, 12, 0));
     var error = mock(DeletionWorkflowError.class);
-    when(deletionCandidates.deletionCutoff()).thenReturn(cutoff);
-    when(keptAccountLiveChatDeletion.deleteOverdue(cutoff)).thenReturn(List.of(error));
+    when(liveChatPeriods.deletion()).thenReturn(schedule);
+    when(keptAccountLiveChatDeletion.deleteOverdue(schedule)).thenReturn(List.of(error));
 
     assertThat(deletionBatch.deleteOverdueUsers()).containsExactly(error);
     verifyNoInteractions(deletionUnit);
@@ -91,10 +98,13 @@ class AnonymousUserDeletionBatchTest {
   void reChecksEachCandidateAgainstTheCutoffOfItsSelection() {
     // A chat restored after the selection is no longer due: the claim re-reads it under locks
     // against the same cut-off the selection used.
-    var cutoff = java.time.LocalDateTime.of(2026, 12, 5, 12, 0);
-    when(deletionCandidates.deletionCutoff()).thenReturn(cutoff);
-    when(deletionCandidates.findOverdueAnonymousUserIds(cutoff)).thenReturn(List.of("restored"));
-    when(claims.claimOverdueCleanup("restored", cutoff)).thenReturn(false);
+    var schedule =
+        new LiveChatSchedule(
+            SettingTimeline.always(Duration.ofHours(48)),
+            java.time.LocalDateTime.of(2026, 12, 5, 12, 0));
+    when(liveChatPeriods.deletion()).thenReturn(schedule);
+    when(deletionCandidates.findOverdueAnonymousUserIds(schedule)).thenReturn(List.of("restored"));
+    when(claims.claimOverdueCleanup("restored", schedule)).thenReturn(false);
 
     assertThat(deletionBatch.deleteOverdueUsers()).isEmpty();
     verifyNoInteractions(deletionUnit);

@@ -6,9 +6,10 @@ public enum DeletionTargetType {
   DATABASE,
   ANONYMOUS_REGISTRY_IDS,
   /**
-   * Unencrypted user content stored server-side — drafts and the notification feed. Kept apart from
-   * {@link #DATABASE} so the account row can refuse to disappear while that content is still there:
-   * the row is the only handle the next scheduler run has to retry (#983, KDG epic #1010).
+   * User content stored server-side — drafts, the notification feed, call observations, and the
+   * supervision of a session (#1117). Kept apart from {@link #DATABASE} so the account row can
+   * refuse to disappear while that content is still there: the row is the only handle the next
+   * scheduler run has to retry (#983, KDG epic #1010).
    */
   USER_CONTENT,
   ALL;

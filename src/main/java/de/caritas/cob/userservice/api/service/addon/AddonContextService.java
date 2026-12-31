@@ -76,6 +76,8 @@ public class AddonContextService {
   private AddonContextDTO askerContext(String userId, Long tenantId, List<Session> allSessions) {
     var sessions =
         allSessions.stream()
+            // As in AddonAskerTenants: a deleted conversation connects nobody any more.
+            .filter(session -> session.getDeleteDate() == null)
             .filter(session -> inTenant(session.getTenantId(), tenantId))
             .sorted(Comparator.comparing(Session::getId))
             .toList();

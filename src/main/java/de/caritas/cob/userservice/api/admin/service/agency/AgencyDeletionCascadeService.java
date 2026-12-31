@@ -40,13 +40,15 @@ import org.springframework.stereotype.Service;
  *   <li>Invitations and invite links are revoked, so nobody new joins.
  *   <li>Enquiries nobody has taken yet are closed.
  *   <li>Advice seekers whose only Beratungsstelle this is are marked for deletion. Those who also
- *       belong to another keep their account: their sessions here are marked and purged with their
- *       Matrix room at night, and their membership here is removed.
+ *       belong to another, or take part in its group chat, keep their account: their sessions here
+ *       are marked and purged with their Matrix room at night, and their membership here is
+ *       removed.
  *   <li>Counsellors whose only Beratungsstelle this is are marked for deletion; the others only
  *       lose this one.
  *   <li>Agency admins lose their assignment to it; their account stays.
  *   <li>Its group chats are deleted with their Matrix rooms: scheduled and running ones, and whole
- *       recurring series, without creating a next occurrence.
+ *       recurring series, without creating a next occurrence. One that also has another
+ *       Beratungsstelle of the Träger stays there; one shared with another Träger is reported.
  * </ul>
  *
  * <p>Enquiries and advice seekers go before the counsellors: UserService refuses to take the last
@@ -77,15 +79,20 @@ public class AgencyDeletionCascadeService {
   public AgencyDeletionPreviewDTO preview(Long agencyId) {
     assertMay(agencyId);
     var counsellors = splitCounsellors(agencyId);
-    // Across all Träger: an advice seeker of this Beratungsstelle may be registered with, or
-    // counsel at, another one (ORISO-Frontend#3066). Only counts leave this method.
-    var centreTenant = centreTenant(agencyId);
+    // An advice seeker of this Beratungsstelle may be registered with, or counsel at, another
+    // Träger (ORISO-Frontend#3066). These counts decide it as the cascade does; only counts leave
+    // this method.
+    var owner = ownerOf(agencyId);
     long adviceSeekers =
-        TenantContext.supplyAcrossTenants(
-            () -> userRepository.countActiveAdviceSeekersOnlyInAgency(agencyId, centreTenant));
+        owner.counting(
+            () ->
+                userRepository.countActiveAdviceSeekersOnlyInAgency(
+                    agencyId, owner.tenantId(), owner.onlyTenant()));
     long keptSessions =
-        TenantContext.supplyAcrossTenants(
-            () -> sessionRepository.countSessionsOfKeptAdviceSeekers(agencyId, centreTenant));
+        owner.counting(
+            () ->
+                sessionRepository.countSessionsOfKeptAdviceSeekers(
+                    agencyId, owner.tenantId(), owner.onlyTenant()));
     return new AgencyDeletionPreviewDTO()
         .adviceSeekers(adviceSeekers)
         .keptAdviceSeekerSessions(keptSessions)
@@ -162,20 +169,25 @@ public class AgencyDeletionCascadeService {
   }
 
   /**
-   * The Träger the Beratungsstelle belongs to: the acting admin's, or as AgencyService has it when
-   * a platform admin acts. Null without several Träger.
+   * The Träger the Beratungsstelle belongs to, as AgencyService has it. A Träger admin's own Träger
+   * stands in, unconfirmed, for a Beratungsstelle AgencyService does not return: {@link #assertMay}
+   * lets it pass, and it may be another Träger's.
    */
-  private Long centreTenant(Long agencyId) {
+  private CentreOwner ownerOf(Long agencyId) {
     var acting = TenantContext.getCurrentTenant();
-    if (!TenantContext.TECHNICAL_TENANT_ID.equals(acting)) {
-      return acting;
+    if (acting == null) {
+      return new CentreOwner(null, false);
     }
     var agency = agencyService.getAgencyWithoutCaching(agencyId);
-    if (agency == null || agency.getTenantId() == null) {
+    var owner = agency == null ? null : agency.getTenantId();
+    if (!TenantContext.TECHNICAL_TENANT_ID.equals(acting)) {
+      return new CentreOwner(acting, acting.equals(owner));
+    }
+    if (owner == null) {
       // Not knowing whose centre it is must not decide whose account is deleted.
       throw new NotFoundException("Tenant of agency %s unknown", agencyId);
     }
-    return agency.getTenantId();
+    return new CentreOwner(owner, true);
   }
 
   private void assertMay(Long agencyId) {
@@ -237,12 +249,11 @@ public class AgencyDeletionCascadeService {
       AgencyDeletionResultDTO result,
       List<AgencyDeletionFailureDTO> failures) {
     List<String> linked;
-    Long centreTenant;
+    CentreOwner owner;
     try {
-      centreTenant = centreTenant(agencyId);
+      owner = ownerOf(agencyId);
       linked =
-          TenantContext.supplyAcrossTenants(
-              () -> userRepository.findActiveAdviceSeekerIdsLinkedToAgency(agencyId));
+          owner.withinReach(() -> userRepository.findActiveAdviceSeekerIdsLinkedToAgency(agencyId));
     } catch (RuntimeException e) {
       failures.add(failure(KindEnum.ADVICE_SEEKER, null, e));
       result.adviceSeekers(0L).keptAdviceSeekerSessions(0L);
@@ -252,7 +263,7 @@ public class AgencyDeletionCascadeService {
     long keptSessions = 0;
     for (String userId : linked) {
       try {
-        var outcome = adviceSeekerUnlinker.unlink(userId, agencyId, centreTenant, now);
+        var outcome = adviceSeekerUnlinker.unlink(userId, agencyId, owner, now);
         if (outcome instanceof AgencyAdviceSeekerUnlinker.OnlyHere) {
           askerUserAdminFacade.markAskerForDeletion(userId);
           marked++;

@@ -2,6 +2,7 @@ package de.caritas.cob.userservice.api.tenant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.anything;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
@@ -9,6 +10,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 import de.caritas.cob.userservice.api.adapters.keycloak.KeycloakService;
 import de.caritas.cob.userservice.api.adapters.matrix.MatrixSynapseService;
+import de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager;
 import de.caritas.cob.userservice.api.model.Admin.AdminType;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.EventNotification;
@@ -20,7 +22,11 @@ import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.EventNotificationRepository;
 import de.caritas.cob.userservice.api.port.out.IdentityLogin;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
+import de.caritas.cob.userservice.api.port.out.UserAgencyRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
+import de.caritas.cob.userservice.api.service.session.DeletionNoticeService;
+import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
+import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.GroupChatDTO;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -29,9 +35,14 @@ import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -39,13 +50,18 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -77,7 +93,11 @@ class AdditionalRequestAtAnotherTenantIT {
   @Autowired private SessionRepository sessions;
   @Autowired private UserRepository users;
   @Autowired private ConsultantRepository consultants;
+  @Autowired private UserAgencyRepository memberships;
   @Autowired private EventNotificationRepository notifications;
+  @Autowired private DeletionNoticeService deletionNotices;
+  @Autowired private PlatformTransactionManager transactions;
+  @MockitoSpyBean private ConsultingTypeManager consultingTypes;
 
   @Autowired
   @Qualifier("restTemplate")
@@ -361,12 +381,12 @@ class AdditionalRequestAtAnotherTenantIT {
     assertThat(send("GET", "/users/consultants/sessions/" + createdSessionId, "").statusCode())
         .isEqualTo(200);
     assertThat(send("GET", "/users/consultants/sessions/" + homeSession.getId(), "").statusCode())
-        .isGreaterThanOrEqualTo(400);
+        .isEqualTo(404);
 
     signInAs(fixtures.consultant(HOME, HOME_AGENCY));
     assertThat(openEnquiries()).containsExactly(homeSession.getId());
     assertThat(send("GET", "/users/consultants/sessions/" + createdSessionId, "").statusCode())
-        .isGreaterThanOrEqualTo(400);
+        .isEqualTo(404);
   }
 
   /** The widening is for the person's own rows and must not follow the person's id elsewhere. */
@@ -393,16 +413,207 @@ class AdditionalRequestAtAnotherTenantIT {
     }
   }
 
-  /** Someone who also counsels keeps the strict boundary, whatever other roles the token names. */
-  @Test
-  void anAccountWithAnyStaffRoleGetsNoWiderView() throws Exception {
+  /**
+   * Someone who also counsels or administers keeps the strict boundary, own conversation or not.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"consultant", "restricted-agency-admin", "single-tenant-admin"})
+  void anAccountWithAnyStaffRoleGetsNoWiderView(String staffRole) throws Exception {
     requestAtOtherTenant();
-    signIn(asker.getUserId(), asker.getUsername(), HOME, "user", "consultant");
+    var counsellor = fixtures.consultant(OTHER, OTHER_AGENCY);
+    Tenants.acrossAll(
+        () -> {
+          var session = sessions.findById(createdSessionId).orElseThrow();
+          session.setMatrixRoomId(ROOM);
+          session.setConsultant(counsellor);
+          session.setStatus(SessionStatus.IN_PROGRESS);
+          sessions.save(session);
+        });
+    signIn(asker.getUserId(), asker.getUsername(), HOME, "user", staffRole);
 
     assertThat(
             send("GET", "/users/sessions/" + createdSessionId + "/enquiry/permission", "")
                 .statusCode())
-        .isNotEqualTo(204);
+        .isEqualTo(400);
+    assertThat(
+            send("GET", "/users/sessions/" + createdSessionId + "/appointments", "").statusCode())
+        .isEqualTo(404);
+    // The guards of calls and message events look the conversation up by its room.
+    assertThat(roomSeenBy("user")).isPresent();
+    assertThat(roomSeenBy("user", staffRole)).isEmpty();
+    assertThatAnnouncingReachesNobody("$staff");
+  }
+
+  /**
+   * Product decision of 31 December 2026: such an account could neither find nor write in the new
+   * conversation, so the request is refused before anything is stored. A platform admin acts in the
+   * technical tenant (0), where the filter is off.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "consultant,41",
+    "restricted-agency-admin,41",
+    "single-tenant-admin,41",
+    "agency-admin tenant-admin,0"
+  })
+  void anAccountWithAnyStaffRoleSendsRequestsOnlyInItsOwnTenant(String staffRoles, long actingIn)
+      throws Exception {
+    var roles = ("user " + staffRoles).split(" ");
+    for (var isGroupChat : List.of(false, true)) {
+      useGroupChatConsultingType(isGroupChat);
+      for (var endpoint : List.of("session", "consultingType")) {
+        var path = "/users/askers/" + endpoint + "/new";
+        var person = fixtures.adviceSeeker(HOME);
+        signIn(person.getUserId(), person.getUsername(), actingIn, roles);
+        try {
+          var refused = send("POST", path, request(OTHER_AGENCY));
+          assertThat(refused.statusCode()).as(path + refused.body()).isEqualTo(403);
+          assertThatNothingIsStoredFor(person);
+
+          // The same call at the own centre passes, so the refusal above is about the tenant.
+          created(send("POST", path, request(HOME_AGENCY)));
+          assertThat(Tenants.acrossAll(() -> memberships.findByUser(person)))
+              .hasSize(isGroupChat ? 1 : 0);
+        } finally {
+          removeRequestsOf(person);
+        }
+      }
+    }
+  }
+
+  /** Where the account belongs is unknown, so the centre cannot be shown to be its own. */
+  @Test
+  void aPlatformAdminsAccountWithoutATenantSendsNoRequestToAnotherTenant() throws Exception {
+    var person = fixtures.adviceSeeker(HOME);
+    person.setTenantId(null);
+    Tenants.acrossAll(() -> users.save(person));
+    assertThat(Tenants.acrossAll(() -> users.findById(person.getUserId())).orElseThrow())
+        .extracting(User::getTenantId)
+        .isNull();
+    signIn(person.getUserId(), person.getUsername(), 0L, "user", "agency-admin", "tenant-admin");
+    try {
+      var refused = send("POST", "/users/askers/session/new", request(OTHER_AGENCY));
+
+      assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+      assertThatNothingIsStoredFor(person);
+    } finally {
+      removeRequestsOf(person);
+    }
+  }
+
+  /** A group chat type stores the membership before the conversation; a refusal leaves neither. */
+  @Test
+  void aRefusedGroupChatRequestLeavesNoMembership() throws Exception {
+    useGroupChatConsultingType(true);
+    otherTenantActive = false;
+    var person = fixtures.adviceSeeker(HOME);
+    signIn(person.getUserId(), person.getUsername(), HOME, "user");
+    try {
+      var refused = send("POST", "/users/askers/session/new", request(OTHER_AGENCY));
+
+      assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+      assertThatNothingIsStoredFor(person);
+    } finally {
+      removeRequestsOf(person);
+    }
+  }
+
+  /** The shared test configuration answers consulting types itself, always without group chat. */
+  private void useGroupChatConsultingType(boolean isGroupChat) {
+    doAnswer(
+            call -> {
+              var type = (ExtendedConsultingTypeResponseDTO) call.callRealMethod();
+              return type.groupChat(new GroupChatDTO().isGroupChat(isGroupChat));
+            })
+        .when(consultingTypes)
+        .getConsultingTypeSettings(anyString());
+  }
+
+  private void assertThatNothingIsStoredFor(User person) {
+    Tenants.acrossAll(
+        () -> {
+          assertThat(sessions.findByUserUserId(person.getUserId())).isEmpty();
+          assertThat(memberships.findByUser(person)).isEmpty();
+        });
+  }
+
+  private void removeRequestsOf(User person) {
+    Tenants.acrossAll(
+        () -> {
+          memberships.deleteAll(memberships.findByUser(person));
+          sessions
+              .findByUserUserId(person.getUserId())
+              .forEach(session -> sessions.deleteById(session.getId()));
+        });
+  }
+
+  /** The account goes with all its chats, so the counsellors of both Träger are told. */
+  @Test
+  void anAccountDeletionIsAnnouncedToTheCounsellorsOfBothTenants() throws Exception {
+    requestAtOtherTenant();
+    var homeCounsellor = fixtures.consultant(HOME, HOME_AGENCY);
+    var otherCounsellor = fixtures.consultant(OTHER, OTHER_AGENCY);
+    Tenants.acrossAll(
+        () -> {
+          assign(homeSession.getId(), homeCounsellor);
+          assign(createdSessionId, otherCounsellor);
+        });
+    asker.setDeletionReadOnlyUntil(LocalDateTime.now().plusDays(2));
+
+    try {
+      // After the commit of the admin's transaction, as in AskerUserAdminFacade.
+      Tenants.in(
+          HOME,
+          () ->
+              new TransactionTemplate(transactions)
+                  .executeWithoutResult(
+                      status -> {
+                        sessions.findById(homeSession.getId()).orElseThrow();
+                        deletionNotices.accountDeletionScheduled(asker);
+                      }));
+
+      assertThat(deletionNoticeTenants(homeCounsellor)).containsExactly(HOME);
+      assertThat(deletionNoticeTenants(otherCounsellor)).containsExactly(OTHER);
+
+      Tenants.in(HOME, () -> deletionNotices.accountDeletionCancelled(asker));
+
+      assertThat(deletionNoticeTenants(homeCounsellor)).isEmpty();
+      assertThat(deletionNoticeTenants(otherCounsellor)).isEmpty();
+    } finally {
+      Tenants.acrossAll(
+          () -> {
+            assign(homeSession.getId(), null);
+            assign(createdSessionId, null);
+            notifications.deleteByRecipientUserId(homeCounsellor.getId());
+            notifications.deleteByRecipientUserId(otherCounsellor.getId());
+          });
+    }
+  }
+
+  /** The lookup as the person's own request runs it: in their Träger and with their token. */
+  private Optional<Session> roomSeenBy(String... roles) {
+    var token = token(asker.getUserId(), asker.getUsername(), HOME, roles);
+    SecurityContextHolder.getContext()
+        .setAuthentication(new JwtAuthenticationToken(token, List.of()));
+    try {
+      return Tenants.in(HOME, () -> sessions.findByMatrixRoomId(ROOM));
+    } finally {
+      SecurityContextHolder.clearContext();
+    }
+  }
+
+  private void assign(Long sessionId, Consultant counsellor) {
+    var session = sessions.findById(sessionId).orElseThrow();
+    session.setConsultant(counsellor);
+    session.setStatus(SessionStatus.IN_PROGRESS);
+    sessions.save(session);
+  }
+
+  private List<Long> deletionNoticeTenants(Consultant recipient) {
+    return storedNotifications().stream()
+        .filter(notice -> recipient.getId().equals(notice.getRecipientUserId()))
+        .map(EventNotification::getTenantId)
+        .toList();
   }
 
   /** Settings, counsellors and mails of a conversation are those of its Träger. */
@@ -421,7 +632,7 @@ class AdditionalRequestAtAnotherTenantIT {
 
     var stranger = fixtures.adviceSeeker(HOME);
     signIn(stranger.getUserId(), stranger.getUsername(), HOME, "user");
-    assertThat(send("GET", preference, "").statusCode()).isGreaterThanOrEqualTo(400);
+    assertThat(send("GET", preference, "").statusCode()).isEqualTo(404);
     assertThat(
             send("GET", "/users/sessions/" + createdSessionId + "/appointments", "").statusCode())
         .isEqualTo(404);
@@ -464,14 +675,23 @@ class AdditionalRequestAtAnotherTenantIT {
           sessions.save(session);
         });
 
-    assertThat(announce("$owner")).as("the counsellor is notified").isEqualTo(1);
+    var announced = announce("$owner");
 
-    var counsellorOfTheFirstTenant = fixtures.consultant(HOME, HOME_AGENCY);
-    signInAs(counsellorOfTheFirstTenant);
-    assertThat(announce("$first-tenant")).isZero();
+    assertThat(announced.statusCode()).isEqualTo(204);
+    assertThat(announced.notified())
+        .singleElement()
+        .satisfies(
+            notice -> {
+              assertThat(notice.getRecipientUserId()).isEqualTo(counsellor.getId());
+              assertThat(notice.getSourceSessionId()).isEqualTo(createdSessionId);
+              assertThat(notice.getTenantId()).isEqualTo(OTHER);
+            });
+
+    signInAs(fixtures.consultant(HOME, HOME_AGENCY));
+    assertThatAnnouncingReachesNobody("$first-tenant");
     var stranger = fixtures.adviceSeeker(HOME);
     signIn(stranger.getUserId(), stranger.getUsername(), HOME, "user");
-    assertThat(announce("$stranger")).isZero();
+    assertThatAnnouncingReachesNobody("$stranger");
   }
 
   @Test
@@ -488,7 +708,7 @@ class AdditionalRequestAtAnotherTenantIT {
         });
     signInAs(fixtures.consultant(HOME, HOME_AGENCY));
     assertThat(send("PUT", "/users/sessions/" + createdSessionId + "/dearchive", "").statusCode())
-        .isGreaterThanOrEqualTo(400);
+        .isEqualTo(404);
 
     signInAs(counsellor);
     var restored = send("PUT", "/users/sessions/" + createdSessionId + "/dearchive", "");
@@ -498,14 +718,35 @@ class AdditionalRequestAtAnotherTenantIT {
     assertThat(stored.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
   }
 
-  /** How many people the caller's message in the other tenant's room notifies. */
-  private long announce(String eventId) throws Exception {
-    long before = Tenants.acrossAll(() -> notifications.count());
-    send(
-        "POST",
-        "/users/event-notifications/message-events",
-        "{\"roomId\":\"" + ROOM + "\",\"matrixEventId\":\"" + eventId + "\"}");
-    return Tenants.acrossAll(() -> notifications.count()) - before;
+  private record Announcement(int statusCode, List<EventNotification> notified) {}
+
+  /** What the caller's message in the other tenant's room answers, and whom it notifies. */
+  private Announcement announce(String eventId) throws Exception {
+    var before = storedNotifications().stream().map(EventNotification::getId).toList();
+    var answer =
+        send(
+            "POST",
+            "/users/event-notifications/message-events",
+            "{\"roomId\":\"" + ROOM + "\",\"matrixEventId\":\"" + eventId + "\"}");
+    return new Announcement(
+        answer.statusCode(),
+        storedNotifications().stream().filter(row -> !before.contains(row.getId())).toList());
+  }
+
+  /**
+   * The room is unknown to a caller who may not see its conversation, and an unknown room is
+   * answered like any other, so the answer does not tell that the conversation exists.
+   */
+  private void assertThatAnnouncingReachesNobody(String eventId) throws Exception {
+    var ignored = announce(eventId);
+
+    assertThat(ignored.statusCode()).isEqualTo(204);
+    assertThat(ignored.notified()).isEmpty();
+  }
+
+  private List<EventNotification> storedNotifications() {
+    return Tenants.acrossAll(
+        () -> StreamSupport.stream(notifications.findAll().spliterator(), false).toList());
   }
 
   private void requestAtOtherTenant() throws Exception {
@@ -555,15 +796,17 @@ class AdditionalRequestAtAnotherTenantIT {
   }
 
   private void signIn(String id, String username, long tenant, String... roles) {
-    when(jwtDecoder.decode("synthetic-token"))
-        .thenReturn(
-            Jwt.withTokenValue("synthetic-token")
-                .header("alg", "none")
-                .subject(id)
-                .claim("username", username)
-                .claim("tenantId", tenant)
-                .claim("realm_access", Map.of("roles", List.of(roles)))
-                .build());
+    when(jwtDecoder.decode("synthetic-token")).thenReturn(token(id, username, tenant, roles));
+  }
+
+  private static Jwt token(String id, String username, long tenant, String... roles) {
+    return Jwt.withTokenValue("synthetic-token")
+        .header("alg", "none")
+        .subject(id)
+        .claim("username", username)
+        .claim("tenantId", tenant)
+        .claim("realm_access", Map.of("roles", List.of(roles)))
+        .build();
   }
 
   private HttpResponse<String> send(String method, String path, String body) throws Exception {

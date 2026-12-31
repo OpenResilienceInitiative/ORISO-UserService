@@ -15,6 +15,7 @@ import static de.caritas.cob.userservice.api.adapters.web.controller.UserAdminCo
 import static de.caritas.cob.userservice.api.adapters.web.controller.UserAdminControllerIT.SESSION_PATH;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -38,6 +39,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.TenantDeletionBlockersDTO
 import de.caritas.cob.userservice.api.adapters.web.dto.UpdateAdminConsultantDTO;
 import de.caritas.cob.userservice.api.admin.facade.AskerUserAdminFacade;
 import de.caritas.cob.userservice.api.admin.facade.ConsultantAdminFacade;
+import de.caritas.cob.userservice.api.admin.facade.ConsultantDeletionFacade;
 import de.caritas.cob.userservice.api.admin.report.service.ViolationReportGenerator;
 import de.caritas.cob.userservice.api.admin.service.session.SessionAdminService;
 import de.caritas.cob.userservice.api.admin.service.tenant.TenantDeletionBlockerService;
@@ -97,6 +99,8 @@ class UserAdminControllerAuthorizationIT {
   @MockitoBean private ViolationReportGenerator violationReportGenerator;
 
   @MockitoBean private ConsultantAdminFacade consultantAdminFacade;
+
+  @MockitoBean private ConsultantDeletionFacade consultantDeletionFacade;
 
   @MockitoBean private ExistingAccountSetupIssuer accountSetupIssuer;
 
@@ -988,7 +992,7 @@ class UserAdminControllerAuthorizationIT {
                 .contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk());
 
-    verify(this.consultantAdminFacade, times(1)).markConsultantForDeletion(any(), any());
+    verify(consultantDeletionFacade, times(1)).deleteWithTimeToCancel(any(), anyBoolean());
   }
 
   @Test
@@ -1003,7 +1007,7 @@ class UserAdminControllerAuthorizationIT {
                 .contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isForbidden());
 
-    verifyNoInteractions(consultantAdminFacade);
+    verifyNoInteractions(consultantDeletionFacade);
   }
 
   @Test
@@ -1012,7 +1016,7 @@ class UserAdminControllerAuthorizationIT {
       deleteConsultant_Should_ReturnOkAndCallConsultantAdmin_When_restrictedAgencyAdminAuthorityOnUuidPath()
           throws Exception {
     // DEL-GUARD-01: real consultant ids are UUIDs; restricted agency admins must be able to
-    // reach the endpoint (agency scoping is enforced in ConsultantAdminFacade).
+    // reach the endpoint (agency scoping is enforced in ConsultantDeletionFacade).
     mvc.perform(
             delete(CONSULTANT_PATH + "/" + UUID.randomUUID())
                 .cookie(CSRF_COOKIE)
@@ -1020,7 +1024,7 @@ class UserAdminControllerAuthorizationIT {
                 .contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk());
 
-    verify(this.consultantAdminFacade, times(1)).markConsultantForDeletion(any(), any());
+    verify(consultantDeletionFacade, times(1)).deleteWithTimeToCancel(any(), anyBoolean());
   }
 
   @Test
@@ -1035,7 +1039,43 @@ class UserAdminControllerAuthorizationIT {
                 .contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isOk());
 
-    verify(this.consultantAdminFacade, times(1)).markConsultantForDeletion(any(), any());
+    verify(consultantDeletionFacade, times(1)).deleteWithTimeToCancel(any(), anyBoolean());
+  }
+
+  /** ORISO-Frontend#2974: the delete dialog is open to the same admins as the former request. */
+  @Test
+  @WithMockUser(authorities = {AuthorityValue.RESTRICTED_AGENCY_ADMIN})
+  void theDeleteDialog_Should_beOpenToAnAgencyAdmin() throws Exception {
+    var path = CONSULTANT_PATH + "/" + UUID.randomUUID() + "/deletion";
+
+    mvc.perform(get(path)).andExpect(status().isOk());
+    mvc.perform(
+            post(path)
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"rule\":\"TAKEOVER_PROPOSED\",\"circles\":[]}"))
+        .andExpect(status().is2xxSuccessful());
+
+    verify(consultantDeletionFacade).preview(any());
+    verify(consultantDeletionFacade).deleteNow(any(), anyBoolean(), any(), any());
+  }
+
+  @Test
+  @WithMockUser(authorities = {AuthorityValue.CONSULTANT_DEFAULT})
+  void theDeleteDialog_Should_beClosedToACounsellor() throws Exception {
+    var path = CONSULTANT_PATH + "/" + UUID.randomUUID() + "/deletion";
+
+    mvc.perform(get(path)).andExpect(status().isForbidden());
+    mvc.perform(
+            post(path)
+                .cookie(CSRF_COOKIE)
+                .header(CSRF_HEADER, CSRF_VALUE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
+        .andExpect(status().isForbidden());
+
+    verifyNoInteractions(consultantDeletionFacade);
   }
 
   @Test

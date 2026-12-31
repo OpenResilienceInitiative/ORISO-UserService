@@ -4,6 +4,8 @@ import de.caritas.cob.userservice.api.actions.chat.StopChatActionCommand;
 import de.caritas.cob.userservice.api.actions.registry.ActionsRegistry;
 import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
+import de.caritas.cob.userservice.api.model.ConversationType;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.chat.GroupChatPermissionService;
 import de.caritas.cob.userservice.api.service.chat.RecurringGroupStopCoordinator;
 import lombok.NonNull;
@@ -33,11 +35,28 @@ public class StopChatFacade {
   @Transactional
   public void stopChat(Chat chat, Consultant consultant) {
     groupChatPermissionService.requireCanModerate(chat, consultant);
+    // Stopping a single circle deletes it at once; a deleted one waits for its window instead.
+    CircleDeletionGuard.requireNotDeleted(chat);
     if (RecurringGroupStopCoordinator.applies(chat)) {
       recurringStops.stop(chat, consultant, null);
       return;
     }
+    if (chat.isActive() && ChatConverter.conversationTypeOf(chat) == ConversationType.SELF_HELP) {
+      // A deletion that committed since the chat was read must win over this stop: it would
+      // delete the circle or shut its room down before the window has passed.
+      recurringStops.withLockedOccurrence(
+          chat,
+          locked -> {
+            groupChatPermissionService.requireCanModerate(locked, consultant);
+            executeStop(locked);
+            return null;
+          });
+      return;
+    }
+    executeStop(chat);
+  }
 
+  private void executeStop(Chat chat) {
     this.actionsRegistry
         .buildContainerForType(Chat.class)
         .addActionToExecute(StopChatActionCommand.class)

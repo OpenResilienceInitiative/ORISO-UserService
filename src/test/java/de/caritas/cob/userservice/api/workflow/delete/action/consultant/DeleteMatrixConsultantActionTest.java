@@ -11,7 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -48,6 +50,17 @@ public class DeleteMatrixConsultantActionTest {
   @Mock private SessionRepository sessionRepository;
 
   @Mock private de.caritas.cob.userservice.api.port.out.ConsultantRepository consultantRepository;
+
+  @Mock private de.caritas.cob.userservice.api.port.out.UserRepository userRepository;
+
+  @Mock private de.caritas.cob.userservice.api.port.out.ChatRepository chatRepository;
+
+  @Mock
+  private de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository
+      participantRepository;
+
+  @Mock
+  private de.caritas.cob.userservice.api.service.matrixgroup.ChatMatrixRoomHistory roomHistory;
 
   @BeforeEach
   public void setup() {
@@ -87,6 +100,128 @@ public class DeleteMatrixConsultantActionTest {
     inOrder.verify(matrixSynapseService).purgeRoom(MATRIX_ROOM_ID);
     inOrder.verify(matrixSynapseService).deactivateUser(MATRIX_USER_ID);
     assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
+  /** ORISO-Frontend#3066: a group chat nobody could take over keeps its room. */
+  @Test
+  public void execute_Should_notPurgeTheRoomOfAKeptGroupChat() {
+    Session session = new Session();
+    session.setMatrixRoomId(MATRIX_ROOM_ID);
+    when(sessionRepository.findByConsultantId(eq(CONSULTANT_ID), any(Pageable.class)))
+        .thenReturn(new PageImpl<>(List.of(session)));
+    givenKeptRoomWithPowerHandedOver(true);
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+
+    deleteMatrixConsultantAction.execute(keptRoomWorkflow());
+
+    verify(matrixSynapseService, never()).purgeRoom(MATRIX_ROOM_ID);
+  }
+
+  /** The next date's room is already prepared: it is as much the group's as the current one. */
+  @Test
+  public void execute_Should_alsoSecureThePreparedNextRoomOfAKeptGroupChat() {
+    var chat = groupChat(CONSULTANT_ID, MATRIX_ROOM_ID);
+    when(chatRepository.findAllById(java.util.Set.of(7L))).thenReturn(List.of(chat));
+    when(roomHistory.recordedNextRooms(chat)).thenReturn(List.of("!next:matrix.example"));
+    when(matrixSynapseService.keepRoomOwnedWithout(anyString(), eq(MATRIX_USER_ID)))
+        .thenReturn(true);
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+    var workflowDTO = keptRoomWorkflow();
+    workflowDTO.getKeptChatIds().add(7L);
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    verify(matrixSynapseService).keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID);
+    verify(matrixSynapseService).keepRoomOwnedWithout("!next:matrix.example", MATRIX_USER_ID);
+  }
+
+  /** Deactivated now, the account would leave the next date's room without an owner for good. */
+  @Test
+  public void execute_Should_keepTheAccountAndEveryRoom_When_thePreparedNextRoomCannotBeRead() {
+    Session session = new Session();
+    session.setMatrixRoomId("!enquiry:matrix.example");
+    when(sessionRepository.findByConsultantId(eq(CONSULTANT_ID), any(Pageable.class)))
+        .thenReturn(new PageImpl<>(List.of(session)));
+    var chat = groupChat(CONSULTANT_ID, MATRIX_ROOM_ID);
+    when(chatRepository.findAllById(java.util.Set.of(7L))).thenReturn(List.of(chat));
+    when(roomHistory.recordedNextRooms(chat)).thenThrow(new IllegalStateException("database"));
+    var workflowDTO = keptRoomWorkflow();
+    workflowDTO.getKeptChatIds().add(7L);
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    verifyNoInteractions(matrixSynapseService);
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+  }
+
+  /**
+   * After a transfer of primary ownership the creator still holds the session next to the chat.
+   * Deleting the creator must not purge the room of a group somebody else owns.
+   */
+  @Test
+  public void execute_Should_keepAndSecureTheRoomOfAGroupSomebodyElseOwnsByNow() {
+    Session session = new Session();
+    session.setMatrixRoomId(MATRIX_ROOM_ID);
+    when(sessionRepository.findByConsultantId(eq(CONSULTANT_ID), any(Pageable.class)))
+        .thenReturn(new PageImpl<>(List.of(session)));
+    when(chatRepository.findByMatrixRoomIdIn(java.util.Set.of(MATRIX_ROOM_ID)))
+        .thenReturn(List.of(groupChat("new-owner", MATRIX_ROOM_ID)));
+    givenKeptRoomWithPowerHandedOver(true);
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+
+    deleteMatrixConsultantAction.execute(
+        new ConsultantDeletionWorkflowDTO(consultantWithMatrixUserId(), new ArrayList<>()));
+
+    verify(matrixSynapseService, never()).purgeRoom(anyString());
+    verify(matrixSynapseService).keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID);
+  }
+
+  private de.caritas.cob.userservice.api.model.Chat groupChat(String ownerId, String roomId) {
+    var owner = new Consultant();
+    owner.setId(ownerId);
+    var chat = new de.caritas.cob.userservice.api.model.Chat();
+    chat.setChatOwner(owner);
+    chat.setMatrixRoomId(roomId);
+    return chat;
+  }
+
+  /** The kept room must not lose its only holder of the owner's level with the account. */
+  @Test
+  public void execute_Should_giveTheAdminTheRoomPowerOfAKeptRoomBeforeDeactivating() {
+    givenKeptRoomWithPowerHandedOver(true);
+    when(matrixSynapseService.deactivateUser(MATRIX_USER_ID)).thenReturn(true);
+    ConsultantDeletionWorkflowDTO workflowDTO = keptRoomWorkflow();
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    var order = inOrder(matrixSynapseService);
+    order.verify(matrixSynapseService).keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID);
+    order.verify(matrixSynapseService).deactivateUser(MATRIX_USER_ID);
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
+  @Test
+  public void execute_Should_keepTheAccount_When_theRoomPowerCannotBeHandedOver() {
+    givenKeptRoomWithPowerHandedOver(false);
+    ConsultantDeletionWorkflowDTO workflowDTO = keptRoomWorkflow();
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    verify(matrixSynapseService, never()).deactivateUser(any());
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(1));
+    assertThat(workflowDTO.getDeletionWorkflowErrors().get(0).getIdentifier(), is(MATRIX_USER_ID));
+  }
+
+  private ConsultantDeletionWorkflowDTO keptRoomWorkflow() {
+    var workflowDTO =
+        new ConsultantDeletionWorkflowDTO(consultantWithMatrixUserId(), new ArrayList<>());
+    workflowDTO.getKeptRoomIds().add(MATRIX_ROOM_ID);
+    return workflowDTO;
+  }
+
+  private void givenKeptRoomWithPowerHandedOver(boolean handedOver) {
+    when(matrixSynapseService.keepRoomOwnedWithout(MATRIX_ROOM_ID, MATRIX_USER_ID))
+        .thenReturn(handedOver);
   }
 
   @Test
@@ -159,12 +294,24 @@ public class DeleteMatrixConsultantActionTest {
   @Test
   public void execute_Should_notDeactivateMatrixUser_When_anActiveConsultantNowHoldsIt() {
     Consultant consultant = consultantWithMatrixUserId();
-    Consultant successor = new Consultant();
-    successor.setId("successor-id");
-    when(consultantRepository.findByMatrixUserIdAndDeleteDateIsNull(MATRIX_USER_ID))
-        .thenReturn(java.util.Optional.of(successor));
+    when(consultantRepository.isMatrixAccountUsedByAnother(MATRIX_USER_ID, CONSULTANT_ID))
+        .thenReturn(true);
     ConsultantDeletionWorkflowDTO workflowDTO =
         new ConsultantDeletionWorkflowDTO(consultant, emptyList());
+
+    deleteMatrixConsultantAction.execute(workflowDTO);
+
+    verify(matrixSynapseService, org.mockito.Mockito.never()).deactivateUser(any());
+    assertThat(workflowDTO.getDeletionWorkflowErrors(), hasSize(0));
+  }
+
+  /** ORISO-Frontend#2974: an advice seeker who is not deleted uses the same Matrix account. */
+  @Test
+  public void execute_Should_notDeactivateMatrixUser_When_anAdviceSeekerUsesItToo() {
+    when(userRepository.isMatrixAccountUsedByAnother(MATRIX_USER_ID, CONSULTANT_ID))
+        .thenReturn(true);
+    ConsultantDeletionWorkflowDTO workflowDTO =
+        new ConsultantDeletionWorkflowDTO(consultantWithMatrixUserId(), emptyList());
 
     deleteMatrixConsultantAction.execute(workflowDTO);
 

@@ -1,5 +1,6 @@
 package de.caritas.cob.userservice.api.tenant;
 
+import static de.caritas.cob.userservice.api.tenant.OwnAskerFilterParameterResolver.isActingWithFurtherRole;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
@@ -28,6 +29,7 @@ class OwnAskerFilterParameterResolverTest {
   void anAdviceSeekerIsTheOwnerOfTheirRows() {
     signInWith(List.of("user", "offline_access"));
     assertThat(resolver.get()).isEqualTo("caller");
+    assertThat(isActingWithFurtherRole("caller")).isFalse();
   }
 
   @ParameterizedTest
@@ -46,9 +48,34 @@ class OwnAskerFilterParameterResolverTest {
   void anyOtherPlatformRoleGetsNoWiderView(String role) {
     signInWith(List.of(role));
     assertThat(resolver.get()).isEmpty();
+    assertThat(isActingWithFurtherRole("caller")).isFalse();
 
     signInWith(List.of("user", role));
     assertThat(resolver.get()).isEmpty();
+    assertThat(isActingWithFurtherRole("caller")).isTrue();
+    assertThat(isActingWithFurtherRole("somebody-else")).isFalse();
+  }
+
+  /** Authorization also reads client roles and {@code ROLE_} names, so the boundary must too. */
+  @Test
+  void aStaffRoleCountsWhereverTheTokenNamesIt() {
+    signInWithClaims(
+        Map.of(
+            "realm_access", Map.of("roles", List.of("user")),
+            "resource_access", Map.of("app", Map.of("roles", List.of("consultant")))));
+    assertThat(resolver.get()).isEmpty();
+    assertThat(isActingWithFurtherRole("caller")).isTrue();
+
+    signInWith(List.of("user", "ROLE_TENANT_ADMIN"));
+    assertThat(resolver.get()).isEmpty();
+    assertThat(isActingWithFurtherRole("caller")).isTrue();
+  }
+
+  @Test
+  void anAdviceSeekerNamedOnlyByAClientRoleIsTheOwnerToo() {
+    signInWithClaims(Map.of("resource_access", Map.of("app", Map.of("roles", List.of("user")))));
+    assertThat(resolver.get()).isEqualTo("caller");
+    assertThat(isActingWithFurtherRole("caller")).isFalse();
   }
 
   @Test
@@ -67,11 +94,15 @@ class OwnAskerFilterParameterResolverTest {
   }
 
   private static void signInWith(List<String> roles) {
+    signInWithClaims(Map.of("realm_access", Map.of("roles", roles)));
+  }
+
+  private static void signInWithClaims(Map<String, Object> claims) {
     var token =
         Jwt.withTokenValue("token")
             .header("alg", "none")
             .subject("caller")
-            .claim("realm_access", Map.of("roles", roles))
+            .claims(all -> all.putAll(claims))
             .build();
     SecurityContextHolder.getContext()
         .setAuthentication(

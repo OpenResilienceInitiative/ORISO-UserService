@@ -133,6 +133,10 @@ public class StatelessCsrfFilter extends OncePerRequestFilter {
             || lowerUri.endsWith("/users/password-reset/confirm")) {
           return true;
         }
+        // ORISO-Frontend#3064: a deleted account has no session; its password is the credential.
+        if (lowerUri.endsWith("/users/account/deletion/restore")) {
+          return true;
+        }
         // Account-invite acceptance is another public bootstrap endpoint. The random invite token
         // is the bearer secret; the recipient does not have a login session or CSRF cookie yet.
         if (lowerUri.matches(".*/users/account-invites/[^/]+/(accept|setup)$")) {

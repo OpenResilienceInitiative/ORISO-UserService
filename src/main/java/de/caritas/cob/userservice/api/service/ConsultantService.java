@@ -65,12 +65,16 @@ public class ConsultantService {
    * @return An {@link Optional} with the {@link Consultant} if found
    */
   /**
-   * Whether a counsellor marked for deletion still holds the given encoded username. Usernames are
-   * unique across all tenants, so the lookup ignores the tenant filter.
+   * Whether a counsellor marked for deletion still holds the given encoded username, or a chat
+   * account of that name: the chat server ignores upper and lower case. Usernames are unique across
+   * all tenants, so the lookup ignores the tenant filter.
    */
   public boolean isUsernameHeldByDeletedConsultant(String encodedUsername) {
     return de.caritas.cob.userservice.api.tenant.TenantContext.supplyAcrossTenants(
-        () -> consultantRepository.existsByUsernameAndDeleteDateIsNotNull(encodedUsername));
+        () ->
+            consultantRepository.existsByUsernameAndDeleteDateIsNotNull(encodedUsername)
+                || consultantRepository.isMatrixNameHeldByDeletedConsultant(
+                    new UsernameTranscoder().decodeUsername(encodedUsername)));
   }
 
   public Optional<Consultant> getConsultant(String consultantId) {

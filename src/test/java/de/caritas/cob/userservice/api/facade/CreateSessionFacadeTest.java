@@ -90,6 +90,10 @@ class CreateSessionFacadeTest {
   private de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
       teamSessionReadOnly;
 
+  @Mock
+  private de.caritas.cob.userservice.api.admin.service.agency.ConsultantAgencyAdminService
+      consultantAgencyAdminService;
+
   private static final Long TOPIC_ID_SERVED_BY_AGENCY = 3L;
   private static final Long MAIN_TOPIC_ID_NOT_SERVED_BY_AGENCY = 1L;
   private static final AgencyDTO DEFAULT_CENTRE =
@@ -115,6 +119,7 @@ class CreateSessionFacadeTest {
             directSessionMatrixRoomService,
             caseSharingGate,
             teamSessionReadOnly,
+            consultantAgencyAdminService,
             new ServingTenant(mock(TenantService.class)));
     logCaptor = LogbackCaptor.attach(LogService.class);
   }
@@ -278,6 +283,98 @@ class CreateSessionFacadeTest {
     } finally {
       TenantContext.clear();
     }
+  }
+
+  /**
+   * #2056: a centre that is a team centre only through its Träger's or the platform's rule never
+   * had its counsellors marked, so they are marked before its team case is created.
+   */
+  @Test
+  void createUserSession_Should_MarkTheCentresCounsellors_When_TheCentreIsATeamCentre() {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
+        .thenReturn(new AgencyDTO().id(AGENCY_ID).consultingType(0).teamAgency(true));
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    createSessionFacade.createUserSession(
+        USER_DTO_SUCHT, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints);
+
+    var order = org.mockito.Mockito.inOrder(consultantAgencyAdminService, sessionService);
+    order.verify(consultantAgencyAdminService).markForNewTeamCase(AGENCY_ID, null);
+    order.verify(sessionService).initializeSession(any(), any(), eq(true), any());
+  }
+
+  @Test
+  void createUserSession_Should_LeaveTheCounsellorsAlone_When_TheCentreIsNoTeamCentre() {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
+        .thenReturn(new AgencyDTO().id(AGENCY_ID).consultingType(0).teamAgency(false));
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    createSessionFacade.createUserSession(
+        USER_DTO_SUCHT, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints);
+
+    verify(consultantAgencyAdminService, never()).markForNewTeamCase(any(), any());
+  }
+
+  /** #2056: the mark is a convenience for the centre's counsellors, never a reason to refuse. */
+  @Test
+  void createUserSession_Should_StillCreateTheCase_When_TheCounsellorsCannotBeMarked() {
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
+        .thenReturn(new AgencyDTO().id(AGENCY_ID).consultingType(0).teamAgency(true));
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+    doThrow(new IllegalStateException("database unavailable"))
+        .when(consultantAgencyAdminService)
+        .markForNewTeamCase(AGENCY_ID, null);
+
+    var sessionId =
+        createSessionFacade.createUserSession(
+            USER_DTO_SUCHT, USER, CONSULTING_TYPE_SETTINGS_SUCHT, validationConstraints);
+
+    assertThat(sessionId, is(SESSION_WITHOUT_CONSULTANT.getId()));
+    verify(rollbackFacade, never()).rollBackUserAccount(any());
+  }
+
+  /** #2056: a direct team case is provisioned at once, so the mark comes before its room. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "true,true",
+    "true,false",
+    "false,true",
+    "false,false"
+  })
+  void directSessionMirrorsOnlyCommittedAssignmentsBeforeProvisioning(
+      boolean alwaysNew, boolean assigned) {
+    var consultant = new de.caritas.cob.userservice.api.model.Consultant();
+    consultant.setId("c-1");
+    when(userAccountProvider.retrieveValidatedConsultantById("c-1")).thenReturn(consultant);
+    when(consultantAgencyAdminService.markForNewTeamCase(AGENCY_ID, "c-1")).thenReturn(assigned);
+    var agencyDTO = randomReleasedAgency().id(AGENCY_ID).teamAgency(true);
+    agencyDTO.setTenantId(41L);
+    var session = new Session();
+    session.setId(79L);
+    session.setTeamSession(true);
+    when(agencyVerifier.getVerifiedAgency(anyLong(), anyInt())).thenReturn(agencyDTO);
+    when(sessionService.findSessionByConsultantAndUserAndConsultingType(any(), any(), any()))
+        .thenReturn(Optional.empty());
+    when(sessionService.initializeDirectSession(any(), any(), any(), anyBoolean(), any()))
+        .thenReturn(session);
+    when(sessionService.saveSession(session)).thenReturn(session);
+
+    var dto = mock(UserDTO.class);
+    var settings = mock(ExtendedConsultingTypeResponseDTO.class);
+    if (alwaysNew) {
+      createSessionFacade.createNewDirectUserSession("c-1", dto, null, settings);
+    } else {
+      createSessionFacade.createDirectUserSession("c-1", dto, null, settings);
+    }
+
+    assertThat(consultant.isTeamConsultant(), is(assigned));
+    var order =
+        org.mockito.Mockito.inOrder(consultantAgencyAdminService, directSessionMatrixRoomService);
+    order.verify(consultantAgencyAdminService).markForNewTeamCase(AGENCY_ID, "c-1");
+    order.verify(directSessionMatrixRoomService).provisionRoomForDirectSession(session, consultant);
   }
 
   /** FE#2494 *4 (Codex): a direct team case starts counselling without an acceptance. */
@@ -637,6 +734,7 @@ class CreateSessionFacadeTest {
             directSessionMatrixRoomService,
             caseSharingGate,
             teamSessionReadOnly,
+            consultantAgencyAdminService,
             new ServingTenant(mock(TenantService.class)));
     when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
         .thenThrow(
@@ -800,11 +898,34 @@ class CreateSessionFacadeTest {
     de.caritas.cob.userservice.api.tenant.TenantContext.setCurrentTenant(40L);
     try {
       createSessionWithRefusedVerification(agencies, TOPIC_ID_SERVED_BY_AGENCY);
+      assertEquals(40L, TenantContext.getCurrentTenant());
     } finally {
       de.caritas.cob.userservice.api.tenant.TenantContext.clear();
     }
 
     assertEquals(41L, storedIn.get());
+  }
+
+  @Test
+  void createUserSession_Should_RestoreTheTenant_When_TheFallbackCannotStore() {
+    var agencies = mock(de.caritas.cob.userservice.api.service.agency.AgencyService.class);
+    when(agencies.getAgencyWithoutCaching(AGENCY_ID)).thenReturn(partlyBlockedAgency());
+    when(servingTenants.getRestrictedTenantData(41L))
+        .thenReturn(
+            new de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO()
+                .subdomain("other"));
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenThrow(new InternalServerErrorException(MESSAGE));
+
+    TenantContext.setCurrentTenant(40L);
+    try {
+      assertThrows(
+          InternalServerErrorException.class,
+          () -> createSessionWithRefusedVerification(agencies, TOPIC_ID_SERVED_BY_AGENCY));
+      assertEquals(40L, TenantContext.getCurrentTenant());
+    } finally {
+      TenantContext.clear();
+    }
   }
 
   private final TenantService servingTenants = mock(TenantService.class);
@@ -826,6 +947,7 @@ class CreateSessionFacadeTest {
             directSessionMatrixRoomService,
             caseSharingGate,
             teamSessionReadOnly,
+            consultantAgencyAdminService,
             new ServingTenant(servingTenants));
     when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0))
         .thenThrow(
@@ -838,6 +960,69 @@ class CreateSessionFacadeTest {
 
     facade.createUserSession(
         userDtoWithMainTopic(mainTopicId), USER, settings, Lists.newArrayList());
+  }
+
+  /** ORISO-Frontend#3066: nothing to take back, because a refused request never writes it. */
+  @Test
+  void groupCentreRequest_Should_SaveNoMembership_When_TheSessionIsRefused() {
+    var userAgencies = mock(de.caritas.cob.userservice.api.service.UserAgencyService.class);
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+
+    assertBlocked(() -> requestAtGroupCentre(userAgencies, 4L));
+
+    verify(userAgencies, never()).saveUserAgency(any());
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  @Test
+  void groupCentreRequest_Should_SaveTheMembershipBeforeTheSession() {
+    var userAgencies = mock(de.caritas.cob.userservice.api.service.UserAgencyService.class);
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+    when(sessionService.initializeSession(any(), any(), any(Boolean.class), any()))
+        .thenReturn(SESSION_WITHOUT_CONSULTANT);
+
+    requestAtGroupCentre(userAgencies, TOPIC_ID_SERVED_BY_AGENCY);
+
+    var order = org.mockito.Mockito.inOrder(userAgencies, sessionService);
+    order.verify(userAgencies).saveUserAgency(any());
+    order.verify(sessionService).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  /** A session without its membership would block every further attempt. */
+  @Test
+  void groupCentreRequest_Should_StoreNoSession_When_TheMembershipCannotBeSaved() {
+    var userAgencies = mock(de.caritas.cob.userservice.api.service.UserAgencyService.class);
+    when(userAgencies.saveUserAgency(any()))
+        .thenThrow(
+            new de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException(
+                "database"));
+    when(agencyVerifier.getVerifiedAgency(AGENCY_ID, 0)).thenReturn(partlyBlockedAgency());
+
+    assertThrows(
+        de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException.class,
+        () -> requestAtGroupCentre(userAgencies, TOPIC_ID_SERVED_BY_AGENCY));
+
+    verify(sessionService, never()).initializeSession(any(), any(), any(Boolean.class), any());
+  }
+
+  private void requestAtGroupCentre(
+      de.caritas.cob.userservice.api.service.UserAgencyService userAgencies, Long mainTopicId) {
+    var consultingTypes =
+        mock(de.caritas.cob.userservice.api.manager.consultingtype.ConsultingTypeManager.class);
+    var settings =
+        mock(ExtendedConsultingTypeResponseDTO.class, org.mockito.Answers.RETURNS_DEEP_STUBS);
+    when(settings.getId()).thenReturn(0);
+    when(settings.getGroupChat().getIsGroupChat()).thenReturn(true);
+    when(consultingTypes.getConsultingTypeSettings(any())).thenReturn(settings);
+
+    new CreateNewSessionFacade(
+            consultingTypes,
+            new CreateUserChatRelationFacade(
+                userAgencies,
+                rollbackFacade,
+                mock(org.springframework.data.auditing.AuditingHandler.class)),
+            createSessionFacade)
+        .initializeNewSession(userDtoWithMainTopic(mainTopicId), USER, Lists.newArrayList());
   }
 
   /** Serves topics 3 and 4; topic 4 has no published legal texts. */

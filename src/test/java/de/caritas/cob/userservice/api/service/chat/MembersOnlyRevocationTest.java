@@ -12,16 +12,19 @@ import static org.mockito.Mockito.when;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatMatrixRoom;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.GroupChatParticipant.ParticipantRole;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.SessionSupervisor;
+import de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.SessionSupervisorRepository;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
+import de.caritas.cob.userservice.api.service.teamdiscussion.TeamDiscussionRoomCleanupService;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,6 +48,9 @@ class MembersOnlyRevocationTest {
           mock(de.caritas.cob.userservice.api.service.matrix.GroupModeratorPowerService.class);
   private final de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure callErasure =
       mock(de.caritas.cob.userservice.api.service.matrix.CallIdentityErasure.class);
+  private final TeamDiscussionRoomCleanupService roomCleanup =
+      mock(TeamDiscussionRoomCleanupService.class);
+  private final ChatMatrixRoomRepository recordedRooms = mock(ChatMatrixRoomRepository.class);
   private final MembersOnlyRevocation revocation =
       new MembersOnlyRevocation(
           sessions,
@@ -53,9 +59,12 @@ class MembersOnlyRevocationTest {
           supervisions,
           membership,
           chats,
+          recordedRooms,
           shutdown,
           moderatorPower,
-          callErasure);
+          callErasure,
+          roomCleanup,
+          mock(TechnicalSessionHome.class));
 
   private final Consultant creator = consultant("creator");
   private final Consultant owner = consultant("owner");
@@ -69,6 +78,11 @@ class MembersOnlyRevocationTest {
     when(chat.getId()).thenReturn(5L);
     when(chat.isMembersOnly()).thenReturn(true);
     session.setConsultant(creator);
+    var technicalUser = new de.caritas.cob.userservice.api.model.User();
+    technicalUser.setUserId("group-chat-system");
+    session.setUser(technicalUser);
+    session.setMatrixRoomId("!room:oriso");
+    when(chat.getMatrixRoomId()).thenReturn("!room:oriso");
     when(sessions.findById(9L)).thenReturn(Optional.of(session));
     when(participants.findBySeriesId(5L))
         .thenReturn(
@@ -228,6 +242,52 @@ class MembersOnlyRevocationTest {
     verify(supervisions).save(supervision);
   }
 
+  /** ORISO-Frontend#2974: its session stays, so nothing else would ever purge these rooms. */
+  @Test
+  void aDeletedChatTakesTheSideRoomsOfItsCaseAlong_evenOfDeletedSupervisors() {
+    session.setId(9L);
+    session.setMatrixRoomId("!room:oriso");
+    when(chat.getMatrixRoomId()).thenReturn("!room:oriso");
+    when(sessions.findByMatrixRoomId("!room:oriso")).thenReturn(Optional.of(session));
+    when(supervisions.findBySessionId(9L))
+        .thenReturn(
+            java.util.stream.Stream.of("!side:oriso", "!side:oriso", "!room:oriso", null)
+                .map(room -> SessionSupervisor.builder().matrixRoomId(room).isActive(false).build())
+                .toList());
+
+    revocation.retireCaseOf(chat);
+
+    verify(roomCleanup).purgeAfterCommit(9L, "!side:oriso");
+    org.mockito.Mockito.verifyNoMoreInteractions(roomCleanup);
+  }
+
+  /** A participation's number can be the technical session of quite another chat. */
+  @Test
+  void theTechnicalSessionInARoomRecordedForAnotherSeriesStaysAsItIs() {
+    var otherSeries = mock(Chat.class);
+    when(otherSeries.getId()).thenReturn(6L);
+    when(recordedRooms.findByRoomId("!other:oriso"))
+        .thenReturn(Optional.of(new ChatMatrixRoom("!other:oriso", otherSeries, 0, 7L)));
+    session.setId(9L);
+    session.setMatrixRoomId("!other:oriso");
+    session.setStatus(Session.SessionStatus.IN_PROGRESS);
+    var supervision = supervisionInSideRoom("!side:oriso", "@creator:oriso");
+    when(supervisions.findBySessionId(9L)).thenReturn(List.of(supervision));
+    when(supervisions.findBySessionIdAndIsActiveTrue(9L)).thenReturn(List.of(supervision));
+    when(supervisions.findBySessionIdAndSupervisorConsultantIdAndIsActiveTrue(9L, "creator"))
+        .thenReturn(Optional.of(supervision));
+
+    revocation.revokeAccessOf(chat, participant("creator", ParticipantRole.CO_MODERATOR));
+    revocation.retireCaseOf(chat);
+
+    assertThat(session.getConsultant()).isSameAs(creator);
+    assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.IN_PROGRESS);
+    assertThat(supervision.getIsActive()).isTrue();
+    verify(sessions, never()).save(any());
+    verify(supervisions, never()).save(any());
+    verifyNoInteractions(membership, roomCleanup);
+  }
+
   @Test
   void aDeletedChatWithoutParticipationsStillFindsItsSessionByRoom() {
     when(participants.findBySeriesId(5L)).thenReturn(List.of());
@@ -275,6 +335,7 @@ class MembersOnlyRevocationTest {
     var kept = revocation.keepCaseOnDeletionOf(session, creator);
 
     assertThat(kept).isTrue();
+    verifyNoInteractions(roomCleanup);
     assertThat(session.getStatus()).isEqualTo(Session.SessionStatus.DONE);
     verify(sessions).save(session);
   }
@@ -339,6 +400,45 @@ class MembersOnlyRevocationTest {
     verify(participants).delete(held);
     verify(membership).removeParticipantFromRoom(chat, "@owner:oriso");
     verify(chats, never()).delete(chat);
+    verifyNoInteractions(shutdown);
+  }
+
+  /** Taking the shared Matrix account out of the room would lock out the new owner. */
+  @Test
+  void aNewOwnerWithTheSameMatrixAccountStaysInTheRoom() {
+    var deleted = consultant("owner");
+    deleted.setMatrixUserId("@shared:oriso");
+    creator.setMatrixUserId("@shared:oriso");
+    var held = stored(1L, "owner", ParticipantRole.OWNER);
+    var older = stored(2L, "creator", ParticipantRole.PARTICIPANT);
+    when(participants.findByConsultantId("owner")).thenReturn(List.of(held));
+    when(participants.findBySeriesId(5L)).thenReturn(List.of(held, older));
+    when(chats.findById(5L)).thenReturn(Optional.of(chat));
+    when(consultants.findByIdAndDeleteDateIsNull("creator")).thenReturn(Optional.of(creator));
+
+    revocation.revokeAllAccessOf(deleted);
+
+    assertThat(older.getRole()).isEqualTo(ParticipantRole.OWNER);
+    verify(participants).delete(held);
+    verify(membership, never()).removeParticipantFromRoom(any(), any());
+  }
+
+  /** ORISO-Frontend#2974: the admin decided to delete it with the account. */
+  @Test
+  void aChatThatIsDeletedWithTheAccountGetsNoNewOwner() {
+    var deleted = consultant("owner");
+    deleted.setMatrixUserId("@owner:oriso");
+    var held = stored(1L, "owner", ParticipantRole.OWNER);
+    when(chat.isDeletionPending()).thenReturn(true);
+    when(participants.findByConsultantId("owner")).thenReturn(List.of(held));
+    when(chats.findById(5L)).thenReturn(Optional.of(chat));
+
+    revocation.revokeAllAccessOf(deleted);
+
+    verify(chat, never()).setChatOwner(any());
+    verify(chats, never()).delete(chat);
+    verify(participants).delete(held);
+    verify(membership).removeParticipantFromRoom(chat, "@owner:oriso");
     verifyNoInteractions(shutdown);
   }
 

@@ -531,6 +531,37 @@ class SessionRepositoryIT {
   }
 
   /**
+   * #2056: a session with id 0 exists on Dev. A scan after id 0 leaves it out; the job's start,
+   * before every id, finds it first.
+   */
+  @Test
+  void findUnstampedCases_Should_ReachTheSessionWithIdZero_When_StartedBeforeEveryId() {
+    givenAUser();
+    var id = unstampedCase(5L, ConversationType.AGENCY_COUNSELLING, false);
+    entityManager.flush();
+    entityManager.clear();
+    // Its data rows point at the id and are not needed here.
+    entityManager
+        .createNativeQuery("DELETE FROM session_data WHERE session_id = :id")
+        .setParameter("id", id)
+        .executeUpdate();
+    entityManager
+        .createNativeQuery("UPDATE session SET id = 0 WHERE id = :id")
+        .setParameter("id", id)
+        .executeUpdate();
+    var firstOnly = org.springframework.data.domain.PageRequest.of(0, 1);
+    var all = org.springframework.data.domain.PageRequest.of(0, 1000);
+
+    var fromTheStart =
+        underTest.findUnstampedCases(Long.MIN_VALUE, RegistrationType.ANONYMOUS, firstOnly);
+    var afterZero = underTest.findUnstampedCases(0L, RegistrationType.ANONYMOUS, all);
+
+    assertEquals(0L, fromTheStart.get(0).getId());
+    assertFalse(
+        afterZero.stream().map(SessionRepository.UnstampedCase::getId).toList().contains(0L));
+  }
+
+  /**
    * FE#2494 *4: the snapshot stamps unstamped 1:1 cases with a centre once, never group chats or
    * live chats (also legacy ones without a modality), and a stamp is never overwritten, not even by
    * a stale whole-entity save.
