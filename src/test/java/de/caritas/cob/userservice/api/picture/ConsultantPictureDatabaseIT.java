@@ -109,6 +109,11 @@ class ConsultantPictureDatabaseIT {
   @MockitoBean ConsultantUpdateService update;
   @MockitoBean ConsultantPreDeletionService preDelete;
   @MockitoBean StaffCircleService staffCircles;
+
+  @MockitoBean
+  de.caritas.cob.userservice.api.admin.service.consultant.delete.GroupsAtOtherCentres
+      groupsAtOtherCentres;
+
   @MockitoBean TeamDiscussionRoomCleanupService roomCleanup;
   @MockitoBean AccountManager accountManager;
   @MockitoBean TopicService topics;
