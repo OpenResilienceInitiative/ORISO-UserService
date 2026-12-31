@@ -3,6 +3,7 @@ package de.caritas.cob.userservice.api.workflow.delete.scheduler;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -18,6 +19,7 @@ import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConsultantStatus;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.model.DeletionSetting;
+import de.caritas.cob.userservice.api.model.GroupChatParticipant;
 import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
@@ -26,11 +28,13 @@ import de.caritas.cob.userservice.api.port.out.CaseHandoverRequestRepository;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
 import de.caritas.cob.userservice.api.port.out.ConsultantRepository;
 import de.caritas.cob.userservice.api.port.out.DeletionSettingRepository;
+import de.caritas.cob.userservice.api.port.out.GroupChatParticipantRepository;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.workflow.delete.model.DeletionLifecycleState;
 import de.caritas.cob.userservice.api.workflow.delete.service.ConsultantHardDeleteClaimService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeleteUserAccountService;
+import de.caritas.cob.userservice.api.workflow.delete.service.DeletedCounsellorMatrixAccountService;
 import de.caritas.cob.userservice.api.workflow.delete.service.DeletionLifecycleService;
 import de.caritas.cob.userservice.api.workflow.delete.service.PendingCircleDeletionPurgeService;
 import de.caritas.cob.userservice.api.workflow.delete.service.WorkflowErrorMailService;
@@ -70,6 +74,8 @@ class DueAdviceSeekerDeletionSchedulerIT {
   @Autowired private ConsultantRepository consultants;
   @Autowired private CaseHandoverRequestRepository handovers;
   @Autowired private ChatRepository chats;
+  @Autowired private GroupChatParticipantRepository participants;
+  @Autowired private DeletedCounsellorMatrixAccountService matrixAccounts;
   @Autowired private PendingCircleDeletionPurgeService circlePurge;
   @Autowired private JdbcTemplate jdbc;
 
@@ -87,6 +93,112 @@ class DueAdviceSeekerDeletionSchedulerIT {
   private Long sessionId;
   private User otherSeeker;
   private Long otherSessionId;
+
+  /**
+   * The counsellor created the group and handed it over: in the database a colleague owns it, in
+   * the room the counsellor may still be the only one at the owner's level.
+   */
+  @Test
+  void aCounsellorDeletedAtOnceKeepsTheirAccount_untilAHandedOverGroupHasAnOwner() {
+    var matrixId = "@creator-2974:matrix.test";
+    var room = "!handed-over:matrix.test";
+    var counsellor = aCounsellor(matrixId);
+    var group = aGroupOf(aCounsellor("@successor-2974:matrix.test"), room);
+    takesPart(counsellor, group);
+    deletedAtOnce(counsellor);
+    when(matrixSynapseService.keepRoomOwnedWithout(room, matrixId)).thenReturn(false, true);
+    when(matrixSynapseService.deactivateWithoutErasure(matrixId)).thenReturn(true);
+    when(matrixSynapseService.deactivateUser(matrixId)).thenReturn(true);
+
+    matrixAccounts.close(counsellor.getId());
+
+    verify(matrixSynapseService, never()).deactivateWithoutErasure(matrixId);
+    assertThat(isMatrixAccountClosed(counsellor)).isFalse();
+
+    matrixAccounts.close(counsellor.getId());
+
+    var order = inOrder(matrixSynapseService);
+    order.verify(matrixSynapseService, times(2)).keepRoomOwnedWithout(room, matrixId);
+    order.verify(matrixSynapseService).deactivateWithoutErasure(matrixId);
+    assertThat(isMatrixAccountClosed(counsellor)).isTrue();
+  }
+
+  /** What becomes of a group they still own is decided later; until then it needs its owner. */
+  @Test
+  void aCounsellorDeletedAtOnceKeepsTheirAccount_untilTheirOwnGroupIsPrepared() {
+    var matrixId = "@owner-2974:matrix.test";
+    var room = "!still-owned:matrix.test";
+    var counsellor = aCounsellor(matrixId);
+    aGroupOf(counsellor, room);
+    deletedAtOnce(counsellor);
+    when(matrixSynapseService.deactivateWithoutErasure(matrixId)).thenReturn(true);
+
+    matrixAccounts.close(counsellor.getId());
+
+    verify(matrixSynapseService).keepRoomOwnedWithout(room, matrixId);
+    verify(matrixSynapseService, never()).deactivateWithoutErasure(matrixId);
+    assertThat(isMatrixAccountClosed(counsellor)).isFalse();
+  }
+
+  /**
+   * The final deletion could not prepare the room and left the account. The minute run must not
+   * erase it past that.
+   */
+  @Test
+  void theMinuteRunDoesNotEraseTheAccount_afterTheFinalDeletionCouldNotPrepareARoom() {
+    var matrixId = "@retried-2974:matrix.test";
+    var room = "!unprepared:matrix.test";
+    var counsellor = aCounsellor(matrixId);
+    takesPart(counsellor, aGroupOf(aCounsellor("@heir-2974:matrix.test"), room));
+    deletedAtOnce(counsellor);
+    letTheWindowOfTheCounsellorPass(counsellor.getId());
+    when(matrixSynapseService.deactivateWithoutErasure(matrixId)).thenReturn(true);
+    when(matrixSynapseService.deactivateUser(matrixId)).thenReturn(true);
+
+    scheduler.deleteDue();
+    scheduler.deleteDue();
+
+    verify(matrixSynapseService, never()).deactivateUser(matrixId);
+    verify(matrixSynapseService, never()).deactivateWithoutErasure(matrixId);
+    assertThat(isMatrixAccountClosed(counsellor)).isFalse();
+
+    when(matrixSynapseService.keepRoomOwnedWithout(room, matrixId)).thenReturn(true);
+    scheduler.deleteDue();
+
+    verify(matrixSynapseService).deactivateUser(matrixId);
+    assertThat(isMatrixAccountClosed(counsellor)).isTrue();
+  }
+
+  private Chat aGroupOf(Consultant owner, String room) {
+    var group = new Chat();
+    group.setTopic("group");
+    group.setInitialStartDate(LocalDateTime.now());
+    group.setStartDate(LocalDateTime.now());
+    group.setDuration(60);
+    group.setConversationType(ConversationType.SELF_HELP);
+    group.setChatOwner(owner);
+    group.setMatrixRoomId(room);
+    return chats.save(group);
+  }
+
+  private void takesPart(Consultant counsellor, Chat group) {
+    participants.save(
+        GroupChatParticipant.builder()
+            .chatId(group.getId())
+            .seriesId(group.getId())
+            .consultantId(counsellor.getId())
+            .role(GroupChatParticipant.ParticipantRole.CO_MODERATOR)
+            .build());
+  }
+
+  private void deletedAtOnce(Consultant counsellor) {
+    lifecycle.beginImmediateConsultantDeletion(counsellor, "admin", null);
+    consultants.save(counsellor);
+  }
+
+  private boolean isMatrixAccountClosed(Consultant counsellor) {
+    return consultants.findById(counsellor.getId()).orElseThrow().isMatrixAccountClosed();
+  }
 
   @BeforeEach
   void anAdviceSeekerWithAChat() {
