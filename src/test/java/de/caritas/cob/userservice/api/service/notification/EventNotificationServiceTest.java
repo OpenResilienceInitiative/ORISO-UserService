@@ -743,6 +743,7 @@ class EventNotificationServiceTest {
     new AddonNotificationService(
             userRepository,
             consultantRepository,
+            mock(de.caritas.cob.userservice.api.port.out.SessionRepository.class),
             eventNotificationService,
             mock(AddonNotificationMailer.class))
         .create(
@@ -1732,6 +1733,31 @@ class EventNotificationServiceTest {
     assertThat(params.get("roomRef").asText()).isEqualTo("!direct:matrix.example");
     // Nothing that names the person: the card says "someone is knocking".
     assertThat(event.getParams()).doesNotContain("asker-1");
+  }
+
+  @Test
+  void deletionScheduled_tellsTheCounsellorUntilWhenTheChatCanBeRead() throws Exception {
+    eventNotificationService.createDeletionScheduledNotification(
+        directLinkConversation(), java.time.LocalDateTime.of(2026, 12, 27, 10, 0));
+
+    verify(deduplicationWriter).persistInNewTransaction(eventCaptor.capture());
+    var event = eventCaptor.getValue();
+    assertThat(event.getRecipientUserId()).isEqualTo("link-owner");
+    assertThat(event.getEventType()).isEqualTo("session.deletion_scheduled");
+    assertThat(event.getDeduplicationKey()).isEqualTo("session.deletion_scheduled:500");
+    assertThat(event.getActionPath())
+        .isEqualTo("/sessions/consultant/sessionView/!direct:matrix.example/500");
+    JsonNode params = objectMapper.readTree(event.getParams());
+    assertThat(java.time.Instant.parse(params.get("readableUntil").asText()))
+        .isEqualTo(java.time.Instant.parse("2026-12-27T10:00:00Z"));
+  }
+
+  @Test
+  void deletionScheduled_removalUsesTheSameKey() {
+    eventNotificationService.removeDeletionScheduledNotification("link-owner", 500L);
+
+    verify(deduplicationWriter)
+        .deleteInNewTransaction("link-owner", "session.deletion_scheduled:500");
   }
 
   @Test

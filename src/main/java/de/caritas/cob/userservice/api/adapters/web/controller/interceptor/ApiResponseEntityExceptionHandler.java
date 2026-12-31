@@ -24,6 +24,7 @@ import de.caritas.cob.userservice.api.service.LogService;
 import de.caritas.cob.userservice.api.service.accountinvite.AccountInviteLinkException;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.CallShareLinkEndedException;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectInvitationRefusedException;
+import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectLinkAppointmentCancelledException;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectLinkExpiredException;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.DirectLinkInactiveException;
 import de.caritas.cob.userservice.api.service.agencyinvitelink.InviteLinkPausedException;
@@ -230,7 +231,11 @@ public class ApiResponseEntityExceptionHandler extends ResponseEntityExceptionHa
       final HttpHeaders headers,
       final HttpStatusCode status,
       final WebRequest request) {
-    log.warn(USER_SERVICE_API_LOG_PLACEHOLDER, status, ex.getMessage(), ex);
+    // Validation exceptions include rejected values, which can be passwords or one-time codes.
+    log.warn(
+        "Request validation failed ({}), fields: {}",
+        status,
+        ex.getFieldErrors().stream().map(error -> error.getField()).distinct().toList());
 
     return handleExceptionInternal(null, null, headers, status, request);
   }
@@ -365,7 +370,10 @@ public class ApiResponseEntityExceptionHandler extends ResponseEntityExceptionHa
       final DirectLinkInactiveException ex, final WebRequest request) {
     return handleExceptionInternal(
         ex,
-        reasonBody(DirectLinkInactiveException.REASON),
+        reasonBody(
+            ex instanceof DirectLinkAppointmentCancelledException
+                ? DirectLinkAppointmentCancelledException.REASON
+                : DirectLinkInactiveException.REASON),
         new HttpHeaders(),
         HttpStatus.GONE,
         request);

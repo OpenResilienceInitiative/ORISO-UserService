@@ -43,6 +43,15 @@ public class GroupChatParticipantReconciliationService {
       moderatorPower;
 
   /**
+   * Takes the locks of an edit before anything is written for it, also when the roster stays as it
+   * is: owner row, chat row, then the checks on the committed state (#2019).
+   */
+  @Transactional
+  public void lockForEdit(Chat series) {
+    matrixCleanup.lockGroup(series);
+  }
+
+  /**
    * Reconciles co-moderators only when the client explicitly supplies {@code consultantIds}. A null
    * value preserves legacy clients' existing participants.
    */

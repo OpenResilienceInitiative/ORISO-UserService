@@ -291,6 +291,11 @@ class MatrixDisplayNameReconciliationTest {
 
   /** Profiles as Synapse holds them. */
   private static final class InMemoryProfiles implements MatrixUserClient {
+    @Override
+    public boolean deactivateUser(String matrixUserId) {
+      throw new UnsupportedOperationException();
+    }
+
     private final Map<String, String> profiles = new HashMap<>();
     private final List<String> updates = new ArrayList<>();
     private final Set<String> unreadable = new HashSet<>();

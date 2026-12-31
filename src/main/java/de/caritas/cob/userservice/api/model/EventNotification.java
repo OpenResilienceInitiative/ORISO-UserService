@@ -39,8 +39,13 @@ import org.hibernate.type.SqlTypes;
 @Setter
 @Builder
 @ToString
-@Filter(name = TenantFilter.NAME, condition = TenantFilter.CONDITION_WITH_LEGACY_ROWS_OF_TENANT_ONE)
-public class EventNotification implements TenantAware {
+@Filter(name = TenantFilter.NAME, condition = TenantFilter.EVENT_NOTIFICATION_CONDITION)
+public class EventNotification implements AskerOwned {
+
+  @Override
+  public String ownerAskerId() {
+    return recipientUserId;
+  }
 
   @Id
   @GeneratedValue(strategy = GenerationType.IDENTITY)

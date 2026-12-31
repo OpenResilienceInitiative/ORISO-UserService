@@ -48,6 +48,7 @@ public class StartChatFacadeTest {
             groupPolicy,
             notificationRecipientService,
             groupChatLifecycleNotificationService);
+    org.mockito.Mockito.lenient().when(chatService.openChat(chat)).thenReturn(chat);
   }
 
   @Test
@@ -89,12 +90,11 @@ public class StartChatFacadeTest {
   }
 
   @Test
-  public void startChat_Should_SetChatActiveAndSaveChat() {
+  public void startChat_Should_OpenTheChat() {
     when(chat.getMatrixRoomId()).thenReturn("!room:matrix.local");
     startChatFacade.startChat(chat, CONSULTANT);
 
-    verify(chat, times(1)).setActive(true);
-    verify(chatService, times(1)).saveChat(chat);
+    verify(chatService, times(1)).openChat(chat);
   }
 
   @Test
@@ -103,8 +103,7 @@ public class StartChatFacadeTest {
     when(chat.getMatrixRoomId()).thenReturn("!room:matrix.local");
     startChatFacade.startChat(chat, CONSULTANT);
 
-    verify(chat).setActive(true);
-    verify(chatService).saveChat(chat);
+    verify(chatService).openChat(chat);
   }
 
   @Test
@@ -170,7 +169,6 @@ public class StartChatFacadeTest {
 
     assertDoesNotThrow(() -> startChatFacade.startChat(chat, CONSULTANT));
 
-    verify(chat).setActive(true);
-    verify(chatService).saveChat(chat);
+    verify(chatService).openChat(chat);
   }
 }

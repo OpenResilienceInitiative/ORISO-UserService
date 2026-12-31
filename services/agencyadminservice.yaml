@@ -277,7 +277,11 @@ paths:
             format: int64
       responses:
         '200':
-          description: OK - agency was deleted successfully
+          description: OK - agency marked; the body says what went with it and what could not
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgencyDeletionResultDTO'
         '400':
           description: BAD REQUEST - invalid/incomplete request
         '401':
@@ -1947,6 +1951,68 @@ components:
             - RESERVED
             - ASSIGNED
           example: FREE
+    AgencyDeletionResultDTO:
+      type: object
+      required: [ complete, invites, adviceSeekers, keptAdviceSeekerSessions, openEnquiries,
+                  consultantsDeleted, consultantsUnassigned, agencyAdmins, groupChats, failures ]
+      properties:
+        complete:
+          type: boolean
+          description: true when everything of the Beratungsstelle is now marked, closed or gone
+        invites:
+          type: integer
+          format: int64
+          description: invitations revoked and invite links switched off by this call
+        adviceSeekers:
+          type: integer
+          format: int64
+          description: advice seekers whose only Beratungsstelle this is; deleted with it
+        keptAdviceSeekerSessions:
+          type: integer
+          format: int64
+          description: sessions here of advice seekers who keep their account; purged at night
+        openEnquiries:
+          type: integer
+          format: int64
+          description: enquiries nobody has taken yet; closed at once
+        consultantsDeleted:
+          type: integer
+          format: int64
+          description: counsellors whose only Beratungsstelle this is; deleted with it
+        consultantsUnassigned:
+          type: integer
+          format: int64
+          description: counsellors who keep their account and only lose this Beratungsstelle
+        agencyAdmins:
+          type: integer
+          format: int64
+          description: agency admins who lose their assignment to this Beratungsstelle
+        groupChats:
+          type: integer
+          format: int64
+          description: active group chats of this Beratungsstelle; stopped at once
+        failures:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgencyDeletionFailureDTO'
+
+    AgencyDeletionFailureDTO:
+      type: object
+      required:
+        - kind
+        - reason
+      properties:
+        kind:
+          type: string
+          enum: [ INVITES, ENQUIRIES, ADVICE_SEEKER, SESSIONS, MEMBERSHIPS, CONSULTANT,
+                  CONSULTANT_RELATION, AGENCY_ADMIN, GROUP_CHAT ]
+        id:
+          type: string
+          description: the child that could not be handled; empty when its kind could not be read
+        reason:
+          type: string
+          description: the kind of failure (exception type or X-Reason), never personal data
+
     AgencyIdResponseDTO:
       type: object
       required:

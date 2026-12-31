@@ -89,7 +89,13 @@ class InactiveAskerDeletionTest {
                   sessions,
                   users,
                   org.mockito.Mockito.mock(
-                      de.caritas.cob.userservice.api.port.out.ConsultantRepository.class)));
+                      de.caritas.cob.userservice.api.port.out.ConsultantRepository.class),
+                  org.mockito.Mockito.mock(
+                      de.caritas.cob.userservice.api.port.out.ChatRepository.class),
+                  org.mockito.Mockito.mock(
+                      de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository.class),
+                  org.mockito.Mockito.mock(
+                      de.caritas.cob.userservice.api.service.chat.TechnicalSessionHome.class)));
       var deletion = new InactiveAskerDeletionService(users, new ActionsRegistry(context));
       context.getBeanFactory().registerSingleton("deletion", deletion);
       var keycloakConfig =
@@ -171,7 +177,13 @@ class InactiveAskerDeletionTest {
                   sessions,
                   users,
                   org.mockito.Mockito.mock(
-                      de.caritas.cob.userservice.api.port.out.ConsultantRepository.class)));
+                      de.caritas.cob.userservice.api.port.out.ConsultantRepository.class),
+                  org.mockito.Mockito.mock(
+                      de.caritas.cob.userservice.api.port.out.ChatRepository.class),
+                  org.mockito.Mockito.mock(
+                      de.caritas.cob.userservice.api.port.out.ChatMatrixRoomRepository.class),
+                  org.mockito.Mockito.mock(
+                      de.caritas.cob.userservice.api.service.chat.TechnicalSessionHome.class)));
       var deletion = new InactiveAskerDeletionService(users, new ActionsRegistry(context));
       for (int attempt = 0; attempt < 2; attempt++) {
         var failures = deletion.delete(user.getUserId());

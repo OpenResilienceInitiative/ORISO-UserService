@@ -2556,6 +2556,8 @@ class UserControllerE2EIT extends AccountInactivityPolicyHttpFixture {
     // policy. Pin what EasyRandom would otherwise pick at random: a counselling session
     // of a known tenant whose settings leave e-mail on.
     session.setConversationType(ConversationType.AGENCY_COUNSELLING);
+    // ORISO-Frontend#3066: the conversation's Träger decides, so it is pinned as well.
+    session.setTenantId(1L);
     session.getUser().setTenantId(1L);
     userRepository.save(session.getUser());
     sessionRepository.save(session);

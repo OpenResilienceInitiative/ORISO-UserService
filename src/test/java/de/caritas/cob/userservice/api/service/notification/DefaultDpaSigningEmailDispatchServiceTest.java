@@ -43,7 +43,8 @@ class DefaultDpaSigningEmailDispatchServiceTest {
 
   @Test
   void send_rendersWithTheSendMomentAndTheUtcExpiry_andHandsBothPartsToSmtp() {
-    when(renderer.render(84L, "Träger Nord", SIGN_LINK, NOW, Instant.parse("2026-10-06T22:43:00Z")))
+    when(renderer.render(
+            84L, null, "Träger Nord", SIGN_LINK, NOW, Instant.parse("2026-10-06T22:43:00Z")))
         .thenReturn(MAIL);
 
     service.send(
@@ -66,11 +67,17 @@ class DefaultDpaSigningEmailDispatchServiceTest {
    */
   @Test
   void sendForReservedTenant_sendsThroughThePlatformTransport() {
-    when(renderer.render(42L, null, SIGN_LINK, NOW, Instant.parse("2026-12-18T03:04:17Z")))
+    when(renderer.render(
+            42L, "Erika Muster", null, SIGN_LINK, NOW, Instant.parse("2026-12-18T03:04:17Z")))
         .thenReturn(MAIL);
 
     service.sendForReservedTenant(
-        42L, "legal@example.org", null, SIGN_LINK, LocalDateTime.parse("2026-12-18T03:04:17"));
+        42L,
+        "legal@example.org",
+        "Erika Muster",
+        null,
+        SIGN_LINK,
+        LocalDateTime.parse("2026-12-18T03:04:17"));
 
     verify(inviteMailDispatchService)
         .sendRendered(
@@ -82,7 +89,7 @@ class DefaultDpaSigningEmailDispatchServiceTest {
   /** The onboarding wizard degrades to manual sharing on this exception; it must not be eaten. */
   @Test
   void send_propagatesTheSmtpFailure() {
-    when(renderer.render(any(), any(), any(), any(), any())).thenReturn(MAIL);
+    when(renderer.render(any(), any(), any(), any(), any(), any())).thenReturn(MAIL);
     SmtpSendException failure =
         new SmtpSendException(SmtpSendException.Category.SMTP_CREDENTIALS_MISSING, "no creds");
     when(inviteMailDispatchService.sendRendered(
@@ -104,7 +111,7 @@ class DefaultDpaSigningEmailDispatchServiceTest {
 
   @Test
   void preview_returnsTheRenderedSubjectAndHtml_withoutTouchingSmtp() {
-    when(renderer.render(any(), any(), any(), any(), any())).thenReturn(MAIL);
+    when(renderer.render(any(), any(), any(), any(), any(), any())).thenReturn(MAIL);
 
     var preview =
         service.preview(

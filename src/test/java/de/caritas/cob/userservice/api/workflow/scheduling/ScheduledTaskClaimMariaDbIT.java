@@ -163,6 +163,19 @@ class ScheduledTaskClaimMariaDbIT {
     }
   }
 
+  @Test
+  void aRenewedLeaseOutlivesItsFirstTermAndOnlyItsHolderCanRenewIt() throws Exception {
+    var first = claimService.tryClaimLease(TASK_NAME, Duration.ofSeconds(1)).orElseThrow();
+
+    var renewed = claimService.renew(first, CLAIM_DURATION).orElseThrow();
+    Thread.sleep(1100);
+
+    assertThat(claimService.tryClaimLease(TASK_NAME, CLAIM_DURATION)).isEmpty();
+    assertThat(claimService.renew(first, CLAIM_DURATION)).isEmpty();
+    assertThat(claimService.release(renewed)).isTrue();
+    assertThat(claimService.renew(renewed, CLAIM_DURATION)).isEmpty();
+  }
+
   private void awaitReleaseWaitingForTheRenewal() {
     var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (System.nanoTime() < deadline) {

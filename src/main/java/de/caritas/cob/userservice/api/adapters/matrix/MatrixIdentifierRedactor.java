@@ -110,7 +110,13 @@ public class MatrixIdentifierRedactor {
     return pseudonymUnsynchronized(identifier);
   }
 
-  synchronized String roomPseudonym(String roomId) {
+  /**
+   * The log token for a Matrix room id.
+   *
+   * @param roomId a full Matrix room id
+   * @return a short non-reversible token such as {@code mx-room#3f9a1c2b7d04}, never the input
+   */
+  public synchronized String roomPseudonym(String roomId) {
     if (roomId == null) {
       return ROOM_PREFIX + "null";
     }

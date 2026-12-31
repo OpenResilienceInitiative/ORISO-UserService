@@ -27,7 +27,6 @@ public class EnquiryRejectionTransactions {
   private final @NonNull EnquiryRejectionRepository rejections;
   private final @NonNull ConsultantRepository consultants;
   private final @NonNull ConsultantAgencyRepository agencies;
-  private final @NonNull UserRepository users;
   private final @NonNull TeamDiscussionRepository discussions;
   private final @NonNull EventNotificationRepository events;
   private final @NonNull AccountInactivityService lifecycle;
@@ -149,11 +148,10 @@ public class EnquiryRejectionTransactions {
     decision.setState(EnquiryRejection.State.CONFIRMED);
     decision.setConfirmedAt(now());
     decision.setFailureStage(null);
-    var recipient = users.findByUserIdAndDeleteDateIsNull(decision.getSeekerId()).orElse(null);
-    boolean eligible =
-        recipient != null
-            && Objects.equals(recipient.getTenantId(), decision.getTenantId())
-            && active(recipient.getUserId());
+    // requireBinding ties the session to this decision and advice seeker, whose account may be
+    // registered with another Träger (ORISO-Frontend#3066).
+    var recipient = session.getUser();
+    boolean eligible = recipient.getDeleteDate() == null && active(recipient.getUserId());
     decision.setRecipientOutcome(
         eligible
             ? EnquiryRejection.RecipientOutcome.DELIVERED

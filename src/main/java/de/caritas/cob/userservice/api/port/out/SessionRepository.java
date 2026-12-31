@@ -14,6 +14,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
@@ -35,11 +36,12 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
   long countAnyTenantByMatrixRoomId(@Param("room") String room);
 
   // A known modality is authoritative; the older markers only identify pre-modality rows. Guests
-  // are recognised by stored facts, never by the User-ID text (ORISO-UserService#1697).
+  // are recognised by stored facts, never by the User-ID text (ORISO-UserService#1697) and never
+  // by the placeholder postcode (ORISO-UserService#1050).
   String LIVE_CHAT_MODALITY =
       " AND (s.conversationType = de.caritas.cob.userservice.api.model.ConversationType.LIVE_CHAT"
           + " OR (s.conversationType IS NULL"
-          + " AND (s.registrationType = :anonymousRegistrationType OR s.postcode = '00000')))";
+          + " AND (s.registrationType = :anonymousRegistrationType OR s.anonymousStyle = true)))";
 
   interface AgencyConsultingTypeProjection {
 
@@ -311,16 +313,17 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       Consultant consultant, List<SessionStatus> statuses);
 
   // Ordinary enquiries need a submitted message and an agency match. A guest created through
-  // a registration link has type REGISTERED and postcode 00000. Only a consented guest can match
-  // by topic here. Keeping a single Session root prevents double counting overlapping grants.
+  // a registration link has type REGISTERED and is marked anonymous-style. Only a consented guest
+  // can match by topic here; the postcode decides nothing (ORISO-UserService#1050).
+  // Keeping a single Session root prevents double counting overlapping grants.
   String REGISTERED_ENQUIRIES =
       """
        from Session s join s.user u
        where s.status = de.caritas.cob.userservice.api.model.Session.SessionStatus.NEW
          and s.registrationType = REGISTERED and s.consultant is null
-         and ((s.postcode = '00000' and u.dataPrivacyConfirmation is not null
+         and ((s.anonymousStyle = true and u.dataPrivacyConfirmation is not null
                  and (s.agencyId in :agencyIds or s.mainTopicId in :topicIds))
-           or (s.postcode <> '00000' and s.enquiryMessageDate is not null
+           or (s.anonymousStyle = false and s.enquiryMessageDate is not null
                  and s.agencyId in :agencyIds))
       """;
 
@@ -492,6 +495,13 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
 
   List<Session> findByUser(User user);
 
+  /** The Träger of this person's own conversation; empty for anybody else's. */
+  @Query(
+      "select s.tenantId from Session s where s.id = :sessionId and s.user.userId = :userId"
+          + " and s.tenantId is not null")
+  Optional<Long> findTenantIdOfOwnSession(
+      @Param("sessionId") Long sessionId, @Param("userId") String userId);
+
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT session FROM Session session WHERE session.user = :user ORDER BY session.id")
   List<Session> findByUserForUpdate(@Param("user") User user);
@@ -630,6 +640,44 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("agencyId") Long agencyId,
       @Param("now") LocalDateTime now);
 
+  /**
+   * The Träger, other than the given one, that still counsel the advice seeker, newest conversation
+   * first (ORISO-Frontend#3066). A session without a Träger belongs to Träger 1.
+   */
+  @Query(
+      "select coalesce(s.tenantId, 1L) from Session s where s.user.userId = :userId"
+          + " and s.deleteDate is null and coalesce(s.tenantId, 1L) <> :tenantId"
+          + " and coalesce(s.tenantId, 1L) > 0 order by s.createDate desc, s.id desc")
+  List<Long> findTenantsCounsellingElsewhere(
+      @Param("userId") String userId, @Param("tenantId") Long tenantId, Limit limit);
+
+  /**
+   * Marks what an advice seeker who keeps their account has at a Träger that is being deleted.
+   *
+   * @return how many sessions were marked
+   */
+  @Transactional
+  @Modifying(flushAutomatically = true)
+  @Query(
+      "update Session s set s.deleteDate = :now, s.updateDate = :now,"
+          + " s.rowVersion = s.rowVersion + 1"
+          + " where coalesce(s.tenantId, 1L) = :tenantId and s.deleteDate is null"
+          + " and s.user.userId = :userId")
+  int markSessionsOfUserInTenantForDeletion(
+      @Param("userId") String userId,
+      @Param("tenantId") Long tenantId,
+      @Param("now") LocalDateTime now);
+
+  /**
+   * Advice seekers with a session at the Träger that is not marked, although their account is not
+   * registered there. Accounts already in deletion are left out: their sessions go with them.
+   */
+  @Query(
+      "select distinct u.userId from Session s join s.user u"
+          + " where coalesce(s.tenantId, 1L) = :tenantId and s.deleteDate is null"
+          + " and u.deleteDate is null and (u.tenantId is null or u.tenantId <> :tenantId)")
+  List<String> findUserIdsRegisteredElsewhereWithSessionsInTenant(@Param("tenantId") Long tenantId);
+
   /** Whether the advice seeker has a session outside the Beratungsstelle that is not marked. */
   @Query(
       "select count(s) > 0 from Session s where s.user.userId = :userId"
@@ -638,19 +686,48 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("userId") String userId, @Param("agencyId") Long agencyId);
 
   /**
+   * Whether another Träger than the given one counsels the advice seeker at this Beratungsstelle. A
+   * session without a Träger belongs to Träger 1.
+   */
+  @Query(
+      "select count(s) > 0 from Session s where s.user.userId = :userId"
+          + " and s.agencyId = :agencyId and s.deleteDate is null"
+          + " and coalesce(s.tenantId, 1L) <> :tenantId")
+  boolean hasActiveSessionInAgencyOfAnotherTenant(
+      @Param("userId") String userId,
+      @Param("agencyId") Long agencyId,
+      @Param("tenantId") Long tenantId);
+
+  /**
    * The sessions {@link #markSessionsOfUserInAgencyForDeletion} will mark, counted before the
    * cascade runs: advice seekers who belong to no other Beratungsstelle are left out, because the
-   * cascade marks their account first and their sessions go with it.
+   * cascade marks their account first and their sessions go with it. An account registered with
+   * another Träger than the Beratungsstelle's ({@code centreTenant}) stays as well.
+   *
+   * <p>Call it across all Träger: a session with any of them keeps the account, and so does a group
+   * chat that is not only this Beratungsstelle's. {@code onlyTenant} limits what is counted, see
+   * {@code CentreOwner#onlyTenant()}.
    */
   @Query(
       "select count(s) from Session s where s.agencyId = :agencyId and s.deleteDate is null"
+          + " and (:onlyTenant is null or coalesce(s.tenantId, 1L) = :onlyTenant)"
           + " and s.user.userId in (select u.userId from User u where u.deleteDate is null"
-          + " and u.userId not like 'group-chat-system%')"
+          + " and u.userId not like 'group-chat-system%'"
+          + " and (:onlyTenant is null or u.tenantId = :onlyTenant))"
           + " and (exists (select 1 from Session s2 where s2.user = s.user"
-          + " and s2.agencyId <> :agencyId and s2.deleteDate is null)"
+          + " and s2.deleteDate is null and (s2.agencyId <> :agencyId"
+          + " or (s2.agencyId = :agencyId and :onlyTenant is not null"
+          + " and coalesce(s2.tenantId, 1L) <> :onlyTenant)))"
           + " or exists (select 1 from UserAgency ua2 where ua2.user = s.user"
-          + " and ua2.agencyId <> :agencyId))")
-  long countSessionsOfKeptAdviceSeekers(@Param("agencyId") Long agencyId);
+          + " and ua2.agencyId <> :agencyId)"
+          + " or exists (select 1 from UserChat uc join uc.chat c left join c.chatAgencies ca"
+          + " where uc.user = s.user and c.deletionDueAt is null"
+          + " and (ca.agencyId is null or ca.agencyId <> :agencyId))"
+          + " or (:centreTenant is not null and coalesce(s.user.tenantId, 1) <> :centreTenant))")
+  long countSessionsOfKeptAdviceSeekers(
+      @Param("agencyId") Long agencyId,
+      @Param("centreTenant") Long centreTenant,
+      @Param("onlyTenant") Long onlyTenant);
 
   /** Sessions waiting for the nightly purge (ORISO-Admin#1524). */
   List<Session> findAllByDeleteDateNotNull();
@@ -858,34 +935,45 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);
 
   /**
-   * Returns anonymous and live-chat-style sessions (REGISTERED with postcode {@code 00000}) for
-   * deactivation workflows, whatever the guest's User-ID looks like (ORISO-UserService#1697).
+   * Returns anonymous and anonymous-style sessions (REGISTERED with the stored mark) for
+   * deactivation workflows, whatever the guest's User-ID looks like (ORISO-UserService#1697). The
+   * postcode decides nothing (#1050): an ordinary enquiry that carries {@code 00000} keeps its
+   * account.
    */
   @Query(
       "SELECT s FROM Session s "
           + "JOIN s.user u "
           + "WHERE s.status IN :statuses "
-          + "AND (s.registrationType = :anonymousRegistrationType OR s.postcode = '00000')")
+          + "AND (s.registrationType = :anonymousRegistrationType OR s.anonymousStyle = true)")
   List<Session> findLiveChatSessionsByStatusIn(
       @Param("statuses") Set<SessionStatus> statuses,
       @Param("anonymousRegistrationType") RegistrationType anonymousRegistrationType);
 
   /**
-   * The ended live chats of guests who kept their account, unchanged since {@code cutoff}. Read
-   * without locks; {@code LiveChatAccountClaimService#claimOverdueChatOfKeptAccount} checks each
-   * one again.
+   * The ended live chats that may go without the account: the guest kept it, or has other
+   * conversations or a group chat as well (ORISO-Frontend#3066). Read without locks; {@code
+   * LiveChatAccountClaimService#claimOverdueChatOfKeptAccount} checks each one again.
    */
   @Query(
       """
-      SELECT s.id FROM Session s
+      SELECT s.id AS id, s.updateDate AS updateDate FROM Session s
       WHERE s.status IN :statuses
         AND s.registrationType = de.caritas.cob.userservice.api.model.Session.RegistrationType.ANONYMOUS
-        AND s.updateDate < :cutoff
-        AND EXISTS (SELECT 1 FROM LiveChatAccountClaim claim WHERE claim.userId = s.user.userId
+        AND (EXISTS (SELECT 1 FROM LiveChatAccountClaim claim WHERE claim.userId = s.user.userId
           AND claim.lifecycle = de.caritas.cob.userservice.api.service.livechat.LiveChatAccountLifecycle.PROMOTED)
+          OR EXISTS (SELECT 1 FROM Session other WHERE other.user = s.user AND other.id <> s.id)
+          OR EXISTS (SELECT 1 FROM UserChat groupChat WHERE groupChat.user = s.user))
       """)
-  List<Long> findOverdueLiveChatIdsOfKeptAccounts(
-      @Param("statuses") Set<SessionStatus> statuses, @Param("cutoff") LocalDateTime cutoff);
+  List<EndedLiveChat> findEndedLiveChatsOfKeptAccounts(
+      @Param("statuses") Set<SessionStatus> statuses);
+
+  /** What the minute job needs to tell whether an ended live chat is due. */
+  interface EndedLiveChat {
+
+    Long getId();
+
+    LocalDateTime getUpdateDate();
+  }
 
   /** Find all sessions by a given {@link SessionStatus}. */
   List<Session> findByStatus(SessionStatus status);
@@ -1081,4 +1169,11 @@ public interface SessionRepository extends CrudRepository<Session, Long>, Sessio
       WHERE ss.matrixRoomId IS NOT NULL AND ss.session.agencyId IN :agencyIds
       """)
   List<SessionRoomRow> findSideRoomsOfAgencies(@Param("agencyIds") Collection<Long> agencyIds);
+
+  /**
+   * Whether the Matrix account belongs to the counsellor who owns the session now, and who was not
+   * deleted at once: that cannot be undone, so they never come back (ORISO-Frontend#2974).
+   */
+  boolean existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+      Long id, String matrixUserId);
 }

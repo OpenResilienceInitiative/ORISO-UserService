@@ -295,6 +295,13 @@ public class SecurityConfig {
                     "/users/password-reset/confirm",
                     "/service/users/password-reset/confirm")
                 .permitAll()
+                // ORISO-Frontend#3064: a deleted account cannot log in; user name and password are
+                // the credential and AccountRestoreService checks them.
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/users/account/deletion/restore",
+                    "/service/users/account/deletion/restore")
+                .permitAll()
                 .requestMatchers(
                     HttpMethod.POST,
                     "/users/account-invites/*/accept",
@@ -383,6 +390,11 @@ public class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET, "/users/addon-context", "/users/addon-context/client-profile")
                 .hasAuthority(TECHNICAL_DEFAULT)
+                // ORISO-Frontend#2730: ahead of the shared chat matcher below; ownership is checked
+                // in
+                // the service.
+                .requestMatchers(HttpMethod.DELETE, "/users/chat/{chatId:[0-9]+}")
+                .hasAuthority(UPDATE_CHAT)
                 .requestMatchers(
                     "/users/email",
                     "/users/drafts",
@@ -465,6 +477,19 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/users/temporary-account/keep", "/service/users/temporary-account/keep")
                 .access(this::isUnprivilegedLiveChatUser)
+                // ORISO-Frontend #2976: the caller's own consent to the AI image check per room.
+                // Anyone who can post a picture in a room: live-chat guests, advice seekers and
+                // counsellors. The service only ever reads or writes the caller's own row; the
+                // active
+                // consents of a room are answered to its members only.
+                .requestMatchers(
+                    "/users/media-ai-consent",
+                    "/users/media-ai-consent/room",
+                    "/users/media-ai-consent/picture",
+                    "/service/users/media-ai-consent",
+                    "/service/users/media-ai-consent/room",
+                    "/service/users/media-ai-consent/picture")
+                .hasAnyAuthority(ANONYMOUS_DEFAULT, USER_DEFAULT, CONSULTANT_DEFAULT)
                 // The caller's own direct-link temporary account (#1476).
                 .requestMatchers(
                     "/users/temporary-account",
@@ -646,6 +671,8 @@ public class SecurityConfig {
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}/return",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors",
+                    "/users/sessions/{sessionId:[0-9]+}/supervisors/history",
+                    "/service/users/sessions/{sessionId:[0-9]+}/supervisors/history",
                     "/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors",
                     "/service/users/sessions/{sessionId:[0-9]+}/supervisors/{supervisorId:[0-9]+}",
@@ -744,6 +771,18 @@ public class SecurityConfig {
                     HttpMethod.DELETE,
                     "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}",
                     "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}")
+                .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
+                // The delete dialog (ORISO-Frontend#2974): the same callers, the same scoping, in
+                // ConsultantDeletionFacade.
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion",
+                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion")
+                .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
+                .requestMatchers(
+                    HttpMethod.POST,
+                    "/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion",
+                    "/service/useradmin/consultants/{consultantId:" + UUID_PATTERN + "}/deletion")
                 .hasAnyAuthority(USER_ADMIN, RESTRICTED_AGENCY_ADMIN, TECHNICAL_DEFAULT)
                 .requestMatchers(
                     HttpMethod.PUT,
@@ -1041,6 +1080,8 @@ public class SecurityConfig {
                     "/service/users/calendar/proposals/{proposalId}/accept",
                     "/users/calendar/proposals/{proposalId}/decline",
                     "/service/users/calendar/proposals/{proposalId}/decline",
+                    "/users/calendar/invitation-appointments/{appointmentId}",
+                    "/service/users/calendar/invitation-appointments/{appointmentId}",
                     "/users/calendar/colleague-appointments",
                     "/service/users/calendar/colleague-appointments",
                     "/users/calendar/colleague-appointments/{appointmentId}",

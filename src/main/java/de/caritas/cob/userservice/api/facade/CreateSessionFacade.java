@@ -11,6 +11,7 @@ import de.caritas.cob.userservice.api.adapters.web.dto.NewRegistrationResponseDt
 import de.caritas.cob.userservice.api.adapters.web.dto.UserDTO;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.CustomValidationHttpStatusException;
+import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.exception.httpresponses.InternalServerErrorException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.facade.rollback.RollbackFacade;
@@ -30,6 +31,8 @@ import de.caritas.cob.userservice.api.service.session.AgencyPreAssignmentRoomSer
 import de.caritas.cob.userservice.api.service.session.DirectSessionMatrixRoomService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
+import de.caritas.cob.userservice.api.tenant.OwnAskerFilterParameterResolver;
+import de.caritas.cob.userservice.api.tenant.ServingTenant;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.consultingtypeservice.generated.web.model.ExtendedConsultingTypeResponseDTO;
 import java.util.List;
@@ -62,6 +65,38 @@ public class CreateSessionFacade {
   private final @NonNull CaseSharingGate caseSharingGate;
   private final @NonNull de.caritas.cob.userservice.api.service.session.TeamSessionReadOnlyService
       teamSessionReadOnly;
+  private final @NonNull de.caritas.cob.userservice.api.admin.service.agency
+          .ConsultantAgencyAdminService
+      consultantAgencyAdminService;
+  private final @NonNull ServingTenant servingTenant;
+
+  /**
+   * ORISO-Frontend#3066: an account that is both advice seeker and staff keeps the strict tenant
+   * boundary, so it could neither find nor write in a conversation of another Träger. Its request
+   * there is refused. To be called before anything of the request is stored.
+   */
+  public void refuseStaffAtAnotherTenant(
+      UserDTO userDTO,
+      User user,
+      ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO) {
+    if (!OwnAskerFilterParameterResolver.isActingWithFurtherRole(user.getUserId())) {
+      return;
+    }
+    var home = TenantContext.getCurrentTenant();
+    if (home == null) {
+      return; // without tenants there is no other one
+    }
+    if (TenantContext.isTechnicalOrSuperAdminContext()) {
+      // A platform admin acts here; their account tells where they registered. If it does not, no
+      // centre can be shown to be of their own tenant, so none of a known tenant is accepted.
+      home = user.getTenantId();
+    }
+    var centre = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO).getTenantId();
+    if (nonNull(centre) && !centre.equals(home)) {
+      throw new ForbiddenException(
+          "An account with a further role sends no request to a centre of another tenant");
+    }
+  }
 
   /**
    * Creates a new session for the provided user.
@@ -76,6 +111,21 @@ public class CreateSessionFacade {
       User user,
       ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO,
       List<NewSessionValidationConstraint> validationConstraints) {
+    return createUserSession(
+        userDTO, user, extendedConsultingTypeResponseDTO, validationConstraints, () -> {});
+  }
+
+  /**
+   * As above. {@code beforeStoring} runs once the request has passed every check, right before the
+   * session is stored: what it writes exists for no refused request, and if it fails, no session is
+   * left behind.
+   */
+  public Long createUserSession(
+      UserDTO userDTO,
+      User user,
+      ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO,
+      List<NewSessionValidationConstraint> validationConstraints,
+      Runnable beforeStoring) {
 
     if (validationConstraints.contains(
         NewSessionValidationConstraint.ONE_SESSION_PER_CONSULTING_TYPE)) {
@@ -83,6 +133,25 @@ public class CreateSessionFacade {
     }
 
     var agencyDTO = obtainVerifiedAgency(userDTO, extendedConsultingTypeResponseDTO);
+    return servingTenant.supply(
+        agencyDTO.getTenantId(),
+        () ->
+            createSessionAtAgency(
+                userDTO,
+                user,
+                extendedConsultingTypeResponseDTO,
+                validationConstraints,
+                agencyDTO,
+                beforeStoring));
+  }
+
+  private Long createSessionAtAgency(
+      UserDTO userDTO,
+      User user,
+      ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO,
+      List<NewSessionValidationConstraint> validationConstraints,
+      AgencyDTO agencyDTO,
+      Runnable beforeStoring) {
     // Before the topic check, so a partly blocked centre names its own reason.
     CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     verifyAgencyServesMainTopic(userDTO, agencyDTO);
@@ -96,6 +165,7 @@ public class CreateSessionFacade {
       checkIfAlreadyRegisteredToTopicAndSameAgency(
           user, userDTO.getMainTopicId(), agencyDTO.getId());
     }
+    beforeStoring.run();
     var session = initializeSession(userDTO, user, agencyDTO);
 
     try {
@@ -168,6 +238,7 @@ public class CreateSessionFacade {
     // Direct creation commences counselling immediately; check before persisting it.
     CentreLegalTextsPolicy.requireReleasedTopic(agencyDTO, userDTO.getMainTopicId());
     dpaPolicy.requireForAgency(agencyDTO);
+    markCounsellorsOfTeamCentre(agencyDTO, consultant);
     // FE#2494 *4: the model is part of the first insert, so no separate stamp write joins a
     // surrounding transaction (direct appointment) and can mark it rollback-only.
     var session =
@@ -203,6 +274,7 @@ public class CreateSessionFacade {
   private Session initializeSession(UserDTO userDTO, User user, AgencyDTO agencyDTO) {
     var sessionData = fromUserDTO(userDTO);
     var isTeaming = isTrue(agencyDTO.getTeamAgency());
+    markCounsellorsOfTeamCentre(agencyDTO, null);
     boolean initialized = false;
     Long sessionId = null;
 
@@ -235,6 +307,34 @@ public class CreateSessionFacade {
       var stepWord = initialized ? "save session data" : "initialize session";
       var message = String.format("Could not %s for user %s.", stepWord, user.getUsername());
       throw new InternalServerErrorException(message, ex);
+    }
+  }
+
+  /**
+   * #2056: a centre can be on team counselling through a rule of its Träger or the platform, and
+   * then nobody ran the centre's type change that marks its counsellors. A team case needs that
+   * mark for its room members and for the team case list, so the centre's counsellors get it before
+   * the case exists. Counsellors who have it are left alone. A failure never refuses the
+   * registration: the next team case of the centre marks them.
+   */
+  private void markCounsellorsOfTeamCentre(AgencyDTO agencyDTO, Consultant consultant) {
+    if (!isTrue(agencyDTO.getTeamAgency()) || isNull(agencyDTO.getId())) {
+      return;
+    }
+    try {
+      var assigned =
+          consultantAgencyAdminService.markForNewTeamCase(
+              agencyDTO.getId(), consultant == null ? null : consultant.getId());
+      // Matrix provisioning may save this previously loaded instance. Mirror only the
+      // committed flag, including when the appointment's persistence context cached it.
+      if (assigned && consultant != null) {
+        consultant.setTeamConsultant(true);
+      }
+    } catch (RuntimeException failure) {
+      log.warn(
+          "Counsellors of team agency {} could not be marked as team counsellors ({})",
+          agencyDTO.getId(),
+          failure.getClass().getSimpleName());
     }
   }
 
@@ -272,8 +372,14 @@ public class CreateSessionFacade {
           ex.getMessage());
       // The stand-in below says nothing about legal texts, so ask before using it
       // (ORISO-Frontend#3068). Refuses when the centre cannot be read at all.
-      dpaPolicy.requireFoundAndReleasedCentre(userDTO.getAgencyId(), userDTO.getMainTopicId());
-      agencyDTO = new AgencyDTO().id(userDTO.getAgencyId()).teamAgency(false);
+      var centre =
+          dpaPolicy.requireFoundAndReleasedCentre(userDTO.getAgencyId(), userDTO.getMainTopicId());
+      // Its Träger is known all the same: the request belongs there (ORISO-Frontend#3066).
+      agencyDTO =
+          new AgencyDTO()
+              .id(userDTO.getAgencyId())
+              .teamAgency(false)
+              .tenantId(centre == null ? null : centre.getTenantId());
     }
 
     if (isNull(agencyDTO)) {
