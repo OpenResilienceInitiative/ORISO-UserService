@@ -11,14 +11,17 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import de.caritas.cob.userservice.api.model.Session;
 import de.caritas.cob.userservice.api.model.Session.RegistrationType;
 import de.caritas.cob.userservice.api.model.Session.SessionStatus;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import de.caritas.cob.userservice.api.workflow.delete.service.AnonymousUserDeletionUnit;
+import de.caritas.cob.userservice.api.workflow.delete.service.MarkedSessionPurgeService;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -31,8 +34,23 @@ class ExpiredLiveChatQueueCleanupTest {
   private final SessionRepository sessions = mock(SessionRepository.class);
   private final LiveChatAccountClaimService claims = mock(LiveChatAccountClaimService.class);
   private final AnonymousUserDeletionUnit deletion = mock(AnonymousUserDeletionUnit.class);
+  private final MarkedSessionPurgeService purge = mock(MarkedSessionPurgeService.class);
   private final ExpiredLiveChatQueueCleanup cleanup =
-      new ExpiredLiveChatQueueCleanup(sessions, claims, deletion, 15);
+      new ExpiredLiveChatQueueCleanup(sessions, claims, deletion, purge, 15);
+
+  @Test
+  void aGuestInAGroupChatLosesOnlyTheWaitingChat() {
+    var waiting = new Session();
+    when(sessions.findUserIdsOfExpiredLiveChatQueueEntries(any(), any(), any()))
+        .thenReturn(List.of("group"));
+    when(claims.claimExpiredQueueChatsOfKeptAccount(eq("group"), any())).thenReturn(List.of(5L));
+    when(sessions.findById(5L)).thenReturn(Optional.of(waiting));
+
+    cleanup.deleteExpiredGuests();
+
+    verify(purge).purgeMarkedSession(waiting);
+    verify(deletion, never()).deleteUser(any());
+  }
 
   @Test
   void deletesEveryGuestSilentForTheHoldWindow_withTheSameUtcCutoff() {

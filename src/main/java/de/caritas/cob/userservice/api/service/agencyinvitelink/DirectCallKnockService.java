@@ -7,6 +7,7 @@ import de.caritas.cob.userservice.api.exception.httpresponses.NotFoundException;
 import de.caritas.cob.userservice.api.exception.httpresponses.customheader.HttpStatusExceptionReason;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.GroupChatJoinRequest;
+import de.caritas.cob.userservice.api.model.GroupChatJoinRequest.DeclineReply;
 import de.caritas.cob.userservice.api.model.GroupChatJoinRequest.Status;
 import de.caritas.cob.userservice.api.model.GroupChatJoinRequest.Via;
 import de.caritas.cob.userservice.api.model.Session;
@@ -22,7 +23,10 @@ import de.caritas.cob.userservice.api.service.matrix.MatrixCallGuestService;
 import de.caritas.cob.userservice.api.service.matrix.MatrixSessionCallBindingService;
 import de.caritas.cob.userservice.api.service.notification.EventNotificationService;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -68,6 +72,9 @@ public class DirectCallKnockService {
   private final @NonNull GroupWaitingRoomService waitingRooms;
   private final @NonNull org.springframework.transaction.PlatformTransactionManager
       transactionManager;
+
+  /** The counsellor's clock may run a little ahead of or behind the server's. */
+  private static final Duration CALL_BACK_CLOCK_SKEW = Duration.ofMinutes(5);
 
   private static final Set<Via> CALL_KNOCKS =
       EnumSet.of(Via.DIRECT_LINK, Via.CALL_LINK, Via.WAITING_ROOM);
@@ -522,7 +529,34 @@ public class DirectCallKnockService {
 
   @Transactional
   public GroupChatJoinRequest decline(Long knockId, Consultant consultant) {
-    return decide(knockId, consultant, Status.DECLINED);
+    return decline(knockId, consultant, null, null);
+  }
+
+  /**
+   * Declines with an optional ready-made reply and call-back time (ORISO-Frontend#2584). The person
+   * reads both on their waiting page, so a repeated decline keeps the first answer.
+   */
+  @Transactional
+  public GroupChatJoinRequest decline(
+      Long knockId, Consultant consultant, DeclineReply reply, OffsetDateTime callBackAt) {
+    if (callBackAt != null) {
+      if (reply == null) {
+        throw new BadRequestException("callBackAt needs a replyCode");
+      }
+      if (callBackAt.isBefore(OffsetDateTime.now().minus(CALL_BACK_CLOCK_SKEW))) {
+        throw new BadRequestException("callBackAt is in the past");
+      }
+    }
+    var knock = decide(knockId, consultant, Status.DECLINED);
+    if (reply == null || knock.getDeclineReply() != null) {
+      return knock;
+    }
+    knock.setDeclineReply(reply);
+    knock.setCallBackAt(
+        callBackAt == null
+            ? null
+            : callBackAt.withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime());
+    return repository.save(knock);
   }
 
   /**

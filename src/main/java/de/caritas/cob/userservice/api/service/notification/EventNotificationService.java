@@ -5,6 +5,7 @@ import static java.util.Objects.nonNull;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.caritas.cob.userservice.api.helper.ConsultantDisplayNameResolver;
+import de.caritas.cob.userservice.api.helper.CustomLocalDateTime;
 import de.caritas.cob.userservice.api.helper.UsernameTranscoder;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.EventNotification;
@@ -627,6 +628,49 @@ public class EventNotificationService {
           session.getId(),
           ex);
     }
+  }
+
+  public static final String DELETION_SCHEDULED_EVENT = "session.deletion_scheduled";
+
+  /**
+   * ORISO-Frontend#3064: the advice seeker deleted this chat or their account; the counsellor can
+   * read the chat until {@code readableUntil} (UTC). Names nobody: the text says only what happened
+   * and until when.
+   */
+  public void createDeletionScheduledNotification(
+      Session session, java.time.LocalDateTime readableUntil) {
+    if (session == null
+        || session.getId() == null
+        || readableUntil == null
+        || session.getConsultant() == null
+        || session.getConsultant().getId() == null
+        || session.getConsultant().getId().isBlank()) {
+      return;
+    }
+    Map<String, Object> params = baseParams(session);
+    params.put("readableUntil", CustomLocalDateTime.toIsoTime(readableUntil));
+    createEventOnce(
+        deletionScheduledKey(session.getId()),
+        session.getConsultant().getId(),
+        DELETION_SCHEDULED_EVENT,
+        CATEGORY_SYSTEM,
+        "Chat will be deleted",
+        "An advice seeker deleted a chat. You can still read it for a limited time.",
+        serializeParams(params),
+        buildSessionActionPath(session, null, true),
+        session.getId(),
+        session.getTenantId());
+  }
+
+  /** The deletion was called off or carried out: the date in the notice no longer holds. */
+  public void removeDeletionScheduledNotification(String consultantId, Long sessionId) {
+    if (consultantId != null && sessionId != null) {
+      deduplicationWriter.deleteInNewTransaction(consultantId, deletionScheduledKey(sessionId));
+    }
+  }
+
+  private static String deletionScheduledKey(Long sessionId) {
+    return DELETION_SCHEDULED_EVENT + ":" + sessionId;
   }
 
   public static final String DIRECT_INVITATION_RENEWAL_REQUESTED_EVENT =

@@ -688,6 +688,30 @@ paths:
           description: NOT FOUND - the colleague is unknown or outside the calendar reach
       security:
         - Bearer: [ ]
+  /users/calendar/invitation-appointments/{appointmentId}:
+    delete:
+      tags:
+        - calendar-controller
+      summary: 'Cancels the appointment of an invitation nobody opened yet. Its owner only.'
+      parameters:
+        - name: appointmentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      operationId: cancelCalendarInvitationAppointment
+      responses:
+        204:
+          description: NO CONTENT - cancelled, or already cancelled
+        401:
+          description: UNAUTHORIZED - no/invalid role/authorization
+        404:
+          description: NOT FOUND - no invitation of the caller meets at this appointment
+        409:
+          description: CONFLICT - the invitation was opened; cancel it in its conversation
+      security:
+        - Bearer: [ ]
   /users/calendar/colleague-appointments/{appointmentId}:
     put:
       tags:

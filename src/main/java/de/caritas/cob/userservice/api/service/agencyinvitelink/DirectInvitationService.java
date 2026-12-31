@@ -104,6 +104,17 @@ public class DirectInvitationService {
         : appointments.findById(link.getAppointmentId());
   }
 
+  /** Refuses a link whose appointment was cancelled, before anybody sees it or gets an account. */
+  public void requireAppointmentNotCancelled(AgencyInviteLink link) {
+    appointmentOf(link).ifPresent(DirectInvitationService::requireNotCancelled);
+  }
+
+  private static void requireNotCancelled(SessionAppointment appointment) {
+    if (appointment.getStatus() == SessionAppointment.Status.CANCELLED) {
+      throw new DirectLinkAppointmentCancelledException();
+    }
+  }
+
   /** The appointments of many links, read in one query (the counsellor's link list). */
   public Map<UUID, SessionAppointment> appointmentsOf(Collection<AgencyInviteLink> many) {
     var ids =
@@ -233,9 +244,7 @@ public class DirectInvitationService {
         appointments
             .findByIdForUpdate(link.getAppointmentId())
             .orElseThrow(DirectLinkInactiveException::new);
-    if (appointment.getStatus() == SessionAppointment.Status.CANCELLED) {
-      throw new DirectLinkInactiveException();
-    }
+    requireNotCancelled(appointment);
     /* Loaded here, not a lazy reference: the caller reads the room after this transaction ended
     (open-in-view is off), and a reference answered every return visit with HTTP 500
     (ORISO-UserService#1694). */
@@ -317,6 +326,34 @@ public class DirectInvitationService {
       throw new DirectLinkInactiveException();
     }
     return new Opened(session, true, false);
+  }
+
+  /**
+   * Cancels the appointment of an invitation that nobody opened yet (ORISO-UserService#2035): it
+   * has no conversation, so the conversation's cancel cannot reach it. Only the counsellor whose
+   * link meets at it. Lock order as in {@link #change}: the invitations, then the appointment.
+   */
+  // READ COMMITTED: as SessionAppointmentService#cancel.
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public void cancelUnopenedAppointment(Consultant owner, UUID appointmentId) {
+    // Asked before locking, so that a foreign caller never blocks the owner.
+    if (!links.existsByAppointmentIdAndConsultantIdAndLinkKindAndChatTypeIn(
+        appointmentId, owner.getId(), COUNSELLOR, DIRECT_MEDIA)) {
+      throw new NotFoundException("Appointment not found");
+    }
+    links.findByAppointmentIdForUpdate(appointmentId);
+    var appointment =
+        appointments
+            .findByIdForUpdate(appointmentId)
+            .orElseThrow(() -> new NotFoundException("Appointment not found"));
+    if (appointment.getSession() != null) {
+      throw new ConflictException("The invitation was opened; cancel it in its conversation.");
+    }
+    if (appointment.getStatus() != SessionAppointment.Status.CANCELLED) {
+      statistics.retract(appointment);
+      appointment.setStatus(SessionAppointment.Status.CANCELLED);
+      appointments.save(appointment);
+    }
   }
 
   /**

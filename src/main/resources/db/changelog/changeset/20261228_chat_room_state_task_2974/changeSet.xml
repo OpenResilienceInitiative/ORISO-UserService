@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-Frontend#2974, ADR-049: a Matrix room whose write access may not match its chat, because
+    a deletion or an undo did not commit. The minute run repairs it.
+  -->
+  <changeSet id="20261228-chat-room-state-task-2974" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <not><tableExists tableName="chat_room_state_task"/></not>
+    </preConditions>
+    <createTable tableName="chat_room_state_task">
+      <column name="id" type="bigint" autoIncrement="true">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="matrix_room_id" type="varchar(255)">
+        <constraints nullable="false" unique="true" uniqueConstraintName="uk_chat_room_state_task_room"/>
+      </column>
+      <column name="create_date" type="datetime(6)">
+        <constraints nullable="false"/>
+      </column>
+      <column name="last_attempt_at" type="datetime(6)"/>
+    </createTable>
+    <!-- Drain the open tasks before an operational rollback; older code does not repair them. -->
+    <rollback><dropTable tableName="chat_room_state_task"/></rollback>
+  </changeSet>
+</databaseChangeLog>

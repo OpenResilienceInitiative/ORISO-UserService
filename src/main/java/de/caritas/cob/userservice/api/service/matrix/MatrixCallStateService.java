@@ -41,7 +41,9 @@ public class MatrixCallStateService {
       return Optional.empty();
     }
     var conversation = conversations.resolve(sourceRoomId).orElse(null);
-    if (conversation == null || !actor.getTenantId().equals(conversation.getTenantId())) {
+    if (conversation == null
+        || !(actor.getTenantId().equals(conversation.getTenantId())
+            || SessionSeekers.isSeekerOf(users, conversation, actor))) {
       return Optional.empty();
     }
     Optional<String> matrixId =

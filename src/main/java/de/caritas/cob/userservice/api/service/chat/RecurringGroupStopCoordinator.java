@@ -10,6 +10,7 @@ import de.caritas.cob.userservice.api.model.Chat;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.ConversationType;
 import de.caritas.cob.userservice.api.port.out.ChatRepository;
+import de.caritas.cob.userservice.api.service.archive.CircleDeletionGuard;
 import de.caritas.cob.userservice.api.service.matrix.GroupChatMembershipService;
 import java.time.LocalDateTime;
 import java.util.Objects;
@@ -66,11 +67,7 @@ public class RecurringGroupStopCoordinator {
             : tx.execute(
                 status -> {
                   if (lockCall != null) lockCall.get();
-                  cleanup.lockOwner(observed.getChatOwner());
-                  var locked =
-                      chats
-                          .findByIdForUpdate(observed.getId())
-                          .orElseThrow(() -> new ConflictException("Group no longer exists"));
+                  var locked = lockCurrent(observed);
                   validate(observed, locked, consultant, staleCutoff);
                   if (lastLeaver != null && members.hasRemainingHumanMembers(locked, lastLeaver))
                     return null;
@@ -81,11 +78,7 @@ public class RecurringGroupStopCoordinator {
     tx.executeWithoutResult(
         status -> {
           Runnable finish = lockCall == null ? null : lockCall.get();
-          cleanup.lockOwner(observed.getChatOwner());
-          var locked =
-              chats
-                  .findByIdForUpdate(observed.getId())
-                  .orElseThrow(() -> new ConflictException("Group no longer exists"));
+          var locked = lockCurrent(observed);
           if (!Objects.equals(prepared, snapshot(locked)))
             throw new ConflictException("Group changed before stopping");
           if (finish != null) {
@@ -103,17 +96,16 @@ public class RecurringGroupStopCoordinator {
         });
   }
 
-  /** Serialize a leave against preparation and finalization, checking the observed occurrence. */
+  /**
+   * Serialize work on a running circle, recurring or not, against its stop and its deletion,
+   * checking the observed occurrence.
+   */
   public <T> T withLockedOccurrence(Chat observed, Function<Chat, T> work) {
     var tx = new TransactionTemplate(transactions);
     tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     return tx.execute(
         status -> {
-          cleanup.lockOwner(observed.getChatOwner());
-          var locked =
-              chats
-                  .findByIdForUpdate(observed.getId())
-                  .orElseThrow(() -> new ConflictException("Group no longer exists"));
+          var locked = lockCurrent(observed);
           if (!locked.isActive())
             throw new ConflictException(
                 "Group is not running", HttpStatusExceptionReason.GROUP_CHAT_NOT_STARTED);
@@ -121,6 +113,16 @@ public class RecurringGroupStopCoordinator {
             throw new ConflictException("Group changed before leaving");
           return work.apply(locked);
         });
+  }
+
+  /**
+   * A leave of a circle that does not repeat: locked like the deletion, and refused once the circle
+   * waits for its deletion date (#2019).
+   */
+  public <T> T withLockedCircle(Chat observed, Function<Chat, T> work) {
+    var tx = new TransactionTemplate(transactions);
+    tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    return tx.execute(status -> work.apply(cleanup.lockUndeleted(observed)));
   }
 
   private void validate(
@@ -165,5 +167,16 @@ public class RecurringGroupStopCoordinator {
         chat.getRepeatCount(),
         chat.getChatInterval(),
         chat.isActive());
+  }
+
+  /** Runs in a new persistence context, so the locking read returns the latest committed circle. */
+  private Chat lockCurrent(Chat observed) {
+    cleanup.lockOwner(observed.getChatOwner());
+    var locked =
+        chats
+            .findByIdForUpdate(observed.getId())
+            .orElseThrow(() -> new ConflictException("Group no longer exists"));
+    CircleDeletionGuard.requireNotDeleted(locked);
+    return locked;
   }
 }

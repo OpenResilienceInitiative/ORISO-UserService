@@ -1057,6 +1057,25 @@ public class MatrixRoomClient {
     }
   }
 
+  /**
+   * As {@link #raiseUserPowerLevel} with the token of a room version 12 creator, who holds
+   * unlimited power without being listed in {@code users}. Never throws.
+   */
+  public PowerRaise raiseUserPowerLevelAsCreator(
+      String roomId, String userId, int power, String creatorToken) {
+    try {
+      var current = readPowerLevels(roomId, creatorToken);
+      if (userPower(current, userId) >= power) {
+        return PowerRaise.ALREADY_HELD;
+      }
+      writePowerLevels(roomId, userId, power, creatorToken, current);
+      return PowerRaise.RAISED;
+    } catch (Exception failure) {
+      log.warn("Could not raise a Matrix power level ({})", failure.getClass().getSimpleName());
+      return PowerRaise.FAILED;
+    }
+  }
+
   /** What {@link #syncModeratorPower} found and did. */
   public enum ModeratorPowerSync {
     /** Every listed user already held the right level; nothing was written. */
@@ -1404,6 +1423,22 @@ public class MatrixRoomClient {
     restTemplate.put(
         buildUrl(ENDPOINT_POWER_LEVELS, Map.of("roomId", roomId)),
         new HttpEntity<>(power, getClientHttpHeaders(token)));
+  }
+
+  /** Replaces the room's power levels; Matrix's refusal reaches the caller as an exception. */
+  void putPowerLevels(String roomId, Map<String, Object> content, String token) {
+    restTemplate.put(
+        buildUrl(ENDPOINT_POWER_LEVELS, Map.of("roomId", roomId)),
+        new HttpEntity<>(content, getClientHttpHeaders(token)));
+  }
+
+  /** Writes a state event with the empty state key; a refusal reaches the caller. */
+  void putRoomState(String roomId, String type, Map<String, Object> content, String token) {
+    restTemplate.put(
+        buildUrl(
+            "/_matrix/client/v3/rooms/{roomId}/state/{eventType}",
+            Map.of("roomId", roomId, "eventType", type)),
+        new HttpEntity<>(content, getClientHttpHeaders(token)));
   }
 
   public boolean setUserPowerLevel(

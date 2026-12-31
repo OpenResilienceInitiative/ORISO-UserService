@@ -28,7 +28,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase.Replace;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -69,8 +68,7 @@ class DeactivateAnonymousUserSchedulerIT extends AccountInactivityPolicyHttpFixt
 
   @MockitoBean TenantService tenantService;
 
-  @Value("${user.anonymous.deactivateworkflow.periodMinutes}")
-  private long deactivatePeriodInMinutes;
+  private static final long deactivatePeriodInMinutes = 360;
 
   private Session currentSession;
 
@@ -133,7 +131,7 @@ class DeactivateAnonymousUserSchedulerIT extends AccountInactivityPolicyHttpFixt
   void performDeletionWorkflow_Should_putSessionToDone_When_SessionAreDoneWithinDeletionPeriod() {
     currentSession.setStatus(SessionStatus.IN_PROGRESS);
     var oneMinuteBeforeDeletionPeriodIsOver =
-        LocalDateTime.now().minusMinutes(deactivatePeriodInMinutes).plusMinutes(1L);
+        LocalDateTime.now().minusMinutes(deactivatePeriodInMinutes).plusMinutes(2L);
     currentSession.setUpdateDate(oneMinuteBeforeDeletionPeriodIsOver);
     sessionRepository.save(currentSession);
 

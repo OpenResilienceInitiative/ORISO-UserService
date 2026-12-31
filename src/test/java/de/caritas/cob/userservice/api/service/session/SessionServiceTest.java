@@ -185,6 +185,7 @@ class SessionServiceTest {
           "",
           true,
           false,
+          false,
           null,
           null,
           null,
@@ -228,9 +229,7 @@ class SessionServiceTest {
   private de.caritas.cob.userservice.api.service.livechat.ArchivedBeforeCleanupStart
       archivedBeforeCleanupStart;
 
-  @Mock
-  private de.caritas.cob.userservice.api.service.temporaryaccount.LiveChatRetentionPeriod
-      liveChatRetentionPeriod;
+  @Mock private de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods liveChatPeriods;
 
   @Mock private AgencyService agencyService;
   @Mock private ConsultantService consultantService;
@@ -264,7 +263,14 @@ class SessionServiceTest {
             directInvitationMembers,
             liveChatAccountClaims,
             archivedBeforeCleanupStart,
-            liveChatRetentionPeriod);
+            liveChatPeriods);
+    org.mockito.Mockito.lenient()
+        .when(liveChatPeriods.deletion())
+        .thenReturn(
+            new de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule(
+                de.caritas.cob.userservice.api.service.deletionsettings.SettingTimeline.always(
+                    java.time.Duration.ofHours(48)),
+                java.time.LocalDateTime.of(2026, 12, 5, 12, 0)));
 
     CONSULTANT_AGENCY_SET.add(CONSULTANT_AGENCY_1);
   }
@@ -361,8 +367,7 @@ class SessionServiceTest {
   @Test
   void getArchivedSessionsForConsultant_Should_tellByWhenALiveChatIsRemoved() {
     // Product decision Dec 2026: an archived or ended Live Chat stays readable in the archive
-    // until the anonymous clean-up (2820 minutes after its status change, hourly run).
-    when(liveChatRetentionPeriod.minutes()).thenReturn(2820);
+    // until the anonymous clean-up (at most 48 hours after its status change).
     Consultant consultant = mock(Consultant.class);
     var archivedLiveChat =
         archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
@@ -383,7 +388,7 @@ class SessionServiceTest {
                     dto -> String.valueOf(dto.getSession().getLiveChatDeletionDate())));
 
     assertThat(dates)
-        .containsEntry(1L, "2026-12-06T14:00:00Z")
+        .containsEntry(1L, "2026-12-06T14:20:05Z")
         .containsEntry(2L, "2026-12-06T13:00:00Z")
         .containsEntry(3L, "null");
   }
@@ -391,7 +396,6 @@ class SessionServiceTest {
   @Test
   void getArchivedSessionsForConsultant_Should_promiseNoDeletionForAChatArchivedBeforeTheCleanup() {
     // #2856: a Live Chat archived before the deploy stays, so it shows no deletion date.
-    when(liveChatRetentionPeriod.minutes()).thenReturn(2820);
     Consultant consultant = mock(Consultant.class);
     var oldArchived = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
     oldArchived.setUpdateDate(java.time.LocalDateTime.of(2026, 12, 1, 10, 0));
@@ -447,7 +451,6 @@ class SessionServiceTest {
   @Test
   void getArchivedSessionsForConsultant_Should_promiseNoDeletionWhileAGuestIsKeepingTheirAccount() {
     // A conversion in progress is skipped by the clean-up: no date may be shown.
-    when(liveChatRetentionPeriod.minutes()).thenReturn(2820);
     Consultant consultant = mock(Consultant.class);
     var kept = archiveCandidate(1L, SessionStatus.IN_ARCHIVE, ConversationType.LIVE_CHAT, 1);
     kept.setUser(guestNamed("kept-guest"));
@@ -579,6 +582,42 @@ class SessionServiceTest {
     sessionService.initializeSession(USER, USER_DTO, false, CaseSharingModel.NONE);
 
     assertThat(savedModels.getFirst()).isEqualTo(CaseSharingModel.NONE);
+  }
+
+  /**
+   * ORISO-UserService#1050: whether a conversation is anonymous-style is stated when it is created.
+   * A guest is; a conversation routed to its counsellor by a link or booking never is, whatever
+   * postcode it carries; an enquiry is only when the request asks for it.
+   */
+  @Test
+  void theAnonymousStyleMark_Should_BeSetOnCreation_AndNeverForADirectlyAssignedConversation() {
+    when(sessionRepository.save(any(Session.class))).thenAnswer(i -> i.getArgument(0));
+    when(consultingTypeManager.getConsultingTypeSettings(any()))
+        .thenReturn(CONSULTING_TYPE_SETTINGS_SUCHT);
+    var asked = new UserDTO();
+    asked.setPostcode("10965");
+    asked.setAnonymousStyle(true);
+    asked.setConsultingType("0");
+    // The asked postcode alone asks for nothing.
+    var ordinary = new UserDTO();
+    ordinary.setPostcode("00000");
+    ordinary.setConsultingType("0");
+
+    assertThat(
+            sessionService
+                .initializeDirectSession(mock(Consultant.class), USER, asked, false)
+                .isAnonymousStyle())
+        .isFalse();
+    assertThat(sessionService.initializeSession(USER, ordinary, false, null).isAnonymousStyle())
+        .isFalse();
+    assertThat(sessionService.initializeSession(USER, asked, false, null).isAnonymousStyle())
+        .isTrue();
+    assertThat(
+            sessionService
+                .initializeSession(
+                    USER, ordinary, false, Session.RegistrationType.ANONYMOUS, SessionStatus.NEW)
+                .isAnonymousStyle())
+        .isTrue();
   }
 
   /** FE#2494 *4 (Codex): the write-once model must already be in the very first insert. */
@@ -1505,11 +1544,24 @@ class SessionServiceTest {
   }
 
   @Test
-  void isAnonymousStyleRegistration_Should_ReturnTrue_When_PostcodeIsZeros() {
-    Session session = easyRandom.nextObject(Session.class);
-    session.setPostcode("00000");
+  void isAnonymousStyleRegistration_Should_FollowTheStoredMark_AndNeverThePostcode() {
+    // ORISO-UserService#1050: finishing such a conversation may deactivate the account behind it.
+    var ordinary =
+        Session.builder()
+            .registrationType(Session.RegistrationType.REGISTERED)
+            .status(SessionStatus.NEW)
+            .postcode("00000")
+            .build();
+    var marked =
+        Session.builder()
+            .registrationType(Session.RegistrationType.REGISTERED)
+            .status(SessionStatus.NEW)
+            .postcode("10965")
+            .anonymousStyle(true)
+            .build();
 
-    assertThat(sessionService.isAnonymousStyleRegistration(session)).isTrue();
+    assertThat(sessionService.isAnonymousStyleRegistration(ordinary)).isFalse();
+    assertThat(sessionService.isAnonymousStyleRegistration(marked)).isTrue();
   }
 
   @Test
@@ -1517,6 +1569,7 @@ class SessionServiceTest {
     // ORISO-UserService#1697: stored registration facts decide, never the User-ID text.
     Session session = easyRandom.nextObject(Session.class);
     session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setAnonymousStyle(false);
     session.setPostcode("12345");
     session.getUser().setUsername("Anonymous-abc123");
 
@@ -1537,6 +1590,7 @@ class SessionServiceTest {
   void isAnonymousStyleRegistration_Should_ReturnFalse_When_NormalRegisteredSession() {
     Session session = easyRandom.nextObject(Session.class);
     session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setAnonymousStyle(false);
     session.setPostcode("12345");
     session.getUser().setUsername("regular-user");
 

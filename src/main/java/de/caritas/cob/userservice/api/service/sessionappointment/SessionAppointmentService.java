@@ -483,7 +483,8 @@ public class SessionAppointmentService {
       return true;
     }
     var sessionTenant = session.getTenantId() == null ? LEGACY_TENANT : session.getTenantId();
-    return callerTenant.equals(sessionTenant);
+    // An advice seeker's own conversation may belong to another Träger (ORISO-Frontend#3066).
+    return callerTenant.equals(sessionTenant) || (!caller.isConsultant() && isAsker(session));
   }
 
   private boolean isResponsibleCounsellor(Session session) {

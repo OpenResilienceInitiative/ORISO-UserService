@@ -98,4 +98,52 @@ class SessionSupervisorReturnsIT {
     cover.setIsActive(false);
     assertThat(supervisors.pendingReturns(original.getId())).doesNotContain(cover);
   }
+
+  /**
+   * Review of ORISO-UserService#2025: a queued room removal must not be dropped, nor the person let
+   * back in, for a counsellor who was deleted at once. A deletion that can still be cancelled
+   * changes nothing.
+   */
+  @Test
+  void aCounsellorDeletedAtOnceNoLongerBelongsInTheRoomsOfTheCase() {
+    var people = consultants.findAll().iterator();
+    var owner = people.next();
+    var supervisor = people.next();
+    owner.setMatrixUserId("@owner-2025:matrix");
+    supervisor.setMatrixUserId("@supervisor-2025:matrix");
+    var session = sessions.findAll().iterator().next();
+    session.setConsultant(owner);
+    supervisors.save(
+        SessionSupervisor.builder()
+            .session(session)
+            .supervisorConsultant(supervisor)
+            .addedByConsultant(owner)
+            .addedDate(LocalDateTime.now())
+            .isActive(true)
+            .build());
+    owner.setDeleteDate(LocalDateTime.now());
+    supervisor.setDeleteDate(LocalDateTime.now());
+
+    assertThat(owns(session.getId())).isTrue();
+    assertThat(supervises(session.getId())).isTrue();
+
+    owner.setDeletionImmediate(true);
+    supervisor.setDeletionImmediate(true);
+
+    assertThat(owns(session.getId())).isFalse();
+    assertThat(supervises(session.getId())).isFalse();
+  }
+
+  private boolean owns(Long sessionId) {
+    em.flush();
+    return sessions.existsByIdAndConsultantMatrixUserIdAndConsultantDeletionImmediateFalse(
+        sessionId, "@owner-2025:matrix");
+  }
+
+  private boolean supervises(Long sessionId) {
+    em.flush();
+    return supervisors
+        .existsBySessionIdAndIsActiveTrueAndSupervisorConsultantMatrixUserIdAndSupervisorConsultantDeletionImmediateFalse(
+            sessionId, "@supervisor-2025:matrix");
+  }
 }

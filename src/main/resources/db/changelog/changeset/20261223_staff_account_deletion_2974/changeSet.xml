@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-Frontend#2974, ADR-049 D7: what happens to the circles of a counsellor whose account is
+    deleted. valid_since stays NULL while the seeded default applies.
+  -->
+  <changeSet id="20261223-staff-account-circles-setting-2974" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <sqlCheck expectedResult="0">SELECT COUNT(*) FROM deletion_setting WHERE setting_key = 'deletion.staffAccount.circles'</sqlCheck>
+    </preConditions>
+    <insert tableName="deletion_setting">
+      <column name="setting_key" value="deletion.staffAccount.circles"/>
+      <column name="setting_value" value="TAKEOVER_PROPOSED"/>
+    </insert>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+  <!-- A run every minute looks for accounts that are due; almost every row has no date. -->
+  <changeSet id="20261223-idx-consultant-deletion-read-only-until-2974" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="consultant"/>
+      <columnExists tableName="consultant" columnName="deletion_read_only_until"/>
+      <not><indexExists tableName="consultant" indexName="idx_consultant_deletion_read_only_until"/></not>
+    </preConditions>
+    <createIndex tableName="consultant" indexName="idx_consultant_deletion_read_only_until">
+      <column name="deletion_read_only_until"/>
+    </createIndex>
+    <rollback><dropIndex tableName="consultant" indexName="idx_consultant_deletion_read_only_until"/></rollback>
+  </changeSet>
+  <!--
+    The record of a finished case handover outlives the counsellor who asked for it; the case
+    handover retention deletes it (ADR-049 D7). Deleting the account clears the reference.
+  -->
+  <changeSet id="20261223-case-handover-requester-nullable-2974" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="case_handover_request"/>
+      <columnExists tableName="case_handover_request" columnName="requester_consultant_id"/>
+    </preConditions>
+    <dropNotNullConstraint tableName="case_handover_request" columnName="requester_consultant_id" columnDataType="VARCHAR(36)"/>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+  <!-- Who started the handover: the same person, or the former owner who offered the case. -->
+  <changeSet id="20261223-case-handover-initiator-nullable-2974" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="case_handover_request"/>
+      <columnExists tableName="case_handover_request" columnName="initiator_consultant_id"/>
+    </preConditions>
+    <dropNotNullConstraint tableName="case_handover_request" columnName="initiator_consultant_id" columnDataType="VARCHAR(36)"/>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+  <!-- The bare ids of deleted counsellors, so a record still says that two entries are the same person. -->
+  <changeSet id="20261223-case-handover-deleted-counsellors-2974" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="case_handover_request"/>
+      <not><columnExists tableName="case_handover_request" columnName="deleted_requester_id"/></not>
+    </preConditions>
+    <addColumn tableName="case_handover_request">
+      <column name="deleted_requester_id" type="VARCHAR(36)"/>
+      <column name="deleted_previous_consultant_id" type="VARCHAR(36)"/>
+    </addColumn>
+    <rollback>
+      <dropColumn tableName="case_handover_request" columnName="deleted_requester_id"/>
+      <dropColumn tableName="case_handover_request" columnName="deleted_previous_consultant_id"/>
+    </rollback>
+  </changeSet>
+</databaseChangeLog>

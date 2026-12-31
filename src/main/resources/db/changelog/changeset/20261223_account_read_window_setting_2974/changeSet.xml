@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd">
+  <!--
+    ORISO-Frontend#2974, ADR-049 D7: how long the counsellor can still read the chats of an advice
+    seeker whose whole account was deleted. 48 hours is the value that was fixed until now.
+    valid_since stays NULL while the seeded default applies.
+  -->
+  <changeSet id="20261223-account-read-window-setting-2974" author="oriso">
+    <preConditions onFail="MARK_RAN" onError="HALT">
+      <sqlCheck expectedResult="0">SELECT COUNT(*) FROM deletion_setting WHERE setting_key = 'deletion.adviceSeekerAccount.readWindow'</sqlCheck>
+    </preConditions>
+    <insert tableName="deletion_setting">
+      <column name="setting_key" value="deletion.adviceSeekerAccount.readWindow"/>
+      <column name="setting_value" value="PT48H"/>
+    </insert>
+    <rollback><sql>SELECT 1</sql></rollback>
+  </changeSet>
+  <!-- A run every minute looks for accounts whose window is over; almost every row has no date. -->
+  <changeSet id="20261223-idx-user-deletion-read-only-until-2974" author="oriso">
+    <preConditions onFail="MARK_RAN">
+      <tableExists tableName="user"/>
+      <columnExists tableName="user" columnName="deletion_read_only_until"/>
+      <not><indexExists tableName="user" indexName="idx_user_deletion_read_only_until"/></not>
+    </preConditions>
+    <createIndex tableName="user" indexName="idx_user_deletion_read_only_until">
+      <column name="deletion_read_only_until"/>
+    </createIndex>
+    <rollback><dropIndex tableName="user" indexName="idx_user_deletion_read_only_until"/></rollback>
+  </changeSet>
+</databaseChangeLog>

@@ -106,6 +106,9 @@ public class CreateNewSessionFacade {
       ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO,
       List<NewSessionValidationConstraint> validationConstraints) {
 
+    createSessionFacade.refuseStaffAtAnotherTenant(
+        convertToUserDTO(userRegistrationDTO), user, extendedConsultingTypeResponseDTO);
+
     if (isNotBlank(userRegistrationDTO.getConsultantId())) {
       return createSessionFacade.createDirectUserSession(
           userRegistrationDTO.getConsultantId(),
@@ -114,29 +117,26 @@ public class CreateNewSessionFacade {
           extendedConsultingTypeResponseDTO);
     }
 
-    Long sessionId = null;
+    var sessionId =
+        createSessionFacade.createUserSession(
+            convertToUserDTO(userRegistrationDTO),
+            user,
+            extendedConsultingTypeResponseDTO,
+            validationConstraints,
+            () ->
+                joinGroupChatCentre(userRegistrationDTO, user, extendedConsultingTypeResponseDTO));
+    return new NewRegistrationResponseDto().sessionId(sessionId).status(HttpStatus.CREATED);
+  }
 
+  private void joinGroupChatCentre(
+      UserRegistrationDTO userRegistrationDTO,
+      User user,
+      ExtendedConsultingTypeResponseDTO extendedConsultingTypeResponseDTO) {
     var groupChat = extendedConsultingTypeResponseDTO.getGroupChat();
     if (nonNull(groupChat) && isTrue(groupChat.getIsGroupChat())) {
       createUserChatRelationFacade.initializeUserChatAgencyRelation(
           convertToUserDTO(userRegistrationDTO), user);
-      // Also create a session for group chat users
-      sessionId =
-          createSessionFacade.createUserSession(
-              convertToUserDTO(userRegistrationDTO),
-              user,
-              extendedConsultingTypeResponseDTO,
-              validationConstraints);
-    } else {
-      sessionId =
-          createSessionFacade.createUserSession(
-              convertToUserDTO(userRegistrationDTO),
-              user,
-              extendedConsultingTypeResponseDTO,
-              validationConstraints);
     }
-
-    return new NewRegistrationResponseDto().sessionId(sessionId).status(HttpStatus.CREATED);
   }
 
   private UserDTO convertToUserDTO(UserRegistrationDTO userRegistrationDTO) {

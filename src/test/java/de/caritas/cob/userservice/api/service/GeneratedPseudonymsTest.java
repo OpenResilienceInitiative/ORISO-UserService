@@ -113,4 +113,45 @@ class GeneratedPseudonymsTest {
       assertThat(vocabulary.contains(invalid)).as(invalid).isFalse();
     }
   }
+
+  @Test
+  void acceptsTheGeometryAndPersonsNamesTheFrontendRolls() {
+    // ORISO-Admin#1527 / ORISO-Frontend#3104: colour + shape, colour + given name.
+    assertThat(vocabulary.containsHandle("blau_kreis_4821")).isTrue();
+    assertThat(vocabulary.containsHandle("blue_circle_4821")).isTrue();
+    assertThat(vocabulary.containsHandle("blau_mika_4821")).isTrue();
+    assertThat(vocabulary.containsHandle("blue_zhenya_4821")).isTrue();
+    assertThat(vocabulary.contains("Blauer Kreis 4821")).isTrue();
+    assertThat(vocabulary.contains("Blau Mika 4821")).isTrue();
+  }
+
+  @Test
+  void refusesSetNamesTheFrontendNeverRolls() {
+    // Symbol pairs are never rolled, and a set name always carries its four digits.
+    assertThat(vocabulary.containsHandle("gelb_stern_4821")).isFalse();
+    assertThat(vocabulary.containsHandle("rosa_dreieck_4821")).isFalse();
+    assertThat(vocabulary.containsHandle("azul_cruz_4821")).isFalse();
+    assertThat(vocabulary.containsHandle("blau_kreis_99")).isFalse();
+    assertThat(vocabulary.contains("Gelber Stern 4821")).isFalse();
+    assertThat(vocabulary.contains("Blauer Kreis")).isFalse();
+    assertThat(vocabulary.contains("Blauer Kreis 0821")).isFalse();
+  }
+
+  @Test
+  void refusesATriangleInEveryColour() throws Exception {
+    // Coloured triangles were badges in the Nazi camps; the Frontend no longer rolls the shape.
+    assertThat(vocabulary.containsHandle("blau_dreieck_4821")).isFalse();
+    assertThat(vocabulary.containsHandle("vert_triangle_4821")).isFalse();
+    assertThat(vocabulary.containsHandle("blue_triangle_4821")).isFalse();
+    assertThat(vocabulary.contains("Blaues Dreieck 4821")).isFalse();
+    var setNames =
+        new ObjectMapper()
+            .readTree(getClass().getResourceAsStream("/identity/set-pseudonym-names.json"));
+    for (var list : new String[] {"handleBases", "displayNames"}) {
+      assertThat(setNames.get(list)).isNotEmpty();
+      assertThat(setNames.get(list))
+          .extracting(name -> name.asText().toLowerCase(java.util.Locale.ROOT))
+          .noneMatch(name -> name.matches(".*(dreieck|tri[aá]ng|треугольник|трикутник).*"));
+    }
+  }
 }
