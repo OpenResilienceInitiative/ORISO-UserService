@@ -22,7 +22,12 @@ class LiveChatAccountClaimServiceTest {
       mock(ArchivedBeforeCleanupStart.class);
   private final LiveChatAccountClaimService claims =
       new LiveChatAccountClaimService(
-          mock(LiveChatInactivityFence.class), users, sessions, records, archivedBeforeStart);
+          mock(LiveChatInactivityFence.class),
+          users,
+          sessions,
+          records,
+          archivedBeforeStart,
+          new GuestAccountRetention(users));
   private static final String INTENT = "123e4567-e89b-12d3-a456-426614174000";
 
   @Test
@@ -32,7 +37,7 @@ class LiveChatAccountClaimServiceTest {
     var record = claims.claimConversion("guest", INTENT, "chosen-password-123");
     assertThat(record.getLifecycle()).isEqualTo(LiveChatAccountLifecycle.PROMOTION_PENDING);
     when(records.findForUpdate("guest")).thenReturn(Optional.of(record));
-    assertThat(claims.claimCleanup("guest")).isFalse();
+    assertThat(claims.claimCleanup("guest", dueUntil(CUTOFF))).isFalse();
     claims.claimConversion("guest", INTENT, "chosen-password-123");
     assertThatThrownBy(() -> claims.claimConversion("guest", INTENT, "different-password-123"))
         .isInstanceOf(
@@ -104,7 +109,7 @@ class LiveChatAccountClaimServiceTest {
   void missingInactivityRowKeepsLegacyFinishDisableButProvidesNoReactivationProof() {
     guest();
     when(records.findForUpdate("guest")).thenReturn(Optional.empty());
-    assertThat(claims.claimNormalFinish("guest"))
+    assertThat(claims.claimNormalFinish("guest", 1L))
         .isEqualTo(LiveChatAccountClaimService.FinishMode.LEGACY_DISABLE);
     var saved = org.mockito.ArgumentCaptor.forClass(LiveChatAccountClaim.class);
     verify(records).save(saved.capture());
@@ -116,13 +121,130 @@ class LiveChatAccountClaimServiceTest {
     guest();
     when(records.findForUpdate("guest")).thenReturn(Optional.empty());
     when(records.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
-    assertThat(claims.claimCleanup("guest")).isTrue();
+    assertThat(claims.claimCleanup("guest", dueUntil(CUTOFF))).isTrue();
     var saved = org.mockito.ArgumentCaptor.forClass(LiveChatAccountClaim.class);
     verify(records).save(saved.capture());
     when(records.findForUpdate("guest")).thenReturn(Optional.of(saved.getValue()));
     assertThatThrownBy(() -> claims.claimConversion("guest", INTENT, "chosen-password-123"))
         .isInstanceOf(
             de.caritas.cob.userservice.api.exception.httpresponses.ConflictException.class);
+  }
+
+  @Test
+  void lockingTheLoginIsRefusedWhileThePersonIsCounselledElsewhere() {
+    var user = guest();
+    var counselling = new Session();
+    counselling.setTenantId(2L);
+    counselling.setRegistrationType(Session.RegistrationType.REGISTERED);
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(registeredLiveChat(), counselling));
+
+    assertThat(claims.claimCleanup("guest", dueUntil(CUTOFF))).isFalse();
+    verify(records, never()).save(any());
+  }
+
+  @Test
+  void lockingTheLoginIsRefusedForSomebodyInAGroupChat() {
+    var user = guest();
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(registeredLiveChat()));
+    when(users.takesPartInGroupChat("guest")).thenReturn(true);
+
+    assertThat(claims.claimCleanup("guest", dueUntil(CUTOFF))).isFalse();
+    verify(records, never()).save(any());
+  }
+
+  @Test
+  void theLoginIsStillLockedWhenThePersonHasOnlyLiveChats() {
+    var user = guest();
+    var guestChat = new Session();
+    guestChat.setRegistrationType(Session.RegistrationType.ANONYMOUS);
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(guestChat));
+
+    assertThat(claims.claimCleanup("guest", dueUntil(CUTOFF))).isTrue();
+  }
+
+  /** The same rule as for deleting the account: a registration is counselling. */
+  @Test
+  void anOldRegistrationWithTheLiveChatMarkDoesNotLockTheLogin() {
+    var user = guest();
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(registeredLiveChat()));
+    when(sessions.findByUser(user)).thenReturn(List.of(registeredLiveChat()));
+    when(users.findById("guest")).thenReturn(Optional.of(user));
+
+    assertThat(claims.claimCleanup("guest", dueUntil(CUTOFF))).isFalse();
+    assertThat(claims.keepsLoginForOtherCounselling("guest", dueUntil(CUTOFF))).isTrue();
+    verify(records, never()).save(any());
+  }
+
+  /** Only a conversion in progress goes first; any other claim left the chat running forever. */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(LiveChatAccountLifecycle.class)
+  void aClaimDoesNotKeepAForgottenChatRunning(LiveChatAccountLifecycle lifecycle) {
+    var user = guest();
+    when(users.findById("guest")).thenReturn(Optional.of(user));
+    when(sessions.findByUser(user)).thenReturn(List.of(registeredLiveChat()));
+    when(records.existsById("guest")).thenReturn(true);
+    when(records.existsByUserIdAndLifecycle("guest", lifecycle)).thenReturn(true);
+
+    assertThat(claims.keepsLoginForOtherCounselling("guest", dueUntil(CUTOFF)))
+        .isEqualTo(lifecycle != LiveChatAccountLifecycle.PROMOTION_PENDING);
+  }
+
+  @Test
+  void lockingTheLoginIsRefusedWhileAnotherLiveChatRuns() {
+    var user = guest();
+    var forgotten = retained(Session.SessionStatus.IN_PROGRESS, CUTOFF.minusDays(1));
+    var running = retained(Session.SessionStatus.IN_PROGRESS, CUTOFF.plusMinutes(5));
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUserForUpdate(user)).thenReturn(List.of(forgotten, running));
+
+    assertThat(claims.claimCleanup("guest", dueUntil(CUTOFF))).isFalse();
+    verify(records, never()).save(any());
+
+    // Forgotten as well: nothing needs the login any more.
+    running.setUpdateDate(CUTOFF.minusHours(1));
+    assertThat(claims.claimCleanup("guest", dueUntil(CUTOFF))).isTrue();
+  }
+
+  @Test
+  void finishingByHandKeepsTheLoginWithoutAClaimWhileThePersonIsCounselledElsewhere() {
+    var user = guest();
+    var finished = retained(Session.SessionStatus.IN_PROGRESS, CUTOFF);
+    finished.setId(1L);
+    var counselling = retained(Session.SessionStatus.IN_ARCHIVE, CUTOFF);
+    counselling.setRegistrationType(Session.RegistrationType.REGISTERED);
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    when(sessions.findByUser(user)).thenReturn(List.of(finished, counselling));
+
+    assertThat(claims.claimNormalFinish("guest", 1L))
+        .isEqualTo(LiveChatAccountClaimService.FinishMode.KEEP_IDENTITY);
+    assertThat(claims.claimIdentityDeactivationAfterFinish("guest", 1L)).isFalse();
+    verify(records, never()).save(any());
+  }
+
+  @Test
+  void marksTheOverdueChatNextToRegisteredCounselling() {
+    var chat = overdueChatOf(LiveChatAccountLifecycle.PROMOTED);
+    when(records.findForUpdate("guest")).thenReturn(Optional.empty());
+    var counselling = retained(Session.SessionStatus.IN_ARCHIVE, CUTOFF.minusDays(30));
+    counselling.setId(8L);
+    counselling.setRegistrationType(Session.RegistrationType.REGISTERED);
+    when(sessions.findByUserForUpdate(chat.getUser())).thenReturn(List.of(chat, counselling));
+
+    assertThat(claims.claimOverdueChatOfKeptAccount(7L, dueUntil(CUTOFF))).isTrue();
+    assertThat(chat.getDeleteDate()).isNotNull();
+    assertThat(counselling.getDeleteDate()).isNull();
+  }
+
+  private static Session registeredLiveChat() {
+    var session = new Session();
+    session.setTenantId(1L);
+    session.setRegistrationType(Session.RegistrationType.REGISTERED);
+    session.setAnonymousStyle(true);
+    return session;
   }
 
   @Test

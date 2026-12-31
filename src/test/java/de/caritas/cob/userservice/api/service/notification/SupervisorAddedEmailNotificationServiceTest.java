@@ -137,6 +137,27 @@ class SupervisorAddedEmailNotificationServiceTest {
     verify(emailDelivery).send(eq(8L), any(), any(), eq("supervisor@example.org"), any());
   }
 
+  /** ORISO-Frontend#3066: account with 8, conversation with 9; the conversation's Träger writes. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void teamChangeMailsAreThoseOfTheConversationsTenant(boolean added) {
+    var session = session(ConversationType.AGENCY_COUNSELLING);
+    session.setTenantId(9L);
+    when(sessions.findById(42L)).thenReturn(Optional.of(session));
+    when(emailRoutes.resolve(8L)).thenReturn(Optional.of(routeSettings()));
+    when(emailRoutes.resolve(9L)).thenReturn(Optional.of(routeSettings()));
+    traegerSettings(8L, new Settings().featureAskerEmailEnabled(false));
+    traegerSettings(9L, new Settings().featureAskerEmailEnabled(true));
+
+    if (added)
+      service.notifySupervisorAdded(askerOfTenant(8L), supervisorWithMail(), 42L, null, null);
+    else service.notifySupervisorRemoved(askerOfTenant(8L), supervisorWithMail(), 42L, null, null);
+
+    verify(emailDelivery).send(eq(9L), any(), any(), eq("asker@example.org"), any());
+    verify(emailDelivery).send(eq(9L), any(), any(), eq("supervisor@example.org"), any());
+    verify(emailDelivery, never()).send(eq(8L), any(), any(), any(), any());
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void teamChangeMailSkipsTheAdviceSeekerWhenTheSessionTypesEmailIsOff(boolean added) {

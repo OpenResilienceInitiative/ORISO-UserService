@@ -645,6 +645,7 @@ class EmailNotificationFacadeTest {
   void sendReassignRequestNotification_Should_SendEmail_When_askerHasValidMailAddress() {
     var session = new EasyRandom().nextObject(Session.class);
     session.setConversationType(ConversationType.AGENCY_COUNSELLING);
+    session.setTenantId(1L);
     session.getUser().setTenantId(1L);
     when(sessionService.getSessionByMatrixRoomId(any())).thenReturn(session);
     session.getUser().setEmail("mail@valid.de");
@@ -663,6 +664,7 @@ class EmailNotificationFacadeTest {
   void sendReassignRequestNotification_ShouldNot_SendEmail_When_tenantForbidsAskerEmail() {
     var session = new EasyRandom().nextObject(Session.class);
     session.setConversationType(ConversationType.AGENCY_COUNSELLING);
+    session.setTenantId(7L);
     session.getUser().setTenantId(7L);
     when(sessionService.getSessionByMatrixRoomId(any())).thenReturn(session);
     session.getUser().setEmail("mail@valid.de");
@@ -687,6 +689,7 @@ class EmailNotificationFacadeTest {
   void sendReassignRequestNotification_ShouldNot_SendEmail_When_tenantPolicyIsUnreadable() {
     var session = new EasyRandom().nextObject(Session.class);
     session.setConversationType(ConversationType.AGENCY_COUNSELLING);
+    session.setTenantId(7L);
     session.getUser().setTenantId(7L);
     when(sessionService.getSessionByMatrixRoomId(any())).thenReturn(session);
     session.getUser().setEmail("mail@valid.de");
@@ -944,6 +947,71 @@ class EmailNotificationFacadeTest {
         USER, CONSULTANT_WITH_PSEUDONYM, new TenantData(8L, "other"));
     verifyNoInteractions(mailService);
     assertThat(TenantContext.getCurrentTenant()).isNull();
+  }
+
+  /** ORISO-Frontend#3066: the mail about a conversation is its Träger's, not the account's. */
+  @Test
+  void automaticNoticeReachesTheAdviceSeekerOfAnotherTenantsConversation() {
+    USER.setTenantId(7L);
+    var session = new Session();
+    session.setUser(USER);
+    session.setTenantId(8L);
+    session.setConversationType(ConversationType.AGENCY_COUNSELLING);
+
+    emailNotificationFacade.sendInquiryAcceptedNotification(
+        USER, CONSULTANT, new TenantData(8L, "other"), session);
+
+    var sent = org.mockito.ArgumentCaptor.forClass(MailsDTO.class);
+    verify(mailService).sendEmailNotification(sent.capture());
+    assertThat(sent.getValue().getMails().get(0).getTemplateData())
+        .filteredOn(item -> List.of("tenantId", "recipientTenantId").contains(item.getKey()))
+        .hasSize(2)
+        .allSatisfy(item -> assertThat(item.getValue()).isEqualTo("8"));
+    verify(tenants, times(0)).getRestrictedTenantDataFresh(7L);
+  }
+
+  @Test
+  void automaticNoticeRefusesASessionOfAnotherPersonOrTenant() {
+    USER.setTenantId(7L);
+    var stranger = new User("stranger", null, "stranger", "stranger@email.de", false);
+    var strangersSession = new Session();
+    strangersSession.setUser(stranger);
+    strangersSession.setTenantId(8L);
+    var otherTenantsSession = new Session();
+    otherTenantsSession.setUser(USER);
+    otherTenantsSession.setTenantId(9L);
+
+    emailNotificationFacade.sendInquiryAcceptedNotification(
+        USER, CONSULTANT, new TenantData(8L, "other"), strangersSession);
+    emailNotificationFacade.sendInquiryAcceptedNotification(
+        USER, CONSULTANT, new TenantData(8L, "other"), otherTenantsSession);
+
+    verifyNoInteractions(mailService);
+  }
+
+  @Test
+  void reassignmentMailFollowsThePolicyOfTheConversationsTenant() {
+    var session = new EasyRandom().nextObject(Session.class);
+    session.setConversationType(ConversationType.AGENCY_COUNSELLING);
+    session.setTenantId(8L);
+    session.getUser().setTenantId(7L);
+    session.getUser().setEmail("mail@valid.de");
+    session
+        .getUser()
+        .setNotificationsSettings(
+            JsonSerializationUtils.serializeToJsonString(new NotificationsSettingsDTO()));
+    when(sessionService.getSessionByMatrixRoomId(any())).thenReturn(session);
+    when(tenants.getRestrictedTenantDataFresh(8L))
+        .thenReturn(
+            new de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO()
+                .id(8L)
+                .settings(
+                    new de.caritas.cob.userservice.tenantservice.generated.web.model.Settings()
+                        .featureAskerEmailEnabled(false)));
+
+    emailNotificationFacade.sendReassignRequestNotification("id", null);
+
+    verifyNoInteractions(mailService);
   }
 
   @Test

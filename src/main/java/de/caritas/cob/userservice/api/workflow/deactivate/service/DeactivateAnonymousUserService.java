@@ -14,6 +14,7 @@ import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.SessionRepository;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatAccountClaimService;
 import de.caritas.cob.userservice.api.service.livechat.LiveChatPeriods;
+import de.caritas.cob.userservice.api.service.livechat.LiveChatSchedule;
 import jakarta.transaction.Transactional;
 import java.util.List;
 import java.util.Set;
@@ -52,26 +53,33 @@ public class DeactivateAnonymousUserService {
             .map(Session::getUser)
             .map(User::getUserId)
             .distinct()
-            .filter(this::tryClaimCleanup)
+            .filter(userId -> tryClaimCleanup(userId, schedule))
             .collect(Collectors.toSet());
     var chatsOfKeptAccounts =
         staleAnonymousSessions.stream()
             .filter(session -> !claimedUsers.contains(session.getUser().getUserId()))
-            // The same person's written counselling is no live chat and never goes stale here.
-            .filter(session -> session.getRegistrationType() == ANONYMOUS)
-            .filter(session -> claims.accountWasKept(session.getUser().getUserId()))
+            .filter(session -> endsWithoutTheAccount(session, schedule))
             .collect(Collectors.toSet());
     staleAnonymousSessions.removeIf(
         session -> !claimedUsers.contains(session.getUser().getUserId()));
     deactivateAnonymousUsersAndSessions(staleAnonymousSessions);
-    // A guest who kept the account (ORISO-Admin#1366): the forgotten chat ends, so that its
-    // deletion period starts. The account stays active.
+    // A guest who kept the account (ORISO-Admin#1366), or somebody who is counselled elsewhere too
+    // (ORISO-Frontend#3066): the forgotten chat ends. The account stays active.
     performSessionDeactivationActions(chatsOfKeptAccounts);
   }
 
-  private boolean tryClaimCleanup(String userId) {
+  private boolean endsWithoutTheAccount(Session session, LiveChatSchedule schedule) {
+    var userId = session.getUser().getUserId();
+    if (claims.accountWasKept(userId)) {
+      // A kept account's written counselling is no live chat and never goes stale here.
+      return session.getRegistrationType() == ANONYMOUS;
+    }
+    return claims.keepsLoginForOtherCounselling(userId, schedule);
+  }
+
+  private boolean tryClaimCleanup(String userId, LiveChatSchedule schedule) {
     try {
-      return claims.claimCleanup(userId);
+      return claims.claimCleanup(userId, schedule);
     } catch (RuntimeException exception) {
       log.warn(
           "Cleanup claim failed; user skipped. Failure type: {}",

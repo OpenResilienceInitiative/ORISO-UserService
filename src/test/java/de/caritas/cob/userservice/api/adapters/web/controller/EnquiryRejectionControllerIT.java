@@ -248,6 +248,22 @@ class EnquiryRejectionControllerIT {
     assertThat(feed()).hasSize(1);
   }
 
+  /** ORISO-Frontend#3066: the person asked this Träger, whatever Träger holds their account. */
+  @Test
+  void anAdviceSeekerRegisteredWithAnotherTenantIsToldAboutTheRejection() throws Exception {
+    jdbc.update("UPDATE user SET tenant_id=8 WHERE user_id=?", seekerId);
+    try {
+      mvc.perform(post("/users/sessions/{sessionId}/rejection", sessionId))
+          .andExpect(status().isNoContent());
+
+      assertThat(rejections.findById(sessionId).orElseThrow().getRecipientOutcome())
+          .isEqualTo(EnquiryRejection.RecipientOutcome.DELIVERED);
+      assertThat(feed()).hasSize(1);
+    } finally {
+      jdbc.update("UPDATE user SET tenant_id=7 WHERE user_id=?", seekerId);
+    }
+  }
+
   @Test
   void agencyCounsellorCanRejectSubmittedUnassignedEnquiry() throws Exception {
     mvc.perform(post("/users/sessions/{sessionId}/rejection", sessionId))
@@ -1329,13 +1345,13 @@ class EnquiryRejectionControllerIT {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-  void freshIneligibleRecipientStillConfirmsVerifiedClosureWithoutRedirect(boolean foreignTenant)
+  void freshIneligibleRecipientStillConfirmsVerifiedClosureWithoutRedirect(boolean accountDeleted)
       throws Exception {
     org.mockito.Mockito.doAnswer(
             call -> {
-              if (foreignTenant) {
+              if (accountDeleted) {
                 var current = users.findById(seekerId).orElseThrow();
-                current.setTenantId(8L);
+                current.setDeleteDate(LocalDateTime.now());
                 users.save(current);
               } else {
                 lifecycle.assignAtCreation(seekerId, 7L, 12, 0L, java.time.Instant.now());
@@ -1351,12 +1367,12 @@ class EnquiryRejectionControllerIT {
     assertThat(rejections.findById(sessionId).orElseThrow().getRecipientOutcome())
         .isEqualTo(EnquiryRejection.RecipientOutcome.SUPPRESSED);
     assertThat(feed()).isEmpty();
-    if (foreignTenant)
+    if (accountDeleted)
       TenantContext.runIn(
           0L,
           () -> {
             var current = users.findById(seekerId).orElseThrow();
-            current.setTenantId(7L);
+            current.setDeleteDate(null);
             users.save(current);
           });
   }

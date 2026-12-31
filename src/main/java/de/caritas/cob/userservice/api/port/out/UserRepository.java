@@ -25,6 +25,18 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
 
   Optional<User> findByMatrixUserIdAndDeleteDateIsNull(String matrixUserId);
 
+  /**
+   * The advice seeker of a conversation the caller has already resolved and may read, also when
+   * they registered with another Träger than the conversation's (ORISO-Frontend#3066). Native on
+   * purpose: the tenant filter would hide that account. Never call it with an id from a request.
+   */
+  @Query(
+      value =
+          "SELECT u.* FROM user u JOIN session s ON s.user_id = u.user_id"
+              + " WHERE s.id = :sessionId AND u.delete_date IS NULL",
+      nativeQuery = true)
+  Optional<User> findSeekerOfSession(@Param("sessionId") Long sessionId);
+
   /** Like the query of the same name for counsellors, for advice seekers. */
   @Query(
       """
@@ -91,6 +103,10 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
       "SELECT COUNT(user) > 0 FROM User user WHERE user.userId = :userId"
           + " AND user.temporaryAccountSnapshot.deletionStartedAt IS NOT NULL")
   boolean isTemporaryAccountDeletionStarted(@Param("userId") String userId);
+
+  /** Whether the person takes part in a group chat, of whatever centre or Träger. */
+  @Query("SELECT COUNT(uc) > 0 FROM UserChat uc WHERE uc.user.userId = :userId")
+  boolean takesPartInGroupChat(@Param("userId") String userId);
 
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT user FROM User user WHERE user.userId = :userId")
@@ -277,19 +293,61 @@ public interface UserRepository extends CrudRepository<User, String>, UserRowLoc
   /**
    * Advice seekers whose only Beratungsstelle is the given one, by session or membership
    * (ORISO-Admin#1524): deleting the Beratungsstelle deletes them. The technical group-chat users
-   * go with their Träger only. Counted for the deletion preview.
+   * go with their Träger only. An account registered with another Träger than the Beratungsstelle's
+   * ({@code centreTenant}, null without several Träger) stays (ORISO-Frontend#3066). Counted for
+   * the deletion preview.
+   *
+   * <p>Call it across all Träger: a session with any of them keeps the account, and so does a group
+   * chat that is not only this Beratungsstelle's, see {@link #isInGroupChatOutsideAgency}. {@code
+   * onlyTenant} limits who is counted, see {@code CentreOwner#onlyTenant()}.
    */
   @Query(
       "SELECT COUNT(u) "
           + "FROM User u WHERE u.deleteDate IS NULL"
           + " AND u.userId NOT LIKE 'group-chat-system%'"
-          + " AND (EXISTS (SELECT 1 FROM Session s WHERE s.user = u AND s.agencyId = :agencyId)"
+          + " AND (:onlyTenant IS NULL OR u.tenantId = :onlyTenant)"
+          + " AND (EXISTS (SELECT 1 FROM Session s WHERE s.user = u AND s.agencyId = :agencyId"
+          + " AND (:onlyTenant IS NULL OR COALESCE(s.tenantId, 1L) = :onlyTenant))"
           + " OR EXISTS (SELECT 1 FROM UserAgency ua WHERE ua.user = u AND ua.agencyId = :agencyId))"
           + " AND NOT EXISTS (SELECT 1 FROM Session s2 WHERE s2.user = u"
-          + " AND s2.agencyId <> :agencyId AND s2.deleteDate IS NULL)"
+          + " AND s2.deleteDate IS NULL AND (s2.agencyId <> :agencyId"
+          + " OR (s2.agencyId = :agencyId AND :onlyTenant IS NOT NULL"
+          + " AND COALESCE(s2.tenantId, 1L) <> :onlyTenant)))"
           + " AND NOT EXISTS (SELECT 1 FROM UserAgency ua2 WHERE ua2.user = u"
-          + " AND ua2.agencyId <> :agencyId)")
-  long countActiveAdviceSeekersOnlyInAgency(@Param("agencyId") Long agencyId);
+          + " AND ua2.agencyId <> :agencyId)"
+          + " AND NOT EXISTS (SELECT 1 FROM UserChat uc JOIN uc.chat c LEFT JOIN c.chatAgencies ca"
+          + " WHERE uc.user = u AND c.deletionDueAt IS NULL"
+          + " AND (ca.agencyId IS NULL OR ca.agencyId <> :agencyId))"
+          + " AND (:centreTenant IS NULL OR COALESCE(u.tenantId, 1) = :centreTenant)")
+  long countActiveAdviceSeekersOnlyInAgency(
+      @Param("agencyId") Long agencyId,
+      @Param("centreTenant") Long centreTenant,
+      @Param("onlyTenant") Long onlyTenant);
+
+  /**
+   * Whether the person takes part in a group chat that does not go with the given Beratungsstelle:
+   * one that has another centre, of whatever Träger, or none. One that is being deleted does not
+   * count. Joining a self-help group leaves nothing but this link (ORISO-Frontend#3066).
+   */
+  @Query(
+      "SELECT COUNT(uc) > 0 FROM UserChat uc JOIN uc.chat c LEFT JOIN c.chatAgencies ca"
+          + " WHERE uc.user.userId = :userId AND c.deletionDueAt IS NULL"
+          + " AND (ca.agencyId IS NULL OR ca.agencyId <> :agencyId)")
+  boolean isInGroupChatOutsideAgency(
+      @Param("userId") String userId, @Param("agencyId") Long agencyId);
+
+  /**
+   * The centres of the group chats the person takes part in, the chat joined last first. One that
+   * is being deleted does not count (ORISO-Frontend#3066).
+   */
+  @Query(
+      "SELECT new de.caritas.cob.userservice.api.port.out.GroupChatCentre("
+          + "ca.agencyId, COALESCE(owner.tenantId, 1L))"
+          + " FROM UserChat uc JOIN uc.chat c LEFT JOIN c.chatOwner owner"
+          + " LEFT JOIN c.chatAgencies ca"
+          + " WHERE uc.user.userId = :userId AND c.deletionDueAt IS NULL"
+          + " ORDER BY uc.id DESC, ca.id")
+  List<GroupChatCentre> findCentresOfGroupChatsOf(@Param("userId") String userId);
 
   /**
    * The advice seekers {@link #countActiveAdviceSeekersOfTenant(Long)} counts (ORISO-Admin#1525).

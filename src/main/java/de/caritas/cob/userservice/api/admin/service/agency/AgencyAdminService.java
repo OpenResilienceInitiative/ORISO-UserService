@@ -145,16 +145,21 @@ public class AgencyAdminService {
   }
 
   /**
-   * Marks one agency for deletion in AgencyService, as the calling admin. AgencyService refuses an
-   * agency that still has counsellors, so the Träger deletion marks those first.
+   * Marks one agency for deletion in AgencyService, as the calling admin. AgencyService then has
+   * what belongs to the agency marked here (ORISO-Admin#1524) and says whether all of it was.
    *
    * @param agencyId the agency
+   * @throws AgencyDeletionIncompleteException when the agency is marked but something that belongs
+   *     to it is not
    */
   public void markAgencyForDeletion(Long agencyId) {
     AdminAgencyControllerApi controllerApi =
         agencyAdminServiceApiControllerFactory.createControllerApi();
     addDefaultHeaders(controllerApi.getApiClient());
-    controllerApi.deleteAgency(agencyId);
+    var result = controllerApi.deleteAgency(agencyId);
+    if (result == null || !Boolean.TRUE.equals(result.getComplete())) {
+      throw new AgencyDeletionIncompleteException(agencyId);
+    }
   }
 
   public void addDefaultHeaders(ApiClient apiClient) {

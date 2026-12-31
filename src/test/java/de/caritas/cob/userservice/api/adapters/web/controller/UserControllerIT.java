@@ -99,6 +99,7 @@ import de.caritas.cob.userservice.api.service.session.EnquiryOpenedService;
 import de.caritas.cob.userservice.api.service.session.SessionConsentService;
 import de.caritas.cob.userservice.api.service.session.SessionService;
 import de.caritas.cob.userservice.api.service.user.UserAccountService;
+import de.caritas.cob.userservice.api.tenant.ServingTenant;
 import de.caritas.cob.userservice.api.tenant.TenantContext;
 import de.caritas.cob.userservice.tenantservice.generated.web.model.RestrictedTenantDTO;
 import java.util.*;
@@ -135,6 +136,7 @@ import org.springframework.test.web.servlet.MockMvc;
   UserRegistrationControllerDelegate.class,
   UserConsultantControllerDelegate.class,
   UserSupportControllerDelegate.class,
+  ServingTenant.class,
   ApiResponseEntityExceptionHandler.class,
   EncodeUsernameJsonDeserializer.class,
   UrlDecodePasswordJsonDeserializer.class,

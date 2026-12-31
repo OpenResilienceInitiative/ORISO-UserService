@@ -305,6 +305,38 @@ class MultiTenantRegistrationIT {
         .enroll(createdUserIds.getFirst(), TENANT, inactivityPolicy);
   }
 
+  /**
+   * ORISO-Frontend#3066: the account is registered with one Träger, the centre belongs to another
+   * one that allows generated names only. So saving the session data fails after the session was
+   * stored in the centre's Träger, and the registration must leave nothing behind in either.
+   */
+  @Test
+  void aFailedRegistrationAtAnotherTenantsCentreLeavesNoSessionAndNoAccount() throws Exception {
+    long registrationTenant = 1L;
+    var freeNames = ChatRecoveryPolicyFixtures.tenant().id(registrationTenant);
+    freeNames.getSettings().setFeatureDisplayNameEditableAgencyCounsellingEnabled(true);
+    when(tenantService.getRestrictedTenantDataFresh(registrationTenant)).thenReturn(freeNames);
+    var generatedNames = ChatRecoveryPolicyFixtures.tenant().id(TENANT);
+    generatedNames.getSettings().setFeatureDisplayNameEditableAgencyCounsellingEnabled(false);
+    when(tenantService.getRestrictedTenantDataFresh(TENANT)).thenReturn(generatedNames);
+    // The registration settles its Träger with the first read, e.g. the main Träger as fallback.
+    var centre = agencyService.getAgency(AGENCY);
+    when(agencyService.getAgencyWithoutCaching(AGENCY))
+        .thenReturn(new AgencyDTO().id(AGENCY).tenantId(registrationTenant).consultingType(1))
+        .thenReturn(centre);
+
+    var result = mockMvc.perform(register(Map.of("displayName", "Synthetic Alias"))).andReturn();
+
+    assertStatus(result, 500);
+    assertThat(createdUserIds).hasSize(1);
+    var userId = createdUserIds.getFirst();
+    assertThat(Tenants.acrossAll(() -> sessionRepository.findByUserUserId(userId)))
+        .extracting(Session::getTenantId)
+        .isEmpty();
+    assertThat(Tenants.acrossAll(() -> userRepository.findById(userId))).isEmpty();
+    org.mockito.Mockito.verify((IdentityAccountRemover) identityClient).rollbackUser(userId);
+  }
+
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
     "'  Éloïse 🌻  ',true,'Éloïse 🌻'",

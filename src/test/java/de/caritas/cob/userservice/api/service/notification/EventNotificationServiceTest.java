@@ -743,6 +743,7 @@ class EventNotificationServiceTest {
     new AddonNotificationService(
             userRepository,
             consultantRepository,
+            mock(de.caritas.cob.userservice.api.port.out.SessionRepository.class),
             eventNotificationService,
             mock(AddonNotificationMailer.class))
         .create(

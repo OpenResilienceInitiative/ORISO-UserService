@@ -24,6 +24,9 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class TopicDuplicateService {
 
+  /** Rows without a Träger belong to the first one. */
+  private static final Long LEGACY_TENANT = 1L;
+
   private final @NonNull SessionRepository sessionRepository;
   private final @NonNull FurtherCounsellingSettings settings;
   private final @NonNull MatrixSessionSystemMessageService systemMessages;
@@ -44,7 +47,10 @@ public class TopicDuplicateService {
         session.getCreateDate());
   }
 
-  /** The asker's other accepted 1:1 conversations on the same topic. */
+  /**
+   * The asker's other accepted 1:1 conversations on the same topic, at the same Träger: another one
+   * is not to learn about this conversation (ORISO-Frontend#3066).
+   */
   public List<Session> otherActiveSameTopicSessions(Session session) {
     if (session == null || session.getMainTopicId() == null || session.getUser() == null) {
       return List.of();
@@ -53,8 +59,13 @@ public class TopicDuplicateService {
         .findByUserAndMainTopicId(session.getUser(), session.getMainTopicId())
         .stream()
         .filter(other -> !Objects.equals(other.getId(), session.getId()))
+        .filter(other -> tenantOf(other).equals(tenantOf(session)))
         .filter(other -> TopicDuplicateRule.counts(facts(other)))
         .toList();
+  }
+
+  private static Long tenantOf(Session session) {
+    return session.getTenantId() == null ? LEGACY_TENANT : session.getTenantId();
   }
 
   /** Accepted same-topic conversations that started before this one. */

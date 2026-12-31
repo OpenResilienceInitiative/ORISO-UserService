@@ -17,10 +17,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
- * Deletes the overdue live chats of guests who kept their account (Frank, 22 Dec 2026,
- * ORISO-Admin#1366). Only the live chat goes, with its Matrix room; the account and its written
- * counselling stay. Guests who did not keep the account are deleted as a whole by {@link
- * AnonymousUserDeletionBatch}.
+ * Deletes the overdue live chats of accounts that stay: the guest kept the account (Frank, 22 Dec
+ * 2026, ORISO-Admin#1366), or has other conversations that keep it (ORISO-Frontend#3066). Only the
+ * live chat goes, with its Matrix room; the account and its other counselling stay. Guests with
+ * nothing but overdue live chats are deleted as a whole by {@link AnonymousUserDeletionBatch}.
  */
 @Service
 @RequiredArgsConstructor

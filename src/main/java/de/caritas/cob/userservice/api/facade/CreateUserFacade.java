@@ -451,14 +451,23 @@ public class CreateUserFacade {
     }
   }
 
+  /**
+   * Only for the account this registration has just created. Its session belongs to the Träger of
+   * the chosen centre (ORISO-Frontend#3066), which may not be the one the account is registered
+   * with. A session left there would also keep the account row, without a login.
+   */
   private void deleteSessionsForUser(User user) {
     if (user == null) {
       return;
     }
-    List<Session> sessions = sessionService.getSessionsForUser(user);
-    if (sessions != null) {
-      sessions.forEach(sessionService::deleteSession);
-    }
+    TenantContext.runIn(
+        TenantContext.TECHNICAL_TENANT_ID,
+        () -> {
+          List<Session> sessions = sessionService.getSessionsForUser(user);
+          if (sessions != null) {
+            sessions.forEach(sessionService::deleteSession);
+          }
+        });
   }
 
   private void deleteDatabaseUser(String identityUserId, User user) {

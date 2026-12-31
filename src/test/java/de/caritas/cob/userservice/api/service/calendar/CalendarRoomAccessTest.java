@@ -98,7 +98,9 @@ class CalendarRoomAccessTest {
     }
     groups.get(1).setEnd(NOW);
     groups.get(2).getSeats().get(103L).setAnswer(Answer.DECLINED);
-    cases.get(3).getUser().setTenantId(22L);
+    cases.get(3).setTenantId(22L);
+    // Registered with another Träger, the conversation itself belongs here (ORISO-Frontend#3066).
+    cases.get(0).getUser().setTenantId(22L);
     groups.get(4).setMatrixRoomId("!previous");
     cases.get(5).setConsultant(owner("new"));
     cases.get(6).setConsultingTypeId(8);

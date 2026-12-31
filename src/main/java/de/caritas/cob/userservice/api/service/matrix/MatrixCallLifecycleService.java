@@ -119,7 +119,7 @@ public class MatrixCallLifecycleService {
     var members = matrix.getCallRoomMembers(binding.getSourceRoomId()).orElse(null);
     if (members == null) return;
     for (String member : members) {
-      var candidate = identity(member, binding.getTenantId()).orElse(null);
+      var candidate = identity(member, binding.getTenantId(), binding.getSessionId()).orElse(null);
       if (candidate == null || !isActiveRecipient(candidate.id())) continue;
       var state = matrix.getCallRoomBinding(room, member).orElse(null);
       if (state == null
@@ -223,7 +223,8 @@ public class MatrixCallLifecycleService {
       // say (an ambiguous Matrix id resolves to nobody). Fail closed.
       boolean known =
           members.contains(event.sender())
-              && identity(event.sender(), binding.getTenantId()).isPresent();
+              && identity(event.sender(), binding.getTenantId(), binding.getSessionId())
+                  .isPresent();
       boolean shortens =
           previous != null
               && previous.getSenderMatrixId().equals(event.sender())
@@ -268,7 +269,7 @@ public class MatrixCallLifecycleService {
       binding.getInvitedMatrixIds().stream()
           .filter(members::contains)
           .filter(member -> !member.equals(binding.getCallerMatrixId()))
-          .map(member -> identity(member, binding.getTenantId()))
+          .map(member -> identity(member, binding.getTenantId(), binding.getSessionId()))
           .flatMap(Optional::stream)
           .distinct()
           .filter(recipient -> isActiveRecipient(recipient.id()))
@@ -330,7 +331,7 @@ public class MatrixCallLifecycleService {
           .filter(members::contains)
           .filter(member -> !attendees.contains(member))
           .filter(member -> !member.equals(binding.getCallerMatrixId()))
-          .map(member -> identity(member, binding.getTenantId()))
+          .map(member -> identity(member, binding.getTenantId(), binding.getSessionId()))
           .flatMap(Optional::stream)
           .distinct()
           .filter(recipient -> isActiveRecipient(recipient.id()))
@@ -437,7 +438,7 @@ public class MatrixCallLifecycleService {
         .map(MatrixCallDevice::getSenderMatrixId)
         .distinct()
         .filter(members::contains)
-        .map(sender -> identity(sender, binding.getTenantId()))
+        .map(sender -> identity(sender, binding.getTenantId(), binding.getSessionId()))
         .flatMap(Optional::stream)
         .distinct()
         .toList();
@@ -509,10 +510,11 @@ public class MatrixCallLifecycleService {
         .orElse(true);
   }
 
-  private Optional<Recipient> identity(String matrixId, Long tenant) {
+  private Optional<Recipient> identity(String matrixId, Long tenant, Long sessionId) {
     return users
         .findByMatrixUserIdAndDeleteDateIsNull(matrixId)
         .filter(user -> Objects.equals(user.getTenantId(), tenant) && user.getUserId() != null)
+        .or(() -> SessionSeekers.withMatrixId(users, sessionId, matrixId))
         .map(user -> new Recipient(user.getUserId(), false))
         .or(
             // Round 10 (F1): duplicate-tolerant; an id two accounts of the Träger share is nobody.

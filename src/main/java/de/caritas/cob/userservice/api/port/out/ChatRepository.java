@@ -163,6 +163,10 @@ public interface ChatRepository extends CrudRepository<Chat, Long> {
       "select distinct c from Chat c join fetch c.chatAgencies ca where ca.agencyId in :agency_ids")
   List<Chat> findByAgencyIds(@Param(value = "agency_ids") Set<Long> agencyIds);
 
+  /** Every centre that has a group chat (ORISO-Admin#1525). */
+  @Query("select distinct ca.agencyId from ChatAgency ca")
+  List<Long> findCentresWithGroupChats();
+
   Optional<Chat> findByMatrixRoomId(String matrixRoomId);
 
   /** Whether the room belongs to a members-only chat (#1418). */

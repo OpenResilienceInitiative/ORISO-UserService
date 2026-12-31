@@ -51,8 +51,13 @@ import org.springframework.lang.Nullable;
 @Getter
 @Setter
 @ToString
-@Filter(name = TenantFilter.NAME, condition = TenantFilter.CONDITION_WITH_LEGACY_ROWS_OF_TENANT_ONE)
-public class Session implements TenantAware, SessionRoom {
+@Filter(name = TenantFilter.NAME, condition = TenantFilter.SESSION_CONDITION)
+public class Session implements AskerOwned, SessionRoom {
+
+  @Override
+  public String ownerAskerId() {
+    return user == null ? null : user.getUserId();
+  }
 
   public enum RegistrationType {
     REGISTERED,

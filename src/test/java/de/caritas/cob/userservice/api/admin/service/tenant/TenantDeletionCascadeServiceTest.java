@@ -2,9 +2,12 @@ package de.caritas.cob.userservice.api.admin.service.tenant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -15,10 +18,14 @@ import de.caritas.cob.userservice.api.admin.facade.ConsultantAdminFacade;
 import de.caritas.cob.userservice.api.admin.service.admin.AdminScope;
 import de.caritas.cob.userservice.api.admin.service.admin.delete.DeleteAdminService;
 import de.caritas.cob.userservice.api.admin.service.agency.AgencyAdminService;
+import de.caritas.cob.userservice.api.admin.service.agency.AgencyDeletionIncompleteException;
+import de.caritas.cob.userservice.api.admin.service.agency.AgencyGroupChatDeleter;
 import de.caritas.cob.userservice.api.exception.httpresponses.BadRequestException;
 import de.caritas.cob.userservice.api.exception.httpresponses.ForbiddenException;
 import de.caritas.cob.userservice.api.model.Admin;
 import de.caritas.cob.userservice.api.model.Admin.AdminType;
+import de.caritas.cob.userservice.api.model.Chat;
+import de.caritas.cob.userservice.api.model.ChatAgency;
 import de.caritas.cob.userservice.api.model.Consultant;
 import de.caritas.cob.userservice.api.model.User;
 import de.caritas.cob.userservice.api.port.out.AdminRepository;
@@ -27,6 +34,7 @@ import de.caritas.cob.userservice.api.port.out.UserRepository;
 import de.caritas.cob.userservice.api.service.accountinvite.DeletedUnitInviteRevocation;
 import de.caritas.cob.userservice.api.service.accountinvite.DeletedUnitInviteRevocation.Revoked;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -46,9 +54,11 @@ class TenantDeletionCascadeServiceTest {
   @Mock private ConsultantAdminFacade consultantAdminFacade;
   @Mock private UserRepository userRepository;
   @Mock private AskerUserAdminFacade askerUserAdminFacade;
+  @Mock private AdviceSeekerTenantMove adviceSeekerTenantMove;
   @Mock private AdminRepository adminRepository;
   @Mock private DeleteAdminService deleteAdminService;
   @Mock private AgencyAdminService agencyAdminService;
+  @Mock private AgencyGroupChatDeleter groupChatDeleter;
   @Mock private AdminScope adminScope;
 
   private TenantDeletionCascadeService service;
@@ -62,10 +72,15 @@ class TenantDeletionCascadeServiceTest {
             consultantAdminFacade,
             userRepository,
             askerUserAdminFacade,
+            adviceSeekerTenantMove,
             adminRepository,
             deleteAdminService,
             agencyAdminService,
+            groupChatDeleter,
             adminScope);
+    lenient()
+        .when(groupChatDeleter.findChatsOfTenant(TENANT_ID))
+        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(), Set.of()));
     lenient().when(adminScope.current()).thenReturn(new AdminScope.Platform());
   }
 
@@ -129,6 +144,39 @@ class TenantDeletionCascadeServiceTest {
     order.verify(deleteAdminService).deleteTenantAdmin("ta1");
   }
 
+  /** ORISO-Frontend#3066: Träger 8 still counsels u2, so only what they have here goes. */
+  @Test
+  void cascade_Should_keepTheAccount_When_anotherTraegerStillCounselsTheAdviceSeeker() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(userRepository.findActiveAdviceSeekersOfTenant(TENANT_ID))
+        .thenReturn(List.of(asker("u1"), asker("u2")));
+    lenient().when(adviceSeekerTenantMove.moveAwayFrom("u2", TENANT_ID)).thenReturn(true);
+
+    var result = service.cascade(TENANT_ID);
+
+    assertThat(result.getAdviceSeekers()).isEqualTo(1L);
+    assertThat(result.getComplete()).isTrue();
+    verify(askerUserAdminFacade).markAskerForDeletion("u1");
+    verify(askerUserAdminFacade, never()).markAskerForDeletion("u2");
+  }
+
+  /** Not knowing whether somebody else counsels them must not delete their account. */
+  @Test
+  void cascade_Should_keepTheAccountAndReportIt_When_theMoveFails() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(userRepository.findActiveAdviceSeekersOfTenant(TENANT_ID))
+        .thenReturn(List.of(asker("u1")));
+    lenient()
+        .when(adviceSeekerTenantMove.moveAwayFrom("u1", TENANT_ID))
+        .thenThrow(new IllegalStateException("Keycloak down"));
+
+    var result = service.cascade(TENANT_ID);
+
+    assertThat(result.getComplete()).isFalse();
+    assertThat(result.getFailures()).extracting(failure -> failure.getId()).containsExactly("u1");
+    verify(askerUserAdminFacade, never()).markAskerForDeletion("u1");
+  }
+
   @Test
   void cascade_Should_carryOnAndReportTheFailure_When_oneChildCannotBeMarked() {
     when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
@@ -152,6 +200,94 @@ class TenantDeletionCascadeServiceTest {
             org.assertj.core.groups.Tuple.tuple(
                 KindEnum.CONSULTANT, "c1", "IllegalStateException"));
     verify(consultantAdminFacade).markConsultantForDeletion("c2", true);
+  }
+
+  /** What the first call left at the centre must not be reported as done. */
+  @Test
+  void cascade_Should_reportTheAgency_When_itsOwnCascadeIsIncomplete() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(agencyAdminService.findActiveAgencyIdsOfTenant(TENANT_ID)).thenReturn(List.of(7L, 8L));
+    doThrow(new AgencyDeletionIncompleteException(7L))
+        .when(agencyAdminService)
+        .markAgencyForDeletion(7L);
+
+    var result = service.cascade(TENANT_ID);
+
+    assertThat(result.getComplete()).isFalse();
+    assertThat(result.getAgencies()).isEqualTo(1L);
+    assertThat(result.getFailures())
+        .extracting("kind", "id", "reason")
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(
+                KindEnum.AGENCY, "7", "AgencyDeletionIncompleteException"));
+  }
+
+  /** CodeRabbit on #2046: the marked centre is not listed again, but its group chat is there. */
+  @Test
+  void cascade_Should_retryTheGroupChatsAnEarlierCallKept_When_noAgencyIsLeft() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(agencyAdminService.findActiveAgencyIdsOfTenant(TENANT_ID)).thenReturn(List.of());
+    var kept = groupChat(31L, 7L);
+    var other = groupChat(32L, 8L);
+    when(groupChatDeleter.findChatsOfTenant(TENANT_ID))
+        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(kept, other), Set.of(7L, 8L)));
+    when(groupChatDeleter.deleteChat(eq(kept), any()))
+        .thenThrow(new IllegalStateException("Synapse down"));
+
+    var result = service.cascade(TENANT_ID);
+
+    verify(groupChatDeleter).deleteChat(other, Set.of(7L, 8L));
+    assertThat(result.getComplete()).isFalse();
+    assertThat(result.getFailures())
+        .extracting("kind", "id", "reason")
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(KindEnum.AGENCY, "7", "IllegalStateException"));
+  }
+
+  /** The centre's own cascade reported it in this call: once is enough. */
+  @Test
+  void cascade_Should_reportTheAgencyOnce_When_itsGroupChatStillCannotBeDeleted() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(agencyAdminService.findActiveAgencyIdsOfTenant(TENANT_ID)).thenReturn(List.of(7L));
+    doThrow(new AgencyDeletionIncompleteException(7L))
+        .when(agencyAdminService)
+        .markAgencyForDeletion(7L);
+    var kept = groupChat(31L, 7L);
+    when(groupChatDeleter.findChatsOfTenant(TENANT_ID))
+        .thenReturn(new AgencyGroupChatDeleter.TenantChats(List.of(kept), Set.of(7L)));
+    when(groupChatDeleter.deleteChat(eq(kept), any()))
+        .thenThrow(new IllegalStateException("Synapse down"));
+
+    assertThat(service.cascade(TENANT_ID).getFailures()).hasSize(1);
+  }
+
+  private static Chat groupChat(Long id, Long agencyId) {
+    var chat = new Chat();
+    chat.setId(id);
+    chat.setChatAgencies(java.util.Set.of(new ChatAgency(agencyId, chat, agencyId)));
+    return chat;
+  }
+
+  /** A centre marked by an earlier call is not listed again; its conversations still go. */
+  @Test
+  void cascade_Should_markTheConversationsOfPeopleRegisteredElsewhere_When_noAgencyIsLeft() {
+    when(inviteRevocation.revokeForTenant(TENANT_ID)).thenReturn(new Revoked(0, 0));
+    when(agencyAdminService.findActiveAgencyIdsOfTenant(TENANT_ID)).thenReturn(List.of());
+    when(adviceSeekerTenantMove.findRegisteredElsewhereWithSessionsAt(TENANT_ID))
+        .thenReturn(List.of("u8", "u9"));
+    doThrow(new IllegalStateException("lock"))
+        .when(adviceSeekerTenantMove)
+        .markSessionsAt("u8", TENANT_ID);
+
+    var result = service.cascade(TENANT_ID);
+
+    verify(adviceSeekerTenantMove).markSessionsAt("u9", TENANT_ID);
+    verifyNoInteractions(askerUserAdminFacade);
+    assertThat(result.getAdviceSeekers()).isZero();
+    assertThat(result.getComplete()).isFalse();
+    assertThat(result.getFailures())
+        .extracting("kind", "id")
+        .containsExactly(org.assertj.core.groups.Tuple.tuple(KindEnum.ADVICE_SEEKER, "u8"));
   }
 
   @Test
